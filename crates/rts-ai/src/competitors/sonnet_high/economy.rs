@@ -2,8 +2,8 @@
 
 use std::collections::BTreeSet;
 
-use rts_sim::vars::{DefaultStats};
-use rts_sim::types::{BuildingKind, TerrainCell, UnitKind};
+use rts_sim::vars::DefaultStats;
+use rts_sim::types::{BuildingKind, UnitKind};
 
 use crate::apm::CommandPriority;
 use crate::observe::{BotObservation, ObservedBuilding, ObservedUnit};
@@ -108,7 +108,7 @@ fn site_is_clear(obs: &BotObservation<'_>, kind: BuildingKind, cx: f32, cz: f32)
                 return false;
             }
             let cell = terrain.cell_at(ix as u32, iz as u32);
-            if cell != TerrainCell::Open {
+            if !cell.is_buildable() {
                 return false;
             }
             if sdf_ok && terrain.river_sdf[terrain.index(ix as u32, iz as u32)] < 0.8 {
@@ -198,7 +198,7 @@ impl Economy {
         let factories = count(obs, BuildingKind::Factory);
         let second = factories == 1
             && (obs.economy.credits >= 2500.0
-                || (obs.economy.credits >= 1600.0 && units(obs, UnitKind::Tank) >= 4));
+                || (obs.economy.credits >= self.params.second_factory_bank && units(obs, UnitKind::Tank) >= 4));
         if factories == 0 || second {
             return Some(BuildingKind::Factory);
         }
@@ -340,7 +340,8 @@ impl Economy {
         {
             // Early insurance against a mass-Infantry opener; a confirmed rush gets all spare cash.
             let hedge = !has_factory
-                && ((obs.tick < 3200 && (infantry as f32) < team_scale * if intel.enemy_infantry() >= 4 * if obs.ally_units.is_empty() { 1 } else { 2 } { 8.0 } else { 5.0 })
+                && ((obs.tick < 3200 && (infantry as f32) < team_scale * (self.params.hedge_infantry
+                        + if intel.enemy_infantry() >= 4 * if obs.ally_units.is_empty() { 1 } else { 2 } { 3 } else { 0 }) as f32)
                     || (intel.rush && obs.tick < 4400 && (infantry as f32) < team_scale * 16.0 && credits >= 400.0));
             let depth = if intel.rush && hedge { 3 } else if intel.hot || hedge { 2 } else { 1 };
             if banked || b.queue_len >= depth {
@@ -369,7 +370,7 @@ impl Economy {
             // A base being overrun has no use for savings.
             let dying = pressure > defence + 1.0 && credits >= cost;
             let tank_saving = if has_factory { 400.0 } else { 0.0 };
-            let surplus = own_infantry < self.params.infantry_cap && infantry < 30 && free - tank_fund.max(tank_saving) >= cost + 200.0;
+            let surplus = own_infantry < self.params.infantry_cap && infantry < self.params.infantry_cap.max(30) && free - tank_fund.max(tank_saving) >= cost + 200.0;
             let bare = own_infantry < 3 && credits >= cost;
             if (core || surplus || dying || bare || (hedge && credits >= cost))
                 && remaining_supply >= UnitKind::Infantry.supply_cost() as usize

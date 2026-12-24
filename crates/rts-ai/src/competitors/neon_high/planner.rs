@@ -6,6 +6,7 @@ use rts_sim::types::{BuildingKind, FowState, PlayerCommand, UnitKind};
 
 use crate::apm::CommandPriority;
 use crate::observe::BotObservation;
+use super::genes::Params;
 use super::state::{dist_sq, TacticalMemory};
 
 /// Desired next building to construct, if any.
@@ -153,8 +154,8 @@ pub fn desired_next_building(
 }
 
 /// Checks if a building footprint centered at `(cx, cz)` is clear of impassable terrain,
-/// riverbanks (`river_sdf < 0.75` checked indirectly via `is_terrain_passable(Tank)`),
-/// and all FoW-visible buildings (with generous 2.8-tile egress spacing).
+/// riverbanks (`river_sdf < 0.75`), 4-tile forest clearance, 6-tile same-team production keep-out,
+/// and FoW-visible buildings with default comfortable egress spacing.
 pub fn is_valid_build_site(
     obs: &BotObservation<'_>,
     kind: BuildingKind,
@@ -170,15 +171,40 @@ pub fn is_valid_build_site(
 }
 
 /// Deterministic spiral search for a valid build site near `(anchor_x, anchor_z)`.
-/// - For opening Barracks (`obs.my_buildings.is_empty()`), tries tight 2.5..4.5 tile sites first
-///   so the starting Engineer begins construction immediately on tick 1 without walking!
-/// - For Factory/Helipad, biases toward the safe rear side away from map center.
+/// - Pass 1: prefers comfortable egress spacing (`2.9`/`2.5`) and avoids placing T2 right beside
+///   non-friendly civilian buildings (UrbanDesert garrison ambush prevention).
+/// - Pass 2+: progressively relaxes non-production spacing (`1.5 -> 0.5 -> 0.0`) and falls back to
+///   searching around `fallback_anchor` (typically the builder Engineer's position) and finally a
+///   coarse map scan so building production NEVER stalls on crowded maps (`AlpineVillage`/`UrbanDesert`).
 pub fn find_build_site(
     obs: &BotObservation<'_>,
     mem: &TacticalMemory,
     kind: BuildingKind,
     anchor_x: f32,
     anchor_z: f32,
+    player_id: u8,
+    attempt_offset: u32,
+) -> Option<(f32, f32)> {
+    find_build_site_with_fallback(
+        obs,
+        mem,
+        kind,
+        anchor_x,
+        anchor_z,
+        None,
+        player_id,
+        attempt_offset,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn find_build_site_with_fallback(
+    obs: &BotObservation<'_>,
+    mem: &TacticalMemory,
+    kind: BuildingKind,
+    anchor_x: f32,
+    anchor_z: f32,
+    fallback_anchor: Option<(f32, f32)>,
     player_id: u8,
     attempt_offset: u32,
 ) -> Option<(f32, f32)> {
@@ -226,6 +252,25 @@ pub fn find_build_site(
             .all(|u| dist_sq(cx, cz, u.x, u.z) >= 11.5 * 11.5)
     };
 
+    // Avoid placing T2 right next to a contested or large non-friendly civilian building in Pass 1.
+    let safe_from_civ_ambush = |cx: f32, cz: f32| -> bool {
+        if kind == BuildingKind::Barracks {
+            return true;
+        }
+        !obs.civilian_buildings.iter().any(|c| {
+            if c.team == obs.team_id {
+                return false;
+            }
+            let civ_rad = (c.footprint_x.max(c.footprint_z) as f32) * 0.5;
+            let keep = if mem.contested_civ_buildings.contains_key(&c.id) {
+                22.0 + civ_rad
+            } else {
+                13.5 + civ_rad
+            };
+            dist_sq(cx, cz, c.x, c.z) < keep * keep
+        })
+    };
+
     // Round 10 (`ca370cd`): Exact footprint snapping — 5x5 Factory uses half-tile centers (`x.5`),
     // while 4x4 Barracks & Helipad use whole-tile centers (`x.0`) so footprints never bloat +1 tile!
     let snap_center = |v: f32| -> f32 {
@@ -234,6 +279,12 @@ pub fn find_build_site(
         } else {
             v.round()
         }
+    };
+
+    let default_spacing = if matches!(kind, BuildingKind::Factory | BuildingKind::Helipad) {
+        2.9
+    } else {
+        2.5
     };
 
     if is_opening_barracks && attempt_offset == 0 {
@@ -250,35 +301,93 @@ pub fn find_build_site(
                 let ang = base_angle + signed_step * (std::f32::consts::TAU / 8.0);
                 let cx = snap_center(anchor_x + ang.cos() * radius);
                 let cz = snap_center(anchor_z + ang.sin() * radius);
-                if clear_of_ally_eng(cx, cz) && is_valid_build_site(obs, kind, cx, cz) {
+                if clear_of_ally_eng(cx, cz)
+                    && crate::planner::is_valid_build_site_with_spacing(
+                        obs,
+                        kind,
+                        cx,
+                        cz,
+                        default_spacing,
+                    )
+                {
                     return Some((cx, cz));
                 }
             }
         }
     }
 
-    for ring in 1..=30 {
-        let radius = (ring as f32) * 3.4;
-        let samples = (8 + ring * 2).min(32);
-        for s in 0..samples {
-            // Sweep symmetrically around base_angle (0, +1, -1, +2, -2...) so rear-biased sites
-            // are strongly preferred before wrapping toward the frontline!
-            let signed_step = if s == 0 {
-                0.0
-            } else if s % 2 == 1 {
-                ((s + 1) / 2) as f32
-            } else {
-                -((s / 2) as f32)
-            };
-            let ang = base_angle + signed_step * (std::f32::consts::TAU / (samples as f32));
-            let cx = snap_center(anchor_x + ang.cos() * radius);
-            let cz = snap_center(anchor_z + ang.sin() * radius);
-            if (ring > 4 || clear_of_ally_eng(cx, cz)) && is_valid_build_site(obs, kind, cx, cz) {
-                return Some((cx, cz));
+    let search_rings = |ax: f32,
+                        az: f32,
+                        max_rings: usize,
+                        step: f32,
+                        spacing: f32,
+                        avoid_civ: bool,
+                        check_ally: bool|
+     -> Option<(f32, f32)> {
+        for ring in 1..=max_rings {
+            let radius = (ring as f32) * step;
+            let samples = (8 + ring * 2).min(36);
+            for s in 0..samples {
+                let signed_step = if s == 0 {
+                    0.0
+                } else if s % 2 == 1 {
+                    ((s + 1) / 2) as f32
+                } else {
+                    -((s / 2) as f32)
+                };
+                let ang = base_angle + signed_step * (std::f32::consts::TAU / (samples as f32));
+                let cx = snap_center(ax + ang.cos() * radius);
+                let cz = snap_center(az + ang.sin() * radius);
+                if (ring > 4 || !check_ally || clear_of_ally_eng(cx, cz))
+                    && (!avoid_civ || safe_from_civ_ambush(cx, cz))
+                    && crate::planner::is_valid_build_site_with_spacing(obs, kind, cx, cz, spacing)
+                {
+                    return Some((cx, cz));
+                }
+            }
+        }
+        None
+    };
+
+    // Pass 1: Preferred spacing & civilian-ambush clearance near anchor
+    if let Some(pos) = search_rings(anchor_x, anchor_z, 18, 3.2, default_spacing, true, true) {
+        return Some(pos);
+    }
+    // Pass 2: Standard spacing near anchor without civilian-ambush restriction
+    if let Some(pos) = search_rings(anchor_x, anchor_z, 24, 3.4, default_spacing, false, true) {
+        return Some(pos);
+    }
+    // Pass 3: Tighter non-production spacing on crowded AlpineVillage / UrbanDesert maps
+    for spacing in [1.4_f32, 0.5, 0.0] {
+        if let Some(pos) = search_rings(anchor_x, anchor_z, 26, 3.0, spacing, false, false) {
+            return Some(pos);
+        }
+    }
+    // Pass 4: Fallback search around builder Engineer's position (never stall on crowded maps!)
+    if let Some((ex, ez)) = fallback_anchor {
+        for spacing in [1.8_f32, 0.5, 0.0] {
+            if let Some(pos) = search_rings(ex, ez, 24, 3.0, spacing, false, false) {
+                return Some(pos);
             }
         }
     }
-    None
+    // Pass 5: Last-resort coarse grid scan across the entire map closest to anchor
+    let mut best: Option<(f32, f32, f32)> = None;
+    let w = obs.map_width as i32;
+    let h = obs.map_height as i32;
+    for iz in (8..h - 8).step_by(6) {
+        for ix in (8..w - 8).step_by(6) {
+            let cx = snap_center(ix as f32);
+            let cz = snap_center(iz as f32);
+            if crate::planner::is_valid_build_site_with_spacing(obs, kind, cx, cz, 0.0) {
+                let d2 = dist_sq(anchor_x, anchor_z, cx, cz);
+                if best.is_none_or(|b| d2 < b.0) {
+                    best = Some((d2, cx, cz));
+                }
+            }
+        }
+    }
+    best.map(|(_, x, z)| (x, z))
 }
 
 /// Emits prioritized unit production (`QueueUnit`) and initial rally points (`SetRally`).
@@ -288,6 +397,7 @@ pub fn find_build_site(
 pub fn plan_production(
     obs: &BotObservation<'_>,
     mem: &TacticalMemory,
+    params: &Params,
     focus: TechFocus,
     allow_heavy_production: bool,
     rally_target: (f32, f32),
@@ -353,17 +463,23 @@ pub fn plan_production(
     //    Infantry rush trick us into spending 6,000 cr on unfortified Infantry!
     let next_bldg_opt = desired_next_building(obs, mem, focus, allow_heavy_production);
 
-    // Check if enemy combat units are directly camping our Barracks (< 15.5 tiles)
-    // so we NEVER burn 1,500 cr spawning 60-HP Engineers straight into enemy rifle fire,
-    // without letting distant 17-tile pokes lock out Engineer production!
+    // Check if enemy combat units (or a hidden garrison firing on our base!) are directly camping
+    // any of our production buildings (< 17.5t) so we NEVER burn 1,500 cr feeding 60-HP Engineers
+    // one-by-one into rifle fire while an incomplete Factory stalls!
     let enemy_camping_barracks = obs.my_buildings.iter().any(|b| {
-        b.kind == BuildingKind::Barracks
-            && obs
-                .enemy_units
-                .iter()
-                .filter(|e| e.kind != UnitKind::Engineer && dist_sq(e.x, e.z, b.x, b.z) < 15.5 * 15.5)
-                .count()
-                >= 2
+        let close_enemies = obs
+            .enemy_units
+            .iter()
+            .filter(|e| e.kind != UnitKind::Engineer && dist_sq(e.x, e.z, b.x, b.z) < 17.5 * 17.5)
+            .count();
+        let bldg_hit_unbuilt = !b.is_complete()
+            && mem
+                .bldg_under_fire_until
+                .get(&b.id)
+                .is_some_and(|&until| obs.tick < until);
+        (b.kind == BuildingKind::Barracks && close_enemies >= 2)
+            || (!b.is_complete() && close_enemies >= 1)
+            || bldg_hit_unbuilt
     });
 
     // Dynamic minimum defensive Infantry required to safely hold while banking for Factory:
@@ -457,16 +573,16 @@ pub fn plan_production(
         base_min_inf
     };
 
-    // Unlock Engineer #3 early on 256/320 1v1 maps (2-3 natural Derricks: 1 captures Derrick #2
-    // while 2 build Factory in 23.5s instead of 40s!), and after 2 Tanks on 192x192 / 2v2!
+    // Round 11: Every new map has 2-5 natural Derricks on our half (even 192x192 has 2-3!).
+    // Unlock Engineer #3 early in 1v1 so 2 capture Derricks in parallel while 1 builds/assists
+    // Factory (16.5s faster Factory!), and allow a 4th Engineer mid/late for scrap + extra Derricks!
     let opening_armor_done = tank_count >= 2 || mem.seen_own_tank_ids.len() >= 2;
     let early_macro_3rd_eng = !is_2v2_macro
-        && !small_map
         && !has_factory
         && !active_inf_rush
         && !mem.intel.own_under_attack
         && inf_count >= 2
-        && budget < 1100.0;
+        && budget < 1150.0;
     let want_third_eng = has_factory
         && opening_armor_done
         && (budget >= 200.0 || !mem.remembered_scrap.is_empty() || mem.intel.has_unowned_derrick);
@@ -589,7 +705,7 @@ pub fn plan_production(
     let heavy_max_queue = if !allow_heavy_production { 1 } else { 2 };
     let barracks_max_queue = if !allow_heavy_production {
         1
-    } else if budget >= 950.0 || active_inf_rush || mem.intel.own_under_attack {
+    } else if budget >= 850.0 || active_inf_rush || mem.intel.own_under_attack {
         2
     } else {
         1
@@ -719,34 +835,30 @@ pub fn plan_production(
     //    and cap `max_inf` sensibly post-Factory so Barracks NEVER burns thousands of Tank credits
     //    massing 15-20 Infantry (`Q=175` -> ~`75`, matching `carbon_med`'s 10-Tank midgame timing!).
     let heavy_inf_opp = mem.intel.enemy_inf_peak >= 12 * ts_macro;
+    let base_screen: usize = params.min_inf_screen;
     let min_inf_screen = if enemy_air_only {
         if is_2v2_macro { 7 } else { 10 }
     } else if mem.intel.enemy_has_air || mem.intel.enemy_air_near_base > 0 {
         if is_2v2_macro { 5 } else { 7 }
     } else if has_factory && tank_count >= 3 {
-        if is_2v2_macro {
-            if heavy_inf_opp { 5 } else { 4 }
-        } else if heavy_inf_opp {
-            7
-        } else if small_map {
-            5
+        if heavy_inf_opp {
+            base_screen + 2
         } else {
-            4
+            base_screen
         }
     } else if has_factory {
-        if is_2v2_macro {
-            if heavy_inf_opp { 4 } else { 3 }
-        } else if heavy_inf_opp {
-            6
-        } else if small_map {
-            4
+        if heavy_inf_opp {
+            base_screen + 1
         } else {
-            3
+            base_screen.saturating_sub(1).max(3)
         }
     } else {
         dynamic_def_inf
     };
 
+    // Round 11: ALWAYS reserve $360 whenever Factory has queue_len == 1 (once min_inf_screen is met)
+    // so Barracks NEVER steals Tank credits — extra Infantry up to `infantry_cap` are trained
+    // purely from genuine surplus credits after Factory's queue is full!
     let heavy_reserve = if allow_heavy_production && inf_count >= min_inf_screen {
         if need_reserve_tank {
             UnitKind::Tank.credit_cost() as f32
@@ -762,7 +874,7 @@ pub fn plan_production(
     };
 
     // Round 8/10: Never let saving_for_tech (Helipad/2nd Factory) or Artillery reserve starve our
-    // core 3-Infantry spotting screen once Factory is live!
+    // core spotting screen once Factory is live!
     let spotter_floor = if is_2v2_macro { 3 } else { 4 };
     let emergency_spotter_inf = has_factory
         && inf_count < spotter_floor
@@ -776,17 +888,16 @@ pub fn plan_production(
     };
 
     // 6. Priority 2: Barracks produces exact needed Engineers and Infantry screen
+    let inf_cap_param: usize = params.infantry_cap;
     let max_inf = if !allow_heavy_production {
         4
     } else if enemy_air_only {
         ((unit_cap as f32 * 0.32).round() as usize).clamp(min_inf_screen + 2, 18)
     } else if has_factory || has_helipad {
         if heavy_inf_opp {
-            min_inf_screen + 4
-        } else if is_2v2_macro {
-            min_inf_screen + 2
+            (inf_cap_param + 4).max(min_inf_screen + 3)
         } else {
-            min_inf_screen + 3
+            inf_cap_param.max(min_inf_screen + 2)
         }
     } else {
         dynamic_def_inf

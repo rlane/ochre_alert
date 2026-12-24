@@ -11,6 +11,7 @@ use crate::apm::CommandPriority;
 use crate::genome::BotGenome;
 use crate::observe::BotObservation;
 
+use super::genes::Params;
 use super::tactics::{PrioritizedCmd, RememberedBuilding, TacticalMemory};
 
 /// Desired tech opening / mid-game focus.
@@ -341,8 +342,37 @@ pub fn is_valid_build_site(
         })
 }
 
-/// Deterministic spiral search for a valid build site near `(anchor_x, anchor_z)`, skipping
-/// any previously rejected coordinates in `failed_sites` so shrouded obstacles never deadlock Factory placement!
+/// Relaxed engine-legal placement check used as a crowded-map fallback (`AlpineVillage`,
+/// `UrbanDesert`, large team games) when every preferred 2.6-tile-buffered site is blocked:
+/// enforces `.is_buildable()` (`Open` or `Crops`), `river_sdf >= 0.75`, `4`-tile Forest clearance,
+/// `6.55`-tile same-team production keep-out, and `1.2`-tile non-production clearance.
+pub fn is_valid_build_site_relaxed(
+    obs: &BotObservation<'_>,
+    kind: BuildingKind,
+    cx: f32,
+    cz: f32,
+) -> bool {
+    if !crate::planner::is_valid_build_site_with_spacing(obs, kind, cx, cz, 1.2) {
+        return false;
+    }
+    let (fx, fz) = kind.footprint();
+    let clear_of_ally_builder = !obs.ally_units.iter().any(|a| {
+        a.kind == UnitKind::Engineer
+            && (a.x - cx).powi(2) + (a.z - cz).powi(2) < 6.8 * 6.8
+            && !obs.ally_buildings.iter().any(|ab| {
+                ab.is_complete() && (a.x - ab.x).powi(2) + (a.z - ab.z).powi(2) < 7.0 * 7.0
+            })
+    });
+    clear_of_ally_builder
+        && !obs.enemy_units.iter().any(|e| {
+            (e.x - cx).abs() <= (fx as f32 * 0.5 + 1.5)
+                && (e.z - cz).abs() <= (fz as f32 * 0.5 + 1.5)
+        })
+}
+
+/// Deterministic multi-pass search for a valid build site near `(anchor_x, anchor_z)`, skipping
+/// previously rejected coordinates in `failed_sites` and falling back to an exact snapped grid scan
+/// + relaxed spacing so crowded maps (`AlpineVillage`, `UrbanDesert`) never stall production!
 pub fn find_build_site(
     obs: &BotObservation<'_>,
     kind: BuildingKind,
@@ -374,15 +404,13 @@ pub fn find_build_site(
         let away_ang = toward_center + std::f32::consts::PI;
         let slot_sign = if distinct_allies >= 1 && team_slot.is_multiple_of(2) {
             -1.0
-        } else if distinct_allies >= 1 {
-            1.0
         } else {
             1.0
         };
         let side = if kind == BuildingKind::Helipad {
-            0.55 * slot_sign
+            0.65 * slot_sign
         } else if distinct_allies >= 1 {
-            0.52 * slot_sign
+            0.85 * slot_sign
         } else {
             -0.35
         };
@@ -395,24 +423,28 @@ pub fn find_build_site(
     };
 
     let (fx, fz) = kind.footprint();
+    let is_failed = |cx: f32, cz: f32| -> bool {
+        failed_sites
+            .iter()
+            .any(|&(rx, rz)| (cx - rx).powi(2) + (cz - rz).powi(2) < 3.4 * 3.4)
+    };
+
     if obs.my_buildings.is_empty() && attempt_offset == 0 {
         let sx = snap_build_center(anchor_x, fx);
         let sz = snap_build_center(anchor_z, fz);
-        let recently_failed = failed_sites
-            .iter()
-            .any(|&(rx, rz)| (sx - rx).powi(2) + (sz - rz).powi(2) < 3.6 * 3.6);
-        if !recently_failed && is_valid_build_site(obs, kind, sx, sz) {
+        if !is_failed(sx, sz) && is_valid_build_site(obs, kind, sx, sz) {
             return Some((sx, sz));
         }
     }
 
+    // Pass 1: Fast directional polar spiral with dense outer-ring angular sampling
     for ring in 1..=38 {
         let radius = if ring == 1 && obs.my_buildings.is_empty() {
             3.8
         } else {
-            (ring as f32) * 3.2 + 1.0
+            (ring as f32) * 3.0 + 1.0
         };
-        let samples = (8 + ring * 2).min(36);
+        let samples = (8 + ring * 3).min(64);
         for s in 0..samples {
             let step_idx = if s % 2 == 0 {
                 (s / 2) as f32
@@ -422,12 +454,101 @@ pub fn find_build_site(
             let ang = base_angle + step_idx * (std::f32::consts::TAU / (samples as f32));
             let cx = snap_build_center(anchor_x + ang.cos() * radius, fx);
             let cz = snap_build_center(anchor_z + ang.sin() * radius, fz);
-            let recently_failed = failed_sites
-                .iter()
-                .any(|&(rx, rz)| (cx - rx).powi(2) + (cz - rz).powi(2) < 3.6 * 3.6);
-            if !recently_failed && is_valid_build_site(obs, kind, cx, cz) {
+            if !is_failed(cx, cz) && is_valid_build_site(obs, kind, cx, cz) {
                 return Some((cx, cz));
             }
+        }
+    }
+
+    // Pass 2 & 3: Exact snapped 2-tile Chebyshev perimeter scan (catches narrow street/forest pockets),
+    // first with strict `is_valid_build_site`, then with `is_valid_build_site_relaxed` out to 96 tiles!
+    let base_ix = snap_build_center(anchor_x, fx);
+    let base_iz = snap_build_center(anchor_z, fz);
+    for relaxed in [false, true] {
+        let max_step = if relaxed { 48_i32 } else { 34_i32 };
+        for r in 2..=max_step {
+            let mut best_in_ring: Option<(f32, f32, f32)> = None;
+            for dz in -r..=r {
+                for dx in -r..=r {
+                    if dx.abs() != r && dz.abs() != r {
+                        continue;
+                    }
+                    let cx = base_ix + (dx * 2) as f32;
+                    let cz = base_iz + (dz * 2) as f32;
+                    if is_failed(cx, cz) {
+                        continue;
+                    }
+                    let ok = if relaxed {
+                        is_valid_build_site_relaxed(obs, kind, cx, cz)
+                    } else {
+                        is_valid_build_site(obs, kind, cx, cz)
+                    };
+                    if ok {
+                        let d2 = (cx - anchor_x).powi(2) + (cz - anchor_z).powi(2);
+                        if best_in_ring.is_none_or(|b| d2 < b.0) {
+                            best_in_ring = Some((d2, cx, cz));
+                        }
+                    }
+                }
+            }
+            if let Some((_, bx, bz)) = best_in_ring {
+                return Some((bx, bz));
+            }
+        }
+    }
+    None
+}
+
+/// Crowded-map guaranteed build-site resolver: searches around `(anchor_x, anchor_z)` first, then
+/// falls back to searching around the builder Engineer and surviving friendly buildings (and retries
+/// ignoring stale `failed_sites` if every candidate was previously marked failed).
+pub fn find_build_site_with_fallback(
+    obs: &BotObservation<'_>,
+    kind: BuildingKind,
+    anchor_x: f32,
+    anchor_z: f32,
+    builder_pos: Option<(f32, f32)>,
+    player_id: u8,
+    attempt_offset: u32,
+    failed_sites: &[(f32, f32)],
+) -> Option<(f32, f32)> {
+    if let Some(pt) = find_build_site(
+        obs,
+        kind,
+        anchor_x,
+        anchor_z,
+        player_id,
+        attempt_offset,
+        failed_sites,
+    ) {
+        return Some(pt);
+    }
+    if let Some((ex, ez)) = builder_pos {
+        if (ex - anchor_x).powi(2) + (ez - anchor_z).powi(2) > 9.0 * 9.0 {
+            if let Some(pt) =
+                find_build_site(obs, kind, ex, ez, player_id, attempt_offset, failed_sites)
+            {
+                return Some(pt);
+            }
+        }
+    }
+    for b in obs.my_buildings.iter().chain(obs.ally_buildings.iter()) {
+        if (b.x - anchor_x).powi(2) + (b.z - anchor_z).powi(2) > 12.0 * 12.0 {
+            if let Some(pt) =
+                find_build_site(obs, kind, b.x, b.z, player_id, attempt_offset, failed_sites)
+            {
+                return Some(pt);
+            }
+        }
+    }
+    if !failed_sites.is_empty() {
+        if let Some(pt) =
+            find_build_site(obs, kind, anchor_x, anchor_z, player_id, attempt_offset, &[])
+        {
+            return Some(pt);
+        }
+        if let Some((ex, ez)) = builder_pos {
+            return find_build_site(obs, kind, ex, ez, player_id, attempt_offset, &[]);
         }
     }
     None
@@ -440,6 +561,7 @@ pub fn plan_production(
     focus: TechFocus,
     allow_heavy_production: bool,
     genome: &BotGenome,
+    params: &Params,
     rally_target: (f32, f32),
     out_cmds: &mut Vec<PrioritizedCmd>,
 ) {
@@ -540,29 +662,37 @@ pub fn plan_production(
     //   scale Fortified defenders proportionally (`10..20` Inf) so we never bank 1,300 dead credits
     //   at 7 Inf while 28 rushers march on our 2,000-HP Barracks!
     let small_map = obs.map_width.min(obs.map_height) <= 210;
-    let rush_est = mem
+    let rush_team_div = (distinct_allies + 1).max(1);
+    let raw_rush_est = mem
         .distinct_enemy_inf_recent()
         .max(mem.peak_pre_t2_enemy_inf)
-        .max(mem.recent_enemy_inf)
-        .max(attackers_near_base);
+        .max(mem.recent_enemy_inf);
+    let rush_est = raw_rush_est.div_ceil(rush_team_div).max(attackers_near_base);
     let pre_t2_inf_goal = if enemy_air {
         7
     } else if mem.enemy_rush_advancing {
-        let cap = if attackers_near_base >= 4 { 20 } else { 18 };
-        ((rush_est * 4) / 5 + 3).clamp(12, cap)
+        let cap = if attackers_near_base >= 4 {
+            if is_2v2 { 15 } else { 20 }
+        } else if is_2v2 {
+            13
+        } else {
+            18
+        };
+        let floor = if is_2v2 { 9 } else { 11 };
+        ((rush_est * 4) / 5 + 3).clamp(floor, cap)
     } else if mem.enemy_rush_detected {
         // Stage-1 rush screen (enemy still at home, not yet advancing across midfield):
-        // - Confirmed heavy mass-Infantry all-in (`rush_est >= 12`, e.g. 17-27 Inf): build 10-13
+        // - Confirmed heavy mass-Infantry all-in (`rush_est >= 12` per player): build 10-13
         //   pre-fortified defenders (0.34x dmg = 35+ EHP).
         // - Moderate home screen (`rush_est < 12`): build 7-8 defenders so we NEVER over-delay our
         //   Factory against macro opponents who simply built 8-10 home guards!
         if rush_est >= 12 {
-            let base_wall = if small_map { 11 } else { 10 };
+            let base_wall = if small_map { 10 } else { 9 };
             ((rush_est * 3) / 4 + 2).clamp(base_wall, 13)
         } else if small_map {
-            8
-        } else {
             7
+        } else {
+            6
         }
     } else {
         3
@@ -575,7 +705,7 @@ pub fn plan_production(
         desired_next_building(obs, mem, focus, allow_heavy_production, genome, true)
     {
         if next_bldg == BuildingKind::Barracks {
-            if bc.barracks == 0 {
+            if bc.barracks == 0 && !has_t2 {
                 0.0
             } else {
                 next_bldg.credit_cost() as f32
@@ -746,7 +876,7 @@ pub fn plan_production(
         && obs.economy.artillery_cooldown_sec <= 0.0
         && ((tank_count >= 5 && factory_queued >= 1)
             || (tank_count >= 4 && budget >= 620.0)
-            || (dominant_stalemate_arty && budget >= 520.0))
+            || (dominant_stalemate_arty && (budget >= 360.0 || (factory_queued >= 1 && tank_count >= 6))))
         && (tank_count >= mem.recent_enemy_tanks || (is_2v2 && team_tanks >= mem.recent_enemy_tanks + 2))
         && live_arty_target;
     let want_smoke_charge = has_t2
@@ -829,6 +959,21 @@ pub fn plan_production(
         }
     }
 
+    // Reserve $100 to replace dead Engineers whenever T2 is online with < 2 Engineers and an active
+    // Barracks so Factory Tank queues NEVER starve us at 0-1 Engineers for the rest of the match!
+    let free_respawn_soon = effective_eng == 0
+        && obs.economy.engineer_respawn_timer > 0.0
+        && obs.economy.engineer_respawn_timer <= 6.0;
+    let urgent_eng_reserve = if has_t2
+        && bc.complete_barracks >= 1
+        && !free_respawn_soon
+        && (effective_eng == 0 || (effective_eng == 1 && tank_count >= 2))
+    {
+        UnitKind::Engineer.credit_cost() as f32
+    } else {
+        0.0
+    };
+
     // 3b. Factory production
     if !need_urgent_aa_rifles {
         for b in &obs.my_buildings {
@@ -846,6 +991,13 @@ pub fn plan_production(
                     && enemy_air
                     && heli_count + helipad_queued == 0
                     && eff_tanks >= 2;
+                let actively_rebuilding_lost_barracks = bc.barracks == 0
+                    && has_t2
+                    && effective_eng >= 1
+                    && (tank_count >= 2 || budget >= 650.0)
+                    && !serious_emergency;
+                let yield_to_emergency_eng =
+                    urgent_eng_reserve > 0.0 && budget < cost + urgent_eng_reserve && tank_count >= 2;
                 // Only pause an empty Factory for Helipad when enemy is PURE Air (`recent_enemy_tanks == 0`)
                 // OR we already banked `>= 1,200 cr` with `>= 3` active Tanks!
                 let actively_banking_counter_air_pad = enemy_air
@@ -857,7 +1009,8 @@ pub fn plan_production(
                 let actively_banking_second_factory = mem.saving_second_factory
                     && bc.factories == 1
                     && saving_for_tech >= 2100.0
-                    && tank_count >= 5
+                    && tank_count >= 3
+                    && (tank_count >= params.second_factory_tanks || budget >= 1050.0)
                     && !serious_emergency;
                 let brief_ability_finish_hold = (want_smoke_charge && budget >= 410.0 && tank_count >= enemy_tanks_vis + 1)
                     || (want_arty_charge
@@ -866,13 +1019,15 @@ pub fn plan_production(
                             || (budget >= 860.0 && tank_count >= 6 && tank_count >= enemy_tanks_vis + 2)));
                 let non_blocking_idle_exempt = b.queue_len == 0
                     && budget >= cost
+                    && !actively_rebuilding_lost_barracks
+                    && !yield_to_emergency_eng
                     && !actively_banking_counter_air_pad
                     && !actively_banking_second_factory
                     && !brief_ability_finish_hold
                     && (saving_for_tech <= 0.0
                         || budget >= saving_for_tech + cost
                         || budget + 380.0 < saving_for_tech);
-                let eff_avail = (avail - support_ability_reserve).max(0.0);
+                let eff_avail = (avail - support_ability_reserve - urgent_eng_reserve).max(0.0);
                 if (eff_avail >= cost || non_blocking_idle_exempt) && !yield_to_heli {
                     out_cmds.push(PrioritizedCmd::new(
                         CommandPriority::MacroProduction,
@@ -915,8 +1070,13 @@ pub fn plan_production(
     } else if enemy_air {
         (mem.peak_enemy_air_seen + 5).clamp(6, 8)
     } else if has_factory && opening_armor_secured {
-        let by_tanks = (tank_count + 4).clamp(6, 10);
-        let by_enemy = if mem.recent_enemy_inf >= 7 { 8 } else { 6 };
+        let screen_min = 6.min(params.infantry_screen_cap);
+        let by_tanks = (tank_count + 4).clamp(screen_min, params.infantry_screen_cap);
+        let by_enemy = if mem.recent_enemy_inf >= 7 {
+            8.min(params.infantry_screen_cap)
+        } else {
+            screen_min
+        };
         by_tanks.max(by_enemy)
     } else {
         3
@@ -1018,21 +1178,21 @@ pub fn plan_production(
         })
         .count();
 
-    // Round 6/8/9 Oil Derrick Economy:
-    // - In 1v1 on >=256x256 maps (2+ natural Derricks per side), a 3rd pre-T2 Engineer ($100) captures
-    //   our 2nd natural Derrick for +$250 instant bounty (+$150 immediate profit!) + +3.0 cr/s!
-    // - In 2v2 (`is_2v2`), 2 Engineers per player = 4 team Engineers ALREADY co-op capture both natural
-    //   Oil Derricks in 20s! Skipping the 3rd pre-T2 Engineer in 2v2 saves $200 team credits + 12s Factory tempo!
+    // Round 11 Multi-Derrick Economy (4-12 Derricks on AlpineVillage / UrbanDesert / Farmland!):
+    // - In 1v1 on 2+ Derrick/side maps, a 3rd pre-T2 Engineer ($100) captures our 2nd/3rd natural Derrick
+    //   for +$250 instant bounty (+$150 immediate profit!) + +3.0 cr/s!
+    // - In 2v2 (`is_2v2`), 4 team Engineers already capture 3 natural Derricks + co-op build dual 180s
+    //   Factories; we then immediately scale to 3-4 Engineers per player (`6-8` team Engineers) post-T2!
     let want_pre_t2_third_eng = !is_2v2
         && !has_t2
         && !serious_emergency
         && (!mem.enemy_rush_advancing || inf_count >= 8)
         && inf_count >= 2
-        && owned_derricks < 2
+        && owned_derricks < 3
         && (if small_map {
             own_half_derricks_total >= 2 && capturable_derricks >= 1
         } else {
-            capturable_derricks >= 1 || obs.tick < 1800
+            capturable_derricks >= 1 || (owned_derricks < 2 && obs.tick < 1800)
         })
         && budget < 1800.0;
 
@@ -1040,14 +1200,16 @@ pub fn plan_production(
         1
     } else if has_t2
         && opening_armor_secured
-        && (capturable_derricks >= 1 || obs.visible_scrap.len() >= 2 || bc.factories >= 2)
-        && budget >= 240.0
+        && (capturable_derricks >= 1
+            || !obs.visible_scrap.is_empty()
+            || owned_derricks >= 3
+            || bc.factories >= 2)
     {
-        4
+        params.max_field_engineers
     } else if want_pre_t2_third_eng
         || (has_t2 && (opening_armor_secured || base_bldg_critical))
     {
-        // Post-T2 always maintain 3 Engineers: 1 Home-Guard/Builder + 1 Field Tank Medic/Scrapper + 1 Derrick/Assist!
+        // Post-T2 always maintain >= 3 Engineers: 1 Home-Guard/Builder + 1 Field Tank Medic + 1-2 Derrick/Scrap!
         3
     } else {
         2
@@ -1061,11 +1223,12 @@ pub fn plan_production(
         if enemy_air && mem.recent_enemy_tanks == 0 {
             16
         } else if (bc.factories >= 2 && budget >= 850.0) || mem.recent_enemy_inf >= 14 {
-            11
+            params.infantry_screen_cap + 1
         } else if enemy_air {
             9
         } else {
-            desired_inf_screen.clamp(6, 10)
+            let screen_min = 6.min(params.infantry_screen_cap);
+            desired_inf_screen.clamp(screen_min, params.infantry_screen_cap)
         }
     } else if serious_emergency || mem.enemy_rush_advancing {
         if saving_for_tech > 0.0 && !serious_emergency {
@@ -1121,18 +1284,18 @@ pub fn plan_production(
         let eng_cost = UnitKind::Engineer.credit_cost() as f32;
         let can_afford_eng = if free_respawn_imminent {
             false
-        } else if effective_eng == 0 {
-            budget >= eng_cost
-        } else if empty_factory_tank_priority {
-            (avail - heavy_reserve - support_ability_reserve).max(0.0) >= eng_cost
-        } else if has_t2 && effective_eng < 2 {
+        } else if effective_eng == 0 || (has_t2 && effective_eng < 2) {
             budget >= eng_cost
         } else if has_t2
-            && effective_eng < 3
+            && effective_eng < desired_engs
             && support_ability_reserve <= 0.0
             && (capturable_derricks >= 1 || !obs.visible_scrap.is_empty() || tank_count >= 2)
         {
-            budget >= eng_cost && (factory_queued >= 1 || budget >= UnitKind::Tank.credit_cost() as f32 + eng_cost)
+            budget >= eng_cost
+                && ((factory_queued >= 1 && (effective_eng < 3 || budget >= eng_cost + 40.0))
+                    || budget >= UnitKind::Tank.credit_cost() as f32 + eng_cost)
+        } else if empty_factory_tank_priority {
+            (avail - heavy_reserve - support_ability_reserve).max(0.0) >= eng_cost
         } else if !has_t2 && effective_eng < desired_engs {
             budget >= eng_cost && (saving_for_tech <= 0.0 || budget < 1800.0)
         } else {

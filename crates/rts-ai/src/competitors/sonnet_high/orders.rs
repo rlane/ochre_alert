@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
-use rts_sim::types::{BuildingKind, PlayerCommand, UnitKind};
+use rts_sim::types::{BuildingKind, MapPingKind, PlayerCommand, UnitKind};
 
 use crate::apm::{ApmLimiter, CommandPriority};
 use crate::observe::{BotObservation, ObservedUnit};
@@ -248,6 +248,17 @@ impl Orders {
             z,
         };
         self.push_units(CommandPriority::TacticalMicro, cmd, Vec::new(), Intent::Move(x, z));
+    }
+
+    /// Tell the teammate where this bot is attacking.
+    pub fn ping_attack(&mut self, obs: &BotObservation<'_>, x: f32, z: f32) {
+        let cmd = PlayerCommand::MapPing {
+            player_id: obs.player_id,
+            kind: MapPingKind::Attack,
+            x,
+            z,
+        };
+        self.push_units(CommandPriority::ArmyMovement, cmd, Vec::new(), Intent::Move(x, z));
     }
 
     pub fn build(

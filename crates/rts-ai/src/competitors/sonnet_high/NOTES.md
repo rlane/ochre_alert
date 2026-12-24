@@ -1,29 +1,35 @@
-# sonnet_high — Persistent Engineering Notes (Claude Sonnet 5.5 High)
+# sonnet_high — Persistent Engineering Notes
 
-## State (End of Round 10, 80 APM; 8/8 evals used)
-- Files: `mod.rs`, `economy.rs`, `army.rs`, `intel.rs`, `scout.rs`, `orders.rs`. APM ~57-60, drop=0.
-- Final: check 1v1 4-0, check2v2 4-0 vs hof:prev1 (= neon_high); fast 1v1 vs prev1 72.5% (11-4-1).
+## State (End of Round 11 work, 80 APM; 8/8 evals used)
+- Files: `mod.rs`, `genes.rs` (11 genes), `economy.rs`, `army.rs`, `intel.rs`, `scout.rs`, `orders.rs`.
+- Three seeded maps. Farmland is only in `val`/`mini`/`trace`. `eval --suite val` = 24 games in ~2s.
+- A 1v1 mirror vs `hof:prev1` is exactly 50% with identical telemetry: a free-signal baseline.
 
-## Round 10 Changes (fast 1v1 vs hof:prev1, 16 games)
-1. Derricks: scout visits point-symmetric twins of seen Derricks + up to 8 static-terrain hilltops on our half
-   (was 1 peak per flank; mid Derrick often never found). 2nd Derrick ~125-190s; Factory 225s (= neon).
-2. 2v2: rush alarm / hedge thresholds x2 (two normal openings latched `rush` every game, Factory 266s -> 244s).
-3. Removed Tank kiting from riflemen/bazookas (showed rear armor, 28t reach cannot be escaped at 14t).
-   1+2+3 alone: 36.6%.
-4. Attack later: strike at 6 Tanks + power (5 if no armor seen) or 8 Tanks (was 3/2 or 5): +2 extra = 47.2%.
-5. Tanks skip fortified Infantry when a production building is within 46t. With +3 extra: 72.5% (biggest jump,
-   4 and 5 were measured together).
-- Other: carbon_med 1v1 fast 57.5%, 2v2 check 45.1% (4 TO); hof:prev2 1v1 mini 65.6%.
+## Round 11 Changes (all evals `--suite val`)
+1. Crop build sites accepted (`is_buildable()`, was `== Open`). 1v1 games on val were unchanged.
+2. 2v2 joint strikes: the attacker sends MapPing Attack every 10s; the teammate joins with
+   `join_discount` fewer Tanks; the higher player id follows the lower id's target.
+3. 2v2 vs carbon_med: 71.9% (14-4-6) with the call, 62.6% without (R10 old maps: 32.2%).
+4. Counting nearby ally strength before retreating: 71.9% with, 74.2% without (noise).
+   Now gene `ally_weight`, default 0 (the measured 74.2% build).
+5. Genes: removed regroup_ticks, dock_hp (never moved). Added engage_range, hedge_infantry,
+   reinforce_power, second_factory_bank, join_discount, ally_weight. infantry_cap range 8..40.
+- Other: 1v1 vs hof:prev2 (neon R9) 93.5% (21-1-2). 2v2 mirror vs prev1 with items 1-4: 52.1%.
+
+## Tried and rejected
+- Tank focus priority by distance (8 HP per tile): 1v1 45.9% vs 50% baseline (farmland 30.8%).
 
 ## Next Hypotheses
-- vs carbon_med we lose 2x the units (1v1 83 vs 44, 2v2 182 vs 87): cap surplus Infantry, hold them behind Tanks.
-- 2v2 Factory 244s vs carbon 211s: smaller pre-Factory screen (team_scale 1.5 -> 1.2).
-- Timeouts vs carbon: lower the Tank threshold again after ~800s to convert leads.
+- We never garrison civilian buildings (carbon does); try it for the rally screen on urban_desert.
+- 2v2 losses: enemy builds a 5th-6th production building and out-produces us after 600s; allow a
+  third Factory when the bank stays high.
+- Defend pings, so the teammate's reserve reinforces a threatened base.
 
-## History (R6-R9, kept findings)
-- R6: rush hedge (Infantry before Factory) beat mass-Infantry openers (19% -> 67% vs hof:r5).
-- R7: Factory builder held at site; early 2nd scout; Tanks <45% HP dock in idle Factory; artillery only as a
-  cash sink (>=1800cr) since ungated it delayed the Factory to 425s.
-- R8: tightening `rush` for a faster Factory with fewer Infantry LOST (60% -> 36% vs neon, 1v1). Do not weaken it.
-- R9: TEAM_SCREEN (ally Infantry counts toward screen, x1.5) neutral-to-good.
-- Not done: MapPing coordination, shared Derrick crews, ally Tanks as push anchors, RepairUnit on Tanks.
+## History (R6-R10, kept findings)
+- R6: rush hedge (Infantry before Factory) beat mass-Infantry openers (19% -> 67%).
+- R7: Factory builder held at site; early 2nd scout; Tanks dock in an idle Factory; artillery only as
+  a cash sink (>=1800cr) since ungated it delayed the Factory to 425s.
+- R8: tightening `rush` for a faster Factory with fewer Infantry LOST (60% -> 36%). `hedge_infantry`
+  is now a gene, so evolution can test this.
+- R10: removing rifleman Tank kiting and attacking later with more Tanks gave the largest gains
+  (37% -> 73% vs neon). Skip fortified Infantry when a production building is in reach.

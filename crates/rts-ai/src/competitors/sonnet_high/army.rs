@@ -6,7 +6,7 @@ use rts_sim::types::{TerrainCell, UnitKind};
 
 use crate::apm::CommandPriority;
 use crate::observe::{BotObservation, ObservedUnit};
-use rts_sim::types::{BuildingKind, FowState};
+use rts_sim::types::{BuildingKind, FowState, MapPingKind};
 
 use super::genes::Params;
 use super::intel::{strength, Intel};
@@ -15,6 +15,10 @@ use super::scout::Scouts;
 
 /// Intrusions weaker than this are left to the reserve without stalling the offensive.
 const POKE: f32 = 4.0;
+/// Tanks below this HP fraction dock in a Factory.
+const DOCK_HP: f32 = 0.45;
+/// Ticks to regroup after breaking off a strike.
+const REGROUP_TICKS: u32 = 140;
 
 pub struct Army {
     params: Params,
@@ -23,6 +27,7 @@ pub struct Army {
     /// Tanks sent to a Factory for repair.
     healing: BTreeSet<u32>,
     last_strike_call: u32,
+    last_ping: u32,
 }
 
 fn centroid(units: &[&ObservedUnit]) -> (f32, f32) {
@@ -51,6 +56,15 @@ fn core<'a>(units: &[&'a ObservedUnit]) -> Vec<&'a ObservedUnit> {
 
 fn power(units: &[&ObservedUnit]) -> f32 {
     units.iter().map(|u| strength(u)).sum()
+}
+
+/// The teammate's newest attack call and who made it.
+fn ally_call(obs: &BotObservation<'_>) -> Option<(u8, f32, f32)> {
+    obs.team_pings
+        .iter()
+        .filter(|p| p.player_id != obs.player_id && p.kind == MapPingKind::Attack)
+        .max_by_key(|p| p.tick)
+        .map(|p| (p.player_id, p.x, p.z))
 }
 
 fn nearest<'a>(
@@ -100,6 +114,7 @@ impl Army {
             regroup_until: 0,
             healing: BTreeSet::new(),
             last_strike_call: 0,
+            last_ping: 0,
         }
     }
 
@@ -172,7 +187,16 @@ impl Army {
             // March in leashed steps from the main body so Tanks don't outrun Infantry.
             let main = core(&strikers);
             let (cx, cz) = centroid(&main);
-            let (tx, tz) = self.objective(obs, intel, cx, cz);
+            // Allies hit the same target: the higher player id follows the lower one's call.
+            let (tx, tz) = match ally_call(obs) {
+                Some((caller, x, z)) if caller < obs.player_id => (x, z),
+                _ => self.objective(obs, intel, cx, cz),
+            };
+            let allied = !obs.ally_units.is_empty() || !obs.ally_buildings.is_empty();
+            if allied && obs.tick >= self.last_ping + 200 {
+                orders.ping_attack(obs, tx, tz);
+                self.last_ping = obs.tick;
+            }
             let remaining = dist(cx, cz, tx, tz);
             let goal = if remaining > 22.0 {
                 let (x, z) = step(cx, cz, tx, tz, 18.0);
@@ -216,7 +240,7 @@ impl Army {
         // Worst hurt first; one patient per Factory.
         let mut hurt: Vec<&&ObservedUnit> = tanks
             .iter()
-            .filter(|t| !t.is_docked() && t.hp < t.max_hp * self.params.dock_hp && !self.healing.contains(&t.id))
+            .filter(|t| !t.is_docked() && t.hp < t.max_hp * DOCK_HP && !self.healing.contains(&t.id))
             .collect();
         hurt.sort_by(|a, b| a.hp.total_cmp(&b.hp));
         for t in hurt {
@@ -326,10 +350,13 @@ impl Army {
             } else {
                 self.params.strike_min_tanks
             };
+            // A teammate is attacking: two smaller groups together beat one group alone.
+            let join = ally_call(obs).is_some()
+                && tanks >= min_tanks.saturating_sub(self.params.join_discount).max(2);
             if obs.tick >= self.regroup_until
                 && !intel.rush
                 && threat < POKE
-                && ((tanks >= min_tanks && ready >= needed) || tanks >= self.params.strike_min_tanks + 2 || (near_cap && ready >= 8.0))
+                && (join || (tanks >= min_tanks && ready >= needed) || tanks >= self.params.strike_min_tanks + 2 || (near_cap && ready >= 8.0))
             {
                 self.strike = reserve.iter().map(|u| u.id).collect();
             }
@@ -339,7 +366,13 @@ impl Army {
         // Break off a losing fight instead of feeding it.
         let main = core(&strikers);
         let (cx, cz) = centroid(&main);
-        let local_own = power(&main);
+        let helpers: f32 = obs
+            .ally_units
+            .iter()
+            .filter(|u| u.kind != UnitKind::Engineer && dist(u.x, u.z, cx, cz) <= 30.0)
+            .map(strength)
+            .sum();
+        let local_own = power(&main) + helpers * self.params.ally_weight;
         let local_enemy = intel.enemy_strength_near(obs, cx, cz, 30.0);
         let (hx, hz) = intel.home();
         if !near_cap
@@ -348,10 +381,10 @@ impl Army {
             && dist(cx, cz, hx, hz) > 60.0
         {
             self.strike.clear();
-            self.regroup_until = obs.tick + self.params.regroup_ticks;
+            self.regroup_until = obs.tick + REGROUP_TICKS;
         } else if power(&strikers) < 5.0 {
             self.strike.clear();
-        } else if power(&reserve) >= 9.0 && threat < POKE {
+        } else if power(&reserve) >= self.params.reinforce_power && threat < POKE {
             self.strike.extend(reserve.iter().map(|u| u.id));
         }
     }
@@ -528,7 +561,7 @@ impl Army {
         let target = obs
             .enemy_units
             .iter()
-            .filter(|e| e.kind != UnitKind::Helicopter && dist(e.x, e.z, u.x, u.z) < 40.0)
+            .filter(|e| e.kind != UnitKind::Helicopter && dist(e.x, e.z, u.x, u.z) < self.params.engage_range)
             // Shells barely scratch dug-in Infantry: with a base in reach, shoot that instead.
             .filter(|e| {
                 !(e.kind == UnitKind::Infantry && e.is_fortified() && siege_in_reach)

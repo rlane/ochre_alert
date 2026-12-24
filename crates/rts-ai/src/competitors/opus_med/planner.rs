@@ -185,14 +185,17 @@ pub fn find_build_site(
         ((player_id as f32) * 1.618 + (attempt_offset as f32) * 0.93) % std::f32::consts::TAU
     };
 
+    // A footprint covers its exact size only when an odd one is centred on a half tile and an even
+    // one on a whole tile; otherwise it needs an extra row and column of free ground.
+    let half = if kind.footprint().0 % 2 == 1 { 0.5 } else { 0.0 };
     // Try expanding rings from 3 tiles out to ~99 tiles out (handles 6-tile keep-out & 4-tile forest)
     for ring in 1..=30 {
         let radius = (ring as f32) * 3.3;
         let samples = (8 + ring * 2).min(32);
         for s in 0..samples {
             let ang = base_angle + (s as f32) * (std::f32::consts::TAU / (samples as f32));
-            let cx = (anchor_x + ang.cos() * radius).floor() + 0.5;
-            let cz = (anchor_z + ang.sin() * radius).floor() + 0.5;
+            let cx = (anchor_x + ang.cos() * radius).floor() + half;
+            let cz = (anchor_z + ang.sin() * radius).floor() + half;
             if is_valid_build_site(obs, kind, cx, cz) {
                 return Some((cx, cz));
             }
@@ -222,6 +225,8 @@ pub fn plan_production(
     rallied_buildings: &mut Vec<u32>,
     threat: ThreatInfo,
     rush: RushPhase,
+    open_derricks: usize,
+    params: &super::genes::Params,
     last_eng_queue_tick: &mut u32,
     out_cmds: &mut Vec<PlayerCommand>,
 ) {
@@ -474,7 +479,7 @@ pub fn plan_production(
         } else if genome.strategy_version >= 3 {
             // Keep a healthy 4-Infantry screen once we already have 2+ Tanks
             if tank_count >= 3 {
-                6
+                5
             } else if tank_count >= 1 {
                 4
             } else {
@@ -511,9 +516,9 @@ pub fn plan_production(
         } else if tank_count >= 1 && has_factory {
             // Salvage and Derrick crews pay for themselves once armor can cover them.
             let piles = obs.visible_scrap.iter().filter(|s| s.credit_value >= 100).count();
-            if tank_count >= 2 && piles >= 2 { 3 + team as usize } else { 2 + team as usize }
+            2 + team as usize + ((tank_count >= 2 && piles >= 2) || open_derricks >= 1) as usize
         } else {
-            2
+            2 + (open_derricks >= 2 && obs.tick > 1200) as usize
         }
     } else if has_factory || has_helipad {
         genome.post_tech_eng_target
@@ -542,13 +547,21 @@ pub fn plan_production(
         }
     };
 
+    // With a Factory up, Infantry past the screen only soak up Tank money (Bazooka crews against
+    // air excepted); a real float may still be spent on them.
+    let max_inf = if has_factory && !serious_attack && obs.economy.credits < 900.0 {
+        max_inf.min(params.infantry_cap + threat.enemy_helis * 2)
+    } else {
+        max_inf
+    };
+
     for b in &obs.my_buildings {
         if remaining_cap == 0 || !b.is_complete() || b.kind != BuildingKind::Barracks || b.queue_len >= max_queue {
             continue;
         }
         // Engineers still in a Barracks queue are invisible in `my_units`: don't double-queue.
         // Replacements are rationed: a stream of 100 cr Engineers into a lost field buys nothing.
-        let eng_gap = if eng_count == 0 || team { 200 } else { 800 };
+        let eng_gap = if eng_count == 0 { 200 } else { 700 };
         let eng_in_flight = *last_eng_queue_tick > 0
             && obs.tick.saturating_sub(*last_eng_queue_tick) < eng_gap;
         if eng_count < desired_engs

@@ -103,6 +103,10 @@ scan_token_for_features() {
   fi
 }
 
+if [ "$ACTION" = "test" ]; then
+  scan_token_for_features "$TOP1"
+fi
+
 if [ "$ACTION" = "check" ] || [ "$ACTION" = "check2v2" ]; then
   scan_token_for_features "$CHECK_RIVAL"
   NEED_HOF=1

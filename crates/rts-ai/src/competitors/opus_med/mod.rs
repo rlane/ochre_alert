@@ -5,6 +5,8 @@
 //! - Strictly FoW-only (`BotObservation` only; NEVER inspect `terrain.building_occ` or `terrain.fow`).
 //! - Hard 80 APM ceiling (`<= 80` commands per 60s rolling window, `<= 6` per 1s burst).
 
+pub mod genes;
+pub mod pickets;
 pub mod planner;
 pub mod rush;
 pub mod support;
@@ -19,8 +21,9 @@ use rts_sim::types::UnitKind;
 use crate::apm::{ApmLimiter, CommandPriority};
 
 /// Build tag (printed only in `OPUS_DEBUG` traces; also lets self-tests verify the binary).
-pub const OPUS_BUILD_TAG: &str = "opus-med-r10";
-use crate::competitors::{CompetitorBot, EvolvableBot};
+pub const OPUS_BUILD_TAG: &str = "opus-med-r11";
+use crate::competitors::{shipped_genome, CompetitorBot, EvolvableBot};
+use crate::gene::Gene;
 use crate::genome::BotGenome;
 use crate::observe::BotObservation;
 use crate::BotDifficulty;
@@ -46,13 +49,17 @@ pub struct Competitor {
 
 impl Competitor {
     pub fn new(player_id: u8, team_id: u8, difficulty: BotDifficulty) -> Self {
+        Self::from_genome(player_id, team_id, difficulty, &shipped_genome::<Self>())
+    }
+
+    fn with_params(player_id: u8, team_id: u8, difficulty: BotDifficulty, params: genes::Params) -> Self {
         let mut genome = BotGenome::default();
         genome.name = "opus_med".to_string();
         // Leaner tech-save floor: threat-scaled production adds defenders on demand.
         genome.tech_save_min_inf = 3;
         genome.inf_fortify_max_ratio = 1.0;
         // Cannon range is 54, Bazooka range 28.
-        genome.tank_siege_standoff = 38.0;
+        genome.tank_siege_standoff = tactics::TANK_STANDOFF;
         genome.inf_garrison_range = 18.0;
         genome.clamp();
         let decision_interval_ticks = match difficulty {
@@ -69,7 +76,7 @@ impl Competitor {
             decision_interval_ticks,
             last_decision_tick: 0,
             initialized: false,
-            memory: TacticalMemory::default(),
+            memory: TacticalMemory { params, ..TacticalMemory::default() },
             support: support::SupportState::default(),
             dedupe: OrderDedupe::default(),
             apm: ApmLimiter::default(),
@@ -77,10 +84,17 @@ impl Competitor {
     }
 }
 
-// No tunable genes yet; see "Choosing genes" in docs/AI_GENOME_EVOLUTION.md.
 impl EvolvableBot for Competitor {
-    fn from_genome(player_id: u8, team_id: u8, difficulty: BotDifficulty, _genome: &[f32]) -> Self {
-        Self::new(player_id, team_id, difficulty)
+    fn genes() -> &'static [Gene] {
+        genes::GENES
+    }
+
+    fn genome_json() -> &'static str {
+        include_str!("genome.json")
+    }
+
+    fn from_genome(player_id: u8, team_id: u8, difficulty: BotDifficulty, genome: &[f32]) -> Self {
+        Self::with_params(player_id, team_id, difficulty, genes::Params::decode(genome))
     }
 }
 
@@ -145,6 +159,7 @@ impl CompetitorBot for Competitor {
             enemy_power: self.memory.enemy_power_est(tick),
         };
 
+        let open_derricks = tactics::open_derricks(obs, &self.memory);
         let reserve = self.support.plan(obs);
         let banked;
         let prod_obs = if reserve > 0.0 {
@@ -162,6 +177,8 @@ impl CompetitorBot for Competitor {
             &mut self.memory.rallied_buildings,
             threat,
             self.memory.rush,
+            open_derricks,
+            &self.memory.params,
             &mut self.memory.last_eng_queue_tick,
             &mut cmds,
         );
@@ -176,6 +193,7 @@ impl CompetitorBot for Competitor {
         );
 
         scout_home_half(obs, &mut self.memory, &mut cmds);
+        pickets::micro_pickets(obs, &mut self.memory, &mut cmds);
         micro_rush(obs, &mut self.memory, &mut cmds);
         micro_infantry(obs, &mut self.memory, &self.genome, &mut cmds);
         micro_tanks(obs, &mut self.memory, &self.genome, &mut cmds);

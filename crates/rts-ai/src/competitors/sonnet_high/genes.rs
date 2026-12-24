@@ -12,15 +12,23 @@ crate::gene::genes! {
         strike_power_ratio: f32 = 1.2, 0.8..=2.0;
         /// Break off when local enemy strength exceeds ours by this factor.
         retreat_ratio: f32 = 1.1, 0.7..=1.8;
-        /// Ticks to regroup after breaking off a strike.
-        regroup_ticks: u32 = 140, 40..=300;
-        /// Tanks below this HP fraction dock in a Factory.
-        dock_hp: f32 = 0.45, 0.25..=0.70;
         /// Infantry screen kept once the Factory is up.
         screen_infantry: usize = 6, 3..=12;
         /// Own Infantry above which spare credits stop buying more.
-        infantry_cap: usize = 18, 8..=26;
+        infantry_cap: usize = 18, 8..=40;
         /// Screen size multiplier in team games.
         team_screen_scale: f32 = 1.5, 1.0..=2.0;
+        /// Tanks open fire on units within this distance (cannon range is the upper limit).
+        engage_range: f32 = 40.0, 28.0..=53.0;
+        /// Infantry trained as insurance before the first Factory (three more against a crowd).
+        hedge_infantry: usize = 5, 3..=8;
+        /// Reserve strength that is sent after an ongoing strike.
+        reinforce_power: f32 = 9.0, 3.0..=20.0;
+        /// Bank that buys a second Factory once four Tanks are out.
+        second_factory_bank: f32 = 1600.0, 1000.0..=2500.0;
+        /// Tanks fewer than usual that still join a teammate's strike.
+        join_discount: usize = 2, 0..=4;
+        /// Share of nearby teammate strength counted before breaking off a fight.
+        ally_weight: f32 = 0.0, 0.0..=1.0;
     }
 }

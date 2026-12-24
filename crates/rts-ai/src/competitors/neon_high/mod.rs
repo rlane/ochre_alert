@@ -5,6 +5,7 @@
 //! - Strictly FoW-only (`BotObservation` only; NEVER inspect `terrain.building_occ` or `terrain.fow`).
 //! - Hard 80 APM ceiling (`<= 80` commands per 60s rolling window, `<= 6` per 1s burst).
 
+pub mod genes;
 pub mod planner;
 pub mod state;
 pub mod tactics;
@@ -12,9 +13,11 @@ pub mod tactics;
 use rts_sim::PlayerCommand;
 
 use crate::apm::{ApmLimiter, CommandPriority};
-use crate::competitors::{CompetitorBot, EvolvableBot};
+use crate::competitors::{shipped_genome, CompetitorBot, EvolvableBot};
+use crate::gene::Gene;
 use crate::observe::BotObservation;
 use crate::BotDifficulty;
+use genes::Params;
 use planner::{pick_exploration_target, plan_production, TechFocus};
 use state::TacticalMemory;
 use tactics::{
@@ -27,6 +30,7 @@ pub struct Competitor {
     pub team_id: u8,
     pub difficulty: BotDifficulty,
     pub focus: TechFocus,
+    pub params: Params,
     decision_interval_ticks: u32,
     last_decision_tick: u32,
     initialized: bool,
@@ -36,6 +40,25 @@ pub struct Competitor {
 
 impl Competitor {
     pub fn new(player_id: u8, team_id: u8, difficulty: BotDifficulty) -> Self {
+        Self::from_genome(player_id, team_id, difficulty, &shipped_genome::<Self>())
+    }
+}
+
+impl EvolvableBot for Competitor {
+    fn genes() -> &'static [Gene] {
+        genes::GENES
+    }
+
+    fn genome_json() -> &'static str {
+        include_str!("genome.json")
+    }
+
+    fn from_genome(
+        player_id: u8,
+        team_id: u8,
+        difficulty: BotDifficulty,
+        genome: &[f32],
+    ) -> Self {
         let decision_interval_ticks = match difficulty {
             BotDifficulty::Easy => 30,
             BotDifficulty::Normal => 14,
@@ -46,19 +69,13 @@ impl Competitor {
             team_id,
             difficulty,
             focus: TechFocus::for_player(player_id),
+            params: Params::decode(genome),
             decision_interval_ticks,
             last_decision_tick: 0,
             initialized: false,
             memory: TacticalMemory::default(),
             apm: ApmLimiter::default(),
         }
-    }
-}
-
-// No tunable genes yet; see "Choosing genes" in docs/AI_GENOME_EVOLUTION.md.
-impl EvolvableBot for Competitor {
-    fn from_genome(player_id: u8, team_id: u8, difficulty: BotDifficulty, _genome: &[f32]) -> Self {
-        Self::new(player_id, team_id, difficulty)
     }
 }
 
@@ -89,7 +106,7 @@ impl CompetitorBot for Competitor {
         self.initialized = true;
         self.last_decision_tick = tick;
 
-        self.memory.refresh(obs);
+        self.memory.refresh(obs, &self.params);
 
         let mut cmds: Vec<(CommandPriority, PlayerCommand)> = Vec::new();
         let (home_x, home_z) = self.memory.home(obs);
@@ -108,6 +125,7 @@ impl CompetitorBot for Competitor {
         plan_production(
             obs,
             &self.memory,
+            &self.params,
             self.focus,
             allow_full_tech,
             rally_target,
@@ -118,13 +136,20 @@ impl CompetitorBot for Competitor {
         micro_support_abilities(obs, &mut self.memory, &mut cmds);
 
         // 2. Engineers: Emergency Retreat, T2 Pre-Staging & Zero-Fail Build, Batched Repair, Field Tank Repair, Safe Scrap
-        micro_engineers(obs, &mut self.memory, self.focus, allow_full_tech, &mut cmds);
+        micro_engineers(
+            obs,
+            &mut self.memory,
+            &self.params,
+            self.focus,
+            allow_full_tech,
+            &mut cmds,
+        );
 
         // 3. Infantry: Forest+Fortify Ambush, Early Scout, Forward Spotter, AA Focus, Garrison Rescue
         micro_infantry(obs, &mut self.memory, &mut cmds);
 
         // 4. Tanks: Stationary Fire Discipline, Anti-Bazooka Kite, Focus Fire, Scrap Denial, Wide Concaves
-        micro_tanks(obs, &mut self.memory, &mut cmds);
+        micro_tanks(obs, &mut self.memory, &self.params, &mut cmds);
 
         // 5. Helicopters: Standoff Rocket Micro (>16-tile AA Range), AA Evasion, Smart Helipad Reload
         micro_helicopters(obs, &mut self.memory, &mut cmds);

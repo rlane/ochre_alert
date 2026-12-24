@@ -434,7 +434,14 @@ pub fn scout_home_half(obs: &BotObservation<'_>, mem: &mut TacticalMemory, out: 
     watch_enemy_base(obs, mem, home, foe, out);
     let ours = |x: f32, z: f32| dist_sq(x, z, home.0, home.1) <= dist_sq(x, z, foe.0, foe.1) * 0.95;
     let known = obs.oil_derricks.iter().filter(|d| ours(d.x, d.z)).count();
-    if obs.team_count != 2 || known >= 2 || obs.tick > 8000 || obs.my_buildings.is_empty() {
+    // Half of the map holds 2-5 Derricks depending on its size and type (public lobby knowledge).
+    // Two scouts find the certain ones, then one keeps looking for a possible extra.
+    let sure = 2 + (obs.map_width.saturating_sub(192) / 64) as usize;
+    let slots = if known < sure { 2 } else { 1 };
+    if slots == 1 {
+        mem.scouts[1] = None;
+    }
+    if obs.team_count != 2 || known > sure || (known == sure && obs.tick > 4800) || obs.tick > 8000 || obs.my_buildings.is_empty() {
         mem.scouts[0] = None;
         mem.scouts[1] = None;
         return;
@@ -442,7 +449,16 @@ pub fn scout_home_half(obs: &BotObservation<'_>, mem: &mut TacticalMemory, out: 
     let (w, h) = (obs.map_width as f32, obs.map_height as f32);
     let axis = (foe.0 - home.0, foe.1 - home.1);
     let side = |x: f32, z: f32| axis.0 * (z - home.1) - axis.1 * (x - home.0);
-    for slot in 0..2 {
+    // Maps are point-symmetric: a Derrick seen on the far half has a twin on ours.
+    let twin = obs
+        .oil_derricks
+        .iter()
+        .map(|d| (w - d.x, h - d.z))
+        .filter(|t| ours(t.0, t.1) && obs.fow_at(t.0, t.1) == FowState::Unexplored)
+        .min_by(|a, b| {
+            dist_sq(a.0, a.1, home.0, home.1).total_cmp(&dist_sq(b.0, b.1, home.0, home.1))
+        });
+    for slot in 0..slots {
         let alive = mem.scouts[slot].and_then(|id| obs.my_units.iter().find(|u| u.id == id));
         let scout = alive.or_else(|| {
             obs.my_units.iter().find(|u| {
@@ -467,7 +483,8 @@ pub fn scout_home_half(obs: &BotObservation<'_>, mem: &mut TacticalMemory, out: 
             continue;
         }
         let want_left = slot == 0;
-        let mut best: Option<(f32, f32, f32)> = None;
+        let mut best: Option<(f32, f32, f32)> =
+            twin.filter(|_| slot == 0).map(|t| (f32::MIN, t.0, t.1));
         let mut gz = 20.0;
         while gz < h - 18.0 {
             let mut gx = 20.0;

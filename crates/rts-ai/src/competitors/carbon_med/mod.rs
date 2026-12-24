@@ -5,16 +5,19 @@
 //! - Strictly FoW-only (`BotObservation` only; NEVER inspect `terrain.building_occ` or `terrain.fow`).
 //! - Hard 80 APM ceiling (`<= 80` commands per 60s rolling window, `<= 6` per 1s burst).
 
+pub mod genes;
 pub mod planner;
 pub mod tactics;
 
 use rts_sim::PlayerCommand;
 
 use crate::apm::ApmLimiter;
-use crate::competitors::{CompetitorBot, EvolvableBot};
+use crate::competitors::{shipped_genome, CompetitorBot, EvolvableBot};
+use crate::gene::Gene;
 use crate::genome::BotGenome;
 use crate::observe::BotObservation;
 use crate::BotDifficulty;
+use genes::Params;
 use planner::{pick_exploration_target, plan_production, TechFocus};
 use tactics::{
     admit_and_commit_prioritized, micro_engineers, micro_helicopters, micro_infantry,
@@ -28,6 +31,7 @@ pub struct Competitor {
     pub difficulty: BotDifficulty,
     pub focus: TechFocus,
     pub genome: BotGenome,
+    pub params: Params,
     decision_interval_ticks: u32,
     last_decision_tick: u32,
     initialized: bool,
@@ -37,6 +41,21 @@ pub struct Competitor {
 
 impl Competitor {
     pub fn new(player_id: u8, team_id: u8, difficulty: BotDifficulty) -> Self {
+        Self::from_genome(player_id, team_id, difficulty, &shipped_genome::<Self>())
+    }
+}
+
+impl EvolvableBot for Competitor {
+    fn genes() -> &'static [Gene] {
+        genes::GENES
+    }
+
+    fn genome_json() -> &'static str {
+        include_str!("genome.json")
+    }
+
+    fn from_genome(player_id: u8, team_id: u8, difficulty: BotDifficulty, genome_vals: &[f32]) -> Self {
+        let params = Params::decode(genome_vals);
         let mut genome = BotGenome::default();
         genome.name = "carbon_med".to_string();
         genome.decision_interval = 6;
@@ -53,19 +72,13 @@ impl Competitor {
             difficulty,
             focus: TechFocus::for_player(player_id),
             genome,
+            params,
             decision_interval_ticks,
             last_decision_tick: 0,
             initialized: false,
             memory: TacticalMemory::default(),
             apm: ApmLimiter::default(),
         }
-    }
-}
-
-// No tunable genes yet; see "Choosing genes" in docs/AI_GENOME_EVOLUTION.md.
-impl EvolvableBot for Competitor {
-    fn from_genome(player_id: u8, team_id: u8, difficulty: BotDifficulty, _genome: &[f32]) -> Self {
-        Self::new(player_id, team_id, difficulty)
     }
 }
 
@@ -99,7 +112,7 @@ impl CompetitorBot for Competitor {
         self.initialized = true;
         self.last_decision_tick = tick;
 
-        self.memory.refresh(obs, &self.genome);
+        self.memory.refresh(obs, &self.genome, &self.params);
 
         let mut cmds = Vec::new();
         let (home_x, home_z) = self.memory.home(obs);
@@ -121,6 +134,7 @@ impl CompetitorBot for Competitor {
             self.focus,
             allow_heavy,
             &self.genome,
+            &self.params,
             rally_target,
             &mut cmds,
         );
@@ -139,7 +153,7 @@ impl CompetitorBot for Competitor {
         micro_infantry(obs, &mut self.memory, &self.genome, &mut cmds);
 
         // 4. Tank damaged pullback, Engineer snipes, enemy scrap denial, & 21.4-tile spotted siege
-        micro_tanks(obs, &mut self.memory, &self.genome, &mut cmds);
+        micro_tanks(obs, &mut self.memory, &self.genome, &self.params, &mut cmds);
 
         // 5. Helicopter 19.0-tile vector standoff, Helipad dock repair, & AWACS spotting
         micro_helicopters(obs, &mut self.memory, &self.genome, &mut cmds);
