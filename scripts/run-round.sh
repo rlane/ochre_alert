@@ -371,8 +371,10 @@ phase_catalog() {
   { echo "# Round ${ROUND} run summary"; echo; sed -n '/^## Combined/,$p' "ai_arena/tournaments/round_${ROUND}.md"
     echo; echo "## Quota used"; scripts/agy-quota.sh report "$ROUND" || true; } > "$RDIR/summary.md"
   if [ "$COMMIT" -eq 1 ]; then
-    git add DESIGN.md ai_arena/current_leaders.env crates/rts-ai/src/lib.rs crates/rts-ai/tests/golden web/src/bridge/generated/aiCatalog.ts \
-      "ai_arena/evolution/round_${ROUND}" ai_arena/quota/round_${ROUND}_*.txt 2>/dev/null || true
+    for path in DESIGN.md ai_arena/current_leaders.env crates/rts-ai/src/lib.rs crates/rts-ai/tests/golden web/src/bridge/generated/aiCatalog.ts \
+                "ai_arena/evolution/round_${ROUND}" ai_arena/quota/round_${ROUND}_before.txt ai_arena/quota/round_${ROUND}_after.txt; do
+      [ -e "$path" ] && git add "$path"   # skip paths that do not exist (e.g. no evolution with --skip-evolve)
+    done
     git commit -m "rts-arena: update catalog/goldens for Round ${ROUND} results" || true
     HEADREV="$(git rev-parse HEAD)"
     for bot in "${BOTS[@]}"; do [ -d "${WT[$bot]}" ] && git -C "${WT[$bot]}" reset -q --hard "$HEADREV" || true; done
