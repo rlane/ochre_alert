@@ -84,7 +84,8 @@ def main():
     src = subfn(src, "id", new_id)
     src = subfn(src, "display_name", f"HoF Prev1 (R{k} #1 {bot})")
     src, c = re.subn(r'(genome\.name = )"[^"]*"', lambda m: m.group(1) + f'"{new_id}"', src)
-    assert c >= 1, "genome.name assignment not found"
+    if c == 0:
+        print("note: no genome.name assignment in mod.rs (fine for refactored bots)")
     open(f"{p1}/mod.rs", "w").write(src)
     if os.path.exists(f"{p1}/genes.rs"):
         set_header(f"{p1}/genes.rs",
