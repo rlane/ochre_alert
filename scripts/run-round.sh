@@ -77,9 +77,9 @@ run_opus() { # run_opus <prompt_file> <out_json>
 
 phase_prep() {
   log "[prep] quota snapshot + Opus prep (Hall of Fame rotation, brief, worker prompts)"
-  scripts/agy-quota.sh snap "$ROUND" before > /dev/null || echo "warning: agy usage failed"
   [ -z "$(git status --short | grep -v -E '^\?\? (TODO.md|old-bugs/|scripts/deploy-server.sh|ai_arena/rounds/)')" ] \
     || { echo "ERROR: working tree has uncommitted tracked/untracked changes; commit or stash first" >&2; exit 1; }
+  scripts/agy-quota.sh snap "$ROUND" before > /dev/null || echo "warning: agy usage failed"
   source ai_arena/current_leaders.env
   PREV1_BOT="${TOP1#bot:}"; PREV1_COMMIT="$(git rev-parse --short HEAD)"
   scripts/rotate-hof.py "$ROUND" "$PREV1_BOT" "$PREV1_COMMIT"
