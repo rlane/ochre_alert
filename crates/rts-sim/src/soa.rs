@@ -8,7 +8,9 @@ use serde::{Deserialize, Serialize};
 use crate::civilian::Look;
 use crate::types::{
     BuildingKind, ProductionQueue, ProjectileKind, UnitKind, UnitOrder, BLDG_FLAG_ALIVE,
-    BLDG_FLAG_UNDER_CONSTRUCTION, PROJ_FLAG_ACTIVE, SCRAP_FLAG_ACTIVE, UNIT_FLAG_ALIVE,
+    BLDG_FLAG_UNDER_CONSTRUCTION, HELI_AUX_PASSENGERS_SHIFT, HELI_HOVER_ALTITUDE,
+    HELI_LANDED_ALTITUDE, MAX_PASSENGERS, MAX_ROCKETS, PROJ_FLAG_ACTIVE, SCRAP_FLAG_ACTIVE,
+    UNIT_FLAG_ALIVE,
 };
 use crate::vars::GameVars;
 
@@ -196,6 +198,18 @@ soa_store! {
         /// Building entity ID (`Factory` or `Helipad`) this unit is currently docked inside (`0` if not docked).
         #[serde(default)]
         pub docked_building_id: u32 = 0, missing = 0;
+        /// The helicopter that this unit is a passenger of (`0` if none).
+        #[serde(default)]
+        pub transport_id: u32 = 0, missing = 0;
+        /// Units inside this helicopter.
+        #[serde(default)]
+        pub passengers: Vec<u32> = Vec::new(), missing = Vec::new();
+        /// How far a helicopter has come down: `0` in the air, `1` on the ground.
+        #[serde(default)]
+        pub landing: f32 = 0.0, missing = 0.0;
+        /// Seconds until the next passenger can get in or out of this helicopter.
+        #[serde(default)]
+        pub door_timer: f32 = 0.0, missing = 0.0;
         /// Last combat target aim angle in radians (used to detect Helicopter retreat `> 90°` from target).
         #[serde(default)]
         pub last_combat_aim: f32 = spec.heading, missing = 0.0;
@@ -294,11 +308,32 @@ pub struct UnitSpawn {
 }
 
 impl UnitStore {
+    /// Whether unit `i` is a helicopter in the air. One on the ground is a target like a tank.
+    #[inline]
+    pub fn is_airborne(&self, i: usize) -> bool {
+        self.kind[i] == UnitKind::Helicopter as u8 && self.landing[i] < 1.0
+    }
+
+    /// The height of helicopter `i` over ground of height `ground_y`.
+    #[inline]
+    pub(crate) fn flight_altitude(&self, i: usize, ground_y: f32, time_sec: f32) -> f32 {
+        let hover =
+            ground_y.max(0.0) + HELI_HOVER_ALTITUDE + 0.22 * (time_sec * 2.4 + self.phase[i]).sin();
+        let landing = self.landing[i];
+        if landing <= 0.0 {
+            hover
+        } else {
+            hover + (ground_y.max(0.0) + HELI_LANDED_ALTITUDE - hover) * landing
+        }
+    }
+
     /// Kind-specific byte shown to clients: fortify progress (`0..=255`) for Infantry, rockets
-    /// left for Helicopters.
+    /// left and passengers for Helicopters: see [`split_heli_aux`](crate::types::split_heli_aux).
     pub fn aux_byte(&self, vars: &GameVars, i: usize) -> u8 {
-        if self.kind[i] != crate::types::UnitKind::Infantry as u8 {
-            return self.rocket_count[i];
+        if self.kind[i] != UnitKind::Infantry as u8 {
+            let passengers = self.passengers[i].len().min(MAX_PASSENGERS as usize) as u8;
+            return self.rocket_count[i].min(MAX_ROCKETS)
+                | (passengers << HELI_AUX_PASSENGERS_SHIFT);
         }
         let flags = self.flags[i];
         let progress = if (flags & crate::types::UNIT_FLAG_FORTIFYING) != 0 {

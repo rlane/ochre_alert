@@ -1,9 +1,9 @@
 //! What a viewer may see of a tick. Everything that is sent to a client passes through here.
 
 use rts_sim::types::{
-    BuildingKind, FowState, ProjectileKind, BLDG_FLAG_SELECTED, NEUTRAL_ID, UNIT_FLAG_DOCKED,
-    UNIT_FLAG_GARRISONED, UNIT_FLAG_HOLD_FIRE, UNIT_FLAG_LOF_BLOCKED, UNIT_FLAG_REVEALED,
-    UNIT_FLAG_STEALTH,
+    split_heli_aux, BuildingKind, FowState, ProjectileKind, BLDG_FLAG_SELECTED, NEUTRAL_ID,
+    UNIT_FLAG_DOCKED, UNIT_FLAG_GARRISONED, UNIT_FLAG_HOLD_FIRE, UNIT_FLAG_LOF_BLOCKED,
+    UNIT_FLAG_REVEALED, UNIT_FLAG_STEALTH,
 };
 use rts_sim::view::{BuildingSight, BuildingView};
 use rts_sim::UnitKind;
@@ -188,6 +188,10 @@ impl<'a> TeamSight<'a> {
         if !self.is_friend(u.team) {
             let orders = UNIT_FLAG_HOLD_FIRE | UNIT_FLAG_LOF_BLOCKED | UNIT_FLAG_DOCKED;
             u.flags &= !(orders as u16);
+            if u.kind == UnitKind::Helicopter as u8 {
+                // Nobody can see who is inside.
+                (u.rocket_count, _) = split_heli_aux(u.rocket_count);
+            }
         }
         // Rockets of helicopters, or fortify progress of infantry (`UnitStore::aux_byte`).
         if u.kind != UnitKind::Helicopter as u8 && u.kind != UnitKind::Infantry as u8 {

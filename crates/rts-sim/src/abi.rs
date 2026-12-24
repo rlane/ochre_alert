@@ -202,6 +202,8 @@ pub enum CommandType {
     ArtilleryCall = 28,
     SmokeCall = 29,
     MapPing = 30,
+    LoadTransport = 31,
+    UnloadTransport = 32,
 }
 
 impl CommandType {
@@ -236,6 +238,8 @@ impl CommandType {
             28 => Self::ArtilleryCall,
             29 => Self::SmokeCall,
             30 => Self::MapPing,
+            31 => Self::LoadTransport,
+            32 => Self::UnloadTransport,
             _ => Self::Noop,
         }
     }

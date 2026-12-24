@@ -1,5 +1,6 @@
 //! The local player's selection, and what the client shows about it.
 
+use crate::sim::orders::Goal;
 use crate::sim::World;
 use crate::types::{
     BuildingKind, UnitOrder, BLDG_FLAG_ALIVE, BLDG_FLAG_SELECTED, SCRAP_FLAG_ACTIVE,
@@ -201,6 +202,12 @@ impl World {
                             )
                         }),
                     UnitOrder::Build { x, z, .. } => Some(("build", x, z)),
+                    UnitOrder::Board { transport_id } => match self.boarding_goal(transport_id) {
+                        Goal::At(x, z) => Some(("load", x, z)),
+                        _ => None,
+                    },
+                    UnitOrder::PickUp { x, z } => Some(("load", x, z)),
+                    UnitOrder::Unload { x, z } => Some(("unload", x, z)),
                     UnitOrder::RepairOrAssist { building_id } => self
                         .buildings
                         .index_of(building_id)

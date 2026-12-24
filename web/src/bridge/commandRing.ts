@@ -85,6 +85,15 @@ export function toRingCommand(c: GameCommand): RingCommand {
       return { type: CommandType.Garrison, flags, targetId: c.buildingId };
     case 'ungarrison':
       return { type: CommandType.Ungarrison, targetId: c.buildingId };
+    case 'loadTransport':
+      return { type: CommandType.LoadTransport, flags, targetId: c.targetId };
+    case 'unloadTransport':
+      return {
+        type: CommandType.UnloadTransport,
+        flags,
+        param0: c.at ? 0 : 1,
+        args: c.at ? [c.at.x, c.at.z] : [],
+      };
     case 'repairAtBuilding':
       return { type: CommandType.RepairAtBuilding, flags, targetId: c.buildingId };
     case 'ejectDocked':

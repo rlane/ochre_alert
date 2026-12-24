@@ -7,7 +7,7 @@ import type { VisibleSurface } from './surface';
 const ATTACK_COLOR = new THREE.Color(0xff595e);
 const WORK_COLOR = new THREE.Color(0xffd43b);
 const MOVE_COLOR = new THREE.Color(0x4ef28e);
-const WORK_ORDERS = ['build', 'repair', 'scrap', 'reload', 'garrison'];
+const WORK_ORDERS = ['build', 'repair', 'scrap', 'reload', 'garrison', 'load', 'unload'];
 /** Height above the ground. */
 const LIFT = 0.28;
 /** Lines follow the ground in steps of this length. */

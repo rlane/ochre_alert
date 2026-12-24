@@ -83,11 +83,13 @@ pub fn command_name(cmd: &PlayerCommand) -> &'static str {
         PlayerCommand::ArtilleryCall { .. } => "ArtilleryCall",
         PlayerCommand::SmokeCall { .. } => "SmokeCall",
         PlayerCommand::MapPing { .. } => "MapPing",
+        PlayerCommand::LoadTransport { .. } => "LoadTransport",
+        PlayerCommand::UnloadTransport { .. } => "UnloadTransport",
     }
 }
 
 /// How many kinds of command [`random_command`] picks from.
-pub const COMMAND_COUNT: usize = 23;
+pub const COMMAND_COUNT: usize = 25;
 
 /// Builds a random order for `player_id`: usually a sensible one, sometimes naming units or
 /// buildings the player does not own, which the simulation must reject.
@@ -292,6 +294,20 @@ pub fn random_command(w: &World, rng: &mut Rng, player_id: u8) -> PlayerCommand 
         },
         20 => PlayerCommand::ArtilleryCall { player_id, x, z },
         21 => PlayerCommand::SmokeCall { player_id, x, z },
+        22 => PlayerCommand::LoadTransport {
+            player_id,
+            unit_ids: some_units(rng, None, 0.5),
+            target_id: 0,
+            shift_queue,
+        },
+        23 => PlayerCommand::UnloadTransport {
+            player_id,
+            unit_ids: some_units(rng, Some(UnitKind::Helicopter), 0.7),
+            here: rng.next_f32() < 0.3,
+            x,
+            z,
+            shift_queue,
+        },
         _ => PlayerCommand::MapPing {
             player_id,
             kind: MapPingKind::from_u8((rng.next_u32() % 4) as u8).unwrap(),

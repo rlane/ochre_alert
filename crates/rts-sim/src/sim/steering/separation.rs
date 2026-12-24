@@ -4,8 +4,8 @@ use crate::sim::footprint::building_aabb_clearance_vector;
 use crate::sim::footprint::is_unit_footprint_fully_clear;
 use crate::sim::World;
 use crate::types::{
-    UnitKind, HELI_HOVER_ALTITUDE, SIM_TICK_DT, UNIT_FLAG_ALIVE, UNIT_FLAG_DOCKED,
-    UNIT_FLAG_FORTIFIED, UNIT_FLAG_FORTIFYING, UNIT_FLAG_GARRISONED, UNIT_FLAG_MOVING,
+    UnitKind, SIM_TICK_DT, UNIT_FLAG_ALIVE, UNIT_FLAG_DOCKED, UNIT_FLAG_FORTIFIED,
+    UNIT_FLAG_FORTIFYING, UNIT_FLAG_GARRISONED, UNIT_FLAG_MOVING,
 };
 use std::f32::consts::TAU;
 
@@ -53,10 +53,11 @@ impl World {
                 let ri = kind_i.radius();
                 let xi = self.units.pos_x[i];
                 let zi = self.units.pos_z[i];
-                let i_air = kind_i.is_air();
+                let i_air = self.units.is_airborne(i);
                 let i_fort = (fi & (UNIT_FLAG_FORTIFIED | UNIT_FLAG_FORTIFYING)) != 0;
                 let i_moving = (fi & UNIT_FLAG_MOVING) != 0;
-                let i_reloading = i_air && self.units.reload_progress[i] > 0.0;
+                let i_reloading =
+                    i_air && self.units.reload_progress[i] > 0.0 || self.units.landing[i] > 0.0;
                 let i_immovable = i_fort || i_reloading;
 
                 let query_r = (ri + 1.35) * 1.52;
@@ -71,7 +72,8 @@ impl World {
                         return;
                     }
                     let j_fort = (fj & (UNIT_FLAG_FORTIFIED | UNIT_FLAG_FORTIFYING)) != 0;
-                    let j_reloading = i_air && self.units.reload_progress[j] > 0.0;
+                    let j_reloading =
+                        i_air && self.units.reload_progress[j] > 0.0 || self.units.landing[j] > 0.0;
                     let j_immovable = j_fort || j_reloading;
                     // Fast skip for fortified-vs-fortified pairs (huge speedup in 120-unit entrenched blobs!)
                     if i_immovable && j_immovable {
@@ -274,9 +276,7 @@ impl World {
                 .terrain
                 .sample_height(self.units.pos_x[i], self.units.pos_z[i]);
             self.units.pos_y[i] = if kind.is_air() {
-                ground_y.max(0.0)
-                    + HELI_HOVER_ALTITUDE
-                    + 0.22 * (sim_time * 2.4 + self.units.phase[i]).sin()
+                self.units.flight_altitude(i, ground_y, sim_time)
             } else {
                 ground_y
             };

@@ -245,6 +245,10 @@ export const DEFAULT_GAME_VARS = {
     rocket_aim_degrees: 9.0,
     gun_aim_degrees: 22.5,
     fuze_radius: 1.8,
+    passengers: 6,
+    land_time: 2.0,
+    takeoff_time: 1.0,
+    board_time: 0.5,
   },
   cover: {
     fortified_mult: 0.34,

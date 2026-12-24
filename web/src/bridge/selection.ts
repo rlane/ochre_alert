@@ -13,6 +13,7 @@ import {
   isCivilian,
 } from './abi';
 import { isProductionBuilding } from './production';
+import { isAboard } from './records';
 import type { SimBridge } from './simBridge';
 import type { BuildingInfo } from './snapshotReader';
 
@@ -232,9 +233,10 @@ export class Selection {
     for (let i = 0; i < this.sim.getUnitCount(); i++) {
       const base = i * UNIT_STRIDE_WORDS;
       const flags = u32[base + UnitWord.Flags];
-      // Docked units count, so that Move or Stop can pull them out.
-      if ((flags & UnitFlags.Alive) === 0 || (flags & UnitFlags.Garrisoned) !== 0) continue;
-      const owner = (u32[base + UnitWord.MetaPacked] >>> 16) & 0xff;
+      const meta = u32[base + UnitWord.MetaPacked];
+      // Docked vehicles count, so that Move or Stop can pull them out.
+      if ((flags & UnitFlags.Alive) === 0 || isAboard(meta & 0xff, flags)) continue;
+      const owner = (meta >>> 16) & 0xff;
       const entityId = u32[base + UnitWord.EntityId];
       if (!this.sim.canSelect(owner) || !wanted.has(entityId)) continue;
 
@@ -258,11 +260,14 @@ export class Selection {
     const unitCount = this.sim.getUnitCount();
     let n = 0;
     for (let i = 0; i < unitCount; i++) {
-      const flags = u32[i * UNIT_STRIDE_WORDS + UnitWord.Flags];
+      const base = i * UNIT_STRIDE_WORDS;
+      const flags = u32[base + UnitWord.Flags];
       const isSelected =
         (flags & (UnitFlags.Alive | UnitFlags.Selected)) ===
         (UnitFlags.Alive | UnitFlags.Selected);
-      if (isSelected && (flags & UnitFlags.Garrisoned) === 0) this.indices[n++] = i;
+      if (isSelected && !isAboard(u32[base + UnitWord.MetaPacked] & 0xff, flags)) {
+        this.indices[n++] = i;
+      }
     }
     this.count = n;
     if (this.buildingIds.length > 0) this.dropLostBuildings();

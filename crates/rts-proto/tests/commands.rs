@@ -136,6 +136,20 @@ fn samples(engineer: u32) -> Vec<PlayerCommand> {
                 building_id: 510,
                 shift_queue,
             },
+            PlayerCommand::LoadTransport {
+                player_id,
+                unit_ids: ids(),
+                target_id: 512,
+                shift_queue,
+            },
+            PlayerCommand::UnloadTransport {
+                player_id,
+                unit_ids: ids(),
+                here: shift_queue,
+                x,
+                z,
+                shift_queue,
+            },
         ]);
         for enable in [None, Some(true), Some(false)] {
             samples.push(PlayerCommand::Fortify {
@@ -172,7 +186,9 @@ fn is_sampled(command: &PlayerCommand) -> bool {
         | PlayerCommand::RepairAtBuilding { .. }
         | PlayerCommand::EjectDocked { .. }
         | PlayerCommand::ArtilleryCall { .. }
-        | PlayerCommand::SmokeCall { .. } => true,
+        | PlayerCommand::SmokeCall { .. }
+        | PlayerCommand::LoadTransport { .. }
+        | PlayerCommand::UnloadTransport { .. } => true,
         // Sent as `Move`, and as a message of its own.
         PlayerCommand::AttackMove { .. } | PlayerCommand::MapPing { .. } => false,
     }

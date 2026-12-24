@@ -297,7 +297,7 @@ pub(super) fn step_single_match_unit(
         settle_ticks: 0,
     };
     // Units keep advancing while they fire at enemies in range, at a cost in accuracy (`combat`).
-    if is_dug_in(flags) {
+    if is_dug_in(flags) || units.landing[i] > 0.0 {
         steering.flags &= !UNIT_FLAG_MOVING;
     } else {
         steering.advance();
@@ -349,8 +349,7 @@ impl Steering<'_> {
 
         let ground_y = terrain.sample_height(self.pos_x, self.pos_z);
         let pos_y = if kind.is_air() {
-            let sim_time = (tick as f32) * self.ctx.dt;
-            ground_y.max(0.0) + HELI_HOVER_ALTITUDE + 0.22 * (sim_time * 2.4 + units.phase[i]).sin()
+            units.flight_altitude(i, ground_y, (tick as f32) * self.ctx.dt)
         } else {
             ground_y
         };

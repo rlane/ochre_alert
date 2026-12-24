@@ -57,6 +57,17 @@ pub fn cleanup_destroyed_entities(
         buildings.swap_remove(bi);
     }
 
+    // Whoever is in a helicopter goes down with it.
+    for ui in 0..units.len() {
+        if units.hp[ui] <= 0.0 && !units.passengers[ui].is_empty() {
+            for id in std::mem::take(&mut units.passengers[ui]) {
+                if let Some(pi) = units.index_of(id) {
+                    units.hp[pi] = 0.0;
+                }
+            }
+        }
+    }
+
     let mut ui = 0;
     while ui < units.len() {
         if units.hp[ui] > 0.0 && (units.flags[ui] & UNIT_FLAG_ALIVE) != 0 {

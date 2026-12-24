@@ -702,6 +702,8 @@ fn command_name(cmd: &NetCommand) -> &'static str {
         NetCommand::EjectDocked { .. } => "EjectDocked",
         NetCommand::ArtilleryCall { .. } => "ArtilleryCall",
         NetCommand::SmokeCall { .. } => "SmokeCall",
+        NetCommand::LoadTransport { .. } => "LoadTransport",
+        NetCommand::UnloadTransport { .. } => "UnloadTransport",
     }
 }
 
@@ -841,6 +843,22 @@ fn client_frames() -> Vec<Value> {
         (false, NetCommand::EjectDocked { building_id: 511 }),
         (false, NetCommand::ArtilleryCall { x, z }),
         (false, NetCommand::SmokeCall { x, z }),
+        (
+            true,
+            NetCommand::LoadTransport {
+                unit_ids: ids(),
+                target_id: 512,
+            },
+        ),
+        (
+            true,
+            NetCommand::UnloadTransport {
+                unit_ids: ids(),
+                here: false,
+                x,
+                z,
+            },
+        ),
     ];
     let mut frames: Vec<(&str, ClientMessage)> = commands
         .into_iter()

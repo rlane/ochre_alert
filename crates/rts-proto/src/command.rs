@@ -222,6 +222,10 @@ net_commands! {
     0x16 EjectDocked { building_id: u32 }
     0x17 ArtilleryCall { x: f32, z: f32 }
     0x18 SmokeCall { x: f32, z: f32 }
+    /// Infantry and engineers board helicopters. `target_id` 0 means only those in `unit_ids`.
+    0x19 LoadTransport { unit_ids: Vec<u32>, target_id: u32 }
+    /// With `here`, each helicopter lands where it is, and `(x, z)` is not used.
+    0x1A UnloadTransport { unit_ids: Vec<u32>, here: bool, x: f32, z: f32 }
 }
 
 impl NetCommand {
@@ -484,6 +488,34 @@ impl NetCommand {
                 vec![(0, Self::ArtilleryCall { x: *x, z: *z })]
             }
             PlayerCommand::SmokeCall { x, z, .. } => vec![(0, Self::SmokeCall { x: *x, z: *z })],
+            PlayerCommand::LoadTransport {
+                unit_ids,
+                target_id,
+                shift_queue,
+                ..
+            } => vec![(
+                flag(*shift_queue),
+                Self::LoadTransport {
+                    unit_ids: unit_ids.clone(),
+                    target_id: *target_id,
+                },
+            )],
+            PlayerCommand::UnloadTransport {
+                unit_ids,
+                here,
+                x,
+                z,
+                shift_queue,
+                ..
+            } => vec![(
+                flag(*shift_queue),
+                Self::UnloadTransport {
+                    unit_ids: unit_ids.clone(),
+                    here: *here,
+                    x: *x,
+                    z: *z,
+                },
+            )],
             // Team map pings travel over dedicated `0x04 ClientMessage::TeamPing` frames
             // (see `ClientMessage::from_player_command`), not inside `0x03 PlayerCommand`.
             PlayerCommand::MapPing { .. } => Vec::new(),
@@ -708,6 +740,28 @@ impl NetCommand {
             },
             Self::ArtilleryCall { x, z } => PlayerCommand::ArtilleryCall { player_id, x, z },
             Self::SmokeCall { x, z } => PlayerCommand::SmokeCall { player_id, x, z },
+            Self::LoadTransport {
+                unit_ids,
+                target_id,
+            } => PlayerCommand::LoadTransport {
+                player_id,
+                unit_ids,
+                target_id,
+                shift_queue,
+            },
+            Self::UnloadTransport {
+                unit_ids,
+                here,
+                x,
+                z,
+            } => PlayerCommand::UnloadTransport {
+                player_id,
+                unit_ids,
+                here,
+                x,
+                z,
+                shift_queue,
+            },
         };
         vec![command]
     }

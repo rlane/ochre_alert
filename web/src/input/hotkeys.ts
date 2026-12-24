@@ -3,11 +3,13 @@ import {
   BuildingKind,
   UnitFlags,
   UnitKind,
+  UnitWord,
   isCivilian,
 } from '../bridge/abi';
 import { buildingCost, unitVars, vars } from '../bridge/gameVars';
 import { UNIT_NAMES } from '../bridge/names';
 import { getMultiBuildingProductionOptions } from '../bridge/production';
+import { heliPassengers } from '../bridge/records';
 import type { SimBridge } from '../bridge/simBridge';
 import type { BuildingInfo } from '../bridge/snapshotReader';
 import type { InputCallbacks, InputController } from './inputController';
@@ -138,6 +140,22 @@ function findGarrison({ sim }: ActionContext): BuildingInfo | null {
   return b && isCivilian(b.kind) ? b : null;
 }
 
+// --- Helicopters with passengers ---
+
+function canLoad(ctx: ActionContext): boolean {
+  return (
+    hasSelected(ctx, UnitKind.Helicopter) &&
+    (hasSelected(ctx, UnitKind.Infantry) || hasSelected(ctx, UnitKind.Engineer))
+  );
+}
+
+function hasPassengers({ sim }: ActionContext): boolean {
+  const { unitsU32 } = sim.views;
+  return sim.selection
+    .basesOfKind(UnitKind.Helicopter)
+    .some((base) => heliPassengers(unitsU32[base + UnitWord.MetaPacked] >>> 24) > 0);
+}
+
 // --- The table ---
 
 /**
@@ -191,6 +209,34 @@ export const ACTIONS: readonly Action[] = [
     },
     applies: (ctx) => hasSelected(ctx, UnitKind.Engineer),
     run: ({ sim }) => sim.commands.toggleEngineerAuto('reclaim'),
+  },
+
+  // Helicopters with passengers
+  {
+    id: 'load',
+    isOrder: true,
+    hotkey: { code: 'KeyL', label: 'L' },
+    help: 'Selected Infantry & Engineers board selected Helicopters',
+    button: {
+      label: 'Load',
+      title: 'Helicopters land and take the infantry and engineers aboard',
+      isShown: canLoad,
+    },
+    applies: canLoad,
+    run: ({ sim }, shift) => void sim.commands.loadTransport(0, shift),
+  },
+  {
+    id: 'unload',
+    isOrder: true,
+    hotkey: { code: 'KeyU', label: 'U' },
+    help: 'Unload Helicopter here',
+    button: {
+      label: 'Unload',
+      title: 'Land here and let the passengers out (Ctrl + RMB: there)',
+      isShown: hasPassengers,
+    },
+    applies: hasPassengers,
+    run: ({ sim }, shift) => void sim.commands.unloadTransport(undefined, shift),
   },
 
   // Infantry
@@ -440,8 +486,11 @@ export const HELP_SECTIONS: readonly { title: string; rows: readonly HelpRow[] }
       { keys: 'High ground', text: 'Ground units see and shoot further from hills' },
       { keys: 'Pulses', text: 'Enemy gunfire heard: ◆ rifle or gun, ▲ rocket, ● tank cannon' },
       { actions: ['holdFire'] },
-      { actions: ['unfortify', 'ungarrison', 'eject'] },
+      { actions: ['unload', 'unfortify', 'ungarrison', 'eject'] },
       { actions: ['returnToBase'] },
+      { actions: ['load'] },
+      { keys: 'RMB own Helicopter', text: 'Infantry & Engineers board it' },
+      { keys: 'Ctrl + RMB', text: 'Helicopters land there & let passengers out' },
       { actions: ['stop'] },
       { actions: ['cycleEngineer'] },
       { actions: ['artillery'] },

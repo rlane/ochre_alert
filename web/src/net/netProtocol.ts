@@ -31,7 +31,7 @@ export const enum ClientOpcode {
   LobbyJson = 0x0b,
 }
 
-// NetCommand Sub-Opcodes inside 0x03 PlayerCommand (0x01..0x18)
+// NetCommand Sub-Opcodes inside 0x03 PlayerCommand (0x01..0x1a)
 export const enum NetCommandOpcode {
   Move = 0x01,
   FormationMove = 0x02,
@@ -57,6 +57,8 @@ export const enum NetCommandOpcode {
   EjectDocked = 0x16,
   ArtilleryCall = 0x17,
   SmokeCall = 0x18,
+  LoadTransport = 0x19,
+  UnloadTransport = 0x1a,
 }
 
 // Server -> Client Opcodes (0x82..0x8F)

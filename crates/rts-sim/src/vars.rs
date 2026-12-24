@@ -13,8 +13,8 @@ use toml_edit::DocumentMut;
 use crate::combat::{Flight, Spread, WeaponStats};
 use crate::soa::{BuildingStore, UnitStore};
 use crate::types::{
-    BuildingKind, ProjectileKind, UnitKind, SIM_TICK_HZ, UNIT_FLAG_GARRISONED,
-    UNIT_FLAG_LIGHT_COVER, UNIT_FLAG_STEALTH,
+    BuildingKind, ProjectileKind, UnitKind, MAX_PASSENGERS, MAX_ROCKETS, SIM_TICK_HZ,
+    UNIT_FLAG_GARRISONED, UNIT_FLAG_LIGHT_COVER, UNIT_FLAG_STEALTH,
 };
 
 const DEFAULTS_TOML: &str = include_str!("game_vars.toml");
@@ -131,6 +131,10 @@ var_structs! {
         rocket_aim_degrees: f32,
         gun_aim_degrees: f32,
         fuze_radius: f32,
+        passengers: u8,
+        land_time: f32,
+        takeoff_time: f32,
+        board_time: f32,
     }
     CoverVars {
         fortified_mult: f32,
@@ -474,7 +478,10 @@ pub(crate) fn limits(path: &str) -> (f64, f64) {
         "supply" => (0.0, 1000.0),
         "cost" if is_unit || group.starts_with("buildings.") => (0.0, 50_000.0),
         "garrison" => (0.0, 100.0),
-        "ready_rack" | "max_rockets" => (0.0, 200.0),
+        "ready_rack" => (0.0, 200.0),
+        "max_rockets" => (0.0, f64::from(MAX_ROCKETS)),
+        "passengers" => (0.0, f64::from(MAX_PASSENGERS)),
+        "land_time" | "takeoff_time" | "board_time" => (0.05, 60.0),
         "shells" => (1.0, 200.0),
         "shell_interval" => (0.05, 60.0),
         "delay" => (0.75, 600.0),

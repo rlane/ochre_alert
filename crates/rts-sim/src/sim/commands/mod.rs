@@ -232,6 +232,23 @@ impl World {
             } => {
                 self.eject_docked_unit(player_id, building_id);
             }
+            PlayerCommand::LoadTransport {
+                player_id,
+                unit_ids,
+                target_id,
+                shift_queue,
+            } => self.order_load(player_id, &unit_ids, target_id, shift_queue),
+            PlayerCommand::UnloadTransport {
+                player_id,
+                unit_ids,
+                here,
+                x,
+                z,
+                shift_queue,
+            } => {
+                let at = (!here).then_some((x, z));
+                self.order_unload(player_id, &unit_ids, at, shift_queue);
+            }
             PlayerCommand::ArtilleryCall { player_id, x, z } => {
                 self.call_artillery(player_id, x, z);
             }
@@ -250,7 +267,12 @@ impl World {
     }
 
     /// Indexes of the units in `unit_ids` that are alive, belong to the player and are of `kind`.
-    fn owned_units_of_kind(&self, player_id: u8, unit_ids: &[u32], kind: UnitKind) -> Vec<usize> {
+    pub(super) fn owned_units_of_kind(
+        &self,
+        player_id: u8,
+        unit_ids: &[u32],
+        kind: UnitKind,
+    ) -> Vec<usize> {
         unit_ids
             .iter()
             .filter_map(|&uid| self.owned_unit_index(player_id, uid))

@@ -529,7 +529,8 @@ impl World {
         if (self.units.flags[ui] & UNIT_FLAG_ALIVE) == 0 {
             return None;
         }
-        if self.units.owner[ui] != player_id {
+        // Passengers can't do anything until the helicopter lets them out.
+        if self.units.owner[ui] != player_id || self.units.transport_id[ui] != 0 {
             return None;
         }
         Some(ui)

@@ -1388,6 +1388,30 @@ mod tests {
     }
 
     #[test]
+    fn enemies_do_not_learn_who_is_aboard_a_helicopter() {
+        use rts_sim::types::HELI_AUX_PASSENGERS_SHIFT;
+
+        let mut heli = make_unit(10, UnitKind::Helicopter, 0, 20.0, 20.0, UNIT_FLAG_ALIVE);
+        heli.rocket_count = 5 | (4 << HELI_AUX_PASSENGERS_SHIFT);
+        let world = OmniscientTickView {
+            tick: 20,
+            map_width: 64,
+            map_height: 64,
+            units: vec![heli],
+            ..Default::default()
+        };
+        let fow = vec![FowState::Visible as u8; 64 * 64];
+        let aux_seen_by = |team: u8| {
+            let mut view = ClientViewState::default();
+            let baseline = ClientDeltaEncoder::new(team, team).build_baseline(&world, &fow);
+            view.apply_baseline(&baseline).unwrap();
+            view.units[&10].rocket_count
+        };
+        assert_eq!(aux_seen_by(0), heli.rocket_count);
+        assert_eq!(aux_seen_by(1), 5);
+    }
+
+    #[test]
     fn fow_masks_hold_fire_lof_blocked_docked_repair_and_credit_alert_fx() {
         use rts_sim::types::{
             ALERT_KIND_BUILDING_UNDER_ATTACK, ALERT_KIND_DERRICK_CAPTURED,

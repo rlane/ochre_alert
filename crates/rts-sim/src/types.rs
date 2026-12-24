@@ -84,6 +84,22 @@ pub const MAX_SMOKE_CLOUDS: usize = 64;
 
 /// Base hover altitude above ground/water for Helicopters (world Y units).
 pub const HELI_HOVER_ALTITUDE: f32 = 4.2;
+/// The same for a helicopter that stands on its skids.
+pub const HELI_LANDED_ALTITUDE: f32 = 0.1;
+
+/// Clients get the rockets and the passengers of a helicopter in one byte
+/// (`UnitStore::aux_byte`): the rockets in the low bits, the passengers above.
+pub const HELI_AUX_PASSENGERS_SHIFT: u32 = 5;
+/// The most rockets that fit in there.
+pub const MAX_ROCKETS: u8 = (1 << HELI_AUX_PASSENGERS_SHIFT) - 1;
+/// The most passengers that fit in there.
+pub const MAX_PASSENGERS: u8 = (1 << (8 - HELI_AUX_PASSENGERS_SHIFT)) - 1;
+
+/// The `(rockets, passengers)` in the `aux_byte` of a helicopter.
+#[inline]
+pub const fn split_heli_aux(aux: u8) -> (u8, u8) {
+    (aux & MAX_ROCKETS, aux >> HELI_AUX_PASSENGERS_SHIFT)
+}
 
 /// True when `rts-sim` is compiled with `rayon` multi-threading enabled.
 #[cfg(feature = "parallel")]
@@ -114,7 +130,8 @@ pub const UNIT_FLAG_AUTO_SCRAP: u32 = 0x1000;
 pub const UNIT_FLAG_HOLD_FIRE: u32 = 0x2000;
 /// Set when a unit has a valid in-range target and ready weapon cooldown, but holds fire strictly due to friendly-fire LOF check.
 pub const UNIT_FLAG_LOF_BLOCKED: u32 = 0x4000;
-/// Set when a Tank or Helicopter is docked inside a Factory or Helipad for full-HP repair/reload (hidden & untargetable).
+/// Set when a Tank or Helicopter is docked inside a Factory or Helipad for full-HP repair/reload,
+/// and for passengers of a Helicopter (hidden & untargetable).
 pub const UNIT_FLAG_DOCKED: u32 = 0x8000;
 /// Set when a unit is heavily suppressed (`suppression >= 0.45`, ABI v2 bit 16).
 pub const UNIT_FLAG_SUPPRESSED: u32 = 0x0001_0000;
@@ -809,6 +826,20 @@ pub enum UnitOrder {
     RepairAtBuilding {
         building_id: u32,
     },
+    /// Infantry or Engineer gets into a Helicopter, where that has a `PickUp` order.
+    Board {
+        transport_id: u32,
+    },
+    /// Helicopter lands and waits until all units with a `Board` order for it are inside.
+    PickUp {
+        x: f32,
+        z: f32,
+    },
+    /// Helicopter lands and lets its passengers out.
+    Unload {
+        x: f32,
+        z: f32,
+    },
 }
 
 /// Validated gameplay command shared across `rts-sim`, `rts-proto`, `rts-server`, `rts-ai`, and `rts-wasm`.
@@ -949,6 +980,25 @@ pub enum PlayerCommand {
     EjectDocked {
         player_id: u8,
         building_id: u32,
+    },
+    /// Lets the Infantry and Engineers among `unit_ids` board the Helicopters among them, which
+    /// land next to them. `target_id` (or `0`) is one more unit; if it is a Helicopter, only that
+    /// one takes passengers.
+    LoadTransport {
+        player_id: u8,
+        unit_ids: Vec<u32>,
+        target_id: u32,
+        shift_queue: bool,
+    },
+    /// Lets the Helicopters among `unit_ids` land and let their passengers out: near `(x, z)`, or
+    /// with `here` where each of them is.
+    UnloadTransport {
+        player_id: u8,
+        unit_ids: Vec<u32>,
+        here: bool,
+        x: f32,
+        z: f32,
+        shift_queue: bool,
     },
     /// Calls an off-map Artillery Strike (`$1,000`, `60 s` cooldown, requires Explored/Visible FoW).
     ArtilleryCall {

@@ -166,6 +166,8 @@ impl ApmLimiter {
             | PlayerCommand::CollectScrap { .. }
             | PlayerCommand::Garrison { .. }
             | PlayerCommand::Ungarrison { .. }
+            | PlayerCommand::LoadTransport { .. }
+            | PlayerCommand::UnloadTransport { .. }
             | PlayerCommand::CancelQueue { .. } => CommandPriority::TacticalMicro,
             PlayerCommand::FormationMove { .. }
             | PlayerCommand::AttackMove { .. }

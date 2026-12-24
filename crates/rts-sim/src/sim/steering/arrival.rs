@@ -98,6 +98,9 @@ impl Steering<'_> {
                 }
             }
             Some(UnitOrder::Garrison { .. }) => 3.5,
+            // Just outside of the helicopter.
+            Some(UnitOrder::Board { .. }) => 2.9,
+            Some(UnitOrder::PickUp { .. } | UnitOrder::Unload { .. }) => 0.5,
             Some(UnitOrder::CollectScrap { .. }) => 2.5,
             Some(UnitOrder::HelipadReload { helipad_id }) => {
                 let slot_busy = buildings.index_of(helipad_id).is_some_and(|bi| {

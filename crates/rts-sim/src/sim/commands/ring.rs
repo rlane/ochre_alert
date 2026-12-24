@@ -193,6 +193,20 @@ impl World {
                 player_id,
                 building_id: target_or_selected_building,
             },
+            CommandType::LoadTransport => PlayerCommand::LoadTransport {
+                player_id,
+                unit_ids: selected_units(),
+                target_id: cmd.target_entity_id,
+                shift_queue,
+            },
+            CommandType::UnloadTransport => PlayerCommand::UnloadTransport {
+                player_id,
+                unit_ids: selected_units(),
+                here: cmd.param0 != 0,
+                x: cmd.arg0,
+                z: cmd.arg1,
+                shift_queue,
+            },
             CommandType::ArtilleryCall => PlayerCommand::ArtilleryCall {
                 player_id,
                 x: cmd.arg0,

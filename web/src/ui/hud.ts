@@ -10,6 +10,7 @@ import {
 import { derrickIncome, garrisonCapacity, vars } from '../bridge/gameVars';
 import { BUILDING_NAMES, UNIT_NAMES } from '../bridge/names';
 import { isProductionBuilding } from '../bridge/production';
+import { heliPassengers, heliRockets } from '../bridge/records';
 import type { SimBridge } from '../bridge/simBridge';
 import {
   HELP_SECTIONS,
@@ -740,6 +741,7 @@ export class HudOverlay {
     let nHeli = 0;
     let nHeliEmpty = 0;
     const teams = new Set<number>();
+    let nPassengers = 0;
 
     for (let i = 0; i < selCount; i++) {
       const idx = this.sim.selection.indices[i];
@@ -747,7 +749,6 @@ export class HudOverlay {
       const meta = u32[base + UnitWord.MetaPacked];
       const flags = u32[base + UnitWord.Flags];
       const kind = (meta & 0xff) as UnitKind;
-      const rockets = (meta >>> 24) & 0xff;
       teams.add((meta >>> 8) & 0xff);
       if (kind === UnitKind.Engineer) nEng++;
       else if (kind === UnitKind.Infantry) {
@@ -757,7 +758,8 @@ export class HudOverlay {
       } else if (kind === UnitKind.Tank) nTank++;
       else if (kind === UnitKind.Helicopter) {
         nHeli++;
-        if (rockets === 0) nHeliEmpty++;
+        if (heliRockets(meta >>> 24) === 0) nHeliEmpty++;
+        nPassengers += heliPassengers(meta >>> 24);
       }
     }
 
@@ -790,6 +792,10 @@ export class HudOverlay {
       pills.push(
         `<span class="unit-pill"><span class="unit-dot" style="background:#63e6be"></span>Heli ×${nHeli}${ammoNote}</span>`
       );
+      if (nPassengers > 0) {
+        const seats = nHeli * vars.helicopter.passengers;
+        pills.push(`<span class="unit-pill">Passengers: ${nPassengers} / ${seats}</span>`);
+      }
     }
 
     this.selBody.className = 'selection-counts';

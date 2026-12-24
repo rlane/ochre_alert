@@ -31,6 +31,8 @@ pub struct CommandBreakdown {
     pub smoke_call: u64,
     #[serde(default)]
     pub map_ping: u64,
+    #[serde(default)]
+    pub transport: u64,
     pub other: u64,
 }
 
@@ -54,6 +56,9 @@ impl CommandBreakdown {
             PlayerCommand::ArtilleryCall { .. } => self.artillery_call += 1,
             PlayerCommand::SmokeCall { .. } => self.smoke_call += 1,
             PlayerCommand::MapPing { .. } => self.map_ping += 1,
+            PlayerCommand::LoadTransport { .. } | PlayerCommand::UnloadTransport { .. } => {
+                self.transport += 1;
+            }
             PlayerCommand::Stop { .. }
             | PlayerCommand::EngineerAutoMode { .. }
             | PlayerCommand::CancelQueue { .. }
@@ -79,6 +84,7 @@ impl CommandBreakdown {
         self.artillery_call += o.artillery_call;
         self.smoke_call += o.smoke_call;
         self.map_ping += o.map_ping;
+        self.transport += o.transport;
         self.other += o.other;
     }
 
@@ -100,6 +106,7 @@ impl CommandBreakdown {
             + self.artillery_call
             + self.smoke_call
             + self.map_ping
+            + self.transport
             + self.other
     }
 }

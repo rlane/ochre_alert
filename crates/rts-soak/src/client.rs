@@ -17,8 +17,9 @@ use rts_proto::{
 };
 use rts_sim::map_layout::{self, MapLayout};
 use rts_sim::types::{
-    BuildingKind, MapPingKind, ProjectileKind, SmokeCloud, UnitKind, MAP_PING_DURATION_TICKS,
-    MAP_PING_MAX_PER_TEAM, NEUTRAL_ID, NOISE_DURATION_TICKS, UNIT_FLAG_WORKING,
+    split_heli_aux, BuildingKind, MapPingKind, ProjectileKind, SmokeCloud, UnitKind,
+    MAP_PING_DURATION_TICKS, MAP_PING_MAX_PER_TEAM, NEUTRAL_ID, NOISE_DURATION_TICKS,
+    UNIT_FLAG_WORKING,
 };
 use rts_sim::vars::{defaults, DefaultStats};
 use rts_sim::TerrainGrid;
@@ -85,6 +86,11 @@ pub fn client_view_to_observation_with_pings<'a>(
             continue;
         };
         let flags = u.flags as u32;
+        let (rocket_count, passengers) = if kind == UnitKind::Helicopter {
+            split_heli_aux(u.rocket_count)
+        } else {
+            (0, 0)
+        };
         let obs = ObservedUnit {
             id: u.entity_id,
             kind,
@@ -95,7 +101,8 @@ pub fn client_view_to_observation_with_pings<'a>(
             hp: u.hp as f32,
             max_hp: kind.max_hp(),
             flags,
-            rocket_count: u.rocket_count,
+            rocket_count,
+            passengers,
             is_busy: (flags
                 & (rts_sim::types::UNIT_FLAG_MOVING
                     | UNIT_FLAG_WORKING

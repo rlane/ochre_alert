@@ -83,7 +83,7 @@ All multi-byte values are **little-endian**. Every record consists exclusively o
 | `15` | `u32` | `sim_flags` | `bit 0`: parallel, `bit 1`: paused, `bit 3`: match_over |
 
 ### 3.2 `UnitRenderRecord` — 12 words (48 B)
-`[0..2]=pos_x/y/z(f32)`, `[3..4]=vel_x/z(f32)`, `[5]=hull_heading(f32)`, `[6]=turret_heading(f32)`, `[7]=hp_ratio(f32)`, `[8]=entity_id(u32)`, `[9]=meta_packed(kind|team<<8|owner<<16|aux<<24)` (for `Helicopter`, `aux` = `rocket_count` `0..8`; for `Infantry`, `aux` = `fortify_progress_u8` `0..255`, ramping `0→255` during Fortify and `255→0` during Unfortify), `[10]=flags(u32)`, `[11]=hp_packed(hp_u16|max_hp_u16<<16)`.
+`[0..2]=pos_x/y/z(f32)`, `[3..4]=vel_x/z(f32)`, `[5]=hull_heading(f32)`, `[6]=turret_heading(f32)`, `[7]=hp_ratio(f32)`, `[8]=entity_id(u32)`, `[9]=meta_packed(kind|team<<8|owner<<16|aux<<24)` (for `Helicopter`, `aux` = `rocket_count | passengers << HELI_AUX_PASSENGERS_SHIFT (5)`; for `Infantry`, `aux` = `fortify_progress_u8` `0..255`, ramping `0→255` during Fortify and `255→0` during Unfortify), `[10]=flags(u32)`, `[11]=hp_packed(hp_u16|max_hp_u16<<16)`.
 
 ### 3.3 `BuildingRenderRecord` — 8 words (32 B)
 `[0..2]=pos_x/y/z(f32)`, `[3]=hp_ratio(f32)`, `[4]=build_progress(f32)`, `[5]=entity_id(u32)`, `[6]=meta_packed(kind|team<<8|owner<<16|aux<<24)`, `[7]=flags_size(flags_u16|fp_x_u4<<16|fp_z_u4<<20|look_u8<<24)`.
@@ -205,6 +205,8 @@ JSON (`snake_case`, `schema_version: 1`) describing smooth curved rivers (`point
 | `28` | `ArtilleryCall` | `arg0=target_x, arg1=target_z` (costs `$1,000`, `60s` per-player cooldown, requires Explored `>=1` FoW; `15.0s` total call-to-first-impact with `0.75s` shell flight then `6` shells every `0.5s` with `11.25`-tile Visible / `27.0`-tile Shroud scatter) |
 | `29` | `SmokeCall` | `arg0=target_x, arg1=target_z` (costs `$500`, `30s` per-player cooldown, requires Explored `>=1` FoW; `6.0s` total call-to-first-impact with `0.75s` shell flight then `4` smoke shells every `0.5s` with `11.25`-tile Visible / `27.0`-tile Shroud scatter; spawns 0-damage `7.0`-tile smoke clouds lasting `25.0s` that block FoW sight lines and clamp smoke visibility/combat to `3.5` tiles) |
 | `30` | `MapPing` | `param0=ping_kind` (`0=Attack`, `1=Defend`, `2=Scrap`, `3=Repair`), `arg0=x, arg1=z` (clamped to map bounds, rate-limited 1 per `40` ticks [`2.0s`] per player, retained `300` ticks [`15.0s`], max `32`/team; emits `FX_KIND_MAP_PING = 8` strictly to teammates) |
+| `31` | `LoadTransport` | `target_entity_id=unit_id` (selected Infantry and Engineers board selected Helicopters; the target is one more unit or `0`, and if it is a Helicopter, only that one takes passengers) |
+| `32` | `UnloadTransport` | `param0=here`, `arg0=x, arg1=z` (selected Helicopters land there, or with `param0=1` where they are, and let everyone out) |
 
 ### Command Flags (`cmd_flags_u16`, upper 16 bits of word `[1]`)
 `0x0001=SHIFT_QUEUE`, `0x0002=ADDITIVE`, `0x0004=SUBTRACTIVE`, `0x0008=FORMATION`.

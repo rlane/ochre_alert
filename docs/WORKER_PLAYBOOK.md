@@ -65,6 +65,9 @@ Implement `CompetitorBot::take_thought` to tell people what the bot is up to: `S
 ## 2d. Hearing (`hear`)
 Implement `CompetitorBot::hear` to use gunfire that your team hears but can't see, such as tanks that shell you from the fog. It is called right before every `think_observation` with all noises of the last 1.5 seconds. Keep what you need: positions are exact, but the shooter may move on. Units can't shoot at a noise; artillery can.
 
+## 2e. Helicopter transport
+`LoadTransport` lets Infantry and Engineers board Helicopters (up to 6 each), and `UnloadTransport` lands and lets them out. `ObservedUnit.passengers` says how many are aboard your own ones; the passengers stay in `my_units` with `is_docked()` and take no orders. All die if the Helicopter is shot down, and it is easy to hit on the ground. See "Helicopter transport" in `docs/SIM_MECHANICS.md`.
+
 ## 3. Fresh Sessions, `NOTES.md`, & Eval Budget Discipline
 - **Fresh session per round:** Each round starts in a fresh agent session to keep context lean and costs low. At the start of every round, read:
   1. Your own `crates/rts-ai/src/competitors/<bot_id>/NOTES.md` (your distilled history & architecture notes).

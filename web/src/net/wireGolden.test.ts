@@ -103,6 +103,8 @@ const commands: Record<string, GameCommand> = {
   EjectDocked: { type: 'ejectDocked', buildingId: 511 },
   ArtilleryCall: { type: 'artilleryCall', x, z },
   SmokeCall: { type: 'smokeCall', x, z },
+  LoadTransport: { type: 'loadTransport', unitIds: ids, targetId: 512, shiftQueue: true },
+  UnloadTransport: { type: 'unloadTransport', unitIds: ids, at: { x, z }, shiftQueue: true },
 };
 const sends: Record<string, (c: NetClient) => void> = {
   ...Object.fromEntries(

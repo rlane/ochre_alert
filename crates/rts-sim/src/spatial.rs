@@ -3,8 +3,7 @@
 use crate::bits::{set_bits, word_masks};
 use crate::soa::{BuildingStore, ScrapStore, UnitStore};
 use crate::types::{
-    UnitKind, BLDG_FLAG_ALIVE, SCRAP_FLAG_ACTIVE, UNIT_FLAG_ALIVE, UNIT_FLAG_DOCKED,
-    UNIT_FLAG_GARRISONED,
+    BLDG_FLAG_ALIVE, SCRAP_FLAG_ACTIVE, UNIT_FLAG_ALIVE, UNIT_FLAG_DOCKED, UNIT_FLAG_GARRISONED,
 };
 
 /// Cell size in world tiles (8x8 -> 32x32 grid for a 256x256 map).
@@ -137,7 +136,7 @@ impl SpatialHash {
                 continue;
             }
             let cell = self.cell_coords(units.pos_x[i], units.pos_z[i]);
-            if units.kind[i] == UnitKind::Helicopter as u8 {
+            if units.is_airborne(i) {
                 self.air_units.push(cell, i as u32);
             } else {
                 self.ground_units.push(cell, i as u32);

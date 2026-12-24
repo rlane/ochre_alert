@@ -77,6 +77,7 @@ function press(
     'toggleEngineerAuto',
     'ejectDocked',
     'ungarrison',
+    'loadTransport',
     'queueUnitInSelected',
   ] as const) {
     vi.spyOn(sim.commands, name).mockImplementation(record(name));
@@ -126,17 +127,21 @@ test.each([
   [{ units: [Infantry] }, 'KeyX', ['stop']],
   [{ units: [Infantry] }, 'KeyC', ['toggleHoldFire']],
   [{ units: [Engineer] }, 'KeyV', [`place ${Factory}`]],
-  // U has three meanings.
+  // U lets units out of whatever they are in.
   [{ units: [Infantry] }, 'KeyU', ['fortify false']],
   [{ buildings: [Factory] }, 'KeyU', ['ejectDocked 200']],
   [{ buildings: [Helipad] }, 'KeyU', ['ejectDocked 200']],
   [{ buildings: [CivilianSmall] }, 'KeyU', ['ungarrison 200']],
   [{ units: [Tank] }, 'KeyU', []],
+  [{ units: [Helicopter] }, 'KeyU', []],
+  [{ units: [Helicopter, Engineer] }, 'KeyL', ['loadTransport 0 false']],
+  [{ units: [Helicopter, Tank] }, 'KeyL', []],
   // Unfinished buildings already take orders for units, but have nothing to eject.
   [{ buildings: [Factory], isUnfinished: true }, 'KeyZ', [`queueUnitInSelected ${Tank}`]],
   [{ buildings: [Factory], isUnfinished: true }, 'KeyU', []],
   // Who watches gives no orders.
   [{ units: [Infantry], isWatching: true }, 'KeyX', []],
+  [{ units: [Helicopter, Infantry], isWatching: true }, 'KeyL', []],
   [{ units: [Engineer], isWatching: true }, 'KeyB', []],
   [{ buildings: [Barracks], isWatching: true }, 'KeyZ', []],
   [{ units: [Infantry], isWatching: true }, 'KeyH', ['home']],

@@ -269,6 +269,10 @@ fuze_radius = 1.8            # rockets go off this close to an enemy helicopter
 
 
 # --- Protection ---
+passengers = 6               # infantry and engineers, at most 7
+land_time = 2.0
+takeoff_time = 1.0
+board_time = 0.5             # for each passenger to get in or out
 
 [cover]
 fortified_mult = 0.34        # damage taken by fortified infantry

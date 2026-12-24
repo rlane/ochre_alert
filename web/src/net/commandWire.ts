@@ -56,6 +56,18 @@ export function toWireCommands(c: GameCommand): WireCommand[] {
       });
     case 'ungarrison':
       return one(NetCommandOpcode.Ungarrison, (w) => w.writeU32(c.buildingId));
+    case 'loadTransport':
+      return one(NetCommandOpcode.LoadTransport, (w) => {
+        w.writeU32Vec(c.unitIds);
+        w.writeU32(c.targetId);
+      });
+    case 'unloadTransport':
+      return one(NetCommandOpcode.UnloadTransport, (w) => {
+        w.writeU32Vec(c.unitIds);
+        w.writeBool(c.at === undefined);
+        w.writeF32(c.at?.x ?? 0);
+        w.writeF32(c.at?.z ?? 0);
+      });
     case 'repairAtBuilding':
       return one(NetCommandOpcode.RepairAtBuilding, (w) => {
         w.writeU32Vec(c.unitIds);

@@ -6,6 +6,7 @@ import {
   UnitKind,
   UnitWord,
 } from '../bridge/abi';
+import { heliPassengers, heliRockets } from '../bridge/records';
 import type { SimBridge } from '../bridge/simBridge';
 import type { Game } from './game';
 
@@ -22,6 +23,7 @@ export interface VisibleEntitySample {
     sy: number;
     flags: number;
     rockets: number;
+    passengers: number;
     hpRatio: number;
   }>;
   buildings: Array<{
@@ -154,7 +156,8 @@ export function getVisibleEntitiesSample(game: Game, limit = 64): VisibleEntityS
         sx: screenScratch.x,
         sy: screenScratch.y,
         flags,
-        rockets: (meta >>> 24) & 0xff,
+        rockets: heliRockets(meta >>> 24),
+        passengers: heliPassengers(meta >>> 24),
         hpRatio: uf32[base + UnitWord.HpRatio],
       });
     }

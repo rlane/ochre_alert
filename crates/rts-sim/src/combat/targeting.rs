@@ -60,8 +60,9 @@ pub(super) struct Target {
     pub vx: f32,
     pub vz: f32,
     pub is_air: bool,
-    /// A tank or a building.
+    /// A tank, a helicopter on the ground, or a building.
     pub is_armored: bool,
+    is_helicopter: bool,
     /// The unit was ordered to attack this.
     pub is_ordered: bool,
 }
@@ -98,6 +99,10 @@ impl<'a> Shooter<'a> {
     ) -> Option<Self> {
         let flags = units.flags[i];
         if (flags & UNIT_FLAG_ALIVE) == 0 || (flags & UNIT_FLAG_DOCKED) != 0 {
+            return None;
+        }
+        // Helicopters have to be in the air to aim.
+        if units.landing[i] > 0.0 {
             return None;
         }
         let kind = UnitKind::from_u8(units.kind[i])?;
@@ -195,7 +200,11 @@ impl<'a> Shooter<'a> {
         let weapons = &self.vars.weapons;
         match self.kind {
             UnitKind::Infantry if !(target.is_air || target.is_armored) => Some(weapons.rifle()),
-            UnitKind::Infantry => self.can_use_bazooka.then_some(weapons.bazooka()),
+            UnitKind::Infantry if self.can_use_bazooka => Some(weapons.bazooka()),
+            // Bullets do for a helicopter that they can reach.
+            UnitKind::Infantry => {
+                (target.is_helicopter && !target.is_air).then_some(weapons.rifle())
+            }
             UnitKind::Tank => (!target.is_air).then_some(weapons.tank_cannon()),
             // Rockets are too scarce to spend on infantry and engineers unasked.
             UnitKind::Helicopter
@@ -302,8 +311,9 @@ impl<'a> Shooter<'a> {
             z: units.pos_z[ti],
             vx: units.vel_x[ti],
             vz: units.vel_z[ti],
-            is_air: kind.is_air(),
-            is_armored: kind == UnitKind::Tank,
+            is_air: units.is_airborne(ti),
+            is_armored: kind == UnitKind::Tank || (kind.is_air() && !units.is_airborne(ti)),
+            is_helicopter: kind.is_air(),
             is_ordered,
         }
     }
@@ -317,6 +327,7 @@ impl<'a> Shooter<'a> {
             vz: 0.0,
             is_air: false,
             is_armored: true,
+            is_helicopter: false,
             is_ordered,
         }
     }

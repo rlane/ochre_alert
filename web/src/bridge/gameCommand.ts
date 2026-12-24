@@ -34,6 +34,17 @@ export type GameCommand =
   | { type: 'holdFire'; unitIds: number[]; enable: Enable }
   | ({ type: 'garrison'; unitIds: number[]; buildingId: number } & Queueable)
   | { type: 'ungarrison'; buildingId: number }
+  /**
+   * The infantry and engineers board the helicopters. `targetId` is one more unit, or 0; if it is
+   * a helicopter, only that one takes passengers.
+   */
+  | ({ type: 'loadTransport'; unitIds: number[]; targetId: number } & Queueable)
+  /** Without `at`, each helicopter lets its passengers out where it is. */
+  | ({
+      type: 'unloadTransport';
+      unitIds: number[];
+      at?: { x: number; z: number };
+    } & Queueable)
   /** `buildingId` 0 means the nearest. */
   | ({ type: 'repairAtBuilding'; unitIds: number[]; buildingId: number } & Queueable)
   | { type: 'ejectDocked'; buildingId: number }

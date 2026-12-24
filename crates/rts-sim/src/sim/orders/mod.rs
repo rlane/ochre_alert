@@ -7,6 +7,7 @@ mod derricks;
 mod docking;
 mod engineers;
 mod garrison;
+mod transport;
 
 use crate::pathfind::{FlowRequest, NavLayer};
 use crate::sim::World;
@@ -20,7 +21,7 @@ use std::f32::consts::FRAC_PI_2;
 
 /// Where an order sends a unit.
 #[derive(Clone, Copy)]
-enum Goal {
+pub(super) enum Goal {
     At(f32, f32),
     /// The order needs no movement.
     Here,
@@ -195,6 +196,8 @@ impl World {
             } => self.scrap_area_goal(i, center_x, center_z, radius),
             UnitOrder::HelipadReload { helipad_id } => self.helipad_goal(helipad_id),
             UnitOrder::RepairAtBuilding { building_id } => self.repair_bay_goal(i, building_id),
+            UnitOrder::Board { transport_id } => self.boarding_goal(transport_id),
+            UnitOrder::PickUp { x, z } | UnitOrder::Unload { x, z } => Goal::At(x, z),
         }
     }
 
@@ -238,7 +241,11 @@ impl World {
             let kind = UnitKind::from_u8(self.units.kind[i]).unwrap_or(UnitKind::Infantry);
 
             // Units inside a building are invisible, so make sure none is stuck there.
-            self.release_stale_docking(i, kind);
+            if self.units.transport_id[i] != 0 {
+                self.release_stale_passenger(i);
+            } else {
+                self.release_stale_docking(i, kind);
+            }
             self.release_stale_garrison(i);
             if kind == UnitKind::Infantry {
                 self.regenerate_infantry(i, dt);
@@ -248,6 +255,10 @@ impl World {
                 // It can't reach any other work until it leaves.
                 self.repair_from_inside(i, &mut crews);
                 continue;
+            }
+
+            if kind == UnitKind::Helicopter {
+                self.step_transport(i, dt);
             }
 
             let Some(order) = self.units.order_queue[i].front().copied() else {
@@ -274,9 +285,11 @@ impl World {
         crews: &mut Crews,
     ) {
         let able = match order {
-            UnitOrder::Garrison { .. } => kind.can_garrison(),
+            UnitOrder::Garrison { .. } | UnitOrder::Board { .. } => kind.can_garrison(),
             UnitOrder::RepairUnit { .. } => kind == UnitKind::Engineer,
-            UnitOrder::HelipadReload { .. } => kind == UnitKind::Helicopter,
+            UnitOrder::HelipadReload { .. }
+            | UnitOrder::PickUp { .. }
+            | UnitOrder::Unload { .. } => kind == UnitKind::Helicopter,
             UnitOrder::RepairAtBuilding { .. } => kind == UnitKind::Tank,
             _ => true,
         };
@@ -307,6 +320,8 @@ impl World {
             | UnitOrder::FormationSlot { .. }
             | UnitOrder::AttackEntity { .. }
             | UnitOrder::AreaCollectScrap { .. } => {}
+            // `step_transport` does.
+            UnitOrder::Board { .. } | UnitOrder::PickUp { .. } | UnitOrder::Unload { .. } => {}
         }
     }
 
@@ -346,6 +361,9 @@ impl World {
 pub(super) fn order_requires_unfortified(order: &UnitOrder) -> bool {
     matches!(
         order,
-        UnitOrder::Move { .. } | UnitOrder::FormationSlot { .. } | UnitOrder::Garrison { .. }
+        UnitOrder::Move { .. }
+            | UnitOrder::FormationSlot { .. }
+            | UnitOrder::Garrison { .. }
+            | UnitOrder::Board { .. }
     )
 }

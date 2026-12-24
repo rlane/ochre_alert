@@ -174,6 +174,7 @@ fn abi_ts() -> String {
         MAX_PROJECTILES = abi::DEFAULT_MAX_PROJECTILES,
         MAX_FX_EVENTS = abi::DEFAULT_MAX_FX_EVENTS,
         COMMAND_RING_CAPACITY = abi::DEFAULT_COMMAND_RING_CAPACITY,
+        HELI_AUX_PASSENGERS_SHIFT = HELI_AUX_PASSENGERS_SHIFT,
     );
 
     out.push_str("\n// --- Entity kinds, states and flags ---\n");

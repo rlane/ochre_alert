@@ -151,6 +151,7 @@ graph LR
   - **Smart Auto-Rocket Discipline:** Automatically fires its limited rockets only at **Tanks, enemy Helicopters, and Buildings** (the chin gun handles Infantry and Engineers) unless given an explicit attack order.
   - **Strafing & Retreat Nose-Unlock:** Flies slower sideways and slowest in reverse. An explicit Move or Formation order strictly **`> 90°`** away from the combat target immediately unlocks the nose so the Helicopter turns and retreats at full speed.
   - **Manual Helipad Reload & Repair (`[R]`):** Must return to a friendly Helipad to reload rockets and repair.
+  - **Transport (`[L]` Load, `[U]` Unload):** Carries a squad of Infantry and Engineers behind enemy lines and keeps its weapons in the air. It must land to load and unload, and on the ground it cannot shoot and any ground weapon can hit it. Passengers see and shoot nothing, and all die with the Helicopter. Enemies cannot tell whether it carries anyone.
 
 ### Buildings & Neutral Map Structures
 
@@ -216,7 +217,7 @@ A match's map comes from `(map, seed, size, team_count)` as a `MapLayout`, from 
 - **Core Hotkeys:**
   - **Camera:** `WASD` / Arrows / MMB pan, Wheel zoom, `Tab` full-map toggle, `H` home base, `Space` jump to last alert/ping.
   - **Selection:** LMB / drag box, double-click same type, `Shift+Click` add/remove, `Ctrl+1..9` / `1..9` control groups, `E` cycle Engineer.
-  - **Unit Orders:** `RMB` Move/Context, `RMB Drag` reversed-axis formation, `Shift+RMB` waypoint queue, `F` Fortify, `C` Infantry Hold-Fire, `U` Unfortify / Ungarrison / Eject, `R` Return Helicopter to Helipad / Tank to Factory, `X` Stop.
+  - **Unit Orders:** `RMB` Move/Context, `RMB Drag` reversed-axis formation, `Shift+RMB` waypoint queue, `F` Fortify, `C` Infantry Hold-Fire, `U` Unfortify / Ungarrison / Eject / Unload, `L` Load (or `RMB` own Helicopter), `Ctrl+RMB` land and unload there, `R` Return Helicopter to Helipad / Tank to Factory, `X` Stop.
   - **Engineer & Production:** `B` Barracks, `V` Factory, `N` Helipad, `Q` Auto-Repair, `G` Area-Scrap, `K` Artillery, `M` Smoke; Production buildings: `Z` / `X` (`Barracks: Z=Infantry, X=Engineer`), `RMB` rally point.
   - **Team & System:** `Alt+Drag` freehand draw, `P` pause offline skirmish, `F9` Bug Report dialog, `Shift+F9` GPU/perf stats JSON, `?` Controls help modal, `/` console, `Esc` cancel.
 

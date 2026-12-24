@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { UnitFlags, UnitKind } from '../../bridge/abi';
-import { NOBODY } from '../../bridge/records';
+import { NOBODY, heliRockets } from '../../bridge/records';
 import { computeGhostOpacity, FowGhostTracker, type FowGhostRecord } from '../fowGhosts';
 import type { LowPolyGeometrySet } from '../geometries';
 import { InstancedPool, uploadFirst } from '../instancing';
@@ -77,7 +77,7 @@ export class GhostRenderer {
           : Math.max(ghost.y, sim.sampleHeight(x, z));
       if (frame.showWorld) this.drawModel(ghost, y, opacity);
       if (frame.showIcons) {
-        const look = unitIcon(kind, ghost.flags, ghost.aux);
+        const look = unitIcon(kind, ghost.flags, heliRockets(ghost.aux));
         getIconTeamColor(team, this.color).lerp(ICON_TINT, 0.45);
         const size = frame.iconScale * look.size;
         icons.add(look.icon, x, y + UNIT_ICON_Y, z, size, this.color, opacity);

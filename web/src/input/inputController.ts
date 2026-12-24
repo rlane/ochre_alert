@@ -16,6 +16,7 @@ import {
 import { buildingCost, vars } from '../bridge/gameVars';
 import { footprintOf, roofHeightOf } from '../bridge/looks';
 import { isProductionBuilding } from '../bridge/production';
+import { heliPassengers } from '../bridge/records';
 import type { SimBridge } from '../bridge/simBridge';
 import type { StrategicIsoCamera } from '../renderer/camera';
 import type { FormationPreviewState } from '../renderer/world/formationLine';
@@ -816,8 +817,11 @@ export class InputController {
     clientY: number,
     rect: DOMRect,
     shiftQueue: boolean,
-    /** Sends engineers inside damaged buildings too, instead of repairing them from outside. */
-    preferInside: boolean
+    /**
+     * Sends engineers inside damaged buildings too, instead of repairing them from outside, and
+     * lets helicopters land to unload.
+     */
+    ctrl: boolean
   ): boolean {
     const hasEngineer = this.sim.selection.unitIdsOfKind(UnitKind.Engineer).length > 0;
     const hasInfantry = this.sim.selection.unitIdsOfKind(UnitKind.Infantry).length > 0;
@@ -861,7 +865,7 @@ export class InputController {
         if (hasEngineer) {
           const canRepairCivilian =
             hitCivilian &&
-            !preferInside &&
+            !ctrl &&
             (bHit.flags & BuildingFlags.Ruined) === 0 &&
             bHit.hpRatio < vars.repair.garrison_max - 1e-4;
           const canRepairStructure =
@@ -936,6 +940,38 @@ export class InputController {
       const uz = uf32[base + UnitWord.PosZ];
       this.sim.commands.attackEntity(uu32[base + UnitWord.EntityId], ux, uz, shiftQueue);
       this.callbacks.onOrderRipple?.(ux, uz, true);
+      return true;
+    }
+
+    // 4. Infantry and engineers board an own helicopter, or helicopters pick up own ones. Not
+    // with tanks selected too, when the click is more likely meant for the ground.
+    const hasPeople = hasInfantry || hasEngineer;
+    const hasTank = this.sim.selection.unitIdsOfKind(UnitKind.Tank).length > 0;
+    if (!hasTank && (hasPeople || hasHeli)) {
+      const idx = this.pickUnitAt(clientX, clientY, rect, (_base, kind, _team, owner) => {
+        if (owner !== this.sim.localPlayerId || kind === UnitKind.Tank) return false;
+        return (kind === UnitKind.Helicopter) === hasPeople;
+      });
+      if (idx !== -1) {
+        const base = idx * UNIT_STRIDE_WORDS;
+        this.sim.commands.loadTransport(uu32[base + UnitWord.EntityId], shiftQueue);
+        this.callbacks.onOrderRipple?.(
+          uf32[base + UnitWord.PosX],
+          uf32[base + UnitWord.PosZ],
+          false
+        );
+        return true;
+      }
+    }
+
+    // 5. Ctrl: helicopters let their passengers out here. They may still have to pick them up.
+    const hasPassengers = this.sim.selection
+      .basesOfKind(UnitKind.Helicopter)
+      .some((base) => heliPassengers(uu32[base + UnitWord.MetaPacked] >>> 24) > 0);
+    if (ctrl && hasHeli && (hasPassengers || shiftQueue)) {
+      const { x, z } = this.groundHit;
+      this.sim.commands.unloadTransport({ x, z }, shiftQueue);
+      this.callbacks.onOrderRipple?.(x, z, false);
       return true;
     }
 

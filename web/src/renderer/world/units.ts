@@ -23,6 +23,7 @@ const DIGGING_DUST = { from: 0.14, to: 0.42, seconds: 0.44, shade: 0.56 };
 const AUTO_REPAIR_COLOR = new THREE.Color(0x2dd4bf);
 const AUTO_SCRAP_COLOR = new THREE.Color(0xf0b429);
 const AMMO_COLOR = 0xffd43b;
+const PASSENGER_COLOR = 0x4dabf7;
 const BAR_HEIGHT = 0.24;
 /** Rings are at least this high, so that water doesn't cover them. */
 const MIN_RING_Y = 0.35;
@@ -259,6 +260,11 @@ export class UnitRenderer {
         vfx.bars.addBar(x, barY, z, rockets / max_rockets, 2.2, 0.32, max_rockets, AMMO_COLOR);
       } else {
         vfx.bars.addBar(x, barY, z, 1, 2.2, 0.36, BarStyle.EmptyAmmo, AMMO_COLOR);
+      }
+      if (unit.passengers > 0 && this.showsDetails(unit)) {
+        const seats = vars.helicopter.passengers;
+        const filled = unit.passengers / seats;
+        vfx.bars.addBar(x, barY - 0.5, z, filled, 2.2, 0.32, seats, PASSENGER_COLOR);
       }
     }
   }

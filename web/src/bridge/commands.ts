@@ -2,6 +2,7 @@ import {
   BuildingKind,
   CommandType,
   FowState,
+  UNIT_STRIDE_WORDS,
   UnitFlags,
   UnitKind,
   UnitWord,
@@ -119,6 +120,46 @@ export class Commands {
     if (unitIds.length === 0) return false;
     orders.add(unitIds, x, z, shiftQueue, 'garrison');
     return this.sim.issue({ type: 'garrison', unitIds, buildingId, shiftQueue });
+  }
+
+  // --- Helicopters ---
+
+  /**
+   * The selected infantry and engineers board the selected helicopters. `targetId` is one more
+   * unit that takes part; if it is a helicopter, everyone boards that one.
+   */
+  public loadTransport(targetId = 0, shiftQueue = false): boolean {
+    const { selection, orders } = this.sim;
+    const helis = selection.basesOfKind(UnitKind.Helicopter);
+    const people = [
+      ...selection.basesOfKind(UnitKind.Infantry),
+      ...selection.basesOfKind(UnitKind.Engineer),
+    ];
+    const { unitsF32: f32, unitsU32: u32 } = this.sim.views;
+    for (let i = 0; targetId !== 0 && i < this.sim.getUnitCount(); i++) {
+      const base = i * UNIT_STRIDE_WORDS;
+      if (u32[base + UnitWord.EntityId] !== targetId) continue;
+      const isHeli = (u32[base + UnitWord.MetaPacked] & 0xff) === UnitKind.Helicopter;
+      if (isHeli) helis.splice(0, helis.length, base);
+      else if (!people.includes(base)) people.push(base);
+      break;
+    }
+    if (helis.length === 0 || people.length === 0) return false;
+
+    // The helicopters land in the middle of the passengers.
+    const mean = (word: UnitWord) =>
+      people.reduce((sum, base) => sum + f32[base + word], 0) / people.length;
+    const unitIds = [...helis, ...people].map((base) => u32[base + UnitWord.EntityId]);
+    orders.add(unitIds, mean(UnitWord.PosX), mean(UnitWord.PosZ), shiftQueue, 'load');
+    return this.sim.issue({ type: 'loadTransport', unitIds, targetId, shiftQueue });
+  }
+
+  /** Lets the passengers of the selected helicopters out at `at`, or else right here. */
+  public unloadTransport(at?: { x: number; z: number }, shiftQueue = false): boolean {
+    const unitIds = this.sim.selection.unitIdsOfKind(UnitKind.Helicopter);
+    if (unitIds.length === 0) return false;
+    if (at) this.sim.orders.add(unitIds, at.x, at.z, shiftQueue, 'unload');
+    return this.sim.issue({ type: 'unloadTransport', unitIds, at, shiftQueue });
   }
 
   // --- Engineers ---

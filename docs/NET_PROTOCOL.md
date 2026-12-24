@@ -84,7 +84,7 @@ Authoritative gameplay order. The server validates entity ownership, credits, un
 | :--- | :---: | :--- |
 | `client_seq` | `u32` | Client-monotonic command sequence number |
 | `flags` | `u8` | Bit 0 (`0x01`): `NET_CMD_FLAG_SHIFT_QUEUE` |
-| `cmd_opcode` | `u8` | Sub-opcode (`0x01..=0x18`) |
+| `cmd_opcode` | `u8` | Sub-opcode (`0x01..=0x1A`) |
 | `cmd_payload` | varies | Sub-opcode payload below |
 
 #### `NetCommand` Sub-Opcodes
@@ -116,6 +116,8 @@ Defined in the table of `crates/rts-proto/src/command.rs`. The client writes the
 | `0x16` | `EjectDocked` | `building_id: u32` (immediately ejects docked Tank/Helicopter from Factory/Helipad at current HP; ABI `CommandType::EjectDocked = 27`) |
 | `0x17` | `ArtilleryCall` | `x: f32`, `z: f32` (calls $1,000 off-map artillery barrage at `(x, z)` with 60s per-player cooldown; ABI `CommandType::ArtilleryCall = 28`) |
 | `0x18` | `SmokeCall` | `x: f32`, `z: f32` (calls $500 off-map smoke barrage at `(x, z)` with 30s per-player cooldown; ABI `CommandType::SmokeCall = 29`) |
+| `0x19` | `LoadTransport` | `unit_ids: Vec<u32>`, `target_id: u32` (Infantry and Engineers board the Helicopters; `target_id` is one more unit or `0`, and if it is a Helicopter, only that one takes passengers; ABI `CommandType::LoadTransport = 31`) |
+| `0x1A` | `UnloadTransport` | `unit_ids: Vec<u32>`, `here: bool`, `x: f32`, `z: f32` (Helicopters land near `(x, z)`, or with `here` where they are, and let everyone out; ABI `CommandType::UnloadTransport = 32`) |
 
 ### `0x04 TeamPing`
 Sent by human players to alert teammates and allied AI bots. In addition to immediately broadcasting `0x85 TeamPingBroadcast` to connected teammates (and omniscient/matching-team spectators), `rts-server` injects `ping_kind` `0..=3` into the authoritative `World` (`World::push_map_ping`) so allied AI bots observe and respond to human map pings.
@@ -329,7 +331,7 @@ What a bot thinks, in plain words. Goes to every player and spectator, enemies o
 | `turret_heading` | `u8` | 1 B | `0..=255` |
 | `hp` | `u16` | 2 B | Exact rounded HP |
 | `flags` | `u16` | 2 B | Low 16 bits of ABI `UNIT_FLAG_*` with wire bit `0x0100` (`WIRE_UNIT_FLAG_SUPPRESSED`) carrying `UNIT_FLAG_SUPPRESSED` (`0x0001_0000`, set when `suppression >= 0.45`, replicated for BOTH friendly and FoW-visible enemy units; client-local `UNIT_FLAG_SELECTED` is stripped before packing and clients unpack wire bit `0x0100` -> `0x0001_0000` before applying local selection). `UNIT_FLAG_HOLD_FIRE = 0x2000`, `UNIT_FLAG_LOF_BLOCKED = 0x4000`, and `UNIT_FLAG_DOCKED = 0x8000` are replicated for friendly/omniscient viewers and strictly masked to `0` for opposing teams; docked enemy units are never sent. |
-| `rocket_count` | `u8` | 1 B | `0..=8` for Helicopter; fortify progress `0..=255` for Infantry; `0` otherwise |
+| `rocket_count` | `u8` | 1 B | for Helicopter, rockets in the low 5 bits and number of passengers in the high 3 (always `0` for opposing teams); fortify progress `0..=255` for Infantry; `0` otherwise |
 
 *(Total: 22 bytes on creation)*
 

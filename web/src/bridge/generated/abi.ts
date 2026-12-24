@@ -19,6 +19,7 @@ export const MAX_SCRAP = 2048;
 export const MAX_PROJECTILES = 2048;
 export const MAX_FX_EVENTS = 512;
 export const COMMAND_RING_CAPACITY = 1024;
+export const HELI_AUX_PASSENGERS_SHIFT = 5;
 
 // --- Entity kinds, states and flags ---
 
@@ -171,6 +172,8 @@ export const enum CommandType {
   ArtilleryCall = 28,
   SmokeCall = 29,
   MapPing = 30,
+  LoadTransport = 31,
+  UnloadTransport = 32,
 }
 
 export const enum CommandFlags {

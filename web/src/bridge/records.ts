@@ -7,12 +7,14 @@ import {
   BUILDING_STRIDE_WORDS,
   BuildingWord,
   FX_EVENT_STRIDE_WORDS,
+  HELI_AUX_PASSENGERS_SHIFT,
   FxEventWord,
   PROJECTILE_STRIDE_WORDS,
   ProjectileWord,
   SCRAP_STRIDE_WORDS,
   ScrapWord,
   UNIT_STRIDE_WORDS,
+  UnitFlags,
   UnitKind,
   UnitWord,
   type BuildingFlags,
@@ -20,11 +22,28 @@ import {
   type FxEventKind,
   type ProjectileKind,
   type SnapshotViews,
-  type UnitFlags,
 } from './abi';
 
 /** Team and player number of what belongs to nobody. */
 export const NOBODY = 255;
+
+/** What the highest byte of a helicopter's `UnitWord.MetaPacked` says. */
+export function heliRockets(aux: number): number {
+  return aux & ((1 << HELI_AUX_PASSENGERS_SHIFT) - 1);
+}
+
+export function heliPassengers(aux: number): number {
+  return aux >>> HELI_AUX_PASSENGERS_SHIFT;
+}
+
+/**
+ * Whether a unit is in a civilian building or a helicopter, so that it takes no orders. A vehicle
+ * in a factory or helipad does take them.
+ */
+export function isAboard(kind: UnitKind, flags: number): boolean {
+  const isPerson = kind === UnitKind.Infantry || kind === UnitKind.Engineer;
+  return (flags & (isPerson ? UnitFlags.Garrisoned | UnitFlags.Docked : UnitFlags.Garrisoned)) !== 0;
+}
 
 export class UnitRecord {
   public id = 0;
@@ -71,7 +90,12 @@ export class UnitRecord {
 
   /** Of a helicopter. */
   public get rockets(): number {
-    return this.aux;
+    return heliRockets(this.aux);
+  }
+
+  /** How many are aboard a helicopter. Only to be shown to its own team. */
+  public get passengers(): number {
+    return heliPassengers(this.aux);
   }
 
   /** Of infantry: from 0 to 1. */

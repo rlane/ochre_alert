@@ -29,6 +29,8 @@ pub struct ObservedUnit {
     pub max_hp: f32,
     pub flags: u32,
     pub rocket_count: u8,
+    /// How many units are inside this helicopter of the own team. Always 0 for enemies.
+    pub passengers: u8,
     /// True if this unit currently has an active order (when known, e.g. own units).
     pub is_busy: bool,
     /// True if Engineer auto-repair / auto-reclaim has been enabled.
@@ -385,6 +387,11 @@ impl<'a> BotObservation<'a> {
                 flags: u.flags[i],
                 rocket_count: if kind == UnitKind::Helicopter {
                     u.rocket_count[i]
+                } else {
+                    0
+                },
+                passengers: if u_team == team_id {
+                    u.passengers[i].len() as u8
                 } else {
                     0
                 },
