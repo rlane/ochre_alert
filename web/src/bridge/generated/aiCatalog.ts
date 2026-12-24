@@ -5,27 +5,27 @@ import type { AiProfileInfo } from '../aiCatalog';
 
 export const AI_CATALOG: readonly AiProfileInfo[] = [
   {
-    id: 'opus_med',
-    display_name: 'Opus Med',
-    tagline: 'R11 #1 · Best in 1v1 and 2v2 · Patient Tank Waves',
-    elo: 2112,
-  },
-  {
     id: 'carbon_med',
     display_name: 'Carbon Med',
-    tagline: 'R11 #2 · Strong Economy · Steady Armor Pressure',
-    elo: 1975,
+    tagline: 'R12 #1 · Best in 1v1 · Early Oil and Fast Factory',
+    elo: 1954,
+  },
+  {
+    id: 'opus_med',
+    display_name: 'Opus Med',
+    tagline: 'R12 #2 · Best in 2v2 · Patient Massed Tanks',
+    elo: 1946,
   },
   {
     id: 'sonnet_high',
     display_name: 'Sonnet High',
-    tagline: 'R11 #3 · Fast Factory · Coordinated Tank Strikes',
-    elo: 1975,
+    tagline: 'R12 #3 · Better in 2v2 · Early Infantry, Late Factory',
+    elo: 1772,
   },
   {
     id: 'neon_high',
     display_name: 'Neon High',
-    tagline: 'R11 #4 · Fastest Factory · Early Oil Derricks',
-    elo: 1873,
+    tagline: 'R12 #4 · Easiest Opponent · Fast Factory',
+    elo: 1611,
   },
 ];

@@ -64,14 +64,14 @@ impl BotDifficulty {
 /// The round of `ai_arena/tournaments` that the order of [`BotProfile::ALL`], the ratings and the
 /// taglines are based on. A test fails when there is a newer round: read its report, then update all
 /// of them (`docs/WORKER_PLAYBOOK.md`, section 4).
-pub const TOURNAMENT_ROUND: u32 = 11;
+pub const TOURNAMENT_ROUND: u32 = 12;
 
 /// An AI that players can choose, offline (`rts-wasm`) and on a server (`rts-server`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, serde::Serialize, serde::Deserialize)]
 pub enum BotProfile {
     #[default]
-    OpusMed,
     CarbonMed,
+    OpusMed,
     SonnetHigh,
     NeonHigh,
 }
@@ -95,8 +95,8 @@ struct ActiveBotProfileEntry {
 impl BotProfile {
     /// Best first, by mean score over the 1v1 and 2v2 games of [`TOURNAMENT_ROUND`].
     pub const ALL: &'static [BotProfile] = &[
-        Self::OpusMed,
         Self::CarbonMed,
+        Self::OpusMed,
         Self::SonnetHigh,
         Self::NeonHigh,
     ];
@@ -136,10 +136,10 @@ impl BotProfile {
     /// Where it is strong and how it plays, from the report of [`TOURNAMENT_ROUND`].
     fn style(self) -> &'static str {
         match self {
-            Self::OpusMed => "Best in 1v1 and 2v2 · Patient Tank Waves",
-            Self::CarbonMed => "Strong Economy · Steady Armor Pressure",
-            Self::SonnetHigh => "Fast Factory · Coordinated Tank Strikes",
-            Self::NeonHigh => "Fastest Factory · Early Oil Derricks",
+            Self::CarbonMed => "Best in 1v1 · Early Oil and Fast Factory",
+            Self::OpusMed => "Best in 2v2 · Patient Massed Tanks",
+            Self::SonnetHigh => "Better in 2v2 · Early Infantry, Late Factory",
+            Self::NeonHigh => "Easiest Opponent · Fast Factory",
         }
     }
 
@@ -152,10 +152,10 @@ impl BotProfile {
     /// Mean of the 1v1 and 2v2 ratings of [`TOURNAMENT_ROUND`].
     pub fn elo(self) -> u32 {
         match self {
-            Self::OpusMed => 2112,
-            Self::CarbonMed => 1975,
-            Self::SonnetHigh => 1975,
-            Self::NeonHigh => 1873,
+            Self::CarbonMed => 1954,
+            Self::OpusMed => 1946,
+            Self::SonnetHigh => 1772,
+            Self::NeonHigh => 1611,
         }
     }
 
@@ -827,10 +827,11 @@ mod tests {
         let catalog: serde_json::Value =
             serde_json::from_str(&BotProfile::catalog_json()).unwrap();
         assert_eq!(catalog.as_array().unwrap().len(), BotProfile::ALL.len());
-        assert_eq!(catalog[0]["id"], "sonnet_high");
+        let best = BotProfile::ALL[0];
+        assert_eq!(catalog[0]["id"], best.id());
         assert_eq!(
             catalog[0]["tagline"],
-            "R10 #1 · Best in 2v2 · Strikes with Massed Tanks"
+            format!("R{TOURNAMENT_ROUND} #1 · {}", best.style())
         );
     }
 
