@@ -1,5 +1,6 @@
-Do Phase 7 of `.agents/skills/ai-evolution-round/SKILL.md` for Round {{N}} in {{REPO}} (do NOT git commit; the driver commits). Read `ai_arena/tournaments/round_{{N}}.md`, `round_{{N}}_1v1.md`, `round_{{N}}_2v2.md` only (behavioral; do not read competitor .rs strategy files). Anchors (`hof_*`) are not in `BotProfile`.
-- `crates/rts-ai/src/lib.rs`: set `TOURNAMENT_ROUND = {{N}}`, reorder `BotProfile::ALL` by combined Mean Score (active bots only; first = `#[default]`, move the attribute), set `elo()` to each bot's Mean Elo (rounded), rewrite `style()` from the Round {{N}} reports.
-- `ai_arena/current_leaders.env` was already written by the tournament phase (`TOP1`/`TOP2` = combined #1/#2); verify it matches and that `TOP1` matches `BotProfile::default()` (arena-worker.sh test relies on it).
-- Update the DESIGN.md Section 7 bot table; regenerate `web/src/bridge/generated/aiCatalog.ts` and `crates/rts-ai/tests/golden/*.txt` with `UPDATE_GOLDEN=1 cargo test -p rts-ai --test client_catalog` and `--test golden` (PATH needs `$HOME/.cargo/bin`, `CARGO_INCREMENTAL=0`); then run both without UPDATE_GOLDEN and `cargo test -p rts-ai --no-default-features --features bot_neon_high,bot_carbon_med,bot_opus_med,bot_sonnet_high,hof_anchors competitor`. 0 warnings.
-Reply with a short summary.
+You are writing player-facing bot descriptions after Round {{N}} in {{REPO}}. Do NOT edit any file except the one below, do NOT git commit. Read ONLY `ai_arena/tournaments/round_{{N}}.md`, `round_{{N}}_1v1.md`, `round_{{N}}_2v2.md` (behavioral telemetry; never read competitor `.rs` strategy files) and, for tone, the current `style()` function in `crates/rts-ai/src/lib.rs` and the bot table in `DESIGN.md`.
+
+Write `{{RDIR}}/styles.json`: `{"<bot_id>": {"style": "...", "design": "..."}, ...}` for the four active bots (`carbon_med`, `neon_high`, `opus_med`, `sonnet_high`).
+- `style`: a short tagline shown in the game client, in the existing form `"Best in 1v1 · Early Oil and Fast Factory"` (<= ~45 chars, `·` separator, based on this round's telemetry: where the bot ranks in 1v1 vs 2v2 and what its Factory/Derrick/Tank numbers show).
+- `design`: the Playstyle cell of the DESIGN.md table, in the existing form `Best in 1v1; early oil and fast Factory`.
+Be truthful to the standings (e.g. do not call a bot "best" in a mode where it ranked lower). Reply with one line.

@@ -59,6 +59,10 @@ declare -A WT=( [carbon_med]="${CARBON_WORKTREE:-${MAIN_REPO}-wt-carbon-med}" [n
                 [opus_med]="${OPUS_WORKTREE:-${MAIN_REPO}-wt-opus-med}" [sonnet_high]="${SONNET_WORKTREE:-${MAIN_REPO}-wt-sonnet-high}" )
 declare -A LAUNCHER=( [carbon_med]=run-gemini-worker.sh [neon_high]=run-gemini-worker.sh [opus_med]=run-claude-worker.sh [sonnet_high]=run-claude-worker.sh )
 BOTS=(carbon_med neon_high opus_med sonnet_high)
+declare -A MODEL=( [carbon_med]="Gemini Carbon Medium" [neon_high]="Gemini Neon High" [opus_med]="Claude Opus Medium" [sonnet_high]="Claude Sonnet High" )
+if [ "${ROUND_STUB_WORKERS:-0}" = "1" ]; then   # test mode: no-op workers
+  for b in "${BOTS[@]}"; do LAUNCHER[$b]=stub-worker.sh; done
+fi
 WORKER_TIMEOUT="${WORKER_TIMEOUT:-55m}"
 
 render() { # render <template> <out>: fill {{PLACEHOLDERS}}
@@ -78,9 +82,27 @@ phase_prep() {
     || { echo "ERROR: working tree has uncommitted tracked/untracked changes; commit or stash first" >&2; exit 1; }
   source ai_arena/current_leaders.env
   PREV1_BOT="${TOP1#bot:}"; PREV1_COMMIT="$(git rev-parse --short HEAD)"
+  scripts/rotate-hof.py "$ROUND" "$PREV1_BOT" "$PREV1_COMMIT"
+  sed -i "s/^CURRENT_ROUND=.*/CURRENT_ROUND=${ROUND}/" ai_arena/current_leaders.env
+  log "[prep] verifying rotated Hall of Fame (0 warnings)"
+  cargo test -p rts-arena --profile arena --features hof_anchors 2>&1 | tee "$RDIR/prep_test.log" | grep -E "^test result|FAILED" || true
+  cargo test -p rts-ai --profile arena --no-default-features --features "$FEATURES" competitor 2>&1 | tee -a "$RDIR/prep_test.log" | grep -E "^test result|FAILED" || true
+  if grep -q -E "FAILED|^warning:|^error" "$RDIR/prep_test.log"; then echo "ERROR: Hall-of-Fame rotation failed verification (see $RDIR/prep_test.log)" >&2; exit 1; fi
   render scripts/round-templates/prep.md "$RDIR/prep_prompt.md"
   run_opus "$RDIR/prep_prompt.md" "$RDIR/prep_out.json"
-  for f in opus sonnet carbon neon; do [ -s "$RDIR/${f}_prompt.md" ] || { echo "ERROR: Opus did not write $RDIR/${f}_prompt.md" >&2; exit 1; }; done
+  [ -s "$RDIR/priorities.json" ] || { echo "ERROR: Opus did not write $RDIR/priorities.json" >&2; exit 1; }
+  [ -s "ai_arena/reports/round_${ROUND}_brief.md" ] || { echo "ERROR: Opus did not write the Round ${ROUND} brief" >&2; exit 1; }
+  for bot in "${BOTS[@]}"; do
+    python3 - "$bot" "${MODEL[$bot]}" "$RDIR" "$ROUND" <<'PYEOF'
+import json, sys
+bot, model, rdir, n = sys.argv[1:5]; n = int(n)
+prio = json.load(open(f"{rdir}/priorities.json"))[bot]
+t = open("scripts/round-templates/worker.md").read()
+for k, v in {"{{BOT}}": bot, "{{MODEL}}": model, "{{PRIORITY}}": prio, "{{N}}": str(n), "{{NM1}}": str(n-1), "{{NP1}}": str(n+1)}.items():
+    t = t.replace(k, v)
+open(f"{rdir}/{bot.split('_')[0]}_prompt.md", "w").write(t)
+PYEOF
+  done
   git add ai_arena/current_leaders.env "ai_arena/reports/round_${ROUND}_brief.md" crates/rts-ai/src/hof_prev1 crates/rts-ai/src/hof_prev2 \
     crates/rts-arena/src docs scripts
   git commit -m "arena: rotate dual HoF and publish Round ${ROUND} brief"
@@ -96,7 +118,7 @@ phase_launch() {
   log "[launch] starting 4 competitors"
   for bot in "${BOTS[@]}"; do
     short="${bot%%_*}"
-    ARENA_ROUND="$ROUND" setsid nohup timeout "$WORKER_TIMEOUT" scripts/${LAUNCHER[$bot]} fresh "$bot" "$RDIR/${short}_prompt.md" \
+    STUB_WORKTREE="${WT[$bot]}" ARENA_ROUND="$ROUND" setsid nohup timeout "$WORKER_TIMEOUT" scripts/${LAUNCHER[$bot]} fresh "$bot" "$RDIR/${short}_prompt.md" \
       > "$RDIR/${bot}.log" 2>&1 < /dev/null &
     echo $! > "$RDIR/${bot}.pid"
     # worktrees created by the launcher on first use start at HEAD (== PREP_HEAD)
@@ -114,7 +136,7 @@ phase_collect() {
     [ -d "$wt" ] || { echo "WARN: no worktree for $bot; keeping old code"; continue; }
     if [ "$(git -C "$wt" rev-parse HEAD)" = "$PREP_HEAD" ]; then
       echo "NUDGE: $bot has no commit; resuming once"
-      ARENA_ROUND="$ROUND" timeout 20m scripts/${LAUNCHER[$bot]} resume "$bot" \
+      STUB_WORKTREE="$wt" ARENA_ROUND="$ROUND" timeout 20m scripts/${LAUNCHER[$bot]} resume "$bot" \
         "You have not committed yet. Run test (0 warnings), then git commit your work inside your worktree and reply with the commit hash. Do not start new experiments." \
         > "$RDIR/${bot}.nudge.log" 2>&1 || echo "WARN: nudge for $bot failed"
     fi
@@ -341,8 +363,10 @@ phase_catalog() {
   log "[catalog] Opus catalog/golden update"
   render scripts/round-templates/catalog.md "$RDIR/catalog_prompt.md"
   run_opus "$RDIR/catalog_prompt.md" "$RDIR/catalog_out.json"
+  [ -s "$RDIR/styles.json" ] || echo "WARN: Opus did not write $RDIR/styles.json; keeping old playstyle text"
+  scripts/update-catalog.py "$ROUND"
   cargo test -p rts-ai --test client_catalog --test golden 2>&1 | tee "$RDIR/catalog_test.log" | grep -E "^test result|FAILED" || true
-  grep -q FAILED "$RDIR/catalog_test.log" && { echo "ERROR: catalog/golden tests failed" >&2; exit 1; }
+  ! grep -q FAILED "$RDIR/catalog_test.log" || { echo "ERROR: catalog/golden tests failed" >&2; exit 1; }
   scripts/agy-quota.sh snap "$ROUND" after > /dev/null || echo "warning: agy usage failed"
   { echo "# Round ${ROUND} run summary"; echo; sed -n '/^## Combined/,$p' "ai_arena/tournaments/round_${ROUND}.md"
     echo; echo "## Quota used"; scripts/agy-quota.sh report "$ROUND" || true; } > "$RDIR/summary.md"
