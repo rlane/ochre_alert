@@ -109,11 +109,16 @@ export class Commands {
     this.sim.issue({ type: 'holdFire', unitIds, enable: undefined });
   }
 
+  /** Sends the infantry and engineers inside. */
   public garrison(buildingId: number, x: number, z: number, shiftQueue = false): boolean {
-    const infantry = this.sim.selection.unitIdsOfKind(UnitKind.Infantry);
-    if (infantry.length === 0) return false;
-    this.sim.orders.add(infantry, x, z, shiftQueue, 'garrison');
-    return this.sim.issue({ type: 'garrison', unitIds: infantry, buildingId, shiftQueue });
+    const { selection, orders } = this.sim;
+    const unitIds = [
+      ...selection.unitIdsOfKind(UnitKind.Infantry),
+      ...selection.unitIdsOfKind(UnitKind.Engineer),
+    ];
+    if (unitIds.length === 0) return false;
+    orders.add(unitIds, x, z, shiftQueue, 'garrison');
+    return this.sim.issue({ type: 'garrison', unitIds, buildingId, shiftQueue });
   }
 
   // --- Engineers ---

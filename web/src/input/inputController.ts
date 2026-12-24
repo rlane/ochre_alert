@@ -13,7 +13,7 @@ import {
   UnitWord,
   isCivilian,
 } from '../bridge/abi';
-import { buildingCost } from '../bridge/gameVars';
+import { buildingCost, vars } from '../bridge/gameVars';
 import { footprintOf, roofHeightOf } from '../bridge/looks';
 import { isProductionBuilding } from '../bridge/production';
 import type { SimBridge } from '../bridge/simBridge';
@@ -648,7 +648,7 @@ export class InputController {
       if (this.sim.selection.count === 0) return;
 
       // Context-sensitive entity right-click check before starting formation drag
-      if (this.tryContextRightClick(e.clientX, e.clientY, rect, e.shiftKey)) {
+      if (this.tryContextRightClick(e.clientX, e.clientY, rect, e.shiftKey, e.ctrlKey)) {
         return;
       }
 
@@ -815,7 +815,9 @@ export class InputController {
     clientX: number,
     clientY: number,
     rect: DOMRect,
-    shiftQueue: boolean
+    shiftQueue: boolean,
+    /** Sends engineers inside damaged buildings too, instead of repairing them from outside. */
+    preferInside: boolean
   ): boolean {
     const hasEngineer = this.sim.selection.unitIdsOfKind(UnitKind.Engineer).length > 0;
     const hasInfantry = this.sim.selection.unitIdsOfKind(UnitKind.Infantry).length > 0;
@@ -859,8 +861,9 @@ export class InputController {
         if (hasEngineer) {
           const canRepairCivilian =
             hitCivilian &&
+            !preferInside &&
             (bHit.flags & BuildingFlags.Ruined) === 0 &&
-            bHit.hpRatio < 2 / 3 - 1e-4;
+            bHit.hpRatio < vars.repair.garrison_max - 1e-4;
           const canRepairStructure =
             !hitCivilian &&
             (bHit.hpRatio < 0.99 || (bHit.flags & BuildingFlags.UnderConstruction) !== 0);
@@ -871,7 +874,7 @@ export class InputController {
           }
         }
       }
-      if (hasInfantry && hitCivilian && (bHit.flags & BuildingFlags.Ruined) === 0) {
+      if ((hasInfantry || hasEngineer) && hitCivilian && (bHit.flags & BuildingFlags.Ruined) === 0) {
         this.sim.commands.garrison(bHit.entityId, bHit.x, bHit.z, shiftQueue);
         return true;
       }

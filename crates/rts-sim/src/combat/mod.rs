@@ -9,7 +9,7 @@
 //! - [`fire_plan`]: where the unit aims, and the shot it fires.
 //! - [`fire`]: carries out planned shots: cooldowns, ammunition, and rays that hit at once.
 //! - [`ordnance`]: moves shells and rockets each tick, and detonates them.
-//! - [`garrison`]: whether a hit on a building also hurts the infantry inside.
+//! - [`garrison`]: whether a hit on a building also hurts the units inside.
 //! - [`damage`] and [`suppression`]: what a hit does to units and buildings.
 //! - [`crush`] and [`cleanup`]: tanks driving over infantry, and removal of the dead.
 

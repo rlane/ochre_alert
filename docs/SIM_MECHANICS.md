@@ -55,7 +55,7 @@ The numbers behind the rules in [DESIGN.md](../DESIGN.md). Most are defaults of 
 - **Fortify:** `0.34×` dmg, crush-immune, instant Bazookas, tighter aim (`0.72×` rifle spread, `0.75×` bazooka), `3.5s` dig-in / `2.0s` pack-up (cannot shoot while doing either). `Move`, `FormationMove`, `AttackMove` and `Garrison` orders pack up automatically, including mid dig-in or queued behind `Fortify`, so a separate unfortify order is wasted.
 - **Forest and garrison cover:** `0.60×` dmg (combined with Fortify, floored at **`0.28×`**) and stealth (`3.2`t detect / `2.5s` fire reveal). Forest blocks Tanks.
 - **Shots into garrisons:** An explosion that damages a civilian building also has a **`15%`** chance to hit each unit inside; a bullet has a `15%` chance to hit one of them. The garrison cover above applies, and the building takes its normal damage too.
-- **Garrison reach:** Infantry see and shoot **`5%`** further from a CivilianSmall, `10%` from a CivilianLarge, `15%` from a CivilianBlock and `20%` from a CivilianTower.
+- **Garrison reach:** Units inside see and shoot **`5%`** further from a CivilianSmall, `10%` from a CivilianLarge, `15%` from a CivilianBlock and `20%` from a CivilianTower.
 - **Crop cover:** `0.80×` dmg for Infantry and stealth that enemies break within **`12`** tiles (or for `2.5s` after firing). No speed change for any unit, buildable. Garrisoning beside a field still gives full garrison cover.
 - **Infantry Passive Healing:** After **`10.0s`** out of combat, Infantry regenerate **`1.0 HP/s`** up to **`65%` max HP**, on the ground and garrisoned.
 - **Full Friendly Fire & Splash:** Non-direct AoE splash deals `0.75×` damage. Units hold fire if an ally is in the firing corridor (`UNIT_FLAG_LOF_BLOCKED`).
@@ -66,10 +66,10 @@ The numbers behind the rules in [DESIGN.md](../DESIGN.md). Most are defaults of 
 | **Barracks** | 1200 | 25.0s | 2000 | 4×4 | 18.0 | Engineer, Infantry |
 | **Factory** | 2200 | 40.0s | 3000 | 5×5 | 18.0 | Tank |
 | **Helipad** | 2000 | 35.0s | 2500 | 4×4 | 20.0 | Helicopter (reloads rockets) |
-| **CivilianSmall** | — | — | 900 | 3×3 | 14.0 | 6 Infantry; ejects them at `<= 25%` HP |
-| **CivilianLarge** | — | — | 1800 | 5×4 | 14.0 | 12 Infantry; ejects them at `<= 25%` HP |
-| **CivilianBlock** | — | — | 2800 | 6×6 | 14.0 | 16 Infantry; ejects them at `<= 25%` HP |
-| **CivilianTower** | — | — | 4500 | 8×8 | 14.0 | 20 Infantry; ejects them at `<= 25%` HP |
+| **CivilianSmall** | — | — | 900 | 3×3 | 14.0 | 6 Infantry or Engineers; ejects them at `<= 25%` HP |
+| **CivilianLarge** | — | — | 1800 | 5×4 | 14.0 | 12 Infantry or Engineers; ejects them at `<= 25%` HP |
+| **CivilianBlock** | — | — | 2800 | 6×6 | 14.0 | 16 Infantry or Engineers; ejects them at `<= 25%` HP |
+| **CivilianTower** | — | — | 4500 | 8×8 | 14.0 | 20 Infantry or Engineers; ejects them at `<= 25%` HP |
 | **OilDerrick** | — | — | Indestructible | 4×4 | 10.0 | — |
 
 Civilian footprints are those of the plain models. On standard and seeded maps each building has one of 80 models with its own footprint near that size: see [`maps/BUILDING_STUDY.md`](maps/BUILDING_STUDY.md).
@@ -84,13 +84,14 @@ Civilian footprints are those of the plain models. On standard and seeded maps e
 - **Building repair:** **`35.0 HP/s`** with diminishing returns **`2 - 0.5^(n-1)`** (1 Eng = `35`, 2 Eng = `52.5`, 3 Eng = `61.25` HP/s).
 - **Repair cost:** a full HP bar costs **`18%`** of the building/unit cost; with `< 50` credits, repair continues at **`50%` speed for free**.
 - **Garrisoned civilian repair:** Engineers can repair friendly-garrisoned Civilian buildings up to **`2/3` max HP**. Auto-repair prioritizes Production -> Garrisoned Civilian -> Damaged Tank.
+- **Repair from inside:** Engineers can `Garrison` like Infantry, one slot each. Together they repair their building for free at **`8 HP/s`** with the same diminishing returns (3 Eng = `14` HP/s) up to **`2/3` max HP**, once it has not been hit for **`5 s`**. They carry out no other orders until they leave.
 - **Tank field repair:** **`28 HP/s`** up to **`50%` max HP**, also done automatically by Engineers with `auto_repair = true` (`EngineerAutoMode`).
 - **Docked repair:** Factory `70 HP/s`, Helipad `50 HP/s`, both to `100%` HP, then the unit leaves for the rally point; rocket reload takes `4.0s`.
 
 ## 5. `PlayerCommand`, `BotObservation` & Full Player-Ability Parity
 - **Available `PlayerCommand` variants (100% human/AI parity — all 23 commands):**
   - **Movement & Combat:** `Move`, `FormationMove`, `AttackMove`, `AttackEntity`, `Stop`, `Fortify`, `HoldFire { player_id, unit_ids, enable: Option<bool> }` (toggles/sets `UNIT_FLAG_HOLD_FIRE` on owned Infantry, including garrisoned Infantry or owned garrisoned Civilian Building IDs).
-  - **Garrison & Buildings:** `Garrison`, `Ungarrison`, `BuildOrder`, `QueueUnit`, `CancelQueue`, `SetRally`. All but `Garrison` and `Ungarrison` also work on a building under construction: units are paid for when queued and trained once it is finished. `CancelQueue` with a slot of `8` or more cancels the unfinished building itself.
+  - **Garrison & Buildings:** `Garrison` (Infantry and Engineers), `Ungarrison`, `BuildOrder`, `QueueUnit`, `CancelQueue`, `SetRally`. All but `Garrison` and `Ungarrison` also work on a building under construction: units are paid for when queued and trained once it is finished. `CancelQueue` with a slot of `8` or more cancels the unfinished building itself.
   - **Engineer & Vehicle Service:** `RepairOrAssist` (builds/repairs structures or captures Oil Derricks), `CollectScrap`, `EngineerAutoMode`, `HelipadReload`, `RepairUnit { player_id, engineer_ids, unit_id, shift_queue }` (Engineer field-repairs friendly Tank at `28 HP/s` up to `50%` HP), `RepairAtBuilding { player_id, unit_ids, building_id, shift_queue }` (docks Tank in Factory [`70 HP/s`] or Helicopter in Helipad [`50 HP/s` + reload] to `100%` HP; `building_id = 0` picks nearest free matching building), `EjectDocked { player_id, building_id }` (immediately ejects docked vehicle at current HP).
   - **Off-Map Support & Team Comms:**
     - `ArtilleryCall { player_id, x, z }`: **`$1,000`**, **`60 s`** cooldown, requires Explored/Visible FoW (`15.0 s` warning, `6` heavy shells at `260` core dmg with `8.0`t splash, `11.25`t Visible / `27.0`t Shroud scatter, `0.75×` vs fortified Infantry).

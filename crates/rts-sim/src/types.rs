@@ -183,6 +183,12 @@ impl UnitKind {
         }
     }
 
+    /// Whether it can go inside civilian buildings.
+    #[inline]
+    pub const fn can_garrison(self) -> bool {
+        matches!(self, Self::Engineer | Self::Infantry)
+    }
+
     /// Physical collision radius in tiles (tuned for readable non-stacking separation).
     #[inline]
     pub const fn radius(self) -> f32 {

@@ -454,6 +454,8 @@ export const HELP_SECTIONS: readonly { title: string; rows: readonly HelpRow[] }
       { actions: ['buildHelipad'] },
       { actions: ['autoRepair'] },
       { actions: ['areaScrap'] },
+      { keys: 'RMB House', text: 'Repair ours if damaged, else garrison (repairs it slowly)' },
+      { keys: 'Ctrl + RMB House', text: 'Always garrison' },
     ],
   },
   {

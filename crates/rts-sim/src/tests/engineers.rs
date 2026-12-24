@@ -959,3 +959,141 @@ fn docked_repair_always_finishes_and_uses_rally_point() {
         }
     }
 }
+
+/// Engineers inside a building count as its garrison, and repair it slowly and for free while
+/// nobody shoots at it. They keep other orders for when they are out again.
+#[test]
+fn engineers_repair_the_building_they_are_in() {
+    use crate::types::{UNIT_FLAG_GARRISONED, UNIT_FLAG_WORKING};
+
+    let mut w = new_open_arena();
+    w.players[0].passive_income_per_sec = 0.0;
+    w.players[0].credits = 500.0;
+    let civ = w.spawn_match_building(
+        BuildingKind::CivilianSmall,
+        NEUTRAL_ID,
+        NEUTRAL_ID,
+        120.0,
+        120.0,
+        1.0,
+    );
+    let hp = |w: &World| w.buildings.hp[w.buildings.index_of(civ).unwrap()];
+    let bi = w.buildings.index_of(civ).unwrap();
+    w.buildings.hp[bi] = 300.0;
+    let engineers: Vec<u32> = [118.0, 120.0, 122.0]
+        .map(|z| w.spawn_match_unit(UnitKind::Engineer, 0, 0, 124.0, z, 0.0))
+        .to_vec();
+    let tank = w.spawn_match_unit(UnitKind::Tank, 0, 0, 124.0, 124.0, 0.0);
+    let garrison = |w: &mut World, unit_ids: Vec<u32>| {
+        w.apply_player_command(PlayerCommand::Garrison {
+            player_id: 0,
+            unit_ids,
+            building_id: civ,
+            shift_queue: false,
+        });
+        for _ in 0..20 {
+            w.step();
+        }
+    };
+
+    garrison(&mut w, vec![engineers[0], tank]);
+    let bi = w.buildings.index_of(civ).unwrap();
+    assert_eq!(w.buildings.garrison_units[bi], [engineers[0]], "tanks don't fit");
+    assert_eq!(w.building_garrison_occupant(bi), Some((0, 0)));
+    let ui = w.units.index_of(engineers[0]).unwrap();
+    assert!(!w.is_unit_visible_to_team(ui, 1));
+
+    let gain_per_sec = |w: &mut World| {
+        let before = hp(w);
+        for _ in 0..20 {
+            w.step();
+        }
+        hp(w) - before
+    };
+    let one = gain_per_sec(&mut w);
+    assert!((one - 8.0).abs() < 0.1, "one engineer: {one}");
+    garrison(&mut w, engineers.clone());
+    let three = gain_per_sec(&mut w);
+    assert!((three - 14.0).abs() < 0.1, "three engineers: {three}");
+    assert_eq!(w.players[0].credits, 500.0, "it is free");
+
+    // A hit stops the work for a while.
+    let bi = w.buildings.index_of(civ).unwrap();
+    w.buildings.time_since_damaged[bi] = 0.0;
+    assert_eq!(gain_per_sec(&mut w), 0.0);
+    let ui = w.units.index_of(engineers[0]).unwrap();
+    assert_eq!(w.units.flags[ui] & UNIT_FLAG_WORKING, 0);
+    for _ in 0..80 {
+        w.step();
+    }
+    assert!(gain_per_sec(&mut w) > 13.0);
+
+    // Orders to repair from outside, or to go elsewhere, wait until the engineers leave.
+    w.apply_player_command(PlayerCommand::RepairOrAssist {
+        player_id: 0,
+        engineer_ids: vec![engineers[0]],
+        building_id: civ,
+        shift_queue: false,
+    });
+    assert!((gain_per_sec(&mut w) - 14.0).abs() < 0.1);
+    assert_eq!(w.players[0].credits, 500.0);
+
+    // Two thirds of full health is all that anyone can restore.
+    let bi = w.buildings.index_of(civ).unwrap();
+    let cap = w.buildings.max_hp[bi] * w.vars.repair.garrison_max;
+    w.buildings.hp[bi] = cap - 5.0;
+    gain_per_sec(&mut w);
+    assert_eq!(hp(&w), cap);
+    let bi = w.buildings.index_of(civ).unwrap();
+    w.buildings.hp[bi] = cap + 50.0;
+    gain_per_sec(&mut w);
+    assert_eq!(hp(&w), cap + 50.0);
+
+    w.apply_player_command(PlayerCommand::Ungarrison {
+        player_id: 0,
+        building_id: civ,
+    });
+    w.step();
+    for id in engineers {
+        let ui = w.units.index_of(id).unwrap();
+        assert_eq!(w.units.flags[ui] & UNIT_FLAG_GARRISONED, 0);
+    }
+}
+
+#[test]
+fn shots_at_a_building_interrupt_the_engineers_inside() {
+    let mut w = new_open_arena();
+    let civ = w.spawn_match_building(
+        BuildingKind::CivilianLarge,
+        NEUTRAL_ID,
+        NEUTRAL_ID,
+        120.0,
+        120.0,
+        1.0,
+    );
+    let engineer = w.spawn_match_unit(UnitKind::Engineer, 0, 0, 124.5, 120.0, 0.0);
+    w.apply_player_command(PlayerCommand::Garrison {
+        player_id: 0,
+        unit_ids: vec![engineer],
+        building_id: civ,
+        shift_queue: false,
+    });
+    let tank = w.spawn_match_unit(UnitKind::Tank, 1, 1, 145.0, 120.0, std::f32::consts::PI);
+    w.apply_player_command(PlayerCommand::AttackEntity {
+        player_id: 1,
+        unit_ids: vec![tank],
+        target_id: civ,
+        shift_queue: false,
+    });
+    let bi = w.buildings.index_of(civ).unwrap();
+    w.buildings.hp[bi] = 1100.0;
+    w.buildings.time_since_damaged[bi] = 0.0;
+    let mut last = 1100.0;
+    for _ in 0..200 {
+        w.step();
+        let hp = w.buildings.hp[w.buildings.index_of(civ).unwrap()];
+        assert!(hp <= last, "no repair between shots");
+        last = hp;
+    }
+    assert!(last < 600.0, "the tank hit it: {last}");
+}

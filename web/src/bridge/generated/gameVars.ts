@@ -277,6 +277,8 @@ export const DEFAULT_GAME_VARS = {
     tank_per_sec: 28.0,
     tank_max: 0.5,
     garrison_max: 0.6666667,
+    inside_per_sec: 8.0,
+    inside_delay: 5.0,
     factory_per_sec: 70.0,
     helipad_per_sec: 50.0,
     cost: 0.18,

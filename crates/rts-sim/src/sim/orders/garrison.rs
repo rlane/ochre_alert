@@ -1,4 +1,4 @@
-//! Infantry entering and holding civilian buildings.
+//! Infantry and engineers entering and holding civilian buildings.
 
 use super::Goal;
 use crate::sim::World;
@@ -131,7 +131,8 @@ impl World {
 
     /// Places garrisoned unit `i` on free ground near `(x, z)`. The caller updates the building.
     fn leave_garrison(&mut self, i: usize, x: f32, z: f32) {
-        let (ex, ez) = self.find_clear_unit_spawn(UnitKind::Infantry, self.units.team[i], x, z);
+        let kind = UnitKind::from_u8(self.units.kind[i]).unwrap_or(UnitKind::Infantry);
+        let (ex, ez) = self.find_clear_unit_spawn(kind, self.units.team[i], x, z);
         self.units.pos_x[i] = ex;
         self.units.pos_z[i] = ez;
         self.units.pos_y[i] = self.terrain.sample_height(ex, ez);
@@ -141,7 +142,7 @@ impl World {
         self.units.flags[i] &= !(UNIT_FLAG_GARRISONED | UNIT_COVER_FLAGS);
     }
 
-    /// Orders all of the player's infantry out of building `bi`.
+    /// Orders all of the player's units out of building `bi`.
     pub(in crate::sim) fn empty_garrison(&mut self, player_id: u8, bi: usize) {
         let bx = self.buildings.pos_x[bi];
         let bz = self.buildings.pos_z[bi];

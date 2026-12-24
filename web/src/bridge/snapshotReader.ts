@@ -4,8 +4,12 @@ import {
   FowState,
   HeaderWord,
   createLocalSnapshotViews,
+  UNIT_STRIDE_WORDS,
+  UnitFlags,
+  UnitWord,
   type BuildingKind,
   type SnapshotViews,
+  type UnitKind,
 } from './abi';
 
 export interface BuildingInfo {
@@ -55,6 +59,23 @@ export class SnapshotReader {
       }
     }
     return null;
+  }
+
+  /** How many units of a kind are in a building's garrison, among those that the player can see. */
+  public countInside(building: BuildingInfo, kind: UnitKind): number {
+    const { unitsF32: f32, unitsU32: u32 } = this.views;
+    let count = 0;
+    for (let i = 0; i < this.getUnitCount(); i++) {
+      const base = i * UNIT_STRIDE_WORDS;
+      const isInside =
+        (u32[base + UnitWord.Flags] & UnitFlags.Garrisoned) !== 0 &&
+        (u32[base + UnitWord.MetaPacked] & 0xff) === kind &&
+        // They are at its center.
+        Math.abs(f32[base + UnitWord.PosX] - building.x) < 0.5 &&
+        Math.abs(f32[base + UnitWord.PosZ] - building.z) < 0.5;
+      if (isInside) count++;
+    }
+    return count;
   }
 
   public getUnitCount(): number {

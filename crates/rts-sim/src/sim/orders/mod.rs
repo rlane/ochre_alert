@@ -244,6 +244,11 @@ impl World {
                 self.regenerate_infantry(i, dt);
                 self.step_fortify_timer(i, dt);
             }
+            if kind == UnitKind::Engineer && (self.units.flags[i] & UNIT_FLAG_GARRISONED) != 0 {
+                // It can't reach any other work until it leaves.
+                self.repair_from_inside(i, &mut crews);
+                continue;
+            }
 
             let Some(order) = self.units.order_queue[i].front().copied() else {
                 continue;
@@ -269,7 +274,7 @@ impl World {
         crews: &mut Crews,
     ) {
         let able = match order {
-            UnitOrder::Garrison { .. } => kind == UnitKind::Infantry,
+            UnitOrder::Garrison { .. } => kind.can_garrison(),
             UnitOrder::RepairUnit { .. } => kind == UnitKind::Engineer,
             UnitOrder::HelipadReload { .. } => kind == UnitKind::Helicopter,
             UnitOrder::RepairAtBuilding { .. } => kind == UnitKind::Tank,

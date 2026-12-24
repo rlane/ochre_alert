@@ -664,6 +664,13 @@ export class HudOverlay {
         pills.push(
           `<span class="unit-pill" style="border-color:#52c4ff;">Garrison: ${first.garrison} / ${cap}</span>`
         );
+        const engineers = this.sim.countInside(first, UnitKind.Engineer);
+        if (engineers > 0) {
+          const repairing = first.hpRatio < vars.repair.garrison_max - 1e-3 ? ' (repairing)' : '';
+          pills.push(
+            `<span class="unit-pill" style="border-color:#ffd23f;">Engineers inside: ${engineers}${repairing}</span>`
+          );
+        }
       }
 
       const servicingBldg = producers.find(

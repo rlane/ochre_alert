@@ -22,6 +22,8 @@ pub(super) struct Crews {
     pub(super) derricks: Vec<DerrickCrew>,
     /// The owner of each engineer, by building index.
     buildings: Vec<Vec<u8>>,
+    /// How many work from inside, by building index.
+    inside: Vec<u8>,
     /// Unit index of each tank being repaired, with the owner of each engineer.
     tanks: Vec<(usize, Vec<u8>)>,
 }
@@ -31,6 +33,7 @@ impl Crews {
         Self {
             derricks: vec![DerrickCrew::default(); building_count],
             buildings: vec![Vec::new(); building_count],
+            inside: vec![0; building_count],
             tanks: Vec::new(),
         }
     }
@@ -331,6 +334,21 @@ impl World {
             || self.buildings.hp[bi] < cap_hp - tolerance
     }
 
+    /// Lets a garrisoned engineer help to repair the building it is in, once that is no longer
+    /// under fire.
+    pub(super) fn repair_from_inside(&mut self, i: usize, crews: &mut Crews) {
+        let building_id = self.units.garrison_building_id[i];
+        let Some(bi) = self.buildings.index_of(building_id) else {
+            return;
+        };
+        if self.buildings.time_since_damaged[bi] >= self.vars.repair.inside_delay
+            && self.building_needs_work(bi, self.units.team[i])
+        {
+            self.units.flags[i] |= UNIT_FLAG_WORKING;
+            crews.inside[bi] = crews.inside[bi].saturating_add(1);
+        }
+    }
+
     pub(super) fn work_on_tank(&mut self, i: usize, unit_id: u32, crews: &mut Crews) {
         let Some(ti) = self
             .units
@@ -400,6 +418,17 @@ impl World {
 
     pub(super) fn advance_construction_and_repair(&mut self, crews: &Crews, dt: f32) {
         for bi in 0..self.buildings.len() {
+            let idle_sec = &mut self.buildings.time_since_damaged[bi];
+            *idle_sec = (*idle_sec + dt).min(60.0);
+            // A building placed this tick has no crew inside.
+            let inside = crews.inside.get(bi).copied().unwrap_or(0);
+            if inside > 0 {
+                let cap_hp = self.buildings.max_hp[bi] * self.vars.repair.garrison_max;
+                let hp_per_sec = self.vars.repair.inside_per_sec
+                    * engineer_building_repair_mult(usize::from(inside));
+                // Never lowers it: see `building_needs_work`.
+                self.buildings.hp[bi] = (self.buildings.hp[bi] + hp_per_sec * dt).min(cap_hp);
+            }
             let engineers = self.buildings.engineers_working[bi];
             if engineers == 0 || (self.buildings.flags[bi] & BLDG_FLAG_ALIVE) == 0 {
                 continue;

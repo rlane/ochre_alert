@@ -154,6 +154,9 @@ pub(super) fn damage_building(
 ) {
     let was_standing = buildings.hp[bi] > 0.0;
     buildings.hp[bi] = (buildings.hp[bi] - amount).max(0.0);
+    if amount > 0.0 {
+        buildings.time_since_damaged[bi] = 0.0;
+    }
     let is_enemy = buildings.team[bi] != NEUTRAL_ID && buildings.team[bi] != attacker_team;
     if was_standing && buildings.hp[bi] <= 0.0 && is_enemy {
         fx.building_kills.push(attacker_player);

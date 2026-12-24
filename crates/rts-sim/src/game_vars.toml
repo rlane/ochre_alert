@@ -77,8 +77,8 @@ scrap = 0.5
 
 # --- Buildings ---
 # build_time: for one engineer.
-# garrison: how many infantry fit inside.
-# garrison_reach: added share of vision and weapon range for infantry inside.
+# garrison: how many units fit inside.
+# garrison_reach: added share of vision and weapon range for units inside.
 
 [buildings.barracks]
 max_hp = 2000.0
@@ -274,7 +274,7 @@ min_mult = 0.28              # the least that the above can multiply to
 tank_shell_fortified_mult = 0.28 # further reduction of tank shells against fortified infantry
 artillery_fortified_mult = 0.75  # artillery against fortified infantry, in place of fortified_mult
 collapse_hp = 0.25           # share of full health left to infantry whose building collapses
-bullet_garrison_chance = 0.15 # that a bullet hitting a building also hits one of the infantry inside
+bullet_garrison_chance = 0.15 # that a bullet hitting a building also hits one of the units inside
 blast_garrison_chance = 0.15 # ... that an explosion damaging it also hits each of them
 
 [stealth]
@@ -304,6 +304,8 @@ building_per_sec = 35.0      # health per second, by one engineer
 tank_per_sec = 28.0          # ... for a tank in the field
 tank_max = 0.5               # share of full health that field repair stops at
 garrison_max = 0.6666667     # ... that repair of a civilian building stops at
+inside_per_sec = 8.0         # ... for an engineer inside a civilian building, for free
+inside_delay = 5.0           # seconds without damage before that starts
 factory_per_sec = 70.0       # for a tank in a factory
 helipad_per_sec = 50.0       # for a helicopter on a helipad
 cost = 0.18                  # price of repairing all health, as a share of what the thing costs

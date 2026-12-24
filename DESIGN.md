@@ -131,6 +131,7 @@ graph LR
 - **Sight hierarchy:** Helicopter > Tank > Infantry > Engineer. Tank sight is deliberately much shorter than Tank cannon range, rewarding forward scouting by Infantry or Helicopters.
 - **Engineer:**
   - Builds Barracks (`B`), Factory (`V`), and Helipad (`N`); repairs buildings, field-repairs Tanks, captures Oil Derricks, and reclaims scrap.
+  - Can garrison Civilian Buildings, which it repairs slowly and for free from inside while nobody shoots at them.
   - Supports **Auto-Repair (`Q`)** and **Area-Scrap Collect (`G`)** automation toggles.
 - **Infantry:**
   - **Rifle:** Engages ground Infantry and Engineers only (never Helicopters).
@@ -158,7 +159,7 @@ graph LR
 | **Barracks** | Trains `[Z]` Infantry, `[X]` Engineer; primary Engineer auto-respawn anchor |
 | **Factory** | Trains `[Z]` Tank; repairs one docked Tank at a time (`[U]` Eject) |
 | **Helipad** | Trains `[Z]` Helicopter; reloads and repairs one docked Helicopter at a time (`[U]` Eject) |
-| **Civilian House** *(Small)*, **Civilian Block** *(Large)*, **Apartment Block** and **Office Tower** | Neutral; garrisonable by Infantry for cover, stealth and a slightly longer view and weapon range, more so in larger buildings; some shots and explosions still reach the Infantry inside; ejects survivors when close to collapse. All of them block shots but not sight; Helicopters are drawn rising over the tall ones, but fly at their normal height in the simulation |
+| **Civilian House** *(Small)*, **Civilian Block** *(Large)*, **Apartment Block** and **Office Tower** | Neutral; garrisonable by Infantry and Engineers for cover, stealth and a slightly longer view and weapon range, more so in larger buildings; some shots and explosions still reach the units inside; ejects survivors when close to collapse. All of them block shots but not sight; Helicopters are drawn rising over the tall ones, but fly at their normal height in the simulation |
 | **Oil Derrick** | Neutral, indestructible; captured by Engineers, faster together. Progress holds briefly before it decays |
 
 *Note: There are intentionally no static turrets, walls, or power plants.*

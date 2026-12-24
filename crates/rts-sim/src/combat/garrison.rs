@@ -1,4 +1,4 @@
-//! Walls stop most, but not all, of what is fired at the infantry inside a building.
+//! Walls stop most, but not all, of what is fired at the units inside a building.
 
 use super::damage::{apply_ordnance_unit_damage, apply_unit_damage};
 use super::random::{det_chance, det_index};

@@ -75,13 +75,14 @@ impl World {
                 shift_queue,
             } => {
                 let order = UnitOrder::Garrison { building_id };
-                self.order_units_of_kind(
-                    player_id,
-                    &unit_ids,
-                    UnitKind::Infantry,
-                    order,
-                    shift_queue,
-                );
+                for uid in unit_ids {
+                    let Some(ui) = self.owned_unit_index(player_id, uid) else {
+                        continue;
+                    };
+                    if UnitKind::from_u8(self.units.kind[ui]).is_some_and(UnitKind::can_garrison) {
+                        self.push_unit_order(ui, order, shift_queue);
+                    }
+                }
             }
             PlayerCommand::Ungarrison {
                 player_id,

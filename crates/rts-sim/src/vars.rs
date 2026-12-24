@@ -164,6 +164,8 @@ var_structs! {
         tank_per_sec: f32,
         tank_max: f32,
         garrison_max: f32,
+        inside_per_sec: f32,
+        inside_delay: f32,
         factory_per_sec: f32,
         helipad_per_sec: f32,
         cost: f32,
@@ -251,7 +253,7 @@ impl GameVars {
     }
 
     /// Multiplier of the vision and weapon range of unit `ui`: more than 1 inside a building, which
-    /// lets infantry look out from upstairs.
+    /// lets units look out from upstairs.
     #[inline]
     pub(crate) fn reach_mult(
         &self,
@@ -498,7 +500,7 @@ pub(crate) fn limits(path: &str) -> (f64, f64) {
         | "ready_rack_refill_time" => (0.05, 3000.0),
         "capture_hold_time" => (0.0, 3000.0),
         // The simulation stops counting at 60 seconds.
-        "regen_delay" => (0.0, 60.0),
+        "regen_delay" | "inside_delay" => (0.0, 60.0),
         "empty_rack_reload_mult" => (0.01, 100.0),
         "garrison_reach" => (0.0, 10.0),
         "tank_max"

@@ -181,7 +181,7 @@ fn eject_docked_units(
     }
 }
 
-/// Puts the infantry inside a collapsed civilian building around it, badly hurt. Returns how many.
+/// Puts the units inside a collapsed civilian building around it, badly hurt. Returns how many.
 fn eject_garrison(
     vars: &GameVars,
     units: &mut UnitStore,
@@ -207,15 +207,16 @@ fn eject_garrison(
         let Some(ui) = units.index_of(uid) else {
             continue;
         };
+        let kind = UnitKind::from_u8(units.kind[ui]).unwrap_or(UnitKind::Infantry);
         let ang = (slot as f32) * 1.15;
         let dist = 2.6 + ((slot / 6) as f32) * 1.5;
         let raw_x = (bx + ang.cos() * dist).clamp(2.5, terrain.width as f32 - 2.5);
         let raw_z = (bz + ang.sin() * dist).clamp(2.5, terrain.height as f32 - 2.5);
         let (ex, ez) = terrain.find_nearest_footprint_passable(
-            UnitKind::Infantry,
+            kind,
             raw_x,
             raw_z,
-            UnitKind::Infantry.footprint_clearance_margin(),
+            kind.footprint_clearance_margin(),
             8,
         );
         units.pos_x[ui] = ex;

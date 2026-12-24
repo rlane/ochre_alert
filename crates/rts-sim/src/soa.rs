@@ -356,6 +356,9 @@ soa_store! {
         pub garrison_units: Vec<u32> = Vec::new();
         pub reloading_heli_id: u32 = 0;
         pub engineers_working: u8 = 0;
+        /// Seconds since the building last took damage, counted up to 60.
+        #[serde(default)]
+        pub time_since_damaged: f32 = 60.0, missing = 60.0;
         /// Team currently channeling capture on an `OilDerrick` (`NEUTRAL_ID` = 255 = none).
         #[serde(default)]
         pub capture_team: u8 = crate::types::NEUTRAL_ID, missing = crate::types::NEUTRAL_ID;
