@@ -20,6 +20,9 @@ Execute a complete competitive AI evolution round (`Round N`) for the 4 active m
 > - Delegate heavy analysis, Hall-of-Fame rotation, round briefing prep, prompt drafting, and post-tournament catalog updates to headless **Claude Opus** (`claude --model opus --effort medium`).
 > - Use **`scripts/finish-round.sh <N>`** to execute Phases 4–6 deterministically in a single command (cutting coordinator turns from ~45 to ~10).
 >
+> - **Worker edit & context discipline (measured: output tokens + context re-reads drive Gemini quota):** every worker brief must say (a) make SMALL edits: patch only the changed lines via `Edits` hunks — never re-emit whole functions or files, and no single `edit_file` call over ~8 KB; (b) when context reaches ~200k tokens, compact/summarize and continue (Claude: `/compact`; Gemini workers: write progress to `NOTES.md`, then continue from a short self-summary instead of carrying the whole history); (c) read ~100-line slices, never whole files. Behavior-preserving refactors are done once, not every round.
+> - **Quota accounting:** the coordinator runs `scripts/agy-quota.sh snap <N> before` at the start of Phase 1 and `scripts/agy-quota.sh snap <N> after` at the end of Phase 7, then `scripts/agy-quota.sh report <N>` (wraps `agy usage`; the binary is `~/.local/bin/agy`) and includes the Gemini/Claude weekly + 5-hour points used in the final report. Before launching, check `scripts/agy-quota.sh snap <N> before`: if a Gemini pool is under ~30% weekly, skip or downgrade that Gemini bot (e.g. Neon Medium) and tell the user.
+>
 > **Swarm authorization:** This skill explicitly instructs the coordinator to use the `swarm` tool (`title`, `status`, `add`, `kill`, `post_message`, `read_board`) to manage the Gemini competitor workers (`carbon_med`, `neon_high`).
 
 ---
@@ -41,6 +44,7 @@ For known failure modes and worktree/script gotchas, read [references/troublesho
 
 ## Phase 1: Preflight & Sync
 
+0. Snapshot quota: `scripts/agy-quota.sh snap <N> before` (N = new round number; determine N first, step 2).
 1. Verify workspace health, tools, and disk space:
    ```bash
    export PATH="$HOME/.local/bin:$HOME/.cargo/bin:$PATH"
@@ -222,4 +226,5 @@ Run genetic evolution **after** integrating the 4 submissions and **before** the
    - Combined + 1v1 + 2v2 standings table (with clickable `file://` links to reports)
    - Genetic evolution outcomes (`ACCEPTED`/`REJECTED` per bot from `ai_arena/evolution/round_<N>/*.txt`)
    - Key H2H highlights, Claude CLI costs, and commit hashes
+   - **Quota used:** run `scripts/agy-quota.sh snap <N> after && scripts/agy-quota.sh report <N>` and paste the table (Gemini vs Claude/GPT, weekly + 5-hour points used). Commit `ai_arena/quota/round_<N>_*.txt`.
    - Confirm the league is paused cleanly before Round `N+1` (unless the user requested multiple rounds).

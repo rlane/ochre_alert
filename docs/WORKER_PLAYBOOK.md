@@ -98,3 +98,6 @@ Players choose bots by the descriptions in `BotProfile` (`crates/rts-ai/src/lib.
 
 ## Code Structure Rules
 **Code Structure (mandatory):** keep your folder `< 3,000` lines total and `< 600` lines/file; NO function longer than ~120 lines (split big `micro_*`/`plan_*` functions into named helpers, each with a one-line `///` doc comment); prune dead branches. Start `NOTES.md` with a `## Module Map` in this exact format, one line per file and no line counts (they go stale): `- \`file.rs\` — purpose; key fns`.
+
+## Edit & Context Discipline
+Make SMALL edits: patch only changed lines using `Edits` hunks; never re-emit whole functions or files; keep each `edit_file` call under ~8 KB. Read ~100-line slices. When your context approaches ~200k tokens, compact (Claude: `/compact`) or record progress in `NOTES.md` and continue from a short summary. Output tokens and repeated context reads are what burn quota.
