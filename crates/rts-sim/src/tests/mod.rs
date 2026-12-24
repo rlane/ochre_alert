@@ -11,6 +11,7 @@ mod infantry;
 mod maps;
 mod matchups;
 mod movement;
+mod noise;
 mod orders;
 mod performance;
 mod snapshots;

@@ -58,6 +58,7 @@ The numbers behind the rules in [DESIGN.md](../DESIGN.md). Most are defaults of 
 - **Garrison reach:** Units inside see and shoot **`5%`** further from a CivilianSmall, `10%` from a CivilianLarge, `15%` from a CivilianBlock and `20%` from a CivilianTower.
 - **Crop cover:** `0.80×` dmg for Infantry and stealth that enemies break within **`12`** tiles (or for `2.5s` after firing). No speed change for any unit, buildable. Garrisoning beside a field still gives full garrison cover.
 - **Infantry Passive Healing:** After **`10.0s`** out of combat, Infantry regenerate **`1.0 HP/s`** up to **`65%` max HP**, on the ground and garrisoned.
+- **Noise:** A team hears enemy gunfire near any of its ground units, through smoke, forests and buildings: rifle and chin gun within **`27`** tiles, bazooka and rockets **`40`**, tank cannon **`54`** (`weapons.*.noise`). It learns the weapon and the shooter's exact position, but not whose it is. A noise lasts `1.5 s`, and a unit that keeps firing makes only one. Shooters that the team can see make none.
 - **Full Friendly Fire & Splash:** Non-direct AoE splash deals `0.75×` damage. Units hold fire if an ally is in the firing corridor (`UNIT_FLAG_LOF_BLOCKED`).
 
 ## 4. Buildings, Placement & Repair
@@ -101,6 +102,7 @@ Civilian footprints are those of the plain models. On standard and seeded maps e
   - `economy`: `credits`, `unit_count`, `unit_cap`, `engineer_respawn_timer`, `artillery_cooldown_sec`, `smoke_cooldown_sec`, `passive_income_per_sec`.
   - `ObservedUnit`: `is_fortified()`, `is_fortifying()`, `is_garrisoned()`, `is_moving()`, `is_working()`, `is_shooting()`, `is_low_ammo()`, `is_hold_fire()`, `is_lof_blocked()`, `is_docked()`, `is_suppressed()` (own docked units remain observable in `my_units` with `is_docked() == true`; enemy docked units are never leaked).
   - `ObservedBuilding`: `is_complete()`, `is_reloading_heli()`, `is_damaged()`, `is_capturing()`, `is_repairing_unit()` (production, reload and repair activity is masked on enemy buildings).
+  - Noise comes separately, through `CompetitorBot::hear(&[ObservedNoise])` right before each `think_observation`: `kind: ProjectileKind`, `x`, `z`, `age_ticks`.
   - `obs.smoke_clouds: Vec<SmokeCloud>`: active battlefield smoke clouds FoW-filtered to explored/visible cells (`!= FowState::Unexplored`).
   - `obs.team_pings: Vec<ObservedMapPing>`: active team map pings (`player_id`, `kind`, `x`, `z`, `tick`, `age_ticks`) strictly filtered to `p.team_id == obs.team_id` (NEVER leaks enemy pings!).
 - **Strict Fog of War & Hard 80 APM (Round 10+; was 100 in Round 9, 120 before):** `<= 80` commands / rolling 60s (`1200` ticks) AND `<= 6` commands / rolling 1s (`20` ticks) (`crate::apm::MAX_APM`). Verified by `scripts/arena-worker.sh <bot_id> test`.

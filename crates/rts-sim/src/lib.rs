@@ -33,10 +33,11 @@ pub mod wall_pathing;
 pub use abi::{
     CommandRingBuffer, CommandType, DoubleBufferedSnapshots, RenderSnapshotBuffer, SimCommand,
     ABI_VERSION, FX_KIND_ARTILLERY_FLARE, FX_KIND_BUILDING_COLLAPSE, FX_KIND_CREDIT_POPUP,
-    FX_KIND_IMPACT_EXPLOSION, FX_KIND_MAP_PING, FX_KIND_ORDNANCE_LAUNCH, FX_KIND_SHOT_TRACER,
-    FX_KIND_TACTICAL_ALERT, FX_KIND_UNIT_DEATH, HUD_ARTILLERY_COOLDOWN_SEC, HUD_ARTILLERY_COST,
-    HUD_SMOKE_CLOUD_COUNT, HUD_SMOKE_COOLDOWN_SEC, MAX_SMOKE_CLOUDS, PLAYER_HUD_WORDS,
-    SMOKE_CLOUD_STRIDE_WORDS, SMOKE_POS_X, SMOKE_POS_Z, SMOKE_RADIUS, SMOKE_REMAINING_SEC,
+    FX_KIND_IMPACT_EXPLOSION, FX_KIND_MAP_PING, FX_KIND_NOISE, FX_KIND_ORDNANCE_LAUNCH,
+    FX_KIND_SHOT_TRACER, FX_KIND_TACTICAL_ALERT, FX_KIND_UNIT_DEATH, HUD_ARTILLERY_COOLDOWN_SEC,
+    HUD_ARTILLERY_COST, HUD_SMOKE_CLOUD_COUNT, HUD_SMOKE_COOLDOWN_SEC, MAX_SMOKE_CLOUDS,
+    PLAYER_HUD_WORDS, SMOKE_CLOUD_STRIDE_WORDS, SMOKE_POS_X, SMOKE_POS_Z, SMOKE_RADIUS,
+    SMOKE_REMAINING_SEC,
 };
 pub use battle::DEFAULT_BATTLE_UNITS;
 pub use checkpoint::{WorldCheckpoint, CHECKPOINT_MAGIC, CHECKPOINT_VERSION};
@@ -61,7 +62,7 @@ pub use types::{
     ai_income_multiplier_for_difficulty, clamp_team_count, engineer_building_repair_mult,
     is_pos_in_smoke, nearest_map_size, ActiveMapPing, ArtilleryFlareEvent, BuildingKind,
     CreditPopupEvent, FireBallisticEvent, FowState, ImpactEvent, MapBiome, MapId, MapPingFxEvent,
-    MapPingKind, MatchConfig, MatchStatus, MechanicsCounters, PendingArtilleryStrike,
+    MapPingKind, MatchConfig, MatchStatus, MechanicsCounters, Noise, PendingArtilleryStrike,
     PlayerCommand, PlayerSlotConfig, PlayerState, ProductionQueue, ProjectileKind, ShotFxEvent,
     SmokeCloud, TacticalAlertEvent, TerrainCell, UnitDeathEvent, UnitKind, UnitOrder, WorldFxQueue,
     ALERT_KIND_BUILDING_UNDER_ATTACK, ALERT_KIND_DERRICK_CAPTURED, ALERT_KIND_ENGINEER_RESPAWNED,

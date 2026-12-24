@@ -1060,6 +1060,30 @@ pub struct ArtilleryFlareEvent {
     pub is_smoke: bool,
 }
 
+/// How long the sound of a shot stays in [`crate::World::noises`] (1.5 seconds).
+pub const NOISE_DURATION_TICKS: u32 = 30;
+
+/// The sound of a weapon. It gives away where the shooter is, but not who it is.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct Noise {
+    /// For the simulation only: nobody may learn this.
+    pub shooter_id: u32,
+    pub kind: ProjectileKind,
+    pub x: f32,
+    pub z: f32,
+    /// When it was last fired.
+    pub tick: u32,
+    /// The teams that heard it, but could not see the shooter (bit `t` = team `t`).
+    pub heard_by: u32,
+}
+
+impl Noise {
+    #[inline]
+    pub fn is_heard_by(&self, team: u8) -> bool {
+        team < 32 && self.heard_by & (1 << team) != 0
+    }
+}
+
 /// Per-tick queue of fire-and-forget combat, economy, alert, and explosion FX events.
 #[derive(Debug, Clone, Default)]
 pub struct WorldFxQueue {
@@ -1072,6 +1096,8 @@ pub struct WorldFxQueue {
     pub artillery_flares: Vec<ArtilleryFlareEvent>,
     /// Player id credited with each enemy building destroyed this tick.
     pub building_kills: Vec<u8>,
+    /// Unit index and weapon of each shot, while combat runs.
+    pub gunfire: Vec<(usize, ProjectileKind)>,
 }
 
 impl WorldFxQueue {
@@ -1084,6 +1110,7 @@ impl WorldFxQueue {
         self.alerts.clear();
         self.artillery_flares.clear();
         self.building_kills.clear();
+        self.gunfire.clear();
     }
 }
 

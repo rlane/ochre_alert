@@ -21,8 +21,8 @@ pub use apm::{ApmLimiter, CommandPriority, APM_WINDOW_TICKS, MAX_APM, MAX_BURST_
 pub use competitors::{CompetitorBot, CompetitorId, EvolvableBot};
 pub use genome::BotGenome;
 pub use observe::{
-    BotObservation, ObservedBuilding, ObservedEconomy, ObservedMapPing, ObservedScrap,
-    ObservedUnit,
+    BotObservation, ObservedBuilding, ObservedEconomy, ObservedMapPing, ObservedNoise,
+    ObservedScrap, ObservedUnit,
 };
 pub use thoughts::{BotThought, ThoughtFilter};
 
@@ -244,6 +244,7 @@ impl ManagedBot {
         if world.winner_team().is_some() {
             return Vec::new();
         }
+        self.hear(&ObservedNoise::all_from_world(world, self.team_id));
         self.think_observation(&BotObservation::from_world(
             world,
             self.player_id,
@@ -251,7 +252,13 @@ impl ManagedBot {
         ))
     }
 
+    /// See [`CompetitorBot::hear`].
+    pub fn hear(&mut self, noises: &[ObservedNoise]) {
+        self.bot.hear(noises);
+    }
+
     /// For clients that have no [`World`], only what the server sent them.
+    /// Call [`Self::hear`] first.
     pub fn think_observation(&mut self, obs: &BotObservation<'_>) -> Vec<PlayerCommand> {
         let commands = self.bot.think_observation(obs);
         if let Some(raw) = self.bot.take_thought() {

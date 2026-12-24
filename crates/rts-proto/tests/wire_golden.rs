@@ -433,6 +433,11 @@ fn delta(base: &FullBaselineSnapshot) -> DeltaSnapshot {
                 flags: 0,
             },
         ]),
+        noises: vec![NoiseFxEvent {
+            kind: 2,
+            pos_x: 832,
+            pos_z: 896,
+        }],
     }
 }
 
@@ -559,6 +564,10 @@ fn server_frames() -> Vec<Value> {
     events.push(json!(["onEconomy", { "artilleryCooldownSec": d.artillery_cooldown_sec }]));
     events.push(json!(["onEconomy", { "smokeCooldownSec": d.smoke_cooldown_sec }]));
     events.push(json!(["onEconomy", { "smokeCloudCount": 2 }]));
+    for n in &d.noises {
+        let (x, _, z) = pos(n.pos_x, 0, n.pos_z);
+        events.push(json!(["onNoise", { "kind": n.kind, "x": x, "z": z }]));
+    }
     let delta_frame = frame(
         "DeltaSnapshot",
         &ServerMessage::DeltaSnapshot(Box::new(d)),

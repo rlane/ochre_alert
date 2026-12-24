@@ -13,8 +13,8 @@ use toml_edit::DocumentMut;
 use crate::combat::{Flight, Spread, WeaponStats};
 use crate::soa::{BuildingStore, UnitStore};
 use crate::types::{
-    BuildingKind, UnitKind, SIM_TICK_HZ, UNIT_FLAG_GARRISONED, UNIT_FLAG_LIGHT_COVER,
-    UNIT_FLAG_STEALTH,
+    BuildingKind, ProjectileKind, UnitKind, SIM_TICK_HZ, UNIT_FLAG_GARRISONED,
+    UNIT_FLAG_LIGHT_COVER, UNIT_FLAG_STEALTH,
 };
 
 const DEFAULTS_TOML: &str = include_str!("game_vars.toml");
@@ -479,6 +479,7 @@ pub(crate) fn limits(path: &str) -> (f64, f64) {
         "turn_rate" | "turret_turn_rate" => (0.05, 100.0),
         "speed" => (1.0, 400.0),
         "range" => (1.0, 400.0),
+        "noise" => (0.0, 400.0),
         "min_time" | "max_time" => (0.03, 60.0),
         "vision" | "auto_repair_radius" => (0.5, 400.0),
         "cloud_radius" | "suppression_radius" | "radius" => (0.5, 100.0),
@@ -603,8 +604,21 @@ impl DefaultStats for BuildingKind {
     }
 }
 
-/// The spread and flight of a bazooka aimed at a helicopter. The rest is as for `bazooka`.
 impl WeaponsVars {
+    /// How far away ground units hear the weapon that fires `kind`.
+    pub(crate) fn noise_of(&self, kind: ProjectileKind) -> f32 {
+        match kind {
+            ProjectileKind::RifleTracer => self.rifle.noise,
+            ProjectileKind::HeliGunTracer => self.heli_gun.noise,
+            ProjectileKind::TankShell => self.tank_cannon.noise,
+            ProjectileKind::Bazooka => self.bazooka.noise,
+            ProjectileKind::HeliRocket => self.heli_rocket.noise,
+            // Off-map guns.
+            ProjectileKind::ArtilleryShell | ProjectileKind::SmokeShell => 0.0,
+        }
+    }
+
+    /// The spread and flight of a bazooka aimed at a helicopter. The rest is as for `bazooka`.
     pub(crate) fn bazooka_against_air(&self) -> WeaponStats {
         let anti_air = &self.bazooka_anti_air;
         WeaponStats {

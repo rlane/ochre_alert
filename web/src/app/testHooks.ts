@@ -143,6 +143,8 @@ export function createTestHooks(game: Game) {
       sim.views.hudU32[HudWord.WinningTeam] = winnerTeam;
     },
     getSmokeCloudCount: () => sim.getSmokeCloudCount(),
+    getNoisePulseCount: () => sceneRenderer.vfx.noises.count,
+    showNoise: (x: number, z: number, kind: number) => sceneRenderer.effects.playNoise(x, z, kind),
     showBotThought: (thought: BotThought) => hud.botThoughts.add(thought),
     getActiveRocketCount: () => sceneRenderer.projectiles.counts.rockets,
     getFowGhostCount: () => sceneRenderer.fowGhosts.count,

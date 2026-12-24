@@ -152,6 +152,7 @@ pub const FX_KIND_CREDIT_POPUP: u8 = 5;
 pub const FX_KIND_TACTICAL_ALERT: u8 = 6;
 pub const FX_KIND_ARTILLERY_FLARE: u8 = 7;
 pub const FX_KIND_MAP_PING: u8 = 8;
+pub const FX_KIND_NOISE: u8 = 9;
 
 // CommandRingHeader word offsets
 pub const RING_WRITE_IDX: usize = 0;
@@ -690,6 +691,30 @@ impl RenderSnapshotBuffer {
             self.fx_events[base + FX_POS_X] = alert.pos[0].to_bits();
             self.fx_events[base + FX_POS_Y] = alert.pos[1].to_bits();
             self.fx_events[base + FX_POS_Z] = alert.pos[2].to_bits();
+            self.fx_events[base + FX_END_X] = 0u32;
+            self.fx_events[base + FX_END_Y] = 0u32;
+            self.fx_events[base + FX_END_Z] = 0u32;
+            self.fx_events[base + FX_META_PACKED] = meta;
+            self.fx_events[base + FX_SCALE_OR_AGE] = 1.0_f32.to_bits();
+            fx_out += 1;
+        }
+        for noise in world.noises_heard_by(viewer_team) {
+            if fx_out >= self.max_fx_events {
+                break;
+            }
+            if noise.tick != world.tick {
+                continue;
+            }
+            let base = fx_out * FX_EVENT_STRIDE_WORDS;
+            // Whose it is stays unknown.
+            let meta = (FX_KIND_NOISE as u32)
+                | ((noise.kind as u32) << 8)
+                | ((NEUTRAL_ID as u32) << 16)
+                | ((NEUTRAL_ID as u32) << 24);
+            let y = world.terrain.sample_height(noise.x, noise.z);
+            self.fx_events[base + FX_POS_X] = noise.x.to_bits();
+            self.fx_events[base + FX_POS_Y] = y.to_bits();
+            self.fx_events[base + FX_POS_Z] = noise.z.to_bits();
             self.fx_events[base + FX_END_X] = 0u32;
             self.fx_events[base + FX_END_Y] = 0u32;
             self.fx_events[base + FX_END_Z] = 0u32;

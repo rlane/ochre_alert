@@ -67,7 +67,12 @@ impl World {
                 digest_of(&(
                     (self.tick, self.paused, self.match_status, self.team_count),
                     (self.selected_building_id, self.next_entity_id_raw()),
-                    (&self.pending_artillery, &self.smoke_clouds, &self.map_pings),
+                    (
+                        &self.pending_artillery,
+                        &self.smoke_clouds,
+                        &self.map_pings,
+                        &self.noises,
+                    ),
                     (&self.counters, self.camera_bounds),
                 )),
             ),

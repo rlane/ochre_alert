@@ -7,7 +7,7 @@
 
 use rts_sim::vars::{DefaultStats};
 use rts_sim::types::{
-    BuildingKind, FowState, MapPingKind, SmokeCloud, UnitKind, BLDG_FLAG_ALIVE,
+    BuildingKind, FowState, MapPingKind, ProjectileKind, SmokeCloud, UnitKind, BLDG_FLAG_ALIVE,
     BLDG_FLAG_CAPTURING, BLDG_FLAG_PRODUCING, BLDG_FLAG_RELOADING_HELI, BLDG_FLAG_REPAIRING_UNIT,
     BLDG_FLAG_UNDER_CONSTRUCTION, MAP_PING_DURATION_TICKS, NEUTRAL_ID, UNIT_FLAG_ALIVE,
     UNIT_FLAG_DOCKED, UNIT_FLAG_FORTIFIED, UNIT_FLAG_FORTIFYING, UNIT_FLAG_GARRISONED,
@@ -162,6 +162,30 @@ pub struct ObservedMapPing {
     pub z: f32,
     pub tick: u32,
     pub age_ticks: u32,
+}
+
+/// Gunfire of an enemy that the bot's team heard within the last 1.5 seconds, but could not see.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ObservedNoise {
+    pub kind: ProjectileKind,
+    /// Exactly where the shooter was.
+    pub x: f32,
+    pub z: f32,
+    pub age_ticks: u32,
+}
+
+impl ObservedNoise {
+    pub fn all_from_world(world: &World, team_id: u8) -> Vec<Self> {
+        world
+            .noises_heard_by(team_id)
+            .map(|noise| Self {
+                kind: noise.kind,
+                x: noise.x,
+                z: noise.z,
+                age_ticks: world.tick.saturating_sub(noise.tick),
+            })
+            .collect()
+    }
 }
 
 /// Own player economy & cap state.

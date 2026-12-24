@@ -437,6 +437,7 @@ export const HELP_SECTIONS: readonly { title: string; rows: readonly HelpRow[] }
       { keys: 'Shift + RMB', text: 'Queue order' },
       { actions: ['fortify'] },
       { keys: 'Cover', text: 'Forests & houses hide Infantry well, crops lightly' },
+      { keys: 'Pulses', text: 'Enemy gunfire heard: ◆ rifle or gun, ▲ rocket, ● tank cannon' },
       { actions: ['holdFire'] },
       { actions: ['unfortify', 'ungarrison', 'eject'] },
       { actions: ['returnToBase'] },

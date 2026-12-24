@@ -1052,6 +1052,32 @@ impl ArtilleryFlareFxEvent {
     }
 }
 
+/// Gunfire that the viewer's team heard but did not see (`FX_KIND_NOISE = 9`, 5 bytes on wire).
+/// Whose gun it is stays unknown.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NoiseFxEvent {
+    /// `ProjectileKind`
+    pub kind: u8,
+    pub pos_x: u16,
+    pub pos_z: u16,
+}
+
+impl NoiseFxEvent {
+    pub fn encode(&self, w: &mut WireWriter) {
+        w.write_u8(self.kind);
+        w.write_u16(self.pos_x);
+        w.write_u16(self.pos_z);
+    }
+
+    pub fn decode(r: &mut WireReader<'_>) -> Result<Self, ProtoError> {
+        Ok(Self {
+            kind: r.read_u8()?,
+            pos_x: r.read_u16()?,
+            pos_z: r.read_u16()?,
+        })
+    }
+}
+
 /// Active battlefield smoke cloud replicated in `DeltaSnapshot` trailing section (8 bytes on wire).
 /// Matches `web/src/net/netClient.ts` byte-for-byte.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -1235,6 +1261,9 @@ pub struct DeltaSnapshot {
     /// `Some(vec![])` explicitly clears client smoke clouds on expiry; `None` omits the section.
     #[serde(default)]
     pub smoke_clouds: Option<Vec<QuantizedSmokeCloud>>,
+    /// Optional trailing gunfire. Needs `smoke_clouds`, or clients would forget those.
+    #[serde(default)]
+    pub noises: Vec<NoiseFxEvent>,
 }
 
 impl DeltaSnapshot {
@@ -1322,7 +1351,7 @@ impl DeltaSnapshot {
 
         // Backwards-compatible optional trailing FX, cooldowns & active smoke clouds:
         // omitted when all trailing sections are empty (0 bytes overhead on routine ticks).
-        let has_smoke_clouds = self.smoke_clouds.is_some();
+        let has_smoke_clouds = self.smoke_clouds.is_some() || !self.noises.is_empty();
         let has_smoke_cooldown = self.smoke_cooldown_sec.is_some() || has_smoke_clouds;
         let has_cooldown = self.artillery_cooldown_sec.is_some() || has_smoke_cooldown;
         let has_flares = !self.artillery_flares.is_empty() || has_cooldown;
@@ -1355,11 +1384,19 @@ impl DeltaSnapshot {
         if has_smoke_cooldown {
             w.write_f32(self.smoke_cooldown_sec.unwrap_or(0.0));
         }
-        if let Some(ref clouds) = self.smoke_clouds {
+        if has_smoke_clouds {
+            let clouds = self.smoke_clouds.as_deref().unwrap_or_default();
             let sc_len = clouds.len().min(u16::MAX as usize);
             w.write_u16(sc_len as u16);
             for c in &clouds[..sc_len] {
                 c.encode(w);
+            }
+        }
+        if !self.noises.is_empty() {
+            let n_len = self.noises.len().min(u16::MAX as usize);
+            w.write_u16(n_len as u16);
+            for e in &self.noises[..n_len] {
+                e.encode(w);
             }
         }
     }
@@ -1499,6 +1536,15 @@ impl DeltaSnapshot {
             None
         };
 
+        let mut noises = Vec::new();
+        if r.remaining() > 0 {
+            let n_len = r.read_u16()? as usize;
+            noises.reserve(n_len);
+            for _ in 0..n_len {
+                noises.push(NoiseFxEvent::decode(r)?);
+            }
+        }
+
         Ok(Self {
             tick,
             base_tick,
@@ -1523,6 +1569,7 @@ impl DeltaSnapshot {
             artillery_cooldown_sec,
             smoke_cooldown_sec,
             smoke_clouds,
+            noises,
         })
     }
 }

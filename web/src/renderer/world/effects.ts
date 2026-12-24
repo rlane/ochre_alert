@@ -94,7 +94,22 @@ export class BattleEffects {
           this.onAlert?.(x, z);
         }
         break;
+      case FxEventKind.Noise:
+        this.playNoise(x, z, subKind);
+        break;
     }
+  }
+
+  /** Gunfire from somewhere that the player's team can't see. */
+  public playNoise(x: number, z: number, kind: ProjectileKind): void {
+    this.vfx.noises.spawn(x, z, kind);
+    const sound =
+      kind === ProjectileKind.TankShell
+        ? 'tankCannon'
+        : kind === ProjectileKind.Bazooka || kind === ProjectileKind.HeliRocket
+          ? 'rocket'
+          : 'rifle';
+    this.sfx.playWorld(sound, x, z, 0.4);
   }
 
   /** A bullet from `(x, y, z)` to `(toX, toY, toZ)`. */

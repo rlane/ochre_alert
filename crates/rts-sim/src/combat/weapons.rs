@@ -13,6 +13,8 @@ use crate::vars::WeaponsVars;
 pub struct WeaponStats {
     /// Tiles.
     pub range: f32,
+    /// How far away, in tiles, ground units hear it fire.
+    pub noise: f32,
     pub damage: f32,
     pub cooldown: f32,
     /// Damage multiplier against buildings.

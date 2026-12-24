@@ -10,7 +10,7 @@ use rts_proto::{
     pack_unit_wire_flags, quantize_angle, quantize_ballistic_vel, quantize_coord, quantize_height,
     quantize_hp, quantize_radius, quantize_ratio, quantize_scatter_radius,
     quantize_smoke_remaining, quantize_vel, ArtilleryFlareFxEvent, BuildingQueueState,
-    CreditPopupFxEvent, FireBallisticEvent, ImpactEvent, MatchEndReason, NetCommand,
+    CreditPopupFxEvent, FireBallisticEvent, ImpactEvent, MatchEndReason, NetCommand, NoiseFxEvent,
     OmniscientTickView, PlayerEconomyState, PlayerMatchStats, QuantizedBuilding, QuantizedScrap,
     QuantizedSmokeCloud, QuantizedUnit, ShotFxEvent, TacticalAlertFxEvent,
     IMPACT_KIND_BUILDING_COLLAPSE, IMPACT_KIND_UNIT_DEATH,
@@ -142,6 +142,19 @@ pub fn extract_tick_data_into(
                 pos_y: quantize_height(e.pos[1]),
                 pos_z: quantize_coord(e.pos[2]),
                 amount: e.amount.clamp(0.0, u16::MAX as f32).round() as u16,
+            })
+            .collect(),
+        noises: world
+            .noises
+            .iter()
+            .filter(|noise| noise.tick == world.tick)
+            .map(|noise| {
+                let event = NoiseFxEvent {
+                    kind: noise.kind as u8,
+                    pos_x: quantize_coord(noise.x),
+                    pos_z: quantize_coord(noise.z),
+                };
+                (event, noise.heard_by)
             })
             .collect(),
         tactical_alerts: fx

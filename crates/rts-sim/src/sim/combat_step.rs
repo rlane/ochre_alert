@@ -34,6 +34,7 @@ impl World {
             &mut self.counters,
         );
 
+        self.hear_gunfire();
         self.step_pending_artillery();
 
         let spawned_smoke = step_ordnance_and_splash(

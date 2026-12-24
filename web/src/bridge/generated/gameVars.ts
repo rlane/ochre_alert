@@ -109,6 +109,7 @@ export const DEFAULT_GAME_VARS = {
   weapons: {
     rifle: {
       range: 16.0,
+      noise: 27.0,
       damage: 13.0,
       cooldown: 0.45,
       siege_mult: 0.5,
@@ -122,6 +123,7 @@ export const DEFAULT_GAME_VARS = {
     },
     bazooka: {
       range: 28.0,
+      noise: 40.0,
       damage: 68.0,
       cooldown: 2.2,
       siege_mult: 0.7,
@@ -154,6 +156,7 @@ export const DEFAULT_GAME_VARS = {
     },
     tank_cannon: {
       range: 54.0,
+      noise: 54.0,
       damage: 98.0,
       cooldown: 2.4,
       siege_mult: 1.45,
@@ -175,6 +178,7 @@ export const DEFAULT_GAME_VARS = {
     },
     heli_rocket: {
       range: 21.0,
+      noise: 40.0,
       damage: 90.0,
       cooldown: 1.05,
       siege_mult: 1.15,
@@ -196,6 +200,7 @@ export const DEFAULT_GAME_VARS = {
     },
     heli_gun: {
       range: 17.0,
+      noise: 27.0,
       damage: 15.0,
       cooldown: 0.35,
       siege_mult: 0.5,

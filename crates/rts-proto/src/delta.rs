@@ -14,8 +14,8 @@ use crate::fow::{
 };
 use crate::messages::{
     ArtilleryFlareFxEvent, BuildingDelta, BuildingQueueState, CreditPopupFxEvent, DeltaSnapshot,
-    FireBallisticEvent, FullBaselineSnapshot, ImpactEvent, PlayerEconomyState, QuantizedBuilding,
-    QuantizedScrap, QuantizedSmokeCloud, QuantizedUnit, ScrapDelta, ShotFxEvent,
+    FireBallisticEvent, FullBaselineSnapshot, ImpactEvent, NoiseFxEvent, PlayerEconomyState,
+    QuantizedBuilding, QuantizedScrap, QuantizedSmokeCloud, QuantizedUnit, ScrapDelta, ShotFxEvent,
     TacticalAlertFxEvent, UnitDelta, NO_PLAYER, OMNISCIENT_TEAM, UNIT_DIRTY_FLAGS, UNIT_DIRTY_HP,
     UNIT_DIRTY_ROCKETS,
 };
@@ -88,6 +88,8 @@ pub struct OmniscientTickView {
     pub player_smoke_cooldowns: Vec<(u8, f32)>,
     /// Active battlefield smoke clouds (`remaining_sec > 0.0`).
     pub smoke_clouds: Vec<QuantizedSmokeCloud>,
+    /// Gunfire of this tick, and which teams hear it (bit `t` = team `t`).
+    pub noises: Vec<(NoiseFxEvent, u32)>,
 }
 
 impl OmniscientTickView {
@@ -367,7 +369,14 @@ impl ClientDeltaEncoder {
 
         let me = self.viewer_player_id;
         let smoke_clouds = visible(&world.smoke_clouds, |c| sight.sees_smoke(c));
-        let emit_smoke_clouds = !smoke_clouds.is_empty() || self.had_smoke_clouds;
+        let noises: Vec<NoiseFxEvent> = world
+            .noises
+            .iter()
+            .filter(|(_, heard_by)| self.viewer_team < 32 && heard_by & 1 << self.viewer_team != 0)
+            .map(|&(noise, _)| noise)
+            .collect();
+        let emit_smoke_clouds =
+            !smoke_clouds.is_empty() || self.had_smoke_clouds || !noises.is_empty();
         self.had_smoke_clouds = !smoke_clouds.is_empty();
 
         // These fields are positional on the wire: each one needs those before it.
@@ -411,6 +420,7 @@ impl ClientDeltaEncoder {
             artillery_cooldown_sec: emit_artillery.then_some(artillery),
             smoke_cooldown_sec: emit_smoke.then_some(smoke),
             smoke_clouds: emit_smoke_clouds.then_some(smoke_clouds),
+            noises,
         }
     }
 

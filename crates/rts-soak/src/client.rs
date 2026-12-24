@@ -9,16 +9,16 @@ use std::time::{Duration, Instant};
 use futures_util::{SinkExt, StreamExt};
 use rts_ai::{
     BotDifficulty, BotObservation, BotProfile, ManagedBot, ObservedBuilding, ObservedEconomy,
-    ObservedMapPing, ObservedScrap, ObservedUnit,
+    ObservedMapPing, ObservedNoise, ObservedScrap, ObservedUnit,
 };
 use rts_proto::{
-    dequantize_coord, quantize_coord, ClientLobbyMsg, ClientMessage, ClientViewState,
+    dequantize_coord, quantize_coord, ClientLobbyMsg, ClientMessage, ClientViewState, NoiseFxEvent,
     ServerLobbyMsg, ServerMessage, SlotOccupant, OMNISCIENT_TEAM,
 };
 use rts_sim::map_layout::{self, MapLayout};
 use rts_sim::types::{
-    BuildingKind, MapPingKind, SmokeCloud, UnitKind, MAP_PING_DURATION_TICKS,
-    MAP_PING_MAX_PER_TEAM, NEUTRAL_ID, UNIT_FLAG_WORKING,
+    BuildingKind, MapPingKind, ProjectileKind, SmokeCloud, UnitKind, MAP_PING_DURATION_TICKS,
+    MAP_PING_MAX_PER_TEAM, NEUTRAL_ID, NOISE_DURATION_TICKS, UNIT_FLAG_WORKING,
 };
 use rts_sim::vars::{defaults, DefaultStats};
 use rts_sim::TerrainGrid;
@@ -215,6 +215,24 @@ pub fn client_view_to_observation_with_pings<'a>(
     }
 }
 
+/// Remembers a noise and when it was heard. The server does not say who fires, so a noise of the
+/// same weapon from the same place counts as the same shooter.
+fn hear_again(recent: &mut Vec<(ObservedNoise, u32)>, noise: &NoiseFxEvent, tick: u32) {
+    let kind = ProjectileKind::from_u8(noise.kind);
+    let (x, z) = (dequantize_coord(noise.pos_x), dequantize_coord(noise.pos_z));
+    recent.retain(|(n, _)| n.kind != kind || (n.x - x).hypot(n.z - z) > 1.0);
+    let age_ticks = 0;
+    recent.push((
+        ObservedNoise {
+            kind,
+            x,
+            z,
+            age_ticks,
+        },
+        tick,
+    ));
+}
+
 /// Runs one real WebSocket player client with two-way simulated latency/jitter/delay bursts,
 /// scheduled mid-match disconnects + token reconnects, FoW anti-leakage audits, and live `rts-ai` play.
 ///
@@ -257,6 +275,7 @@ pub async fn run_simulated_player_client(
     let mut terrain: Option<TerrainGrid> = None;
     let mut view = ClientViewState::default();
     let mut recent_team_pings: Vec<ObservedMapPing> = Vec::new();
+    let mut recent_noises: Vec<(ObservedNoise, u32)> = Vec::new();
     let mut last_camera_tick: u32 = 0;
     let mut last_ack_tick: u32 = 0;
     let mut pending_reconnect_drop: Option<(u32, Vec<u8>)> = None;
@@ -505,6 +524,15 @@ pub async fn run_simulated_player_client(
                                 team_count,
                                 &recent_team_pings,
                             );
+                            for noise in &view.last_noises {
+                                hear_again(&mut recent_noises, noise, view.tick);
+                            }
+                            recent_noises.retain_mut(|(noise, tick)| {
+                                noise.age_ticks = view.tick.saturating_sub(*tick);
+                                noise.age_ticks < NOISE_DURATION_TICKS
+                            });
+                            let noises: Vec<_> = recent_noises.iter().map(|n| n.0).collect();
+                            b.hear(&noises);
                             let cmds = b.think_observation(&obs);
                             for pcmd in cmds {
                                 for cmsg in

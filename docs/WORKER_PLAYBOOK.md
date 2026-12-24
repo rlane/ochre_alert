@@ -62,6 +62,9 @@ Implement `CompetitorBot::take_thought` to tell people what the bot is up to: `S
 - The runner cuts a line after 79 characters and drops it if it comes within a second of the last one or repeats it (`crates/rts-ai/src/thoughts.rs`). So report changes of plan, not every order.
 - It has no effect on play and costs no APM.
 
+## 2d. Hearing (`hear`)
+Implement `CompetitorBot::hear` to use gunfire that your team hears but can't see, such as tanks that shell you from the fog. It is called right before every `think_observation` with all noises of the last 1.5 seconds. Keep what you need: positions are exact, but the shooter may move on. Units can't shoot at a noise; artillery can.
+
 ## 3. Fresh Sessions, `NOTES.md`, & Eval Budget Discipline
 - **Fresh session per round:** Each round starts in a fresh agent session to keep context lean and costs low. At the start of every round, read:
   1. Your own `crates/rts-ai/src/competitors/<bot_id>/NOTES.md` (your distilled history & architecture notes).

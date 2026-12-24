@@ -6,8 +6,9 @@ use crate::codec::ProtoError;
 use crate::fow::{apply_fow_patch, decode_fow_rle};
 use crate::messages::{
     ArtilleryFlareFxEvent, BuildingQueueState, CreditPopupFxEvent, DeltaSnapshot,
-    FireBallisticEvent, FullBaselineSnapshot, ImpactEvent, PlayerEconomyState, QuantizedBuilding,
-    QuantizedScrap, QuantizedSmokeCloud, QuantizedUnit, ShotFxEvent, TacticalAlertFxEvent,
+    FireBallisticEvent, FullBaselineSnapshot, ImpactEvent, NoiseFxEvent, PlayerEconomyState,
+    QuantizedBuilding, QuantizedScrap, QuantizedSmokeCloud, QuantizedUnit, ShotFxEvent,
+    TacticalAlertFxEvent,
 };
 
 /// Client-side replicated state reconstructed from `FullBaselineSnapshot` + `DeltaSnapshot`s.
@@ -32,6 +33,7 @@ pub struct ClientViewState {
     pub artillery_cooldown_sec: Option<f32>,
     pub smoke_cooldown_sec: Option<f32>,
     pub smoke_clouds: Vec<QuantizedSmokeCloud>,
+    pub last_noises: Vec<NoiseFxEvent>,
 }
 
 impl ClientViewState {
@@ -81,6 +83,7 @@ impl ClientViewState {
         self.artillery_cooldown_sec = None;
         self.smoke_cooldown_sec = None;
         self.smoke_clouds.clear();
+        self.last_noises.clear();
         Ok(())
     }
 
@@ -156,6 +159,7 @@ impl ClientViewState {
         if let Some(ref clouds) = delta.smoke_clouds {
             self.smoke_clouds = clouds.clone();
         }
+        self.last_noises = delta.noises.clone();
         self.tick = delta.tick;
         Ok(())
     }

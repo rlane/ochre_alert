@@ -34,7 +34,7 @@ pub mod sonnet_high;
 use rts_sim::PlayerCommand;
 
 use crate::gene::{default_genome, Gene, GenomeFile};
-use crate::observe::BotObservation;
+use crate::observe::{BotObservation, ObservedNoise};
 use crate::BotDifficulty;
 
 /// Common interface implemented by every competing agent-owned RTS AI.
@@ -44,6 +44,11 @@ pub trait CompetitorBot: Send {
     fn player_id(&self) -> u8;
     fn team_id(&self) -> u8;
     fn think_observation(&mut self, obs: &BotObservation<'_>) -> Vec<PlayerCommand>;
+
+    /// The gunfire that the bot's team hears now, right before every [`Self::think_observation`].
+    /// It has the same noises that human players are shown. While a unit keeps firing, its noise
+    /// stays and `age_ticks` starts over with each shot.
+    fn hear(&mut self, _noises: &[ObservedNoise]) {}
 
     /// What the bot has on its mind, in plain words for human players, such as "Their base looks
     /// weak, sending 6 tanks". Asked after every [`Self::think_observation`]. Everybody sees it,

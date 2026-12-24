@@ -998,7 +998,11 @@ fn engineers_repair_the_building_they_are_in() {
 
     garrison(&mut w, vec![engineers[0], tank]);
     let bi = w.buildings.index_of(civ).unwrap();
-    assert_eq!(w.buildings.garrison_units[bi], [engineers[0]], "tanks don't fit");
+    assert_eq!(
+        w.buildings.garrison_units[bi],
+        [engineers[0]],
+        "tanks don't fit"
+    );
     assert_eq!(w.building_garrison_occupant(bi), Some((0, 0)));
     let ui = w.units.index_of(engineers[0]).unwrap();
     assert!(!w.is_unit_visible_to_team(ui, 1));

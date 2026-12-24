@@ -93,6 +93,9 @@ function effectEvents(game: Game): NetClientCallbacks {
       effects.playArtilleryFlare(flare.x, flare.y, flare.z, flare.strikeKind === 1);
       game.input.recordTacticalAlert(flare.x, flare.z);
     },
+    onNoise: (noise) => {
+      if (!document.hidden) effects.playNoise(noise.x, noise.z, noise.kind);
+    },
     onCreditPopup: (popup) => {
       if (document.hidden || popup.amount <= 0) return;
       const isForTeam = popup.playerId === 255 && popup.teamId === sim.localTeamId;

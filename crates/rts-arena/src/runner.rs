@@ -1,7 +1,9 @@
 //! Parallel mirrored self-play match runner with independent 80 APM enforcement.
 
 use rayon::prelude::*;
-use rts_ai::{ApmLimiter, BotDifficulty, BotObservation, CompetitorBot, ThoughtFilter};
+use rts_ai::{
+    ApmLimiter, BotDifficulty, BotObservation, CompetitorBot, ObservedNoise, ThoughtFilter,
+};
 use rts_sim::types::{
     BuildingKind, MapId, MatchConfig, UnitKind, BLDG_FLAG_ALIVE, BLDG_FLAG_UNDER_CONSTRUCTION,
     NEUTRAL_ID, SIM_TICK_DT, SIM_TICK_HZ, UNIT_FLAG_ALIVE,
@@ -328,6 +330,7 @@ pub fn run_single_match(
             let pid = bot.player_id();
             let tid = bot.team_id();
             let obs = BotObservation::from_world(&world, pid, tid);
+            bot.hear(&ObservedNoise::all_from_world(&world, tid));
             let raw_cmds = bot.think_observation(&obs);
             for cmd in raw_cmds {
                 if apm_enforcers[slot_idx].try_consume(tick) {
@@ -749,6 +752,7 @@ pub fn run_trace_match(
         let mut all_admitted = Vec::new();
         for (slot_idx, bot) in bots.iter_mut().enumerate() {
             let obs = BotObservation::from_world(&world, bot.player_id(), bot.team_id());
+            bot.hear(&ObservedNoise::all_from_world(&world, bot.team_id()));
             for cmd in bot.think_observation(&obs) {
                 if apm_enforcers[slot_idx].try_consume(tick) {
                     let t = bot.team_id() as usize;

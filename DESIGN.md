@@ -192,6 +192,7 @@ A match's map comes from `(map, seed, size, team_count)` as a `MapLayout`, from 
 ### Fog of War & Stealth
 - **Two-Layer Visibility:** `Unexplored`, `Shroud` (terrain, elevation, forests, last-seen buildings & sticky garrison state), and `Visible` (live enemy units, scrap piles, live HP/construction/production updates).
 - **Stealth Reveal Rules:** Infantry in forests or civilian buildings remain hidden even inside enemy live vision until they fire or an enemy comes close. In crops, "close" is much further.
+- **Noise:** Ground units hear enemy gunfire from further away than they can see, louder weapons the furthest. A short pulse shows the team the shooter's exact position and kind of weapon. Units can't aim at it, but it says where to scout, shell or run from.
 
 ---
 

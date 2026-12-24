@@ -146,6 +146,7 @@ Pointer: `sim.fx_events_ptr()`. Dense array of `hud[14]` one-shot FX events emit
 | `6` | `TacticalAlert` | `alert_kind` (`0=DerrickCaptured`, `1=EngineerRespawned`, `2=BuildingUnderAttack`, `3=UnitUnderAttack`) | `player_id` (`0..31`, or `255` team-wide) | Space jump-to-last-alert world coordinates (`pos_x/y/z`; filtered to `viewer_team`; under-attack throttled to 5s per player) |
 | `7` | `ArtilleryFlare` | `0=Artillery`, `1=Smoke` | `player_id` (`0..31`) | Artillery Call / Smoke Barrage warning flare (`pos_x/y/z = target_pos (ground_y)`, `end_x = nominal_scatter_radius (11.25 or 27.0)`, `end_y = 15.0` for Artillery / `6.0` for Smoke, `end_z = 1.0` if Visible else `0.0`, `scale_or_age = end_y`; emitted to calling team unconditionally AND to any other team with live `FOW_VISIBLE (2)` at target) |
 | `8` | `MapPing` | `MapPingKind` (`0=Attack`, `1=Defend`, `2=Scrap`, `3=Repair`) | `player_id` (`0..31`) | Team-only tactical map ping (`pos_x/y/z = clamped ground pos`, `scale_or_age = 1.0`; emitted strictly for `ev.team == viewer_team` or a viewer without a team — NEVER leaks enemy pings!) |
+| `9` | `Noise` | `ProjectileKind` | `255` | Enemy gunfire that `local_team_id` hears but does not see (`pos_x/z` = the shooter's position; `team_id = 255`) |
 
 ### 3.7b Live Smoke Cloud Buffer — `MAX_SMOKE_CLOUDS = 64` × 4 `f32` words (16 B each)
 Pointer: `sim.smoke_clouds_ptr()`. Dense array of `hud[19]` (`smoke_cloud_count`) active smoke clouds (`remaining_sec > 0`):

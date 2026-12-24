@@ -146,6 +146,7 @@ vision = 10.0
 
 [weapons.rifle]              # infantry against infantry and engineers
 range = 16.0
+noise = 27.0
 damage = 13.0
 cooldown = 0.45
 siege_mult = 0.5
@@ -157,6 +158,7 @@ spread.fortified_mult = 0.72
 
 [weapons.bazooka]            # infantry against tanks, buildings and helicopters
 range = 28.0
+noise = 40.0
 damage = 68.0
 cooldown = 2.2
 siege_mult = 0.7
@@ -183,6 +185,7 @@ flight.extra_time = 0.45
 
 [weapons.tank_cannon]        # tanks against everything on the ground
 range = 54.0
+noise = 54.0
 damage = 98.0
 cooldown = 2.4               # longer with an empty ready rack, and under suppression
 siege_mult = 1.45
@@ -200,6 +203,7 @@ flight.extra_time = 0.3
 
 [weapons.heli_rocket]        # helicopters against tanks, buildings and helicopters
 range = 21.0
+noise = 40.0
 damage = 90.0
 cooldown = 1.05
 siege_mult = 1.15
@@ -217,6 +221,7 @@ flight.extra_time = 0.3
 
 [weapons.heli_gun]           # helicopters against infantry and engineers
 range = 17.0
+noise = 27.0
 damage = 15.0
 cooldown = 0.35
 siege_mult = 0.5

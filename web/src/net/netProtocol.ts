@@ -713,6 +713,13 @@ export interface NetTacticalAlertEvent {
   z: number;
 }
 
+export interface NetNoiseEvent {
+  /** `ProjectileKind` */
+  kind: number;
+  x: number;
+  z: number;
+}
+
 export interface NetArtilleryFlareEvent {
   teamId: number;
   playerId: number;

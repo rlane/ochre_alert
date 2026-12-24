@@ -82,6 +82,7 @@ pub fn execute_fire_actions(
             } => {
                 start_small_arms_cooldown(vars, field.units, shooter_idx);
                 show_firing(vars, field.units, shooter_idx);
+                field.fx.gunfire.push((shooter_idx, kind));
                 let ray = Ray {
                     shooter_id: field.units.ids[shooter_idx],
                     team,
@@ -116,6 +117,7 @@ pub fn execute_fire_actions(
                     continue;
                 }
                 show_firing(vars, field.units, shooter_idx);
+                field.fx.gunfire.push((shooter_idx, spawn.kind));
                 field.fx.ballistics.push(launch_event(&spawn));
                 projectiles.spawn_ordnance(spawn);
             }

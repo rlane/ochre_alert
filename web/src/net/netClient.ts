@@ -79,6 +79,7 @@ import {
   type NetCreditPopupEvent,
   type NetFireBallisticEvent,
   type NetImpactEvent,
+  type NetNoiseEvent,
   type NetScrapState,
   type NetShotFxEvent,
   type NetTacticalAlertEvent,
@@ -114,6 +115,8 @@ export interface NetClientCallbacks {
   onCreditPopup?: (popup: NetCreditPopupEvent) => void;
   onTacticalAlert?: (alert: NetTacticalAlertEvent) => void;
   onArtilleryFlare?: (flare: NetArtilleryFlareEvent) => void;
+  /** Gunfire that the player's team hears but does not see. */
+  onNoise?: (noise: NetNoiseEvent) => void;
   onTeamPing?: (ping: NetTeamPingEvent) => void;
   onTeamDraw?: (draw: NetTeamDrawEvent) => void;
   onBotThought?: (thought: BotThought) => void;
@@ -1657,6 +1660,17 @@ export class NetClient implements CommandSink {
       }
       this.views.hudU32[HudWord.SmokeCloudCount] = written;
       this.callbacks.onEconomy?.({ smokeCloudCount: written });
+    }
+    // 10. Optional trailing gunfire that was heard
+    if (r.remaining >= 2) {
+      const count = r.readU16();
+      for (let i = 0; i < count && r.remaining >= 5; i++) {
+        this.callbacks.onNoise?.({
+          kind: r.readU8(),
+          x: dequantizeWorldXZ(r.readU16()),
+          z: dequantizeWorldXZ(r.readU16()),
+        });
+      }
     }
 
     this.lastAckedTick = tick;

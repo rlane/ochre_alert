@@ -12,6 +12,7 @@ mod commands;
 mod economy;
 mod footprint;
 mod groups;
+mod hearing;
 mod orders;
 mod placement;
 mod selection;
@@ -33,9 +34,9 @@ use crate::spatial::SpatialHash;
 use crate::terrain::{MapMetadata, TerrainGrid};
 use crate::types::{
     clamp_team_count, nearest_map_size, ActiveMapPing, MapPingFxEvent, MatchConfig, MatchStatus,
-    MechanicsCounters, PendingArtilleryStrike, PlayerState, SmokeCloud, UnitKind, WorldFxQueue,
-    BLDG_FLAG_ALIVE, MAP_PING_DURATION_TICKS, MAX_PLAYERS, MAX_TEAMS, NEUTRAL_ID, SIM_TICK_DT,
-    UNIT_FLAG_ALIVE,
+    MechanicsCounters, Noise, PendingArtilleryStrike, PlayerState, SmokeCloud, UnitKind,
+    WorldFxQueue, BLDG_FLAG_ALIVE, MAP_PING_DURATION_TICKS, MAX_PLAYERS, MAX_TEAMS, NEUTRAL_ID,
+    SIM_TICK_DT, UNIT_FLAG_ALIVE,
 };
 use crate::vars::{defaults, GameVars};
 use std::collections::HashMap;
@@ -102,6 +103,8 @@ pub struct World {
     pub smoke_clouds: Vec<SmokeCloud>,
     /// Active team tactical map pings (automatically pruned after `MAP_PING_DURATION_TICKS`, max 32/team).
     pub map_pings: Vec<ActiveMapPing>,
+    /// Recent gunfire that some team has heard, but not seen.
+    pub noises: Vec<Noise>,
     /// Per-tick map ping FX events (cleared each tick alongside `self.fx`).
     pub fx_map_pings: Vec<MapPingFxEvent>,
     /// Map ping FX events queued between `step()` calls so `SimBridge::tick()` always publishes them.
@@ -197,6 +200,7 @@ impl World {
             pending_artillery: Vec::new(),
             smoke_clouds: Vec::new(),
             map_pings: Vec::new(),
+            noises: Vec::new(),
             fx_map_pings: Vec::new(),
             pending_map_ping_fx: Vec::new(),
             unit_step_scratch: Vec::with_capacity(unit_capacity),
@@ -473,6 +477,7 @@ impl World {
             pending_artillery: cp.pending_artillery,
             smoke_clouds: cp.smoke_clouds,
             map_pings: cp.map_pings,
+            noises: cp.noises,
             fx_map_pings: Vec::new(),
             pending_map_ping_fx: Vec::new(),
             unit_step_scratch: Vec::with_capacity(cap),
@@ -548,6 +553,7 @@ impl World {
         let now = self.tick;
         self.map_pings
             .retain(|p| now.saturating_sub(p.tick) <= MAP_PING_DURATION_TICKS);
+        self.forget_old_noises();
 
         let dt = SIM_TICK_DT;
         self.rebuild_spatial_hash();

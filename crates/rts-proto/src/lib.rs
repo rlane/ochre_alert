@@ -39,9 +39,9 @@ pub use lobby_json::{
 pub use messages::{
     ArtilleryFlareFxEvent, BuildingDelta, BuildingQueueState, ClientMessage, CreditPopupFxEvent,
     DeltaSnapshot, ErrorCode, FireBallisticEvent, FullBaselineSnapshot, ImpactEvent,
-    MatchEndReason, PingKind, PlayerEconomyState, PlayerMatchStats, PlayerRosterEntry,
-    QuantizedBuilding, QuantizedScrap, QuantizedSmokeCloud, QuantizedUnit, ScrapDelta,
-    ServerMessage, ShotFxEvent, TacticalAlertFxEvent, UnitDelta, BLDG_DIRTY_FLAGS,
+    MatchEndReason, NoiseFxEvent, PingKind, PlayerEconomyState, PlayerMatchStats,
+    PlayerRosterEntry, QuantizedBuilding, QuantizedScrap, QuantizedSmokeCloud, QuantizedUnit,
+    ScrapDelta, ServerMessage, ShotFxEvent, TacticalAlertFxEvent, UnitDelta, BLDG_DIRTY_FLAGS,
     BLDG_DIRTY_GARRISON, BLDG_DIRTY_HP, BLDG_DIRTY_OWNER_TEAM, BLDG_DIRTY_PROGRESS,
     DEFAULT_TICK_HZ, IMPACT_KIND_BUILDING_COLLAPSE, IMPACT_KIND_UNIT_DEATH, MAX_PLAYERS, NO_PLAYER,
     OMNISCIENT_TEAM, PROTOCOL_VERSION, SCRAP_DIRTY_FLAGS, SCRAP_DIRTY_VALUE, UNIT_DIRTY_FLAGS,
@@ -463,6 +463,11 @@ mod tests {
                 remaining_ds: quantize_smoke_remaining(24.3),
                 flags: 0,
             }]),
+            noises: vec![NoiseFxEvent {
+                kind: 3,
+                pos_x: 700,
+                pos_z: 800,
+            }],
         };
 
         let messages = vec![
@@ -854,6 +859,32 @@ mod tests {
         world2.tick = 11;
         let delta = enc.build_delta(&world2, &fow);
         assert!(delta.shot_fx.is_empty(), "hidden enemy shot_fx leaked");
+    }
+
+    #[test]
+    fn each_team_gets_the_gunfire_that_it_hears() {
+        let noise = |pos_x| NoiseFxEvent {
+            kind: 2,
+            pos_x,
+            pos_z: 64,
+        };
+        let world = OmniscientTickView {
+            tick: 11,
+            noises: vec![(noise(1), 0b01), (noise(2), 0b10), (noise(3), 0b11)],
+            ..Default::default()
+        };
+        for (team, expected) in [
+            (0, vec![noise(1), noise(3)]),
+            (1, vec![noise(2), noise(3)]),
+            (2, vec![]),
+            (OMNISCIENT_TEAM, vec![]),
+        ] {
+            let delta = ClientDeltaEncoder::new(0, team).build_delta(&world, &[]);
+            let mut w = WireWriter::default();
+            delta.encode(&mut w);
+            let decoded = DeltaSnapshot::decode(&mut WireReader::new(&w.into_bytes())).unwrap();
+            assert_eq!(decoded.noises, expected, "team {team}");
+        }
     }
 
     #[test]

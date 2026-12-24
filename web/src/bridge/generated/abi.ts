@@ -136,6 +136,7 @@ export const enum FxEventKind {
   TacticalAlert = 6,
   ArtilleryFlare = 7,
   MapPing = 8,
+  Noise = 9,
 }
 
 // --- Commands ---
