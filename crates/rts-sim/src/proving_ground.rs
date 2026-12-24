@@ -9,7 +9,7 @@
 use std::sync::Arc;
 
 use crate::map_features::RoadKind;
-use crate::map_layout::{BridgeEntry, CliffEntry, CropRuns, MapLayout, RoadEntry};
+use crate::map_layout::{BridgeEntry, BuildingEntry, CliffEntry, CropRuns, MapLayout, RoadEntry};
 use crate::types::{BuildingKind, MapId, MatchConfig, DEFAULT_MAP_WIDTH};
 
 const SIZE: u32 = DEFAULT_MAP_WIDTH;
@@ -107,6 +107,7 @@ pub fn layout() -> MapLayout {
         buildings: BUILDINGS
             .into_iter()
             .chain(BUILDINGS.map(|(kind, x, z)| (kind, SIDE - x, SIDE - z)))
+            .map(|(kind, x, z)| BuildingEntry::new(kind, x, z))
             .collect(),
         forest_runs: forest_runs(),
         crop_runs: CropRuns::default(),

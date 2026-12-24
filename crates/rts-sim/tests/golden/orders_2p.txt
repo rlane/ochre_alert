@@ -1,34 +1,34 @@
-tick 100 units=db2cc93140b2ce33 buildings=f4812a507f2657e3 projectiles=953ebe82cebc1a5a scrap=eb7377abc840437d players=8233a7797ce5aa72 fow=6a6f753f514ae62a terrain=88bde0f7e425a3e8 misc=e13de5ef17ec28a3 telemetry=dd278a6010983002 fx=b920258833388fb0 render=0368d1c116e60f22
-tick 200 units=c5fc2186cb188bb4 buildings=a343069976da2a73 projectiles=953ebe82cebc1a5a scrap=eb7377abc840437d players=df35303e589c3de3 fow=7bf55a891f32ae5c terrain=88a5e0f7e4111207 misc=5be03f7574b310b7 telemetry=abde644071eccaa7 fx=114fb1d1b7e3d872 render=d934f0526b5bf066
-tick 300 units=577bc7d055c964ca buildings=1128106141127c1a projectiles=953ebe82cebc1a5a scrap=eb7377abc840437d players=fa9c4f5b383034ce fow=ae738f02dd31b9fa terrain=88a5e0f7e4111207 misc=670503438fafc1a6 telemetry=167447eb2ddd8fd1 fx=d504f0d8c4ae2c16 render=7696de49379252ef
-tick 400 units=0c17415732290607 buildings=9f5f06fb4e825fe9 projectiles=c993572661256d9b scrap=eb7377abc840437d players=10266911b709dc00 fow=d8832faedb6f0ebf terrain=88a8e4f7e4134eaa misc=f1fbd3e3f14cec80 telemetry=c2780abd16df0f82 fx=0c550f005df17aab render=82cfe1c6302865c0
-tick 500 units=9789e4f6c5fc0cff buildings=c0f6410b68861bd7 projectiles=953ebe82cebc1a5a scrap=addf9d7911304c39 players=15dbbd6276c99e53 fow=bad67c8cba853ca9 terrain=88a8e4f7e4134eaa misc=3d48102269b25343 telemetry=261820319bbd4a2b fx=8709ab7942bb049b render=00a106470990bcac
-tick 600 units=b338151277d9d632 buildings=34e01bbb6d479e74 projectiles=463729d718ce2abd scrap=addf9d7911304c39 players=d6d42ea667f46948 fow=e91fa6c87e806833 terrain=88a8e4f7e4134eaa misc=da8dab6f1fef2742 telemetry=f7bcfc35c2631b22 fx=809cdab68294ead1 render=0dd6d10187802354
-tick 700 units=1dd74f9aa78ce38b buildings=3e50e53cff178a57 projectiles=953ebe82cebc1a5a scrap=9469b9fd30b6b85a players=17280af57b50011f fow=7460ae2fceeea449 terrain=88a8e4f7e4134eaa misc=747e2f951681269e telemetry=17b9d16f506968d2 fx=53528b0281aca79b render=acf4fddbb6712436
-tick 800 units=5e8a801fcd05b561 buildings=d9feb2bc5409957a projectiles=a98ad720d5cda1f7 scrap=8ba586ef818438a0 players=742ec3cb3fc5dbca fow=e464eb582afd79f0 terrain=88a8e4f7e4134eaa misc=c4f3f4df5cac58ad telemetry=b182b4efdcb2aaec fx=7ee29f600dcfc4bc render=3f9e87400039fd2b
-tick 900 units=93e22fe74786117f buildings=365e1afa4efe73c8 projectiles=953ebe82cebc1a5a scrap=fe62ea7560287f32 players=5020cdc347ff4dab fow=5e6435600085b74b terrain=88a8e4f7e4134eaa misc=2a83a54bf6b1d57c telemetry=5403e96b43045c0a fx=6f873268b19b6436 render=d11de67e477f48b3
-tick 1000 units=b9e0cea52006589c buildings=c552e2501cc6afc2 projectiles=953ebe82cebc1a5a scrap=fe62ea7560287f32 players=54cc135a55807dc1 fow=9cc97c67df87a549 terrain=88a8e4f7e4134eaa misc=d25edb45a3634a48 telemetry=f66b265e55f33b31 fx=8b8b59a84b4c89c9 render=207fc02f650cd06a
-tick 1100 units=fb27a8c331144aec buildings=3003545d0974fec2 projectiles=953ebe82cebc1a5a scrap=a3d93577db11b6e1 players=3d12ca681fd21eca fow=c5eb3c6d59efb61a terrain=88a8e4f7e4134eaa misc=f0708fa820dc0ea2 telemetry=fff39a2d612a299e fx=0fb45a959777aa79 render=9e3764955d3884b2
-tick 1200 units=8c03c2b1c44d328a buildings=fc3d7f5fa9552482 projectiles=953ebe82cebc1a5a scrap=35d399f356981e11 players=300bad9a046172e5 fow=08806a3d2cba7546 terrain=88a8e4f7e4134eaa misc=cbf00716cc93bc42 telemetry=b13d4fb1a3bf2e73 fx=37c67127b47f30f7 render=94ad818926df092e
-tick 1300 units=ed4f49416de2bb00 buildings=74c7da659c514985 projectiles=7616e1b8ee876227 scrap=35d399f356981e11 players=ae62d58d57d19282 fow=19635f91a4ce8c19 terrain=88a8e4f7e4134eaa misc=54e705b94842a210 telemetry=1e4bfdc759b857f6 fx=7f589d462ab106ee render=abd7ee6b3919391b
-tick 1400 units=39b5e962d14bf6b2 buildings=0cf1480d7132b8a4 projectiles=556d374a727b09d2 scrap=35d399f356981e11 players=084e23cfb2f59578 fow=c61a6b49872ac855 terrain=88a8e4f7e4134eaa misc=2f7da9dc78554832 telemetry=5d0e104553830a49 fx=288c1b58fcefea23 render=4a1faf9323d22da0
-tick 1500 units=af22780b348d6e79 buildings=ddcdcbe29eeabcd8 projectiles=75e96528445cf55e scrap=32ab00df8e031988 players=eb7de56b09e27b0e fow=03a304755b1d9fa1 terrain=88a8e4f7e4134eaa misc=d3767a731d580a54 telemetry=1314502a45c16e20 fx=793d08557585a1ae render=960337e94f5f50e6
+tick 100 units=f2259979bc377963 buildings=34d8e83ea0fcbcdf projectiles=3e0ccadd661b0d49 scrap=eb7377abc840437d players=9d5fb2f28650bd7e fow=9dee76521639f612 terrain=e230fe92bb4e2d89 misc=5dc72b2ddbf9bd6a telemetry=8cfe6e15858baebd fx=34a518a213f48fd3 render=df9147d64f6c3cd2
+tick 200 units=7641e752e0853f3b buildings=e32b3414b5ddefd8 projectiles=b4d2a71c3798b3be scrap=eb7377abc840437d players=37850277a511b9f1 fow=1a158d98886ae700 terrain=e230fe92bb4e2d89 misc=309aecb6bb36092a telemetry=3527d37feffa458d fx=d18cb514f7a8528c render=a4b22a8ab5a7f6c3
+tick 300 units=9c374c06ca6180db buildings=6a7f514857806dc3 projectiles=c6f2b897dda6582e scrap=1d1ae6058bb22be3 players=db9b2733898a32a8 fow=6e08bae70505b72b terrain=e230fe92bb4e2d89 misc=05a4214c871e46f2 telemetry=7372a96c2a6354fa fx=06d58bb2cb96cb58 render=4d56fbc806f3378a
+tick 400 units=2dec76a264cb1433 buildings=54808472bf227d57 projectiles=953ebe82cebc1a5a scrap=efabf136d425e8fc players=a7b9028919f1ffdc fow=8b5d37dfd28526d3 terrain=e229fa92bb48080f misc=8ecc52fbcd240639 telemetry=4575646a7876f7f4 fx=ad084769acc7171b render=030bada85be6c630
+tick 500 units=cf30a5bf29985faa buildings=725810cdffb76eee projectiles=693ce56bb32c5572 scrap=fe9199b3f16652b4 players=a350db4cc1106386 fow=221162c154e7327d terrain=e229fa92bb48080f misc=7b54a1b1136b67d6 telemetry=7e74c4a655d9d9f4 fx=3282a842bebba0e9 render=3fcc4e86320f5961
+tick 600 units=ed085de263687d99 buildings=54574574021be943 projectiles=34b6b4d136cc843e scrap=fe9199b3f16652b4 players=e79013ea797de2cf fow=4c1743a23ce9cb57 terrain=e229fa92bb48080f misc=21b2885c14d7381a telemetry=9d994877ab5f3d71 fx=075a8b03d562e316 render=d84da7d3b9d946a7
+tick 700 units=9e3083e100508053 buildings=e1aa91bc55914c75 projectiles=cf51fef28915e909 scrap=3bd2e63e236723a2 players=44bb4cfdc7c90db0 fow=e98f8d5b1df548ec terrain=e229fa92bb48080f misc=2c166d9ea2111347 telemetry=e3975f47cf8c73be fx=1464cabb2ec01d87 render=8cdcd3f110d87604
+tick 800 units=904ab8614f26753b buildings=fd3a1590881a8100 projectiles=953ebe82cebc1a5a scrap=5cd04c15ff3efce5 players=b85086709ac30593 fow=91f7d67fe0a50102 terrain=e229fa92bb48080f misc=724b1f5474e8fbd0 telemetry=088a2a25a3194858 fx=14c39cb60cc89bdb render=6d493ebc54c96180
+tick 900 units=bbb740198173e141 buildings=0fa9eedefb2ac7ed projectiles=8a4a4afbc9d5d2f5 scrap=ca99ba0b6e07177a players=1d33fde970bd9d05 fow=f83d887bd9f46560 terrain=e229fa92bb48080f misc=db7cfe7292f02c25 telemetry=2ec242861be58c33 fx=99f41b543093d800 render=dd085c998200cbe2
+tick 1000 units=bebdccb59f99be27 buildings=3749d96ef55a23dc projectiles=c3f2ffe189c35d5b scrap=6f2b4493c1fa4f88 players=7682b63b0b49e028 fow=49e841146ce8ecf0 terrain=e229fa92bb48080f misc=0ea240fd5d1ce9f6 telemetry=08bb57171ba446ae fx=70205629ec24eca7 render=8511dcd16f88d85b
+tick 1100 units=08c4f19ec8b6b6b9 buildings=23dd5713bf228024 projectiles=953ebe82cebc1a5a scrap=665e905d76eae9d9 players=af4dbeddc631e8cd fow=f2db58e4baccd281 terrain=e229fa92bb48080f misc=9310b3b6f0931f3a telemetry=ba87433f0f82668b fx=5a2b0450b8c259f9 render=e272d6459ddcc8a0
+tick 1200 units=749824b5c1bad546 buildings=5d802611a7f27fde projectiles=cbdfda2f1ce4eb4e scrap=574ed148d078bce6 players=61ef826bf73d78f0 fow=8a7b8d1a942c0848 terrain=e229fa92bb48080f misc=46f7d0049b7a8821 telemetry=883dee9c292bb946 fx=02bf509b3b479cb8 render=d84a9aabc1d37ec8
+tick 1300 units=6544336ead505865 buildings=b41bf2b1529876c8 projectiles=953ebe82cebc1a5a scrap=13ec543da95c948e players=c3add8dcfd851c63 fow=3e929046a08f79a2 terrain=e226fa92bb45d238 misc=c10236020ff3f5ea telemetry=8f629fad5cc41d4a fx=a0dad0d5ad282a32 render=f74a098fe07e3693
+tick 1400 units=9e5e7ffa66286a0e buildings=6e42204a2590c895 projectiles=953ebe82cebc1a5a scrap=13ec543da95c948e players=cb2b70da7d9b1294 fow=3c77ca28f3852ada terrain=e226fa92bb45d238 misc=9bdaa5478fd3047f telemetry=2e356505add966a1 fx=b85d71c0f79a6f87 render=975d9edfc3ec06f2
+tick 1500 units=4c42e647af7b9b7d buildings=4a2b5fcb4d25c8d1 projectiles=953ebe82cebc1a5a scrap=4972783f3b375130 players=fa8874dac73cd95e fow=ab973e9694853568 terrain=e226fa92bb45d238 misc=077636c173813528 telemetry=d3c6a4409fdf7075 fx=a55815fad78eac5f render=81992aa89fac1d04
 InProgress
 MechanicsCounters {
     fortifies_completed: 5,
-    tank_crushes: 2,
-    garrisons_entered: 8,
-    civilian_collapses: 2,
-    ejected_infantry: 0,
-    heli_rockets_fired: 43,
+    tank_crushes: 4,
+    garrisons_entered: 4,
+    civilian_collapses: 1,
+    ejected_infantry: 1,
+    heli_rockets_fired: 45,
     heli_reloads_completed: 3,
-    friendly_fire_hits: 23,
-    scrap_spawned: 9,
+    friendly_fire_hits: 12,
+    scrap_spawned: 13,
     scrap_collected: 0,
-    scrap_destroyed: 3,
+    scrap_destroyed: 4,
     engineer_respawns: 0,
     buildings_constructed: 0,
     buildings_destroyed: 2,
     derricks_captured: 0,
 }
-{"ArtilleryCall": 11, "AttackEntity": 19, "AttackMove": 23, "BuildOrder": 19, "CancelQueue": 16, "CollectScrap": 11, "EjectDocked": 20, "EngineerAutoMode": 21, "FormationMove": 14, "Fortify": 13, "Garrison": 17, "HelipadReload": 8, "HoldFire": 19, "MapPing": 18, "Move": 15, "QueueUnit": 10, "RepairAtBuilding": 17, "RepairOrAssist": 15, "RepairUnit": 15, "SetRally": 19, "SmokeCall": 22, "Stop": 16, "Ungarrison": 17}
+{"ArtilleryCall": 17, "AttackEntity": 22, "AttackMove": 23, "BuildOrder": 17, "CancelQueue": 21, "CollectScrap": 12, "EjectDocked": 8, "EngineerAutoMode": 23, "FormationMove": 15, "Fortify": 16, "Garrison": 18, "HelipadReload": 12, "HoldFire": 17, "MapPing": 15, "Move": 12, "QueueUnit": 20, "RepairAtBuilding": 20, "RepairOrAssist": 17, "RepairUnit": 13, "SetRally": 19, "SmokeCall": 10, "Stop": 12, "Ungarrison": 16}

@@ -14,6 +14,7 @@ import {
   isCivilian,
 } from '../bridge/abi';
 import { buildingCost } from '../bridge/gameVars';
+import { footprintOf, roofHeightOf } from '../bridge/looks';
 import type { SimBridge } from '../bridge/simBridge';
 import type { StrategicIsoCamera } from '../renderer/camera';
 import type { FormationPreviewState } from '../renderer/world/formationLine';
@@ -984,7 +985,15 @@ export class InputController {
     return bestIdx;
   }
 
-  private buildingHitboxDims(kind: BuildingKind): { hx: number; hz: number; h: number } {
+  private buildingHitboxDims(
+    kind: BuildingKind,
+    look: number
+  ): { hx: number; hz: number; h: number } {
+    const footprint = footprintOf(look);
+    if (footprint) {
+      const [sizeX, sizeZ] = footprint;
+      return { hx: sizeX * 0.48, hz: sizeZ * 0.48, h: roofHeightOf(look) ?? 2.85 };
+    }
     switch (kind) {
       case BuildingKind.Factory:
         return { hx: 2.75, hz: 2.75, h: 3.6 };
@@ -1049,7 +1058,7 @@ export class InputController {
       const bx = bf32[b + BuildingWord.PosX];
       const by = bf32[b + BuildingWord.PosY];
       const bz = bf32[b + BuildingWord.PosZ];
-      const dims = this.buildingHitboxDims(kind);
+      const dims = this.buildingHitboxDims(kind, flagsSize >>> 24);
       const buildProg = bf32[b + BuildingWord.BuildProgress];
       const hScale = (flags & BuildingFlags.UnderConstruction) !== 0 ? Math.max(0.35, buildProg) : 1.0;
 

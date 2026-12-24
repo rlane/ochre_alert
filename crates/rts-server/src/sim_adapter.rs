@@ -273,6 +273,7 @@ fn extract_buildings(world: &World) -> (Vec<QuantizedBuilding>, Vec<BuildingQueu
             flags: view.flags,
             footprint_x: b.footprint_x[i],
             footprint_z: b.footprint_z[i],
+            look: b.look[i],
         });
 
         let q = &b.queue[i];
@@ -385,7 +386,7 @@ fn extract_impacts(world: &World) -> Vec<ImpactEvent> {
             pos_z: quantize_coord(e.pos[2]),
             radius_q8: quantize_radius(e.radius),
             flags: if e.is_building_collapse {
-                1 | (e.footprint[0] << 1)
+                1 | (e.footprint[0].max(e.footprint[1]) << 1)
             } else {
                 0
             },

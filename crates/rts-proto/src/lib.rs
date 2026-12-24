@@ -329,6 +329,7 @@ mod tests {
                 flags: BLDG_FLAG_ALIVE,
                 footprint_x: 4,
                 footprint_z: 4,
+                look: 0,
             }],
             scrap: vec![QuantizedScrap {
                 entity_id: 90,
@@ -744,6 +745,7 @@ mod tests {
                     flags: BLDG_FLAG_ALIVE,
                     footprint_x: 3,
                     footprint_z: 3,
+                    look: 0,
                 },
                 // Enemy barracks in unexplored fog -> MUST NOT LEAK
                 QuantizedBuilding {
@@ -760,6 +762,7 @@ mod tests {
                     flags: BLDG_FLAG_ALIVE,
                     footprint_x: 4,
                     footprint_z: 4,
+                    look: 0,
                 },
                 // Enemy-garrisoned civilian building in unexplored fog -> MUST NOT LEAK
                 QuantizedBuilding {
@@ -776,6 +779,7 @@ mod tests {
                     flags: BLDG_FLAG_ALIVE,
                     footprint_x: 4,
                     footprint_z: 4,
+                    look: 0,
                 },
             ],
             scrap: vec![
@@ -1055,6 +1059,7 @@ mod tests {
             flags: BLDG_FLAG_ALIVE | BLDG_FLAG_CAPTURING,
             footprint_x: 4,
             footprint_z: 4,
+            look: 0,
         };
 
         let mut world = OmniscientTickView {
@@ -1143,6 +1148,7 @@ mod tests {
             flags: BLDG_FLAG_ALIVE | BLDG_FLAG_PRODUCING,
             footprint_x: 4,
             footprint_z: 4,
+            look: 0,
         };
 
         let mut world = OmniscientTickView {
@@ -1401,6 +1407,7 @@ mod tests {
                 flags: BLDG_FLAG_ALIVE | BLDG_FLAG_REPAIRING_UNIT | BLDG_FLAG_RELOADING_HELI,
                 footprint_x: 5,
                 footprint_z: 5,
+                look: 0,
             }],
             credit_popups: vec![
                 CreditPopupFxEvent {
@@ -1547,6 +1554,7 @@ mod tests {
             flags: BLDG_FLAG_ALIVE,
             footprint_x: 3,
             footprint_z: 3,
+            look: 0,
         };
         let civ_unexplored = QuantizedBuilding {
             entity_id: 901,
@@ -1562,6 +1570,7 @@ mod tests {
             flags: BLDG_FLAG_ALIVE,
             footprint_x: 4,
             footprint_z: 4,
+            look: 0,
         };
         // #6 Audit: Red Team 1 production buildings & captured OilDerrick in Visible tiles
         let red_barracks = QuantizedBuilding {
@@ -1578,6 +1587,7 @@ mod tests {
             flags: BLDG_FLAG_ALIVE | rts_sim::types::BLDG_FLAG_PRODUCING,
             footprint_x: 4,
             footprint_z: 4,
+            look: 0,
         };
         let red_derrick = QuantizedBuilding {
             entity_id: 903,
@@ -1593,6 +1603,7 @@ mod tests {
             flags: BLDG_FLAG_ALIVE,
             footprint_x: 4,
             footprint_z: 4,
+            look: 0,
         };
 
         let mut last_seen_t0 = BTreeMap::new();

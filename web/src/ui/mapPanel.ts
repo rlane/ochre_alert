@@ -1,3 +1,4 @@
+import { footprintOf } from '../bridge/looks';
 import {
   STANDARD_LAYOUT_SEED,
   formatMapCode,
@@ -308,8 +309,9 @@ function drawLayout(canvas: HTMLCanvasElement, map: MapLayoutData, mapId: string
     const ramp = [Math.cos(hill.ramp_angle_rad), Math.sin(hill.ramp_angle_rad)];
     line([hill.c, [hill.c[0] + ramp[0] * reach, hill.c[1] + ramp[1] * reach]], 7, '#c9a67e');
   }
-  for (const [kind, x, z] of map.buildings) {
-    const [w, h, color] = BUILDINGS[kind] ?? [6, 6, DERRICK_COLOR];
+  for (const [kind, x, z, look = 0] of map.buildings) {
+    const [plainW, plainH, color] = BUILDINGS[kind] ?? [6, 6, DERRICK_COLOR];
+    const [w, h] = footprintOf(look) ?? [plainW, plainH];
     ctx.fillStyle = color;
     ctx.fillRect(x - w / 2, z - h / 2, w, h);
   }

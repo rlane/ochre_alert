@@ -43,7 +43,7 @@ fn building_json(b: &QuantizedBuilding) -> Value {
         "hp": b.hp, "maxHp": max_hp, "hpRatio": f32::from(b.hp) / max_hp,
         "buildProgress": dequantize_ratio(b.build_progress),
         "garrisonCount": b.garrison_count, "flags": b.flags,
-        "fpX": b.footprint_x, "fpZ": b.footprint_z,
+        "fpX": b.footprint_x, "fpZ": b.footprint_z, "look": b.look,
     })
 }
 
@@ -148,6 +148,7 @@ fn building(id: u32, kind: BuildingKind) -> QuantizedBuilding {
         flags: 0x0101 + n,
         footprint_x,
         footprint_z,
+        look: 0x80 | id as u8,
     }
 }
 

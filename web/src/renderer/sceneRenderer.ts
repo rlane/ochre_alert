@@ -1,6 +1,5 @@
 import * as THREE from 'three';
 import type { SfxEngine } from '../audio/sfxEngine';
-import { BUILDING_FOOTPRINTS } from '../bridge/generated/balance';
 import type { SimBridge } from '../bridge/simBridge';
 import { biomePalette, type BiomePalette } from './biomes';
 import { StrategicIsoCamera } from './camera';
@@ -298,10 +297,12 @@ export class SceneRenderer {
     if (this.groundClearedFor === watch.version) return;
     this.groundClearedFor = watch.version;
     this.terrainVisuals.clearUnder(
-      Array.from(watch.standing, ({ x, z, kind }) => {
-        const [sizeX, sizeZ] = BUILDING_FOOTPRINTS[kind];
-        return { x, z, halfX: sizeX / 2, halfZ: sizeZ / 2 };
-      })
+      Array.from(watch.standing, ({ x, z, sizeX, sizeZ }) => ({
+        x,
+        z,
+        halfX: sizeX / 2,
+        halfZ: sizeZ / 2,
+      }))
     );
   }
 

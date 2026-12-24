@@ -5,8 +5,11 @@ import {
   isCivilian,
 } from '../../bridge/abi';
 import { garrisonCapacity } from '../../bridge/gameVars';
+import { designIndexOf, isEndOn } from '../../bridge/looks';
 import { BuildingRecord, NOBODY } from '../../bridge/records';
 import type { BiomePalette } from '../biomes';
+import { ALL_DESIGNS, buildDesign, DESIGNS, type CivilianBiome, type SizeClass } from '../civilian';
+import { findRoof } from '../civilian/roof';
 import { createCivilianModels, type CivilianModels } from '../civilianModels';
 import type { LowPolyGeometrySet } from '../geometries';
 import { IconIndex } from '../iconAtlas';
@@ -32,9 +35,20 @@ interface BuildingLook extends IconLook {
   /** Height of the flag of a garrison, and width of the bar above. */
   flagY: number;
   garrisonBarWidth: number;
+  /** Where on the roof it burns, and where the flag stands, from the middle of the building. */
+  fire: readonly [x: number, z: number];
+  flag: readonly [x: number, z: number];
 }
 
-const SMALL = {
+/** One of the models that civilian buildings on seeded and standard maps have. */
+interface DesignModel {
+  pool: InstancedPool;
+  look: BuildingLook;
+  /** For those that stand a quarter turn round. */
+  endOnLook: BuildingLook;
+}
+
+const SMALL: Omit<BuildingLook, keyof IconLook> = {
   selectionRing: 2.75,
   barWidth: 3.2,
   barY: 3.8,
@@ -42,6 +56,8 @@ const SMALL = {
   ruinSize: 0.92,
   flagY: 2.55,
   garrisonBarWidth: 3.2,
+  fire: [0, 0],
+  flag: [0.35, -0.25],
 };
 const LARGE = { ...SMALL, roofY: 2.95, ruinSize: 1.25 };
 
@@ -93,6 +109,13 @@ const LOOKS: Record<BuildingKind, BuildingLook> = {
   },
 };
 
+const KIND_OF_SIZE: Record<SizeClass, BuildingKind> = {
+  small: BuildingKind.CivilianSmall,
+  large: BuildingKind.CivilianLarge,
+  block: BuildingKind.CivilianBlock,
+  tower: BuildingKind.CivilianTower,
+};
+
 const FACTORY_SMOKE = { from: 0.22, to: 0.86, seconds: 1.25, shade: 0.24 };
 const FIRST_FIRE_SMOKE_LOW = { from: 0.45, to: 1.35, seconds: 1.45, shade: 0.08 };
 const FIRST_FIRE_SMOKE_HIGH = { from: 0.62, to: 1.48, seconds: 1.35, shade: 0.11 };
@@ -102,6 +125,13 @@ const FIRE_OFFSETS = [
   [0.48, -0.32],
   [0, -0.42],
 ] as const;
+
+/**
+ * How far civilian buildings turn that have a model of their own. Their fronts look along x, so either
+ * way the camera sees them.
+ */
+const END_ON_TURN = -Math.PI / 2;
+const DESIGN_CAPACITY = 512;
 
 /** For biomes whose houses have no domes. */
 const NO_MODEL = new THREE.BufferGeometry();
@@ -124,6 +154,9 @@ export class BuildingRenderer {
   private readonly ruins: InstancedPool;
   private readonly flags: InstancedPool;
   private readonly pools: readonly InstancedPool[];
+  /** By index in `CIVILIAN_DESIGNS`. Only those of the biome. */
+  private designs: (DesignModel | undefined)[] = [];
+  private designBiome: CivilianBiome | null = null;
   private readonly derrickOwners = new Map<number, number>();
   private readonly building = new BuildingRecord();
   private readonly color = new THREE.Color();
@@ -132,9 +165,10 @@ export class BuildingRenderer {
     private readonly context: WorldContext,
     private readonly surface: VisibleSurface,
     geometries: LowPolyGeometrySet,
-    { team, neutral, civilian }: WorldMaterials,
+    private readonly materials: WorldMaterials,
     palette: BiomePalette
   ) {
+    const { team, neutral, civilian } = materials;
     const castShadow = true;
     const receiveShadow = true;
     const options = { colored: true, castShadow, receiveShadow };
@@ -161,6 +195,7 @@ export class BuildingRenderer {
     });
     this.pools = [...Object.values(this.models), this.domes, this.pumpjacks, this.ruins, this.flags];
     this.group.add(...this.pools.map((pool) => pool.mesh));
+    this.loadDesigns(palette);
   }
 
   /** Call when the map is another one. */
@@ -174,8 +209,55 @@ export class BuildingRenderer {
     this.models[BuildingKind.CivilianTower].mesh.geometry = tower;
     // Never a disposed model: even drawing it zero times would upload it again.
     this.domes.mesh.geometry = dome ?? NO_MODEL;
+    this.loadDesigns(palette);
     this.watch.forget();
     this.derrickOwners.clear();
+  }
+
+  /** Prepares the models of a biome, unless they are there already. */
+  private loadDesigns(palette: BiomePalette): void {
+    const biome: CivilianBiome =
+      palette.snowCover !== null ? 'alpine' : palette.name === 'desert' ? 'desert' : 'farmland';
+    if (biome === this.designBiome) return;
+    this.designBiome = biome;
+    for (const model of this.designs) {
+      if (!model) continue;
+      this.group.remove(model.pool.mesh);
+      model.pool.mesh.geometry.dispose();
+      model.pool.mesh.dispose();
+    }
+    const options = { colored: true, castShadow: true, receiveShadow: true };
+    this.designs = ALL_DESIGNS.map((design) => {
+      if (!DESIGNS[biome].includes(design)) return undefined;
+      const geometry = buildDesign(design, palette);
+      const pool = new InstancedPool(geometry, this.materials.civilian, DESIGN_CAPACITY, options);
+      this.group.add(pool.mesh);
+      const [sizeX, sizeZ] = design.footprint;
+      const roof = findRoof(geometry, sizeX, sizeZ);
+      const plain = LOOKS[KIND_OF_SIZE[design.size]];
+      const look: BuildingLook = {
+        ...plain,
+        selectionRing: Math.max(2.75, Math.hypot(sizeX, sizeZ) / 2),
+        barY: Math.max(plain.barY, roof.height + 0.95),
+        roofY: roof.y - 0.2,
+        flagY: roof.y - 0.05,
+        ruinSize: Math.max(sizeX, sizeZ) / 3.4,
+        fire: [roof.x, roof.z],
+        flag: [roof.x, roof.z],
+      };
+      const turned = [-roof.z, roof.x] as const;
+      return { pool, look, endOnLook: { ...look, fire: turned, flag: turned } };
+    });
+  }
+
+  private designOf({ look }: BuildingRecord): DesignModel | undefined {
+    return look === 0 ? undefined : this.designs[designIndexOf(look)];
+  }
+
+  private lookOf(building: BuildingRecord): BuildingLook {
+    const design = this.designOf(building);
+    if (!design) return LOOKS[building.kind];
+    return isEndOn(building.look) ? design.endOnLook : design.look;
   }
 
   private createModels(palette: BiomePalette): CivilianModels {
@@ -186,6 +268,7 @@ export class BuildingRenderer {
   public update(): void {
     const { sim, frame } = this.context;
     for (const pool of this.pools) pool.begin();
+    for (const design of this.designs) design?.pool.begin();
     const count = sim.getBuildingCount();
     for (let index = 0; index < count; index++) {
       const building = this.building.read(sim.views, index);
@@ -205,7 +288,7 @@ export class BuildingRenderer {
         if (isRuined) this.drawRuin(building);
         else this.drawModel(building, isVisible, index);
         if (isSelected) {
-          const { selectionRing } = LOOKS[building.kind];
+          const { selectionRing } = this.lookOf(building);
           this.context.rings.addSelection(x, building.y + 0.18, z, selectionRing);
         }
         if (!isRuined && frame.zoom < MAX_ZOOM.statusBars) {
@@ -221,6 +304,7 @@ export class BuildingRenderer {
     }
     this.group.visible = frame.showWorld;
     for (const pool of this.pools) pool.flush();
+    for (const design of this.designs) design?.pool.flush();
     this.watch.takeFallen(frame.number, (fallen) => this.collapse(fallen));
   }
 
@@ -232,8 +316,9 @@ export class BuildingRenderer {
     this.derrickOwners.set(id, team);
   }
 
-  private drawRuin({ id, kind, x, y, z }: BuildingRecord): void {
-    const { ruinSize } = LOOKS[kind];
+  private drawRuin(building: BuildingRecord): void {
+    const { id, x, y, z } = building;
+    const { ruinSize } = this.lookOf(building);
     this.ruins.add(placed(x, y, z, turnOf(id), ruinSize, ruinSize, ruinSize));
   }
 
@@ -244,11 +329,21 @@ export class BuildingRenderer {
     // Those of the second team look the other way.
     const isFlipped =
       team === 1 && (kind === BuildingKind.Barracks || kind === BuildingKind.Factory);
-    const rotY = isCivilian(kind) ? turnOf(id) : isFlipped ? Math.PI : 0;
+    const design = this.designOf(building);
+    const rotY = design
+      ? isEndOn(building.look)
+        ? END_ON_TURN
+        : 0
+      : isCivilian(kind)
+        ? turnOf(id)
+        : isFlipped
+          ? Math.PI
+          : 0;
     this.setModelColor(building, isUnfinished, isVisible);
-    this.models[kind].add(placed(x, y, z, rotY, 1, height, 1), this.color);
+    const pool = design?.pool ?? this.models[kind];
+    pool.add(placed(x, y, z, rotY, 1, height, 1), this.color);
 
-    if (kind === BuildingKind.CivilianSmall && this.civilianModels.dome && hasDome(building)) {
+    if (!design && kind === BuildingKind.CivilianSmall && this.civilianModels.dome && hasDome(building)) {
       this.domes.add(placed(x, y, z, rotY, 1, height, 1), this.color);
     }
     if (kind === BuildingKind.Factory && !isUnfinished && isVisible) {
@@ -262,8 +357,8 @@ export class BuildingRenderer {
     if (isCivilian(kind) && building.garrison > 0) {
       this.color.setHex(getTeamPrimaryHex(team));
       if (!isVisible) this.color.multiplyScalar(0.55);
-      const { flagY } = LOOKS[kind];
-      this.flags.add(placed(x + 0.35, y + flagY, z - 0.25, 0.35), this.color);
+      const { flag, flagY } = this.lookOf(building);
+      this.flags.add(placed(x + flag[0], y + flagY, z + flag[1], 0.35), this.color);
     }
   }
 
@@ -301,16 +396,20 @@ export class BuildingRenderer {
 
   /** Fire and smoke on a damaged building. */
   private burn(
-    { kind, hpRatio, x, y, z, flags }: BuildingRecord,
+    building: BuildingRecord,
     watched: WatchedBuilding | undefined,
     isVisible: boolean,
     index: number
   ): void {
+    const { hpRatio, flags } = building;
     const { frame, vfx } = this.context;
     if (watched && hpRatio >= 0.52) watched.isBurning = false;
     if (hpRatio >= 0.5 || flags & BuildingFlags.UnderConstruction) return;
     if (!isVisible || frame.isPaused) return;
-    const roofY = y + LOOKS[kind].roofY;
+    const look = this.lookOf(building);
+    const x = building.x + look.fire[0];
+    const z = building.z + look.fire[1];
+    const roofY = building.y + look.roofY;
     const isFierce = hpRatio < 0.3;
     if (watched && !watched.isBurning) {
       watched.isBurning = true;
@@ -335,7 +434,7 @@ export class BuildingRenderer {
     const { vfx, controlGroupOf } = this.context;
     const { bars } = vfx;
     const { kind, team, x, y, z, hpRatio, progress, garrison } = building;
-    const look = LOOKS[kind];
+    const look = this.lookOf(building);
     const width = look.barWidth;
 
     const hasHealthBar = isSelected || hpRatio < 0.98;
@@ -399,10 +498,10 @@ export class BuildingRenderer {
   }
 
   /** Leaves rubble where a building was, unless the event for its collapse already has. */
-  private collapse({ x, y, z, sizeX, wasVisible }: WatchedBuilding): void {
+  private collapse({ x, y, z, sizeX, sizeZ, wasVisible }: WatchedBuilding): void {
     const { frame, vfx, sfx } = this.context;
     if (!frame.isExplored(x, z) || vfx.decals.hasRubbleNear(x, z, 1.8)) return;
-    vfx.decals.addRubble(x, y, z, Math.max(0.92, Math.min(2.35, sizeX / 3.4)));
+    vfx.decals.addRubble(x, y, z, Math.max(0.92, Math.min(2.35, Math.max(sizeX, sizeZ) / 3.4)));
     // What vanished out of sight fell some time ago.
     if (frame.isMuted || !wasVisible) return;
     const crater = this.surface.placeCrater(x, z, COLLAPSE_RADIUS);

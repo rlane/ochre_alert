@@ -13,7 +13,7 @@ All multi-byte values are **little-endian**. Every record consists exclusively o
 ### ABI Version & Tick Rate
 | Constant | Value | Description |
 | :--- | :---: | :--- |
-| `ABI_VERSION` | `2` | Checked in `SnapshotHeader[0]` |
+| `ABI_VERSION` | `3` | Checked in `SnapshotHeader[0]` |
 | `SIM_TICK_HZ` | `20` | Fixed simulation step rate |
 | `SIM_TICK_DT` | `0.05` | Seconds per simulation tick (`1 / 20`) |
 | `DEFAULT_MAP_WIDTH` | `256` | Map width in tiles (`+X` axis) |
@@ -86,7 +86,8 @@ All multi-byte values are **little-endian**. Every record consists exclusively o
 `[0..2]=pos_x/y/z(f32)`, `[3..4]=vel_x/z(f32)`, `[5]=hull_heading(f32)`, `[6]=turret_heading(f32)`, `[7]=hp_ratio(f32)`, `[8]=entity_id(u32)`, `[9]=meta_packed(kind|team<<8|owner<<16|aux<<24)` (for `Helicopter`, `aux` = `rocket_count` `0..8`; for `Infantry`, `aux` = `fortify_progress_u8` `0..255`, ramping `0→255` during Fortify and `255→0` during Unfortify), `[10]=flags(u32)`, `[11]=hp_packed(hp_u16|max_hp_u16<<16)`.
 
 ### 3.3 `BuildingRenderRecord` — 8 words (32 B)
-`[0..2]=pos_x/y/z(f32)`, `[3]=hp_ratio(f32)`, `[4]=build_progress(f32)`, `[5]=entity_id(u32)`, `[6]=meta_packed(kind|team<<8|owner<<16|aux<<24)`, `[7]=flags_size(flags_u16|fp_x<<16|fp_z<<24)`.
+`[0..2]=pos_x/y/z(f32)`, `[3]=hp_ratio(f32)`, `[4]=build_progress(f32)`, `[5]=entity_id(u32)`, `[6]=meta_packed(kind|team<<8|owner<<16|aux<<24)`, `[7]=flags_size(flags_u16|fp_x_u4<<16|fp_z_u4<<20|look_u8<<24)`.
+- `look` is the model of a civilian building, and `0` for all others: see `rts_sim::civilian::Look`.
 - For production buildings (`Barracks=0`, `Factory=1`, `Helipad=2`): when completed (`BLDG_FLAG_UNDER_CONSTRUCTION == 0`), actively training (`BLDG_FLAG_PRODUCING = 0x0004` set), and visible to owner/ally/omniscient viewer (`viewer_team == NEUTRAL_ID || b.team == viewer_team`), `aux` (`meta_packed >>> 24`) encodes active front-of-queue production progress quantized to `0..=255` (`round(clamp(progress_sec / build_time_sec, 0, 1) * 255)`). When a completed friendly `Factory` or `Helipad` is servicing a docked vehicle inside (`BLDG_FLAG_REPAIRING_UNIT = 0x0080` and/or `BLDG_FLAG_RELOADING_HELI = 0x0008` set), word `[4]` (`build_progress`) encodes live service/repair progress (`0.0..=1.0`: Tank `hp/max_hp` on Factory; `min(hp/max_hp, reload_progress/4.0)` on Helipad), independent of simultaneous production progress in `aux`! For idle or enemy production buildings, `BLDG_FLAG_PRODUCING`, `BLDG_FLAG_RELOADING_HELI`, and `BLDG_FLAG_REPAIRING_UNIT` are cleared (`0`) and `aux = 0` so enemy production/repair state never leaks under FoW.
 - For the civilian kinds (`3`, `4`, `6`, `7`), `aux` = visible `garrison_count` (`0..20`). In live `Visible` (non-FoW) tiles (or friendly), live occupant `team`, `owner`, and `garrison_count` are packed; in explored `Shroud` (FoW) tiles, the team's sticky last-seen `team`, `owner`, `garrison_count`, and `BLDG_FLAG_RUINED` state is packed without leaking live changes until re-scouted; in `Unexplored` tiles, `0` / `NEUTRAL_ID (255)`.
 - For `OilDerrick` (`kind=5`), `hp_ratio = 1.0` (indestructible). When actively capturing and visible/owned (`BLDG_FLAG_CAPTURING = 0x0040` set), `build_progress = capture_progress (0.0..=1.0)` and `aux = capture_team (u8)`; when idle (or masked in Shroud), `BLDG_FLAG_CAPTURING = 0`, `build_progress = 1.0`, `aux = 255`.

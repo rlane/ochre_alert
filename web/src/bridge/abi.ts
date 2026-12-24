@@ -77,8 +77,15 @@ export function packU16x2(lo: number, hi: number): number {
   return ((lo & 0xffff) | ((hi & 0xffff) << 16)) >>> 0;
 }
 
-export function packBuildingFlagsSize(flagsU16: number, fpX: number, fpZ: number): number {
-  return ((flagsU16 & 0xffff) | ((fpX & 0xff) << 16) | ((fpZ & 0xff) << 24)) >>> 0;
+export function packBuildingFlagsSize(
+  flagsU16: number,
+  fpX: number,
+  fpZ: number,
+  look: number
+): number {
+  return (
+    ((flagsU16 & 0xffff) | ((fpX & 0xf) << 16) | ((fpZ & 0xf) << 20) | ((look & 0xff) << 24)) >>> 0
+  );
 }
 
 export function packScrapValue(creditsU16: number, srcKind: number, flagsU8: number): number {

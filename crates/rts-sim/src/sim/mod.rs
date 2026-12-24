@@ -197,8 +197,8 @@ impl World {
         for civ in &meta.civilian_buildings {
             let y = world.terrain.sample_height(civ.x, civ.z);
             let id = world.alloc_entity_id();
-            let (fx, fz) = civ.kind.footprint();
-            world.buildings.spawn(
+            let (fx, fz) = civ.footprint();
+            let i = world.buildings.spawn(
                 &world.vars,
                 id,
                 civ.kind,
@@ -210,6 +210,7 @@ impl World {
                 1.0,
                 0,
             );
+            world.buildings.set_look(i, civ.look);
             world
                 .terrain
                 .set_building_footprint(id, civ.x, civ.z, fx, fz, true);

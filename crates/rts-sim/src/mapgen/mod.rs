@@ -13,17 +13,18 @@ mod city;
 mod farm;
 mod kit;
 
+use crate::civilian;
 use crate::map_check;
 use crate::map_features::{CropKind, RoadKind};
 use crate::map_layout::{
-    standard_layout, BridgeEntry, CliffEntry, CropRuns, FieldEntry, MapLayout, RoadEntry,
-    SquareEntry, VillageEntry,
+    standard_layout, BridgeEntry, BuildingEntry, CliffEntry, CropRuns, FieldEntry, MapLayout,
+    RoadEntry, SquareEntry, VillageEntry,
 };
 use crate::types::{MapId, MAP_SIZES, MAP_TEAM_COUNTS};
 use kit::{Dice, Draft, Frame, Point, Rng, HILL_HEIGHT, HILL_RADIUS};
 
 /// Part of every share code. The same seed may give a different map under another version.
-pub const GENERATOR_VERSION: u8 = 1;
+pub const GENERATOR_VERSION: u8 = 2;
 
 /// Each attempt as `(structure, scatter, cautious)`: first other furniture on the same map, then other
 /// maps, and at last maps closer to the middle of every range.
@@ -91,7 +92,8 @@ pub fn try_attempt(
     size: u32,
     attempt: usize,
 ) -> Result<MapLayout, String> {
-    let layout = draft_attempt(map, seed, teams, size, attempt)?;
+    let mut layout = draft_attempt(map, seed, teams, size, attempt)?;
+    civilian::dress(&mut layout);
     map_check::check(&layout)?;
     Ok(layout)
 }
@@ -200,7 +202,7 @@ fn finish(recipe: &Recipe, frame: Frame) -> MapLayout {
             .iter()
             .map(|&(kind, p)| {
                 let [x, z] = frame.building(p);
-                (kind, x, z)
+                BuildingEntry::new(kind, x, z)
             })
             .collect(),
         forest_runs: forest.into_iter().next().unwrap_or_default(),
@@ -387,8 +389,12 @@ mod tests {
     fn every_combination_gets_different_maps_with_the_same_number_of_derricks() {
         for (name, layouts) in generate_all(1..=3) {
             let (map, teams, size) = (layouts[0].map, name.1, name.2);
-            let derricks =
-                |l: &MapLayout| l.buildings.iter().filter(|b| b.0.is_oil_derrick()).count();
+            let derricks = |l: &MapLayout| {
+                l.buildings
+                    .iter()
+                    .filter(|b| b.kind.is_oil_derrick())
+                    .count()
+            };
             let standard = standard_layout(map, teams, size).unwrap();
             let mut maps = HashSet::new();
             for l in &layouts {

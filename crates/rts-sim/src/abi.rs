@@ -17,7 +17,7 @@ use crate::types::{
 // ABI Constants & Strides (32-bit words)
 // ---------------------------------------------------------------------------
 
-pub const ABI_VERSION: u32 = 2;
+pub const ABI_VERSION: u32 = 3;
 
 pub const SNAPSHOT_HEADER_WORDS: usize = 16;
 pub const UNIT_STRIDE_WORDS: usize = 12;
@@ -491,7 +491,8 @@ impl RenderSnapshotBuffer {
                 | ((view.detail as u32) << 24);
             let flags_size = (view.flags as u32)
                 | ((b.footprint_x[i] as u32) << 16)
-                | ((b.footprint_z[i] as u32) << 24);
+                | ((b.footprint_z[i] as u32) << 20)
+                | ((b.look[i] as u32) << 24);
 
             self.buildings[base + BLDG_POS_X] = b.pos_x[i].to_bits();
             self.buildings[base + BLDG_POS_Y] = b.pos_y[i].to_bits();

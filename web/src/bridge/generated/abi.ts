@@ -1,7 +1,7 @@
 // Generated from the Rust simulation by crates/rts-sim/tests/client_constants.rs. Do not edit.
 // To update: UPDATE_GOLDEN=1 cargo test -p rts-sim --test client_constants
 
-export const ABI_VERSION = 2;
+export const ABI_VERSION = 3;
 export const SNAPSHOT_HEADER_WORDS = 16;
 export const PLAYER_HUD_WORDS = 20;
 export const UNIT_STRIDE_WORDS = 12;

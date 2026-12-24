@@ -9,7 +9,7 @@ A seed gives a whole map: base positions, rivers, bridges, roads, hills, derrick
 ## The rules
 
 1. **The layout is the contract.** The match server, or the browser for a skirmish, turns the seed into a `MapLayout` once. Everyone else receives the finished layout and builds the terrain from it.
-2. **One team's share is made and then copied**, so with two and four teams the map is exactly fair.
+2. **One team's share is made and then copied**, so with two and four teams the ground is exactly the same for all. Only the models of civilian buildings differ, and with them the footprints by a tile or two.
 3. **Every map is checked by the game's own rules.** A map that fails is thrown away and another attempt is made, in a fixed order. If every attempt fails, the seed gets the standard layout, and the menu says so.
 4. **The seed never changes the number of derricks.** That number decides how rich a map is. It is the same for all seeds of one map, team count, and size.
 
@@ -22,6 +22,7 @@ Seed 0 is the **standard layout**: the 36 hand-checked files in `crates/rts-sim/
 | Attempts, version, conversion to a layout | `crates/rts-sim/src/mapgen/mod.rs` |
 | Random numbers, symmetry, geometry | `mapgen/kit.rs` |
 | Recipes | `mapgen/alpine.rs`, `city.rs`, `farm.rs` |
+| Models of the civilian buildings | `crates/rts-sim/src/civilian.rs` |
 | `MapLayout`, its encoding, and the terrain made from it | `crates/rts-sim/src/map_layout.rs` |
 | The checks and their limits | `crates/rts-sim/src/map_check.rs` |
 | Generation on the server | `prepare_layout` in `crates/rts-server/src/server.rs` |
@@ -57,6 +58,17 @@ A native build and a browser must make the same map from the same seed, because 
 
 Not built: canals or a dry riverbed in the city, plateaus on Farmland, and a central lake in Alpine Village.
 
+### Models of civilian buildings
+
+A recipe decides where small, large, block, and tower buildings stand. `civilian::dress` then gives each one of the models for its biome, on seeded and on standard layouts:
+
+- Up to nine landmarks per map, one for every eight buildings at most, each only once.
+- Otherwise the model that is used least so far, and not the same one within 26 tiles if there is another choice.
+- A footprint that differs from the plain one must be legal and keep one free tile around it. It may not narrow a lane between buildings below 3.5 tiles, or open a gap that was closed to Tanks to less than that. Two buildings that nearly touch get their models together.
+- In Alpine Village and on Farmland, up to two large buildings of each team become blocks where there is room.
+
+[`BUILDING_STUDY.md`](BUILDING_STUDY.md) shows all models. To add one, add it to the end of `DESIGNS` in Rust and to the TypeScript list; the tests compare the two.
+
 ### Three teams
 
 A third of a turn does not fit a square grid. Each copy is placed by the engine's rules, and all three are dropped if one does not fit. The checks measure how fair the routes are.
@@ -66,7 +78,7 @@ A third of a turn does not fit a square grid. Each copy is placed by the engine'
 | Rule | Limit |
 | :--- | :--- |
 | Buildings | Each stands where the engine allows it; at most 600 |
-| Symmetry | No differing tile with two or four teams |
+| Symmetry | No differing tile with two or four teams, and each building has one of its kind opposite |
 | Routes | A Tank reaches every base, derrick, and building |
 | Fair routes | At most 3% longer for one team than another; 10% for the nearest derricks |
 | Distance to the nearest enemy | At least 42% of the map's side |
@@ -93,7 +105,7 @@ The server makes the layout on a worker thread whenever the host changes a setti
 
 - **Layout:** Random, the default, or Standard. Standard hides the seed.
 - **Picture:** drawn from the layout itself, for the host and everyone in the lobby.
-- **Map code:** `farmland-4-320-v1-81732` or `farmland-4-320-standard`. Pasting one sets map, teams, size, and seed. A code from another generator version is refused.
+- **Map code:** `farmland-4-320-v2-81732` or `farmland-4-320-standard`. Pasting one sets map, teams, size, and seed. A code from another generator version is refused.
 - After a skirmish the menu picks a new seed and offers the last map again.
 
 ## Testing

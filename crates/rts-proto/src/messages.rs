@@ -9,7 +9,7 @@ use crate::command::NetCommand;
 use crate::fow::FowPatchRun;
 
 /// Wire protocol version negotiated on handshake.
-pub const PROTOCOL_VERSION: u16 = 2;
+pub const PROTOCOL_VERSION: u16 = 3;
 
 /// Authoritative server simulation tick rate shared with `rts-sim`.
 pub const DEFAULT_TICK_HZ: u16 = rts_sim::SIM_TICK_HZ as u16;
@@ -521,6 +521,8 @@ pub struct QuantizedBuilding {
     pub flags: u16,
     pub footprint_x: u8,
     pub footprint_z: u8,
+    /// Model of a civilian building: see `rts_sim::civilian::Look`.
+    pub look: u8,
 }
 
 impl QuantizedBuilding {
@@ -538,6 +540,7 @@ impl QuantizedBuilding {
         w.write_u16(self.flags);
         w.write_u8(self.footprint_x);
         w.write_u8(self.footprint_z);
+        w.write_u8(self.look);
     }
 
     pub fn decode(r: &mut WireReader<'_>) -> Result<Self, ProtoError> {
@@ -555,6 +558,7 @@ impl QuantizedBuilding {
             flags: r.read_u16()?,
             footprint_x: r.read_u8()?,
             footprint_z: r.read_u8()?,
+            look: r.read_u8()?,
         })
     }
 

@@ -70,6 +70,8 @@ The numbers behind the rules in [DESIGN.md](../DESIGN.md). Most are defaults of 
 | **CivilianTower** | — | — | 4500 | 8×8 | 14.0 | 20 Infantry; ejects them at `<= 25%` HP |
 | **OilDerrick** | — | — | Indestructible | 4×4 | 10.0 | — |
 
+Civilian footprints are those of the plain models. On standard and seeded maps each building has one of 80 models with its own footprint near that size: see [`maps/BUILDING_STUDY.md`](maps/BUILDING_STUDY.md).
+
 - **Placement rules (enforced by the sim):**
   - Every footprint tile must be **`TerrainCell::Open`** (so no roads or bridges) with `river_sdf >= 0.75`.
   - A `5×5` Factory covers exactly `5×5` tiles only when centered on a half tile (`x.5`); at a whole number it covers `6×6`. The `4×4` Barracks and Helipad are the reverse.

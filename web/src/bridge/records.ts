@@ -92,8 +92,11 @@ export class BuildingRecord {
   public hpRatio = 0;
   /** Progress of the construction, or else of a repair, or of the capture of a derrick. */
   public progress = 0;
-  /** Width in tiles. */
+  /** Tiles along x and z. */
   public sizeX = 0;
+  public sizeZ = 0;
+  /** Model of a civilian building: see `looks.ts`. */
+  public look = 0;
   private aux = 0;
 
   public read(views: SnapshotViews, index: number): this {
@@ -107,7 +110,9 @@ export class BuildingRecord {
     this.owner = (meta >>> 16) & 0xff;
     this.aux = meta >>> 24;
     this.flags = flagsSize & 0xffff;
-    this.sizeX = (flagsSize >>> 16) & 0xff;
+    this.sizeX = (flagsSize >>> 16) & 0xf;
+    this.sizeZ = (flagsSize >>> 20) & 0xf;
+    this.look = flagsSize >>> 24;
     this.x = f32[base + BuildingWord.PosX];
     this.y = f32[base + BuildingWord.PosY];
     this.z = f32[base + BuildingWord.PosZ];

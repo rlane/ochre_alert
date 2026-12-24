@@ -16,7 +16,7 @@ All multi-byte integers and floats are **little-endian** (matching x86_64, ARM64
     - `0x81 ..= 0xFF`: Server → Client (`ServerMessage`)
   - Bytes `1 .. N`: Opcode-specific payload.
 - **Constants:**
-  - `PROTOCOL_VERSION: u16 = 2`
+  - `PROTOCOL_VERSION: u16 = 3`
   - `DEFAULT_TICK_HZ: u16 = 20` (`50 ms` per tick)
   - `MAX_PLAYERS: u8 = 32`
   - `OMNISCIENT_TEAM: u8 = 255`
@@ -338,7 +338,7 @@ Supported `"type"` values:
 | `flags` | `u16` | If `dirty_mask & 0x40` (2 B) |
 | `rocket_count` | `u8` | If `dirty_mask & 0x80` (1 B) |
 
-### 6.3 `QuantizedBuilding` (21 bytes)
+### 6.3 `QuantizedBuilding` (22 bytes)
 | Field | Type | Size | Notes |
 | :--- | :---: | :---: | :--- |
 | `entity_id` | `u32` | 4 B | Stable entity ID |
@@ -352,6 +352,7 @@ Supported `"type"` values:
 | `garrison_count` | `u8` | 1 B | Multi-purpose auxiliary byte (`meta_packed >>> 24` in WASM ABI): **Civilian (#27):** live garrison count in `Visible` (`2`) tiles (or when friendly/omniscient), **sticky last-seen** garrison count in `Shroud` (`1`) tiles (sourced from `World::last_seen_civ` + shroud memory with zero live leaks), and masked to `0` (`team`/`owner = 255`) in `Unexplored` (`0`) tiles. **OilDerrick:** `capture_team` (`255` when idle or in Shroud). **Production (`Barracks`/`Factory`/`Helipad`):** active unit production progress `0..=255` (`round(ratio * 255)`) when `!BLDG_FLAG_UNDER_CONSTRUCTION && BLDG_FLAG_PRODUCING` for friendly/ally/omniscient viewers (**masked to `0` for opposing teams**). |
 | `flags` | `u16` | 2 B | ABI `BLDG_FLAG_*` (`BLDG_FLAG_PRODUCING = 0x0004`, `BLDG_FLAG_RELOADING_HELI = 0x0008`, and `BLDG_FLAG_REPAIRING_UNIT = 0x0080` masked to `0` for opposing teams; `BLDG_FLAG_CAPTURING = 0x0040` for active OilDerrick capture in live vision; `BLDG_FLAG_SELECTED` cleared on wire) |
 | `footprint_x`, `footprint_z` | `u8 × 2` | 2 B | Tile footprint |
+| `look` | `u8` | 1 B | Model of a civilian building, `0` for all others: see `rts_sim::civilian::Look` |
 
 ### 6.4 `BuildingDelta` (5 + changed fields bytes)
 - `entity_id: u32`, `dirty_mask: u8`:

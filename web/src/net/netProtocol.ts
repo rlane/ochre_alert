@@ -10,7 +10,7 @@ import {
 import { buildingMaxHp, unitVars } from '../bridge/gameVars';
 import type { PingKind } from '../renderer/vfx/teamMarks';
 
-export const NET_PROTOCOL_VERSION = 2;
+export const NET_PROTOCOL_VERSION = 3;
 export const DEFAULT_TICK_HZ = 20;
 export const MAX_PLAYERS = 32;
 export const OMNISCIENT_TEAM = 255;
@@ -624,6 +624,7 @@ export interface NetBuildingState {
   flags: number;
   fpX: number;
   fpZ: number;
+  look: number;
 }
 
 export interface NetScrapState {
@@ -790,6 +791,7 @@ export function readQuantizedBuilding(r: BinaryReader): NetBuildingState {
   const flags = r.readU16();
   const fpX = r.readU8();
   const fpZ = r.readU8();
+  const look = r.readU8();
   const maxHp = Math.max(buildingMaxHp(kind), hp, 1);
   return {
     entityId,
@@ -807,6 +809,7 @@ export function readQuantizedBuilding(r: BinaryReader): NetBuildingState {
     flags,
     fpX,
     fpZ,
+    look,
   };
 }
 

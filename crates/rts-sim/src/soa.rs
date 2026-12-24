@@ -5,6 +5,7 @@ use std::collections::{HashMap, VecDeque};
 
 use serde::{Deserialize, Serialize};
 
+use crate::civilian::Look;
 use crate::types::{
     BuildingKind, ProductionQueue, ProjectileKind, UnitKind, UnitOrder, BLDG_FLAG_ALIVE,
     BLDG_FLAG_UNDER_CONSTRUCTION, PROJ_FLAG_ACTIVE, SCRAP_FLAG_ACTIVE, UNIT_FLAG_ALIVE,
@@ -315,6 +316,17 @@ impl UnitStore {
     }
 }
 
+impl BuildingStore {
+    /// Gives a civilian building its model, and with that its footprint.
+    pub fn set_look(&mut self, i: usize, look: Look) {
+        let Some(kind) = BuildingKind::from_u8(self.kind[i]) else {
+            return;
+        };
+        self.look[i] = look.0;
+        (self.footprint_x[i], self.footprint_z[i]) = look.footprint(kind);
+    }
+}
+
 soa_store! {
     /// Contiguous SoA storage for production structures and destructible civilian buildings.
     pub struct BuildingStore by_id: id_to_index {
@@ -332,6 +344,9 @@ soa_store! {
         pub flags: u16 = flags;
         pub footprint_x: u8 = fx;
         pub footprint_z: u8 = fz;
+        /// Model of a civilian building: see [`crate::civilian::Look`].
+        #[serde(default)]
+        pub look: u8 = 0, missing = 0;
         pub queue: ProductionQueue = ProductionQueue {
             items: Vec::new(),
             progress_sec: 0.0,

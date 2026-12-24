@@ -1,9 +1,9 @@
 import { BuildingFlags, BuildingKind, UnitKind } from './abi';
-import { BUILDING_FOOTPRINTS } from './generated/balance';
+import { roofHeightOf } from './looks';
 import { BuildingRecord } from './records';
 import type { SimBridge } from './simBridge';
 
-/** Roof heights of the buildings that helicopters would otherwise fly through. */
+/** Roof heights of the plain buildings that helicopters would otherwise fly through. */
 const ROOF_Y: Partial<Record<BuildingKind, number>> = {
   [BuildingKind.CivilianBlock]: 5.3,
   [BuildingKind.CivilianTower]: 8.2,
@@ -66,14 +66,13 @@ export class TallBuildings {
     const count = this.sim.getBuildingCount();
     for (let i = 0; i < count; i++) {
       const b = this.record.read(this.sim.views, i);
-      const roofY = ROOF_Y[b.kind];
+      const roofY = roofHeightOf(b.look) ?? ROOF_Y[b.kind];
       if (!roofY || !b.has(BuildingFlags.Alive) || b.has(BuildingFlags.Ruined)) continue;
-      const [sizeX, sizeZ] = BUILDING_FOOTPRINTS[b.kind];
       this.buildings.set(b.id, {
         x: b.x,
         z: b.z,
-        halfX: sizeX / 2,
-        halfZ: sizeZ / 2,
+        halfX: b.sizeX / 2,
+        halfZ: b.sizeZ / 2,
         roofY: b.y + roofY,
         seenAt: now,
       });

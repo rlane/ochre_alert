@@ -2,7 +2,7 @@ import type { MapWorkerReply, MapWorkerRequest } from './mapWorker';
 import { wasmModuleUrl } from './simHost';
 
 /** Must equal `GENERATOR_VERSION` in `crates/rts-sim/src/mapgen`; `check-map-parity.mjs` compares them. */
-export const MAP_GENERATOR_VERSION = 1;
+export const MAP_GENERATOR_VERSION = 2;
 
 /** Seed that stands for a map's standard layout. */
 export const STANDARD_LAYOUT_SEED = 0;
@@ -23,7 +23,7 @@ export interface MapLayoutData {
   rivers: [x: number, z: number, halfWidth: number][][];
   bridges: { a: [number, number]; b: [number, number]; width: number }[];
   roads: { kind: string; width: number; points: [number, number][] }[];
-  buildings: [kind: string, x: number, z: number][];
+  buildings: [kind: string, x: number, z: number, look?: number][];
   forest_runs: [z: number, x: number, length: number][];
   crop_runs: { grain: [number, number, number][]; corn: [number, number, number][] };
   cliffs: { c: [number, number]; rx: number; rz: number; angle_rad: number; ramp_angle_rad: number }[];
@@ -43,7 +43,7 @@ export function tileHash(tiles: Uint8Array): bigint {
   return h;
 }
 
-/** Code that players share to play the same map, such as `farmland-4-320-v1-81732`. */
+/** Code that players share to play the same map, such as `farmland-4-320-v2-81732`. */
 export function formatMapCode({ mapId, teams, size, seed }: LayoutSettings): string {
   const layout = seed === STANDARD_LAYOUT_SEED ? 'standard' : `v${MAP_GENERATOR_VERSION}-${seed}`;
   return `${mapId.replaceAll('_', '-')}-${teams}-${size}-${layout}`;
@@ -52,7 +52,7 @@ export function formatMapCode({ mapId, teams, size, seed }: LayoutSettings): str
 /** Reads a map code. The caller checks that the map and its settings exist. Returns a message on failure. */
 export function parseMapCode(code: string): LayoutSettings | string {
   const m = /^([a-z-]+)-(\d)-(\d{3})-(?:standard|v(\d+)-([1-9]\d{0,8}))$/.exec(code.trim().toLowerCase());
-  if (!m) return 'This is not a map code. A code looks like farmland-4-320-v1-81732.';
+  if (!m) return 'This is not a map code. A code looks like farmland-4-320-v2-81732.';
   const [, map, teams, size, version, seed] = m;
   if (version !== undefined && Number(version) !== MAP_GENERATOR_VERSION) {
     return 'This map code is from another version of the game.';

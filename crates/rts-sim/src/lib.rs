@@ -7,6 +7,7 @@ pub mod abi;
 pub mod battle;
 mod bits;
 pub mod checkpoint;
+pub mod civilian;
 pub mod combat;
 pub mod console;
 pub mod digest;

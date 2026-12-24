@@ -203,17 +203,18 @@ fn check_buildings(grid: &mut TerrainGrid, meta: &MapMetadata) -> Result<(), Str
         return Err(format!("too many buildings: {}", buildings.len()));
     }
     for (i, b) in buildings.iter().enumerate() {
-        if !grid.can_place_building(b.kind, b.x, b.z) {
+        let (fx, fz) = b.footprint();
+        if !grid.can_place_footprint(b.x, b.z, (fx, fz)) {
             return Err(format!("{:?} at {}, {} is illegal", b.kind, b.x, b.z));
         }
-        let (fx, fz) = b.kind.footprint();
         grid.set_building_footprint(i as u32 + 1, b.x, b.z, fx, fz, true);
     }
     Ok(())
 }
 
 /// Every tile and building must have its opposite after a half turn, and after a quarter turn for four
-/// teams. Large buildings are not square and never turn, so tiles under buildings are not compared.
+/// teams. Opposite buildings are of the same kind, but
+/// may be different models, so tiles under buildings are not compared.
 fn check_symmetry(grid: &TerrainGrid, meta: &MapMetadata) -> Result<(), String> {
     let n = grid.width as usize;
     let quarter = meta.team_count == 4;
@@ -311,7 +312,7 @@ pub fn distances(open: &[bool], side: u32, origin: usize) -> Vec<u32> {
 
 /// Shortest distance to where a Tank can stand within 3 tiles of the building's walls.
 fn nearest(grid: &TerrainGrid, dist: &[u32], b: &CivilianPlacement) -> u32 {
-    let (fx, fz) = b.kind.footprint();
+    let (fx, fz) = b.footprint();
     let r = (i32::from(fx.max(fz)) + 1) / 2 + 3;
     let near = (-r..=r).flat_map(|dz| (-r..=r).map(move |dx| (b.x as i32 + dx, b.z as i32 + dz)));
     near.filter(|&(x, z)| grid.in_bounds(x, z))

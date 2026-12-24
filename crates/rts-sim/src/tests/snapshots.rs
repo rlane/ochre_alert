@@ -70,11 +70,11 @@ fn snapshot_abi_packing_and_double_buffer_swap() {
     let b0 = &front.buildings[0..BUILDING_STRIDE_WORDS];
     assert_eq!((b0[BLDG_META_PACKED] & 0xFF) as u8, world.buildings.kind[0]);
     assert_eq!(
-        ((b0[BLDG_FLAGS_SIZE] >> 16) & 0xFF) as u8,
+        ((b0[BLDG_FLAGS_SIZE] >> 16) & 0xF) as u8,
         world.buildings.footprint_x[0]
     );
     assert_eq!(
-        ((b0[BLDG_FLAGS_SIZE] >> 24) & 0xFF) as u8,
+        ((b0[BLDG_FLAGS_SIZE] >> 20) & 0xF) as u8,
         world.buildings.footprint_z[0]
     );
 

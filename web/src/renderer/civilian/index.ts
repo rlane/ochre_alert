@@ -16,6 +16,13 @@ export const DESIGNS: Record<CivilianBiome, readonly BuildingDesign[]> = {
   desert: DESERT_DESIGNS,
 };
 
+/** In the order of `CIVILIAN_DESIGNS`, by which the simulation knows them. */
+export const ALL_DESIGNS: readonly BuildingDesign[] = [
+  ...ALPINE_DESIGNS,
+  ...FARMLAND_DESIGNS,
+  ...DESERT_DESIGNS,
+];
+
 /** Snow settles on roofs and balconies above this height, but not on the ground around the walls. */
 const SNOW_LINE: Record<SizeClass, number> = { small: 1, large: 1, block: 1, tower: 1.5 };
 

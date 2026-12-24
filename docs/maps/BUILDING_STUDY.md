@@ -1,6 +1,6 @@
-# Civilian building study
+# Civilian buildings
 
-Eighty candidate buildings for Alpine Village, Farmland, and Urban Desert: eight for each size class of each biome, so that the map generator has more to pick from. The review kept all eighty, with changes that are already made here. **None of them is in the game yet.**
+Eighty buildings for Alpine Village, Farmland, and Urban Desert: eight for each size class of each biome, so that the map generator has more to pick from. They began as a concept study. The review kept all eighty, with changes, and they are now on every standard and seeded map. The proving ground keeps the older models.
 
 The style takes its cue from *Red Alert 2* and *3*: chunky silhouettes, strong accent colours, busy roofs, paved plots, and oversized signs on landmarks. See [`../RA2_VISUAL_BAR.md`](../RA2_VISUAL_BAR.md).
 
@@ -11,7 +11,7 @@ The style takes its cue from *Red Alert 2* and *3*: chunky silhouettes, strong a
 | Size classes | Small, Large, and Block in every biome. Towers in the city only. |
 | Footprints | Each design has its own rectangle near the size of its class. Hit points and garrison size stay with the class. |
 | Settings | The Alps; the American Midwest; the Middle East and North Africa. |
-| Landmarks | Three of each eight. The generator should place at most a few on one map. |
+| Landmarks | Three of each eight. At most nine on one map, and each only once. |
 | Symmetry | Different footprints may make maps slightly asymmetric. |
 
 ## Alpine Village
@@ -188,10 +188,11 @@ The style takes its cue from *Red Alert 2* and *3*: chunky silhouettes, strong a
 
 The pictures use the game's materials, lights, tone mapping, and camera angle, on flat ground. Snow is added by `coverUpperFaces`, as for the existing models.
 
-## Putting them in the game
+## In the game
 
-- `BuildingKind::footprint()` gives one size per kind. The simulation has to know the design of each building, and use its footprint for placing, collisions, and shots.
-- Buildings are turned by quarter turns when drawn. A footprint that is not square has to turn with them.
-- Layouts, their encoding, and `GENERATOR_VERSION` change. So do the hashes of generated maps.
-- `check_buildings` and the symmetry rule in `map_check.rs` must allow footprints that differ between teams.
-- Each design needs its own instanced mesh, so a map draws up to 32 civilian meshes instead of 5. Measure this with `tools/playtest/bench-renderer.mjs`.
+- `crates/rts-sim/src/civilian.rs` lists every model with its size, and decides which stands where. See [`SEEDED_MAPS.md`](SEEDED_MAPS.md).
+- A building's `look` byte carries the model and whether it stands end-on. Snapshots, the network protocol, and map layouts all contain it.
+- The footprint counts for placing, movement, and shots. Hit points and garrison slots depend on the kind only.
+- Fronts look along x, and buildings stand either straight or a quarter turn round, so the camera always sees the front.
+- `web/src/renderer/world/buildings.ts` draws each model as one instanced mesh, and loads only those of the map's biome.
+- `web/src/bridge/looks.ts` holds the roof heights for picking and for Helicopters.

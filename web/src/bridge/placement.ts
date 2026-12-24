@@ -62,6 +62,8 @@ export class BuildingPlacement {
       const meta = u32[base + BuildingWord.MetaPacked];
       known.push(meta & 0xff, (meta >>> 8) & 0xff);
       known.push(f32[base + BuildingWord.PosX], f32[base + BuildingWord.PosZ]);
+      const flagsSize = u32[base + BuildingWord.FlagsSize];
+      known.push((flagsSize >>> 16) & 0xf, (flagsSize >>> 20) & 0xf);
     }
     return Float32Array.from(known);
   }

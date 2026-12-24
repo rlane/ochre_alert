@@ -27,6 +27,7 @@ impl World {
                 team: b.team[bi],
                 x: b.pos_x[bi],
                 z: b.pos_z[bi],
+                footprint: (b.footprint_x[bi], b.footprint_z[bi]),
             });
         placement_problem(&self.terrain, standing, kind, x, z, team)
     }

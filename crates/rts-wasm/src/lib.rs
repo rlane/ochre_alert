@@ -1044,8 +1044,8 @@ impl SimBridge {
 
     /// Why `team_id` can't place a building with its center at `(gx, gz)`, or `undefined` if it can.
     ///
-    /// `known_buildings` has four numbers for each building: its kind and team, and the `x` and `z`
-    /// of its center. They replace the buildings of this simulation, which in multiplayer has only
+    /// `known_buildings` has six numbers for each building: its kind and team, the `x` and `z` of
+    /// its center, and its size along both. They replace the buildings of this simulation, which in multiplayer has only
     /// the map.
     pub fn placement_problem(
         &self,
@@ -1062,18 +1062,17 @@ impl SimBridge {
         let problem = match known_buildings {
             None => self.world.placement_problem(kind, x, z, team_id),
             Some(known) => {
-                let sites = known
-                    .as_chunks::<4>()
-                    .0
-                    .iter()
-                    .filter_map(|&[k, team, x, z]| {
+                let sites = known.as_chunks::<6>().0.iter().filter_map(
+                    |&[k, team, x, z, size_x, size_z]| {
                         Some(rts_sim::Site {
                             kind: BuildingKind::from_u8(k as u8)?,
                             team: team as u8,
                             x,
                             z,
+                            footprint: (size_x as u8, size_z as u8),
                         })
-                    });
+                    },
+                );
                 rts_sim::placement_problem(&self.world.terrain, sites, kind, x, z, team_id)
             }
         };
@@ -2362,7 +2361,7 @@ mod tests {
         assert!(bridge.placement_problem(120, 120, 99, 0, None).is_some());
 
         // The same building, once in the simulation and once only known.
-        let known = [barracks as f32, 0.0, 120.0, 120.0];
+        let known = [barracks as f32, 0.0, 120.0, 120.0, 4.0, 4.0];
         let from_known: Vec<_> = (115..=135)
             .flat_map(|gx| [(gx, 0), (gx, 1)])
             .map(|(gx, team)| ask(&bridge, gx, team, Some(&known)))

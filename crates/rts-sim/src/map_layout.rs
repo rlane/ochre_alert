@@ -14,6 +14,7 @@ use std::f32::consts::TAU;
 
 use serde::{Deserialize, Serialize};
 
+use crate::civilian::{self, Look};
 use crate::map_features::{
     BiomeKind, BridgeSpan, CliffRidge, CropField, CropKind, CrosswalkMarker, ForestSpecies,
     MapFeatures, RiverPoint, RiverSpline, RoadKind, RoadPolyline, RoundSquare, UrbanPlaza,
@@ -69,7 +70,7 @@ pub struct MapLayout {
     pub rivers: Vec<Vec<[f32; 3]>>,
     pub bridges: Vec<BridgeEntry>,
     pub roads: Vec<RoadEntry>,
-    pub buildings: Vec<(BuildingKind, f32, f32)>,
+    pub buildings: Vec<BuildingEntry>,
     /// `[z, x_start, length]` rows of forest tiles.
     pub forest_runs: Vec<[u32; 3]>,
     #[serde(default)]
@@ -83,6 +84,52 @@ pub struct MapLayout {
     /// Open city squares.
     #[serde(default)]
     pub squares: Vec<SquareEntry>,
+}
+
+/// `[kind, x, z]`, or `[kind, x, z, look]` once it has a model.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(from = "BuildingRow", into = "BuildingRow")]
+pub struct BuildingEntry {
+    pub kind: BuildingKind,
+    pub x: f32,
+    pub z: f32,
+    pub look: Look,
+}
+
+#[derive(Serialize, Deserialize)]
+struct BuildingRow(
+    BuildingKind,
+    f32,
+    f32,
+    #[serde(default, skip_serializing_if = "Look::is_plain")] Look,
+);
+
+impl BuildingEntry {
+    pub fn new(kind: BuildingKind, x: f32, z: f32) -> Self {
+        Self {
+            kind,
+            x,
+            z,
+            look: Look::PLAIN,
+        }
+    }
+
+    /// Tiles along x and z.
+    pub fn footprint(&self) -> (u8, u8) {
+        self.look.footprint(self.kind)
+    }
+}
+
+impl From<BuildingRow> for BuildingEntry {
+    fn from(BuildingRow(kind, x, z, look): BuildingRow) -> Self {
+        Self { kind, x, z, look }
+    }
+}
+
+impl From<BuildingEntry> for BuildingRow {
+    fn from(b: BuildingEntry) -> Self {
+        Self(b.kind, b.x, b.z, b.look)
+    }
 }
 
 /// `[x, z]`, or `[x, z, angle_rad]` where streets do not follow the map's edges.
@@ -233,6 +280,7 @@ pub fn standard_layout(map: MapId, teams: u8, size: u32) -> Option<MapLayout> {
         let regions = team_spawn_regions(size, size, teams);
         layout.bases = regions.iter().map(|r| [r.center_x, r.center_z]).collect();
     }
+    civilian::dress(&mut layout);
     Some(layout)
 }
 
@@ -313,10 +361,12 @@ impl MapLayout {
             return bad("bases");
         }
         if self.buildings.len() > 700
-            || !self
-                .buildings
-                .iter()
-                .all(|&(kind, x, z)| kind.is_civilian_or_derrick() && on_map(x) && on_map(z))
+            || !self.buildings.iter().all(|b| {
+                b.kind.is_civilian_or_derrick()
+                    && b.look.suits(b.kind)
+                    && on_map(b.x)
+                    && on_map(b.z)
+            })
         {
             return bad("buildings");
         }
@@ -393,11 +443,11 @@ pub fn build(layout: &MapLayout) -> (TerrainGrid, MapMetadata, MapFeatures) {
     paint_roads_and_bridges(&mut grid, &features);
 
     let mut civilian_buildings = Vec::with_capacity(layout.buildings.len());
-    for &(kind, x, z) in &layout.buildings {
+    for &BuildingEntry { kind, x, z, look } in &layout.buildings {
         if kind.is_oil_derrick() {
             level_flat_building_pad(&mut grid, x, z, 3.1, 4.8);
         }
-        civilian_buildings.push(CivilianPlacement { kind, x, z });
+        civilian_buildings.push(CivilianPlacement { kind, x, z, look });
     }
 
     let meta = MapMetadata {
@@ -476,10 +526,10 @@ fn map_features(file: &MapLayout, spec: &MapStyle) -> MapFeatures {
         .collect();
     // A fountain marks every square that has no Oil Derrick standing in it.
     let has_derrick = |x: f32, z: f32| {
-        file.buildings.iter().any(|&(kind, bx, bz)| {
-            kind.is_oil_derrick()
-                && (bx - x).abs() < CITY_SQUARE_HALF
-                && (bz - z).abs() < CITY_SQUARE_HALF
+        file.buildings.iter().any(|b| {
+            b.kind.is_oil_derrick()
+                && (b.x - x).abs() < CITY_SQUARE_HALF
+                && (b.z - z).abs() < CITY_SQUARE_HALF
         })
     };
     let fountains = round_squares
@@ -735,8 +785,14 @@ mod tests {
             |l| l.teams = 9,
             |l| l.forest_runs.push([0, 190, 50]),
             |l| l.crop_runs.corn.push([4_000_000_000, 0, 1]),
-            |l| l.buildings.push((BuildingKind::OilDerrick, 1e9, 5.0)),
-            |l| l.buildings.push((BuildingKind::Factory, 50.0, 50.0)),
+            |l| {
+                l.buildings
+                    .push(BuildingEntry::new(BuildingKind::OilDerrick, 1e9, 5.0))
+            },
+            |l| {
+                l.buildings
+                    .push(BuildingEntry::new(BuildingKind::Factory, 50.0, 50.0))
+            },
             |l| l.roads[0].points[0] = [-1e6, 0.0],
         ];
         for (i, spoil) in spoil.iter().enumerate() {

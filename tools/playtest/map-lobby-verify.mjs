@@ -54,10 +54,10 @@ try {
   await host.selectOption('#host-lobby-layout', 'standard');
   await picture(join, 'join', 'farmland-2-256-standard');
   check('the server keeps the standard layout', (await code(host, 'host-lobby')) === 'farmland-2-256-standard');
-  await host.fill('#host-lobby-map-code', 'urban-desert-3-192-v1-81732');
+  await host.fill('#host-lobby-map-code', 'urban-desert-3-192-v2-81732');
   await host.press('#host-lobby-map-code', 'Enter');
   for (const [page, id] of [[host, 'host'], [join, 'join']]) {
-    await picture(page, id, 'urban-desert-3-192-v1-81732');
+    await picture(page, id, 'urban-desert-3-192-v2-81732');
     await shot(page, `${id}-lobby`);
   }
   check('a code reaches the other player', true);

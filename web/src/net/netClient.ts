@@ -1741,7 +1741,7 @@ export class NetClient implements CommandSink {
       bf32[base + BuildingWord.BuildProgress] = b.buildProgress;
       bu32[base + BuildingWord.EntityId] = b.entityId;
       bu32[base + BuildingWord.MetaPacked] = packU8x4(b.kind, b.teamId, b.ownerId, b.garrisonCount);
-      bu32[base + BuildingWord.FlagsSize] = packBuildingFlagsSize(b.flags, b.fpX, b.fpZ);
+      bu32[base + BuildingWord.FlagsSize] = packBuildingFlagsSize(b.flags, b.fpX, b.fpZ, b.look);
       bIdx++;
     }
     this.views.headerU32[HeaderWord.BuildingCount] = bIdx;

@@ -102,8 +102,8 @@ try {
     check(`${label} seed ${seed}`, await launch(), hashOf(id, 2, size, seed));
     await openMenu();
     check(`${label} next seed differs`, (await panel()).code !== code, true);
-    await pasteCode(`${mapCode}-4-256-v1-81732`);
-    await pictureOf(`${mapCode}-4-256-v1-81732`);
+    await pasteCode(`${mapCode}-4-256-v2-81732`);
+    await pictureOf(`${mapCode}-4-256-v2-81732`);
     check(
       `${label} code sets the menu`,
       await page.evaluate(() => ['#sk-map', '#sk-preset', '#sk-map-size', '#sk-seed'].map((q) => document.querySelector(q).value)),
@@ -113,7 +113,7 @@ try {
     check(`${label} code 81732`, await launch(), hashOf(id, 4, 256, 81732));
     await openMenu();
     await page.click('#sk-last-map');
-    check(`${label} last map`, (await panel()).code, `${mapCode}-4-256-v1-81732`);
+    check(`${label} last map`, (await panel()).code, `${mapCode}-4-256-v2-81732`);
   }
 
   await openMenu();
@@ -121,9 +121,9 @@ try {
   for (const [code, message] of [
     ['hello', /not a map code/],
     ['farmland-4-320-v9-81732', /another version/],
-    ['farmland-3-320-v1-81732', /two or four teams/],
-    ['atlantis-2-256-v1-5', /does not have/],
-    ['farmland-2-200-v1-5', /does not have/],
+    ['farmland-3-320-v2-81732', /two or four teams/],
+    ['atlantis-2-256-v2-5', /does not have/],
+    ['farmland-2-200-v2-5', /does not have/],
   ]) {
     await pasteCode(code);
     check(`code ${code} is refused`, message.test((await panel()).error), true);

@@ -1,6 +1,10 @@
 import { describe, expect, it } from 'vitest';
+import { BuildingKind } from '../../bridge/abi';
+import { CIVILIAN_DESIGNS } from '../../bridge/generated/balance';
+import { roofHeightOf } from '../../bridge/looks';
 import { DESERT_BIOME, SNOW_BIOME, TEMPERATE_BIOME } from '../biomes';
-import { buildDesign, DESIGNS, type CivilianBiome, type SizeClass } from './index';
+import { ALL_DESIGNS, buildDesign, DESIGNS, type CivilianBiome, type SizeClass } from './index';
+import { findRoof } from './roof';
 
 const PALETTES = { alpine: SNOW_BIOME, farmland: TEMPERATE_BIOME, desert: DESERT_BIOME };
 /** Tall buildings hide what is behind them; triangles cost time in the shadow pass too. */
@@ -17,6 +21,18 @@ const SIZES: Record<CivilianBiome, SizeClass[]> = {
   farmland: ['small', 'large', 'block'],
   desert: ['small', 'large', 'block', 'tower'],
 };
+
+const KINDS: Record<SizeClass, BuildingKind> = {
+  small: BuildingKind.CivilianSmall,
+  large: BuildingKind.CivilianLarge,
+  block: BuildingKind.CivilianBlock,
+  tower: BuildingKind.CivilianTower,
+};
+
+it('has the same designs as the simulation', () => {
+  const designs = ALL_DESIGNS.map((d) => [d.id, KINDS[d.size], ...d.footprint, d.landmark ?? false]);
+  expect(designs).toEqual(CIVILIAN_DESIGNS);
+});
 
 describe.each(Object.keys(DESIGNS) as CivilianBiome[])('%s buildings', (biome) => {
   it('has eight designs of each size, three of them landmarks', () => {
@@ -48,6 +64,10 @@ describe.each(Object.keys(DESIGNS) as CivilianBiome[])('%s buildings', (biome) =
     expect(overhead, 'overhang').toBeLessThanOrEqual(0.25);
     expect(low).toBeGreaterThanOrEqual(-0.12);
     expect(high, 'height').toBeLessThanOrEqual(limits.height);
+    const { height, y } = findRoof(geometry, w, d);
+    expect(y).toBeGreaterThan(1);
+    const listed = roofHeightOf(ALL_DESIGNS.indexOf(design) + 1);
+    expect(Math.abs((listed ?? 0) - height), 'height in looks.ts').toBeLessThan(0.11);
     expect(geometry.attributes.position.count / 3, 'triangles').toBeLessThanOrEqual(limits.triangles);
   });
 });

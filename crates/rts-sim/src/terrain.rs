@@ -4,6 +4,7 @@ use std::f32::consts::TAU;
 
 use serde::{Deserialize, Serialize};
 
+use crate::civilian::Look;
 use crate::map_features::{BridgeSpan, MapFeatures, MapTier};
 use crate::placement_rule::footprint_problem;
 use crate::types::{BuildingKind, FowState, MapBiome, MapId, NavLayer, TerrainCell, UnitKind};
@@ -44,6 +45,14 @@ pub struct CivilianPlacement {
     pub kind: BuildingKind,
     pub x: f32,
     pub z: f32,
+    #[serde(default, skip_serializing_if = "Look::is_plain")]
+    pub look: Look,
+}
+
+impl CivilianPlacement {
+    pub fn footprint(&self) -> (u8, u8) {
+        self.look.footprint(self.kind)
+    }
 }
 
 /// Versioned JSON-serializable map metadata (DESIGN.md Section 5).
@@ -520,10 +529,14 @@ impl TerrainGrid {
     /// Whether the footprint of a building centered at `(cx, cz)` is free and buildable. Players
     /// have to keep further distances: see `placement_problem`.
     pub fn can_place_building(&self, kind: BuildingKind, cx: f32, cz: f32) -> bool {
-        if footprint_problem(self, kind, cx, cz).is_some() {
+        self.can_place_footprint(cx, cz, kind.footprint())
+    }
+
+    /// The same for any size.
+    pub fn can_place_footprint(&self, cx: f32, cz: f32, (fx, fz): (u8, u8)) -> bool {
+        if footprint_problem(self, (fx, fz), cx, cz).is_some() {
             return false;
         }
-        let (fx, fz) = kind.footprint();
         let (min_x, max_x, min_z, max_z) = footprint_tile_bounds(cx, cz, fx, fz);
         (min_z..=max_z).all(|iz| {
             (min_x..=max_x).all(|ix| self.building_occ[self.index(ix as u32, iz as u32)] == 0)

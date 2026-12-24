@@ -241,7 +241,7 @@ impl NavLayer {
 
 /// Largest distance (tiles) from a building's centre to one of its walls. Spatial queries find
 /// buildings by centre, so any query for building walls must reach at least this much further.
-pub const MAX_BUILDING_HALF_EXTENT: f32 = 4.0;
+pub const MAX_BUILDING_HALF_EXTENT: f32 = 4.5;
 
 /// The 3 player production buildings, 4 neutral destructible civilian archetypes,
 /// and the neutral indestructible capturable Oil Derrick.

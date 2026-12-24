@@ -277,6 +277,27 @@ fn balance_ts() -> String {
             format!("[{x}, {z}]")
         },
     );
+    out.push_str(
+        "\n/** Models of civilian buildings, in the order in which a building's `look` counts them from 1:\n\
+         \x20* ID, kind, size along x and z, and whether it is a landmark. */\n\
+         export const CIVILIAN_DESIGNS: readonly (readonly [string, BuildingKind, number, number, boolean])[] = [\n",
+    );
+    for d in &rts_sim::civilian::DESIGNS {
+        let (x, z) = d.footprint;
+        writeln!(
+            out,
+            "  ['{}', BuildingKind.{:?}, {x}, {z}, {}],",
+            d.id, d.kind, d.is_landmark
+        )
+        .unwrap();
+    }
+    out.push_str("];\n/** Bit of a `look` for a building that stands a quarter turn round. */\n");
+    writeln!(
+        out,
+        "export const LOOK_END_ON = {};",
+        rts_sim::civilian::Look::END_ON
+    )
+    .unwrap();
     let units = "readonly UnitKind[]";
     write_table(
         &mut out,

@@ -50,6 +50,8 @@ pub struct Site {
     pub team: u8,
     pub x: f32,
     pub z: f32,
+    /// Tiles along x and z.
+    pub footprint: (u8, u8),
 }
 
 /// Returns what keeps `team` from placing a building centered at `(x, z)`, if anything does.
@@ -62,10 +64,17 @@ pub fn placement_problem(
     z: f32,
     team: u8,
 ) -> Option<PlacementProblem> {
-    footprint_problem(terrain, kind, x, z)
-        .or_else(|| is_near_forest(terrain, kind, x, z).then_some(PlacementProblem::Forest))
+    let footprint = kind.footprint();
+    footprint_problem(terrain, footprint, x, z)
+        .or_else(|| is_near_forest(terrain, footprint, x, z).then_some(PlacementProblem::Forest))
         .or_else(|| {
-            let site = Site { kind, team, x, z };
+            let site = Site {
+                kind,
+                team,
+                x,
+                z,
+                footprint,
+            };
             others.into_iter().find_map(|other| conflict(site, other))
         })
 }
@@ -73,11 +82,11 @@ pub fn placement_problem(
 /// Checks only the map below the building itself.
 pub(crate) fn footprint_problem(
     terrain: &TerrainGrid,
-    kind: BuildingKind,
+    footprint: (u8, u8),
     x: f32,
     z: f32,
 ) -> Option<PlacementProblem> {
-    let (min_x, max_x, min_z, max_z) = tiles(kind, x, z);
+    let (min_x, max_x, min_z, max_z) = tiles(footprint, x, z);
     if min_x < MAP_EDGE_TILES
         || max_x >= terrain.width as i32 - MAP_EDGE_TILES
         || min_z < MAP_EDGE_TILES
@@ -104,9 +113,9 @@ pub(crate) fn footprint_problem(
     None
 }
 
-fn is_near_forest(terrain: &TerrainGrid, kind: BuildingKind, x: f32, z: f32) -> bool {
+fn is_near_forest(terrain: &TerrainGrid, footprint: (u8, u8), x: f32, z: f32) -> bool {
     const CLEARANCE: i32 = BUILDING_FOREST_CLEARANCE_TILES;
-    let (min_x, max_x, min_z, max_z) = tiles(kind, x, z);
+    let (min_x, max_x, min_z, max_z) = tiles(footprint, x, z);
     let xs = (min_x - CLEARANCE).max(0)..=(max_x + CLEARANCE).min(terrain.width as i32 - 1);
     let mut zs = (min_z - CLEARANCE).max(0)..=(max_z + CLEARANCE).min(terrain.height as i32 - 1);
     zs.any(|iz| {
@@ -118,12 +127,9 @@ fn is_near_forest(terrain: &TerrainGrid, kind: BuildingKind, x: f32, z: f32) -> 
 /// Buildings may not share a tile, and those that produce units also keep a distance from others of
 /// their team.
 fn conflict(new: Site, other: Site) -> Option<PlacementProblem> {
-    let half = |kind: BuildingKind| {
-        let (fx, fz) = kind.footprint();
-        (fx as f32 * 0.5, fz as f32 * 0.5)
-    };
-    let (new_hx, new_hz) = half(new.kind);
-    let (other_hx, other_hz) = half(other.kind);
+    let half = |(fx, fz): (u8, u8)| (fx as f32 * 0.5, fz as f32 * 0.5);
+    let (new_hx, new_hz) = half(new.footprint);
+    let (other_hx, other_hz) = half(other.footprint);
     let gap_x = (new.x - other.x).abs() - (new_hx + other_hx);
     let gap_z = (new.z - other.z).abs() - (new_hz + other_hz);
     let gap = gap_x.max(gap_z);
@@ -136,14 +142,13 @@ fn conflict(new: Site, other: Site) -> Option<PlacementProblem> {
         return Some(PlacementProblem::FriendlyBuilding);
     }
 
-    let (a_min_x, a_max_x, a_min_z, a_max_z) = tiles(new.kind, new.x, new.z);
-    let (b_min_x, b_max_x, b_min_z, b_max_z) = tiles(other.kind, other.x, other.z);
+    let (a_min_x, a_max_x, a_min_z, a_max_z) = tiles(new.footprint, new.x, new.z);
+    let (b_min_x, b_max_x, b_min_z, b_max_z) = tiles(other.footprint, other.x, other.z);
     let share_tile =
         a_min_x <= b_max_x && b_min_x <= a_max_x && a_min_z <= b_max_z && b_min_z <= a_max_z;
     (share_tile || gap < -0.01).then_some(PlacementProblem::Structure)
 }
 
-fn tiles(kind: BuildingKind, x: f32, z: f32) -> (i32, i32, i32, i32) {
-    let (fx, fz) = kind.footprint();
+fn tiles((fx, fz): (u8, u8), x: f32, z: f32) -> (i32, i32, i32, i32) {
     footprint_tile_bounds(x, z, fx, fz)
 }

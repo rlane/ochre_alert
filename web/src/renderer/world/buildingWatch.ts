@@ -8,8 +8,9 @@ export interface WatchedBuilding {
   x: number;
   y: number;
   z: number;
-  /** Width in tiles. */
+  /** Tiles along x and z. */
   sizeX: number;
+  sizeZ: number;
   /** Whether the player saw it when it was last there. */
   wasVisible: boolean;
   /** Whether its first smoke has been shown. */
@@ -76,13 +77,14 @@ export class BuildingWatch {
     }
   }
 
-  private add({ id, kind, sizeX, x, y, z }: BuildingRecord): WatchedBuilding {
+  private add({ id, kind, sizeX, sizeZ, x, y, z }: BuildingRecord): WatchedBuilding {
     const watched: WatchedBuilding = {
       kind,
       x,
       y,
       z,
       sizeX: sizeX || BUILDING_FOOTPRINTS[kind][0],
+      sizeZ: sizeZ || BUILDING_FOOTPRINTS[kind][1],
       wasVisible: false,
       isBurning: false,
       lastFrame: 0,
