@@ -185,7 +185,7 @@ A match's map comes from `(map, seed, size, team_count)` as a `MapLayout`, from 
 | **Road / Bridge** | Faster | Fastest | Normal | **Non-buildable** |
 | **Crops** | Normal | Normal | Normal | Light cover for Infantry; buildable; does not block sight or shots |
 | **Forest** | Slower | **Impassable** | Normal | Cover + stealth for Infantry |
-| **Cliffs / Steep Slopes** | **Impassable** | **Impassable** | Normal | Walkable plateaus via sloped access ramps; blocks low-ground LOS |
+| **Cliffs / Steep Slopes** | **Impassable** | **Impassable** | Normal | Walkable plateaus via sloped access ramps; block low-ground LOS; ground units on them see and shoot further |
 | **Water** | **Impassable** | **Impassable** | Normal | Crossed via bridges |
 | **Civilian Building** | Garrisonable | **Impassable** | Normal | Cover + stealth; destructible |
 

@@ -197,7 +197,10 @@ var_structs! {
         cloud_time: f32,
         vision: f32,
     }
-    FogVars { high_ground_vision: f32 }
+    FogVars {
+        high_ground_vision: f32,
+        high_ground_range: f32,
+    }
 }
 
 /// Whole ticks in `sec` seconds.
@@ -488,6 +491,7 @@ pub(crate) fn limits(path: &str) -> (f64, f64) {
         | "detect_radius"
         | "crops_detect_radius"
         | "high_ground_vision" => (0.0, 100.0),
+        "high_ground_range" => (0.0, 1.0),
         "scatter_visible" | "scatter_shroud" => (0.0, 400.0),
         "rocket_aim_degrees" | "gun_aim_degrees" => (0.0, 180.0),
         "base" | "at_range" | "moving" | "spread_base" | "spread_at_range" => (0.0, 3.0),
@@ -630,6 +634,28 @@ impl WeaponsVars {
             flight: Some(anti_air.flight),
             ..self.bazooka
         }
+    }
+}
+
+impl FogVars {
+    /// How many tiles a unit at height `y` stands above the usual ground. Aircraft gain nothing
+    /// from height.
+    fn high_ground(kind: UnitKind, y: f32) -> f32 {
+        if kind.is_air() {
+            0.0
+        } else {
+            (y - 1.0).max(0.0)
+        }
+    }
+
+    /// How much further a unit at height `y` sees.
+    pub(crate) fn vision_bonus(&self, kind: UnitKind, y: f32) -> f32 {
+        Self::high_ground(kind, y) * self.high_ground_vision
+    }
+
+    /// What to multiply the range of a unit's weapons with at height `y`.
+    pub(crate) fn range_mult(&self, kind: UnitKind, y: f32) -> f32 {
+        1.0 + Self::high_ground(kind, y) * self.high_ground_range
     }
 }
 

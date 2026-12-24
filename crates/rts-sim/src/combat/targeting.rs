@@ -46,7 +46,7 @@ pub(super) struct Shooter<'a> {
     hold_fire: bool,
     can_use_bazooka: bool,
     in_smoke: bool,
-    /// Infantry in buildings can shoot further.
+    /// How much further than usual the unit shoots from where it is: in buildings and on hills.
     reach_mult: f32,
     /// Suppressed units shoot less accurately.
     suppression_spread_mult: f32,
@@ -138,7 +138,8 @@ impl<'a> Shooter<'a> {
                 || is_garrisoned
                 || (!is_moving && stationary_sec >= vars.infantry.bazooka_wait - 1e-3),
             in_smoke: is_pos_in_smoke(smoke_clouds, px, pz),
-            reach_mult: vars.reach_mult(units, i, buildings),
+            reach_mult: vars.reach_mult(units, i, buildings)
+                * vars.fog.range_mult(kind, units.pos_y[i]),
             suppression_spread_mult: 1.0
                 + vars.suppression.spread_increase * suppression.clamp(0.0, 1.0),
         })

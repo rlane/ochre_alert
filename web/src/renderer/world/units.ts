@@ -6,7 +6,7 @@ import {
   UnitFlags,
   UnitKind,
 } from '../../bridge/abi';
-import { vars, weaponRange } from '../../bridge/gameVars';
+import { highGroundRangeMult, vars, weaponRange } from '../../bridge/gameVars';
 import { BuildingRecord, NOBODY, UnitRecord } from '../../bridge/records';
 import type { SimBridge } from '../../bridge/simBridge';
 import type { LowPolyGeometrySet } from '../geometries';
@@ -265,7 +265,7 @@ export class UnitRenderer {
 
   private drawWeaponRange(unit: UnitRecord): void {
     const { sim, frame, rings } = this.context;
-    const range = weaponRange(unit.kind);
+    const range = weaponRange(unit.kind) * highGroundRangeMult(unit.kind, unit.y);
     if (range <= 0 || !unit.has(UnitFlags.Selected) || !sim.canSelect(unit.owner)) return;
     const y = Math.max(MIN_RING_Y, sim.sampleHeight(unit.x, unit.z)) + 0.24;
     const border = Math.max(0.28, Math.min(0.85, frame.zoom * 0.0115));

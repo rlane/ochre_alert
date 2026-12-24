@@ -79,6 +79,12 @@ export function weaponRange(kind: UnitKind): number {
   }
 }
 
+/** What to multiply the range with for a unit at height `y`, as the simulation does. */
+export function highGroundRangeMult(kind: UnitKind, y: number): number {
+  if (kind === UnitKind.Helicopter) return 1;
+  return 1 + Math.max(0, y - 1) * vars.fog.high_ground_range;
+}
+
 /** Credits per second that a derrick gives each player of a team with `playersPerTeam`. */
 export function derrickIncome(playersPerTeam: number): number {
   const { income_solo, income_small_team, income_large_team } = vars.oil_derrick;

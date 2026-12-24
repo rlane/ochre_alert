@@ -151,17 +151,12 @@ impl FowSystem {
                 continue;
             }
             let kind = UnitKind::from_u8(units.kind[i]).unwrap_or(UnitKind::Infantry);
-            // High ground extends vision radius slightly (DESIGN.md Section 5)
-            let elev_bonus = if kind.is_air() {
-                0.0
-            } else {
-                (units.pos_y[i] - 1.0).max(0.0) * vars.fog.high_ground_vision
-            };
             teams[team].emitters.push(VisionEmitter {
                 x: units.pos_x[i],
                 z: units.pos_z[i],
                 y: units.pos_y[i],
-                radius: vars.unit(kind).vision * vars.reach_mult(units, i, buildings) + elev_bonus,
+                radius: vars.unit(kind).vision * vars.reach_mult(units, i, buildings)
+                    + vars.fog.vision_bonus(kind, units.pos_y[i]),
                 is_air: kind.is_air(),
             });
         }

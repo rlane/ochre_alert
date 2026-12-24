@@ -37,6 +37,8 @@ The numbers behind the rules in [DESIGN.md](../DESIGN.md). Most are defaults of 
 | **Tank** | 400 | 3 | 12.0s | 550 | 5.4 | 30.0 | 1.25 | 200 | Open, Crops, Road (`1.28×`), Bridge (`1.28×`) only |
 | **Helicopter** | 650 | 4 | 16.0s | 260 | 10.5 | 39.0 | 1.20 | 325 | Air (ignores terrain; strafe/reverse speed `0.55×`/`0.45×`) |
 
+> **High ground:** Each tile that a ground unit stands above height `1.0` adds **`2.0`** tiles of vision (`fog.high_ground_vision`) and **`5%`** range to all its weapons (`fog.high_ground_range`). The highest hilltops (`4.8`) give `+7.6` vision and `+19%` range: rifle `19.0`, bazooka `33.3`, cannon `64.3`. Low ground costs nothing, and helicopters gain nothing. Hills exist on the desert maps and on some farmland maps.
+>
 > Tank cannon range (`54.0`) exceeds Tank vision (`30.0`) by `24.0` tiles, so Tanks need Infantry or Helicopter spotters to use it.
 
 ## 3. Weapons & Combat (`combat/`; the weapon numbers are under `weapons` in `game_vars.toml`)
@@ -58,7 +60,7 @@ The numbers behind the rules in [DESIGN.md](../DESIGN.md). Most are defaults of 
 - **Garrison reach:** Units inside see and shoot **`5%`** further from a CivilianSmall, `10%` from a CivilianLarge, `15%` from a CivilianBlock and `20%` from a CivilianTower.
 - **Crop cover:** `0.80×` dmg for Infantry and stealth that enemies break within **`12`** tiles (or for `2.5s` after firing). No speed change for any unit, buildable. Garrisoning beside a field still gives full garrison cover.
 - **Infantry Passive Healing:** After **`10.0s`** out of combat, Infantry regenerate **`1.0 HP/s`** up to **`65%` max HP**, on the ground and garrisoned.
-- **Noise:** A team hears enemy gunfire near any of its ground units, through smoke, forests and buildings: rifle and chin gun within **`27`** tiles, bazooka and rockets **`40`**, tank cannon **`54`** (`weapons.*.noise`). It learns the weapon and the shooter's exact position, but not whose it is. A noise lasts `1.5 s`, and a unit that keeps firing makes only one. Shooters that the team can see make none.
+- **Noise:** A team hears enemy gunfire near any of its ground units, through smoke, forests and buildings: rifle and chin gun within **`27`** tiles, bazooka and rockets **`40`**, tank cannon **`65`** (`weapons.*.noise`). It learns the weapon and the shooter's exact position, but not whose it is. A noise lasts `1.5 s`, and a unit that keeps firing makes only one. Shooters that the team can see make none.
 - **Full Friendly Fire & Splash:** Non-direct AoE splash deals `0.75×` damage. Units hold fire if an ally is in the firing corridor (`UNIT_FLAG_LOF_BLOCKED`).
 
 ## 4. Buildings, Placement & Repair

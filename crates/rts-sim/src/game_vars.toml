@@ -185,7 +185,7 @@ flight.extra_time = 0.45
 
 [weapons.tank_cannon]        # tanks against everything on the ground
 range = 54.0
-noise = 54.0
+noise = 65.0
 damage = 98.0
 cooldown = 2.4               # longer with an empty ready rack, and under suppression
 siege_mult = 1.45
@@ -348,4 +348,5 @@ cloud_time = 25.0
 vision = 3.5                 # how far units see into, out of and through smoke
 
 [fog]
-high_ground_vision = 1.2     # vision added for each tile of height
+high_ground_vision = 2.0     # vision added for each tile of height
+high_ground_range = 0.05     # share of its range that a ground unit gains for each tile of height

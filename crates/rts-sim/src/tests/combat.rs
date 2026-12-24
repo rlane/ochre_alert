@@ -1268,3 +1268,44 @@ fn a_hit_for_over_a_tenth_of_current_health_suppresses_fully() {
     // It goes by the health that is left, not that of an undamaged tank.
     assert_eq!(hit(&mut w, 200.0, 21.0), (1.0, true));
 }
+
+#[test]
+fn ground_units_shoot_and_see_further_from_a_hill() {
+    // A unit at (100, 100) on ground of this height, and an engineer `distance` away on the plain.
+    let fires = |kind: UnitKind, height: f32, distance: f32| {
+        let mut w = new_open_arena();
+        for z in 95..106 {
+            for x in 95..106 {
+                let idx = w.terrain.index(x, z);
+                w.terrain.heights[idx] = height;
+            }
+        }
+        w.spawn_match_unit(kind, 0, 0, 100.0, 100.0, 0.0);
+        w.spawn_match_unit(UnitKind::Engineer, 1, 1, 100.0 + distance, 100.0, 0.0);
+        // It sees the target for the others, and has nothing to shoot with.
+        w.spawn_match_unit(UnitKind::Engineer, 0, 0, 100.0 + distance, 110.0, 0.0);
+        w.refresh_spatial_and_fow();
+        (0..80).any(|_| {
+            w.step();
+            w.units.weapon_cd[0] > 0.0
+        })
+    };
+    // `+19%` at height 4.8.
+    for (kind, range) in [(UnitKind::Infantry, 16.0), (UnitKind::Tank, 54.0)] {
+        assert!(fires(kind, 1.0, range - 0.5), "{kind:?}");
+        assert!(!fires(kind, 1.0, range + 1.0), "{kind:?}");
+        assert!(fires(kind, 4.8, range * 1.19 - 0.5), "{kind:?}");
+        assert!(!fires(kind, 4.8, range * 1.19 + 1.0), "{kind:?}");
+    }
+    assert!(!fires(UnitKind::Helicopter, 4.8, 18.0));
+
+    let sees = |height: f32, distance: f32| {
+        let mut w = new_open_arena();
+        w.terrain.heights.fill(height);
+        w.spawn_match_unit(UnitKind::Infantry, 0, 0, 100.0, 100.0, 0.0);
+        w.refresh_spatial_and_fow();
+        w.fow.is_live_visible(0, 100.0 + distance, 100.0)
+    };
+    assert!(!sees(1.0, 32.0));
+    assert!(sees(4.8, 32.0));
+}

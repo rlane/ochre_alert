@@ -41,7 +41,7 @@ fn step_until_heard(w: &mut World, team: u8) -> bool {
 fn louder_weapons_are_heard_from_further_away() {
     for (kind, weapon, radius) in [
         (UnitKind::Infantry, ProjectileKind::Bazooka, 40.0),
-        (UnitKind::Tank, ProjectileKind::TankShell, 54.0),
+        (UnitKind::Tank, ProjectileKind::TankShell, 65.0),
     ] {
         for (distance, expected) in [(radius - 1.0, true), (radius + 1.0, false)] {
             let (mut w, shooter) = shooter_at_a_house(kind);

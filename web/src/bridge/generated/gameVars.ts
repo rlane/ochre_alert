@@ -156,7 +156,7 @@ export const DEFAULT_GAME_VARS = {
     },
     tank_cannon: {
       range: 54.0,
-      noise: 54.0,
+      noise: 65.0,
       damage: 98.0,
       cooldown: 2.4,
       siege_mult: 1.45,
@@ -316,6 +316,7 @@ export const DEFAULT_GAME_VARS = {
     vision: 3.5,
   },
   fog: {
-    high_ground_vision: 1.2,
+    high_ground_vision: 2.0,
+    high_ground_range: 0.05,
   },
 };
