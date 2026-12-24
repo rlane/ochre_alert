@@ -1,0 +1,138 @@
+//! Tank formation maneuver: multi-bridge flanking, Spotter pacing leash, 2v2 wing offsets, and staging.
+
+use rts_sim::types::UnitKind;
+use rts_sim::vars::DefaultStats;
+use crate::apm::CommandPriority;
+use crate::observe::{BotObservation, ObservedUnit};
+
+use super::memory::TacticalMemory;
+use super::orders::PrioritizedCmd;
+use super::placement::team_role_info;
+use super::recon::{clamp_map, dist_sq, pick_ground_combat_target, step_clamped, unit_group_centroid, vanguard_tank_centroid};
+
+#[allow(clippy::too_many_arguments)]
+pub fn march_attack_tanks(
+    obs: &BotObservation<'_>, mem: &TacticalMemory, tanks: &[ObservedUnit], team_tanks: &[ObservedUnit],
+    mut remaining_attack_ids: Vec<u32>, home_x: f32, home_z: f32, out_cmds: &mut Vec<PrioritizedCmd>,
+) {
+    let (raw_tx, raw_tz) = pick_ground_combat_target(obs, mem, true, true);
+
+    if obs.terrain.bridges.len() >= 2 && remaining_attack_ids.len() >= 4 {
+        let (vcx, vcz) = vanguard_tank_centroid(tanks, &remaining_attack_ids, raw_tx, raw_tz, home_x, home_z);
+        let br_mid = |b: &rts_sim::map_features::BridgeSpan| ((b.x0 + b.x1) * 0.5, (b.z0 + b.z1) * 0.5);
+        if let Some(pbr) = obs.terrain.bridges.iter().min_by(|a, b| {
+            let ((ax, az), (bx, bz)) = (br_mid(a), br_mid(b));
+            (dist_sq(ax, az, vcx, vcz).sqrt() + dist_sq(ax, az, raw_tx, raw_tz).sqrt()).total_cmp(&(dist_sq(bx, bz, vcx, vcz).sqrt() + dist_sq(bx, bz, raw_tx, raw_tz).sqrt()))
+        }) {
+            let (pmx, pmz) = br_mid(pbr);
+            let contested = dist_sq(vcx, vcz, pmx, pmz) < 58.0 * 58.0
+                && (obs.enemy_units.iter().any(|e| e.kind == UnitKind::Tank && dist_sq(e.x, e.z, pmx, pmz) < 38.0 * 38.0)
+                    || obs.enemy_units.iter().filter(|e| e.kind == UnitKind::Infantry && e.is_fortified() && dist_sq(e.x, e.z, pmx, pmz) < 34.0 * 34.0).count() >= 2);
+            if contested || remaining_attack_ids.len() >= 9 {
+                let flank_count = if remaining_attack_ids.len() >= 6 { (remaining_attack_ids.len() / 3).clamp(2, 4) } else { 2 };
+                if let Some(abr) = obs.terrain.bridges.iter()
+                    .filter(|br| { let (bx, bz) = br_mid(br); dist_sq(bx, bz, pmx, pmz) > 28.0 * 28.0 && !obs.enemy_units.iter().any(|e| e.kind == UnitKind::Tank && dist_sq(e.x, e.z, bx, bz) < 34.0 * 34.0) })
+                    .min_by(|a, b| {
+                        let ((ax, az), (bx, bz)) = (br_mid(a), br_mid(b));
+                        (dist_sq(ax, az, vcx, vcz).sqrt() + dist_sq(ax, az, raw_tx, raw_tz).sqrt() * 0.7).total_cmp(&(dist_sq(bx, bz, vcx, vcz).sqrt() + dist_sq(bx, bz, raw_tx, raw_tz).sqrt() * 0.7))
+                    })
+                {
+                    let (amx, amz) = br_mid(abr);
+                    remaining_attack_ids.sort_by(|&ia, &ib| {
+                        let (ta, tb) = (tanks.iter().find(|t| t.id == ia).unwrap(), tanks.iter().find(|t| t.id == ib).unwrap());
+                        dist_sq(ta.x, ta.z, amx, amz).total_cmp(&dist_sq(tb.x, tb.z, amx, amz))
+                    });
+                    let flank_ids: Vec<u32> = remaining_attack_ids.drain(0..flank_count).collect();
+                    let (fcx, fcz) = unit_group_centroid(tanks, &flank_ids, home_x, home_z);
+                    let (flank_tx, flank_tz) = if dist_sq(fcx, fcz, amx, amz) > 22.0 * 22.0 && dist_sq(fcx, fcz, raw_tx, raw_tz) > dist_sq(amx, amz, raw_tx, raw_tz) {
+                        let (rx, rz) = step_clamped(obs, amx, amz, raw_tx - amx, raw_tz - amz, 1.0, 14.0, 5.0);
+                        obs.find_nearest_fair_passable(UnitKind::Tank, rx, rz, 8)
+                    } else { (raw_tx, raw_tz) };
+                    let flank_filtered = mem.filter_stale_moves(tanks, flank_ids, flank_tx, flank_tz, obs.tick, |_| 34, 3.5);
+                    if !flank_filtered.is_empty() {
+                        out_cmds.push(PrioritizedCmd::formation_move(CommandPriority::ArmyMovement, obs.player_id, flank_filtered, flank_tx, flank_tz, (flank_tz - fcz).atan2(flank_tx - fcx), 4.8));
+                    }
+                }
+            }
+        }
+    }
+
+    let lead_tank = remaining_attack_ids.iter().filter_map(|&id| tanks.iter().find(|t| t.id == id)).min_by(|a, b| dist_sq(a.x, a.z, raw_tx, raw_tz).total_cmp(&dist_sq(b.x, b.z, raw_tx, raw_tz))).copied();
+    let (mut vanguard_ids, mut reinforcing_ids) = (Vec::new(), Vec::new());
+    if let Some(lead) = lead_tank {
+        for id in remaining_attack_ids {
+            if let Some(t) = tanks.iter().find(|u| u.id == id) {
+                if dist_sq(t.x, t.z, lead.x, lead.z) <= 34.0 * 34.0 { vanguard_ids.push(id); } else { reinforcing_ids.push(id); }
+            }
+        }
+    }
+
+    let (tcx, tcz) = unit_group_centroid(tanks, &vanguard_ids, home_x, home_z);
+    let enemy_in_engagement = obs.enemy_units.iter().any(|e| !e.kind.is_air() && dist_sq(tcx, tcz, e.x, e.z) < 53.0 * 53.0);
+    let (vis_et, vis_fort) = (obs.enemy_units.iter().filter(|e| e.kind == UnitKind::Tank).count(), obs.enemy_units.iter().filter(|e| e.kind == UnitKind::Infantry && e.is_fortified()).count());
+    let overwhelming_push = (team_tanks.len() >= 4 && vis_et == 0 && vis_fort <= team_tanks.len()) || (team_tanks.len() >= 6 && team_tanks.len() >= vis_et * 2 + 1) || (tanks.len() >= 7 && tanks.len() >= vis_et + 4);
+
+    let (mut inf_sx, mut inf_sz, mut inf_cnt) = (0.0_f32, 0.0_f32, 0usize);
+    for u in &obs.my_units {
+        if u.kind == UnitKind::Infantry && !u.is_garrisoned() && (mem.is_attacker(u.id) || Some(u.id) == mem.spotter_id || Some(u.id) == mem.sweeper_2_id) && Some(u.id) != mem.observer_id && dist_sq(u.x, u.z, tcx, tcz) < 32.0 * 32.0 {
+            inf_sx += u.x; inf_sz += u.z; inf_cnt += 1;
+        }
+    }
+    let (tx, tz) = if !overwhelming_push && !enemy_in_engagement && inf_cnt >= 1 {
+        let (d_tank_obj, d_inf_obj) = (dist_sq(tcx, tcz, raw_tx, raw_tz).sqrt(), dist_sq(inf_sx / (inf_cnt as f32), inf_sz / (inf_cnt as f32), raw_tx, raw_tz).sqrt());
+        if d_inf_obj > d_tank_obj + 3.5 && d_tank_obj > 34.0 {
+            let (lx, lz) = step_clamped(obs, tcx, tcz, raw_tx - tcx, raw_tz - tcz, 1.0, (d_tank_obj - (d_inf_obj - 6.0)).clamp(2.5, 10.0), 5.0);
+            obs.find_nearest_fair_passable(UnitKind::Tank, lx, lz, 8)
+        } else { (raw_tx, raw_tz) }
+    } else { (raw_tx, raw_tz) };
+
+    let visible_ground_enemy = obs.enemy_units.iter().any(|e| !e.kind.is_air());
+    let have_spotter = obs.my_units.iter().chain(obs.ally_units.iter()).any(|u| u.kind != UnitKind::Tank && !u.is_docked() && dist_sq(u.x, u.z, tx, tz) <= (u.kind.vision_radius() - 0.5).powi(2));
+    let line_standoff = if have_spotter { 39.5 } else { 29.5 };
+    let (mut fx, mut fz, facing) = if obs.enemy_buildings.iter().any(|b| b.kind.is_production() && dist_sq(tx, tz, b.x, b.z) <= 47.5 * 47.5) {
+        let ang = obs.enemy_buildings.iter().filter(|b| b.kind.is_production()).min_by(|a, b| dist_sq(tx, tz, a.x, a.z).total_cmp(&dist_sq(tx, tz, b.x, b.z))).map(|b| (b.z - tz).atan2(b.x - tx)).unwrap_or_else(|| (tz - tcz).atan2(tx - tcx));
+        (tx, tz, ang)
+    } else if visible_ground_enemy {
+        let (dx, dz) = (tx - tcx, tz - tcz);
+        let (d, ang) = ((dx * dx + dz * dz).sqrt().max(1.0), dz.atan2(dx));
+        if d > line_standoff + 0.5 && d < 72.0 {
+            let mut chosen = None;
+            for extra_r in [0.0_f32, 3.5, 7.0] {
+                let (rx, rz) = clamp_map(obs, tx - (dx / d) * (line_standoff + extra_r), tz - (dz / d) * (line_standoff + extra_r), 5.0);
+                let (px, pz) = obs.find_nearest_fair_passable(UnitKind::Tank, rx, rz, 6);
+                if overwhelming_push || !obs.enemy_units.iter().any(|e| e.kind == UnitKind::Infantry && (e.is_fortified() || (!e.is_moving() && !e.is_fortifying())) && dist_sq(px, pz, e.x, e.z) < 29.8 * 29.8) { chosen = Some((px, pz)); break; }
+                if chosen.is_none() { chosen = Some((px, pz)); }
+            }
+            let (px, pz) = chosen.unwrap_or((tx, tz));
+            (px, pz, ang)
+        } else { (tx, tz, ang) }
+    } else { (tx, tz, (tz - tcz).atan2(tx - tcx)) };
+
+    let (distinct_allies, team_slot) = team_role_info(obs);
+    if distinct_allies >= 1 && obs.ally_units.iter().any(|a| a.kind == UnitKind::Tank && dist_sq(a.x, a.z, fx, fz) < 42.0 * 42.0) {
+        let wing_side = if team_slot.is_multiple_of(2) { -1.0 } else { 1.0 };
+        let (wx, wz) = clamp_map(obs, fx - facing.sin() * wing_side * 7.5, fz + facing.cos() * wing_side * 7.5, 5.0);
+        let (pwx, pwz) = obs.find_nearest_fair_passable(UnitKind::Tank, wx, wz, 6);
+        if obs.is_fair_passable(UnitKind::Tank, pwx, pwz) { (fx, fz) = (pwx, pwz); }
+    }
+
+    let filtered = mem.filter_stale_moves(tanks, vanguard_ids, fx, fz, obs.tick, |_| 38, 3.8);
+    if !filtered.is_empty() {
+        out_cmds.push(PrioritizedCmd::move_or_form(CommandPriority::ArmyMovement, obs.player_id, filtered.clone(), fx, fz, filtered.len() >= 2 || visible_ground_enemy, facing, 4.8));
+    }
+    if !reinforcing_ids.is_empty() {
+        let r_filtered = mem.filter_stale_moves(tanks, reinforcing_ids, tcx, tcz, obs.tick, |_| 46, 5.8);
+        if !r_filtered.is_empty() {
+            let (rcx, rcz) = unit_group_centroid(tanks, &r_filtered, home_x, home_z);
+            out_cmds.push(PrioritizedCmd::formation_move(CommandPriority::ArmyMovement, obs.player_id, r_filtered, tcx, tcz, (tcz - rcz).atan2(tcx - rcx), 4.6));
+        }
+    }
+}
+
+pub fn march_staging_tanks(obs: &BotObservation<'_>, mem: &TacticalMemory, tanks: &[ObservedUnit], staging_tanks: Vec<u32>, home_x: f32, home_z: f32, out_cmds: &mut Vec<PrioritizedCmd>) {
+    let (tx, tz) = pick_ground_combat_target(obs, mem, true, false);
+    let filtered = mem.filter_stale_moves(tanks, staging_tanks, tx, tz, obs.tick, |_| 44, 3.8);
+    if !filtered.is_empty() {
+        out_cmds.push(PrioritizedCmd::move_or_form(CommandPriority::ArmyMovement, obs.player_id, filtered.clone(), tx, tz, filtered.len() >= 2 && obs.enemy_units.is_empty(), (tz - home_z).atan2(tx - home_x), 4.4));
+    }
+}
