@@ -74,10 +74,15 @@ Implement `CompetitorBot::hear` to use gunfire that your team hears but can't se
   1. Your own `crates/rts-ai/src/competitors/<bot_id>/NOTES.md` (your distilled history & architecture notes).
   2. [docs/SIM_MECHANICS.md](SIM_MECHANICS.md) (authoritative unit, building, combat, high-ground, and Oil Derrick mechanics).
   3. The latest tournament report (`ai_arena/tournaments/round_<N-1>.md`) and the current round brief (`ai_arena/reports/round_<N>_brief.md`).
-- **Update your `NOTES.md` (`<= 60` lines) before committing:** Record what you tried this round, what improved or regressed (with numbers), and top 2-3 hypotheses for next round.
+- **Update your `NOTES.md` (`<= 60` lines) before committing:** Keep a short **module/symbol map** (10–15 lines listing files, key functions, and line ranges) so next round's fresh session jumps straight to the right code, plus what you tried this round (with numbers) and 2–3 hypotheses for next round.
+- **Context, modularity & turn discipline (target `<= 25–30` turns):** Every turn re-sends the entire conversation history, so giant reads and chatty edits dominate token cost:
+  - Keep your folder modular (**`< 3,000` lines total, `< 600` lines per file**; prune dead branches and legacy workarounds instead of piling patches into a monolith).
+  - Locate symbols with `rg -n` first and read only targeted ~100-line slices — **never** page through an entire multi-thousand-line file.
+  - Batch independent reads in parallel and combine multiple edits to the same file into a single `edit_file` (`Edits`) call.
+  - Keep `trace` outputs compact (`--interval 120`, or pipe through `grep`/`tail`) rather than dumping huge timelines into context.
 - **Diagnose before editing:** Run 1-2 `trace` commands on your worst losses to see *why* you lost (e.g., missed Oil Derricks, late Factory, unfortified Infantry getting crushed, zero Helicopters, or idle units) before changing code.
 - **Hard eval budget:** Respect the per-round cap of **<= 8 `check`/`eval` runs** (mechanically enforced when `ARENA_ROUND=<N>` is set; `trace`, `test`, and `build` are FREE). Aim for **<= 25 minutes** wall time.
-- **Targeted edits & no polling:** Prefer small `edit_file` patches. Never poll background commands in a loop or call `sleep`.
+- **No polling:** Never poll background commands in a loop or call `sleep`.
 - **Finish cleanly:** Update `<bot_id>/NOTES.md`, run `"$WRAPPER" <bot_id> test`, `git commit` inside your worktree, and immediately report your commit hash + concise summary.
 
 ## 4. After a Tournament (Coordinator)

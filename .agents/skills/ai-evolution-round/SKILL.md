@@ -15,7 +15,10 @@ description: >-
 
 Execute a complete competitive AI evolution round (`Round N`) for the 4 active model-owned competitors (`neon_high`, `carbon_med`, `opus_med`, `sonnet_high`) under strict Fog of War and the hard APM ceiling (`MAX_APM` in `crates/rts-ai/src/apm.rs`, currently **80 APM**, `<= 6` burst/s).
 
-> **Token-efficiency rule:** Delegate heavy analysis, Hall-of-Fame rotation, round briefing prep, prompt drafting, and post-tournament catalog updates to headless **Claude Opus** (`claude --model opus --effort medium`) so Gemini quota is preserved for the Gemini competitors.
+> **Token-efficiency rule:**
+> - Run the coordinator session on a **lightweight or alternate-quota model** (e.g., Claude Sonnet 5.5 Medium or Gemini Carbon Low/Medium — NOT Gemini Neon High) so your Antigravity Gemini quota is preserved for the Gemini competitors.
+> - Delegate heavy analysis, Hall-of-Fame rotation, round briefing prep, prompt drafting, and post-tournament catalog updates to headless **Claude Opus** (`claude --model opus --effort medium`).
+> - Use **`scripts/finish-round.sh <N>`** to execute Phases 4–6 deterministically in a single command (cutting coordinator turns from ~45 to ~10).
 >
 > **Swarm authorization:** This skill explicitly instructs the coordinator to use the `swarm` tool (`title`, `status`, `add`, `kill`, `post_message`, `read_board`) to manage the Gemini competitor workers (`carbon_med`, `neon_high`).
 
@@ -75,9 +78,12 @@ Delegate Phase 2 to headless **Claude Opus** (`--model opus --effort medium`) us
 4. **Update `ai_arena/current_leaders.env`** (`CURRENT_ROUND=<N>`, `TOP1=bot:<r(N-1)_#1>`, `TOP2=bot:<r(N-1)_#2>`, `MAX_EVALS=8`).
 5. **Write Claude launch prompts** (`r<N>_opus_prompt.md`, `r<N>_sonnet_prompt.md`) to a scratch folder (never pass markdown containing backticks inline in double-quoted bash).
 
-**Commit the prep before launching workers**, sync the two Claude worktrees to the new `HEAD`, and clear Round `N` eval counters:
+**Commit the prep before launching workers** (stage explicit paths — never `git add -A`, to avoid committing unrelated untracked local files), sync the two Claude worktrees to the new `HEAD`, and clear Round `N` eval counters:
 ```bash
-git add -A
+git add ai_arena/current_leaders.env ai_arena/reports/round_<N>_brief.md \
+  crates/rts-ai/src/hof_prev1 crates/rts-ai/src/hof_prev2 \
+  crates/rts-arena/src/policy.rs crates/rts-arena/src/elo.rs \
+  docs/SIM_MECHANICS.md docs/WORKER_PLAYBOOK.md scripts/
 git commit -m "arena: rotate dual HoF and publish Round <N> brief"
 NEW_HEAD="$(git rev-parse HEAD)"
 git -C "$OPUS_WORKTREE" reset --hard "$NEW_HEAD"
@@ -108,6 +114,18 @@ Always launch **fresh sessions** each round (relying on `<bot>/NOTES.md` for con
    - If a Claude worker exits cleanly with verified uncommitted edits in its worktree, commit them cleanly in Phase 4.
 
 ---
+
+## Phases 4–6 Fast Path (`scripts/finish-round.sh`)
+
+Once all 4 competitors finish (commit any verified uncommitted Claude worktree edits first), run Phases 4, 5, and 6 in **one deterministic command** (background with `NotificationTimeoutSeconds: 3600`):
+```bash
+scripts/finish-round.sh <N> --prep-head "$PREP_HEAD" \
+  --carbon "$C_REV" --neon "$N_REV" --opus "$O_REV" --sonnet "$S_REV" \
+  --preset standard
+```
+This script audits strict per-folder ownership & `genome.json` integrity, checks out all 4 folders, runs `competitor` fair-play/APM/gene tests (failing on any compiler warning), commits the integration, runs `scripts/evolve-round.sh <N>`, builds `rts-arena`, runs both 120-game unseen-seed tournaments (`--suite round:<N+1>`), verifies `0` APM drops and `<= 80` peak APM, and writes `ai_arena/tournaments/round_<N>.md` + `ai_arena/current_leaders.env`. Kill finished Gemini swarm workers after integration succeeds.
+
+Manual reference for each phase (for debugging or partial reruns):
 
 ## Phase 4: Ownership Audit, Integration & Fair-Play Tests
 
