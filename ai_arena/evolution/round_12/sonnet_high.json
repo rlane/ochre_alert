@@ -1,0 +1,303 @@
+{
+  "bot": "sonnet_high",
+  "round": 12,
+  "fingerprint": 111412886387783909,
+  "search": {
+    "generation": 4,
+    "population": [
+      {
+        "genome": [
+          0.54545456,
+          0.76091224,
+          0.09644294,
+          0.2236847,
+          0.6216216,
+          0.39649838,
+          0.46039551,
+          1.0,
+          0.33711174,
+          0.9168167,
+          0.5,
+          0.42857143
+        ],
+        "total": 10.430957,
+        "games": 20
+      },
+      {
+        "genome": [
+          0.56732,
+          0.68583745,
+          0.524986,
+          0.0,
+          0.6216216,
+          0.24169712,
+          0.405892,
+          1.0,
+          0.33711174,
+          0.9168167,
+          0.5564854,
+          0.42857143
+        ],
+        "total": 18.62858,
+        "games": 40
+      },
+      {
+        "genome": [
+          0.44865873,
+          0.70408326,
+          0.25027278,
+          0.2236847,
+          0.6216216,
+          0.37868607,
+          0.405892,
+          1.0,
+          0.6355151,
+          0.4,
+          0.5,
+          0.42857143
+        ],
+        "total": 9.003291,
+        "games": 20
+      },
+      {
+        "genome": [
+          0.54545456,
+          0.70408326,
+          0.25027278,
+          0.6092895,
+          0.7691801,
+          0.23839998,
+          0.26980078,
+          1.0,
+          0.74708426,
+          0.4,
+          0.5,
+          0.49796396
+        ],
+        "total": 8.611366,
+        "games": 20
+      }
+    ],
+    "rng": 653637030213267177
+  },
+  "finalists": [
+    {
+      "round": 12,
+      "genes": {
+        "engage_range": {
+          "default": 40.0,
+          "value": 39.5099
+        },
+        "hedge_infantry": {
+          "default": 5.0,
+          "value": 8.0
+        },
+        "infantry_cap": {
+          "default": 18.0,
+          "value": 26.0
+        },
+        "join_discount": {
+          "default": 2.0,
+          "value": 2.0
+        },
+        "reinforce_power": {
+          "default": 9.0,
+          "value": 8.7309
+        },
+        "retreat_ratio": {
+          "default": 1.1,
+          "value": 0.8061
+        },
+        "screen_infantry": {
+          "default": 6.0,
+          "value": 5.0
+        },
+        "second_factory_bank": {
+          "default": 1600.0,
+          "value": 2375.225
+        },
+        "sidestep": {
+          "default": 6.0,
+          "value": 6.0
+        },
+        "strike_min_tanks": {
+          "default": 6.0,
+          "value": 9.0
+        },
+        "strike_power_ratio": {
+          "default": 1.2,
+          "value": 1.7131
+        },
+        "team_screen_scale": {
+          "default": 1.5,
+          "value": 1.3965
+        }
+      }
+    },
+    {
+      "round": 12,
+      "genes": {
+        "engage_range": {
+          "default": 40.0,
+          "value": 38.1473
+        },
+        "hedge_infantry": {
+          "default": 5.0,
+          "value": 8.0
+        },
+        "infantry_cap": {
+          "default": 18.0,
+          "value": 26.0
+        },
+        "join_discount": {
+          "default": 2.0,
+          "value": 2.0
+        },
+        "reinforce_power": {
+          "default": 9.0,
+          "value": 8.7309
+        },
+        "retreat_ratio": {
+          "default": 1.1,
+          "value": 1.2775
+        },
+        "screen_infantry": {
+          "default": 6.0,
+          "value": 3.0
+        },
+        "second_factory_bank": {
+          "default": 1600.0,
+          "value": 2375.225
+        },
+        "sidestep": {
+          "default": 6.0,
+          "value": 6.0
+        },
+        "strike_min_tanks": {
+          "default": 6.0,
+          "value": 9.0
+        },
+        "strike_power_ratio": {
+          "default": 1.2,
+          "value": 1.623
+        },
+        "team_screen_scale": {
+          "default": 1.5,
+          "value": 1.2417
+        }
+      }
+    },
+    {
+      "round": 12,
+      "genes": {
+        "engage_range": {
+          "default": 40.0,
+          "value": 38.1473
+        },
+        "hedge_infantry": {
+          "default": 5.0,
+          "value": 8.0
+        },
+        "infantry_cap": {
+          "default": 18.0,
+          "value": 26.0
+        },
+        "join_discount": {
+          "default": 2.0,
+          "value": 2.0
+        },
+        "reinforce_power": {
+          "default": 9.0,
+          "value": 13.8038
+        },
+        "retreat_ratio": {
+          "default": 1.1,
+          "value": 0.9753
+        },
+        "screen_infantry": {
+          "default": 6.0,
+          "value": 5.0
+        },
+        "second_factory_bank": {
+          "default": 1600.0,
+          "value": 1600.0
+        },
+        "sidestep": {
+          "default": 6.0,
+          "value": 6.0
+        },
+        "strike_min_tanks": {
+          "default": 6.0,
+          "value": 8.0
+        },
+        "strike_power_ratio": {
+          "default": 1.2,
+          "value": 1.6449
+        },
+        "team_screen_scale": {
+          "default": 1.5,
+          "value": 1.3787
+        }
+      }
+    },
+    {
+      "round": 12,
+      "genes": {
+        "engage_range": {
+          "default": 40.0,
+          "value": 34.745
+        },
+        "hedge_infantry": {
+          "default": 5.0,
+          "value": 8.0
+        },
+        "infantry_cap": {
+          "default": 18.0,
+          "value": 31.0
+        },
+        "join_discount": {
+          "default": 2.0,
+          "value": 2.0
+        },
+        "reinforce_power": {
+          "default": 9.0,
+          "value": 15.7004
+        },
+        "retreat_ratio": {
+          "default": 1.1,
+          "value": 0.9753
+        },
+        "screen_infantry": {
+          "default": 6.0,
+          "value": 8.0
+        },
+        "second_factory_bank": {
+          "default": 1600.0,
+          "value": 1600.0
+        },
+        "sidestep": {
+          "default": 6.0,
+          "value": 6.4857
+        },
+        "strike_min_tanks": {
+          "default": 6.0,
+          "value": 9.0
+        },
+        "strike_power_ratio": {
+          "default": 1.2,
+          "value": 1.6449
+        },
+        "team_screen_scale": {
+          "default": 1.5,
+          "value": 1.2384
+        }
+      }
+    }
+  ],
+  "gate": {
+    "shipped": 0.40755144,
+    "candidate": 0.43074292,
+    "standard_error": 0.03840869,
+    "games": 160
+  }
+}

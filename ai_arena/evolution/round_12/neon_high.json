@@ -1,0 +1,223 @@
+{
+  "bot": "neon_high",
+  "round": 12,
+  "fingerprint": 15412747873100829233,
+  "search": {
+    "generation": 4,
+    "population": [
+      {
+        "genome": [
+          0.5160635,
+          0.4435715,
+          1.0,
+          0.24470145,
+          0.39849997,
+          0.71144426,
+          0.65,
+          0.5
+        ],
+        "total": 13.30167,
+        "games": 40
+      },
+      {
+        "genome": [
+          0.5829702,
+          0.4435715,
+          0.525,
+          0.757392,
+          0.8286866,
+          0.01778245,
+          0.40088785,
+          0.8295102
+        ],
+        "total": 13.089216,
+        "games": 40
+      },
+      {
+        "genome": [
+          0.5829702,
+          0.4435715,
+          0.7554241,
+          0.757392,
+          0.8286866,
+          0.06246766,
+          0.28067952,
+          0.7592538
+        ],
+        "total": 5.966464,
+        "games": 20
+      },
+      {
+        "genome": [
+          0.5631402,
+          0.4435715,
+          0.525,
+          1.0,
+          0.8286866,
+          0.12577237,
+          0.40088785,
+          0.8295102
+        ],
+        "total": 5.134896,
+        "games": 20
+      }
+    ],
+    "rng": 13735090031443487898
+  },
+  "finalists": [
+    {
+      "round": 12,
+      "genes": {
+        "combat_dock_hp": {
+          "default": 0.46,
+          "value": 0.3479
+        },
+        "infantry_cap": {
+          "default": 14.0,
+          "value": 19.0
+        },
+        "min_inf_screen": {
+          "default": 5.0,
+          "value": 7.0
+        },
+        "regroup_ticks": {
+          "default": 140.0,
+          "value": 260.0
+        },
+        "scrap_tank_clearance": {
+          "default": 35.0,
+          "value": 35.0
+        },
+        "strike_min_tanks": {
+          "default": 8.0,
+          "value": 8.0
+        },
+        "wave_retreat_ratio": {
+          "default": 1.18,
+          "value": 1.1605
+        },
+        "wounded_pullback_hp": {
+          "default": 0.38,
+          "value": 0.3094
+        }
+      }
+    },
+    {
+      "round": 12,
+      "genes": {
+        "combat_dock_hp": {
+          "default": 0.46,
+          "value": 0.553
+        },
+        "infantry_cap": {
+          "default": 14.0,
+          "value": 14.0
+        },
+        "min_inf_screen": {
+          "default": 5.0,
+          "value": 1.0
+        },
+        "regroup_ticks": {
+          "default": 140.0,
+          "value": 165.0
+        },
+        "scrap_tank_clearance": {
+          "default": 35.0,
+          "value": 43.5673
+        },
+        "strike_min_tanks": {
+          "default": 8.0,
+          "value": 9.0
+        },
+        "wave_retreat_ratio": {
+          "default": 1.18,
+          "value": 1.1605
+        },
+        "wounded_pullback_hp": {
+          "default": 0.38,
+          "value": 0.4815
+        }
+      }
+    },
+    {
+      "round": 12,
+      "genes": {
+        "combat_dock_hp": {
+          "default": 0.46,
+          "value": 0.553
+        },
+        "infantry_cap": {
+          "default": 14.0,
+          "value": 12.0
+        },
+        "min_inf_screen": {
+          "default": 5.0,
+          "value": 2.0
+        },
+        "regroup_ticks": {
+          "default": 140.0,
+          "value": 211.0
+        },
+        "scrap_tank_clearance": {
+          "default": 35.0,
+          "value": 41.7406
+        },
+        "strike_min_tanks": {
+          "default": 8.0,
+          "value": 9.0
+        },
+        "wave_retreat_ratio": {
+          "default": 1.18,
+          "value": 1.1605
+        },
+        "wounded_pullback_hp": {
+          "default": 0.38,
+          "value": 0.4815
+        }
+      }
+    },
+    {
+      "round": 12,
+      "genes": {
+        "combat_dock_hp": {
+          "default": 0.46,
+          "value": 0.65
+        },
+        "infantry_cap": {
+          "default": 14.0,
+          "value": 14.0
+        },
+        "min_inf_screen": {
+          "default": 5.0,
+          "value": 2.0
+        },
+        "regroup_ticks": {
+          "default": 140.0,
+          "value": 165.0
+        },
+        "scrap_tank_clearance": {
+          "default": 35.0,
+          "value": 43.5673
+        },
+        "strike_min_tanks": {
+          "default": 8.0,
+          "value": 9.0
+        },
+        "wave_retreat_ratio": {
+          "default": 1.18,
+          "value": 1.1605
+        },
+        "wounded_pullback_hp": {
+          "default": 0.38,
+          "value": 0.4815
+        }
+      }
+    }
+  ],
+  "gate": {
+    "shipped": 0.29655072,
+    "candidate": 0.29401964,
+    "standard_error": 0.03294341,
+    "games": 160
+  }
+}

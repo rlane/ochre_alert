@@ -1,0 +1,7 @@
+opus_med R12: REJECTED  70.5% -> 70.7% (+0.2 +/- 3.4, 160 gate games each)
+  launch_tanks 6 -> 8 | launch_power 28 (unchanged)
+  prior_margin 1.65 -> 2.4 | team_power_scale 1.2 -> 1.389
+  retreat_ratio 1.2 (unchanged) | divert_power 6 -> 1.694
+  infantry_cap 8 (unchanged) | picket_lead 24 -> 16.168
+  dock_hp 0.75 -> 0.598
+  At range limit: prior_margin

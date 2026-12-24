@@ -1,0 +1,223 @@
+{
+  "bot": "carbon_med",
+  "round": 12,
+  "fingerprint": 4179393509845247313,
+  "search": {
+    "generation": 4,
+    "population": [
+      {
+        "genome": [
+          0.6821557,
+          0.64285713,
+          0.5207285,
+          0.0,
+          0.6270588,
+          0.25146174,
+          0.35015315,
+          0.3763774
+        ],
+        "total": 16.674618,
+        "games": 20
+      },
+      {
+        "genome": [
+          0.6730658,
+          0.64285713,
+          0.29987538,
+          1.0,
+          0.31340092,
+          0.4657723,
+          0.678532,
+          0.14149097
+        ],
+        "total": 16.61924,
+        "games": 20
+      },
+      {
+        "genome": [
+          0.5445323,
+          0.64285713,
+          0.27616638,
+          0.55575657,
+          0.36963114,
+          0.38617897,
+          0.58831143,
+          0.17063886
+        ],
+        "total": 15.49629,
+        "games": 20
+      },
+      {
+        "genome": [
+          0.4923683,
+          0.48025495,
+          0.4536804,
+          0.0,
+          0.6270588,
+          0.4657723,
+          0.5022042,
+          0.33333334
+        ],
+        "total": 14.327904,
+        "games": 20
+      }
+    ],
+    "rng": 11676169253768016082
+  },
+  "finalists": [
+    {
+      "round": 12,
+      "genes": {
+        "combat_dock_hp": {
+          "default": 0.46,
+          "value": 0.4932
+        },
+        "infantry_screen_cap": {
+          "default": 8.0,
+          "value": 7.0
+        },
+        "max_field_engineers": {
+          "default": 4.0,
+          "value": 4.0
+        },
+        "regroup_ticks": {
+          "default": 160.0,
+          "value": 70.0
+        },
+        "retreat_power_ratio": {
+          "default": 1.04,
+          "value": 1.0768
+        },
+        "wave_min_tanks": {
+          "default": 6.0,
+          "value": 8.0
+        },
+        "wave_power_lead": {
+          "default": 5.0,
+          "value": 9.0
+        },
+        "wounded_kite_hp": {
+          "default": 0.48,
+          "value": 0.4096
+        }
+      }
+    },
+    {
+      "round": 12,
+      "genes": {
+        "combat_dock_hp": {
+          "default": 0.46,
+          "value": 0.3866
+        },
+        "infantry_screen_cap": {
+          "default": 8.0,
+          "value": 9.0
+        },
+        "max_field_engineers": {
+          "default": 4.0,
+          "value": 3.0
+        },
+        "regroup_ticks": {
+          "default": 160.0,
+          "value": 280.0
+        },
+        "retreat_power_ratio": {
+          "default": 1.04,
+          "value": 0.9509
+        },
+        "wave_min_tanks": {
+          "default": 6.0,
+          "value": 8.0
+        },
+        "wave_power_lead": {
+          "default": 5.0,
+          "value": 9.0
+        },
+        "wounded_kite_hp": {
+          "default": 0.48,
+          "value": 0.5311
+        }
+      }
+    },
+    {
+      "round": 12,
+      "genes": {
+        "combat_dock_hp": {
+          "default": 0.46,
+          "value": 0.4057
+        },
+        "infantry_screen_cap": {
+          "default": 8.0,
+          "value": 8.0
+        },
+        "max_field_engineers": {
+          "default": 4.0,
+          "value": 4.0
+        },
+        "regroup_ticks": {
+          "default": 160.0,
+          "value": 187.0
+        },
+        "retreat_power_ratio": {
+          "default": 1.04,
+          "value": 0.9374
+        },
+        "wave_min_tanks": {
+          "default": 6.0,
+          "value": 7.0
+        },
+        "wave_power_lead": {
+          "default": 5.0,
+          "value": 9.0
+        },
+        "wounded_kite_hp": {
+          "default": 0.48,
+          "value": 0.4977
+        }
+      }
+    },
+    {
+      "round": 12,
+      "genes": {
+        "combat_dock_hp": {
+          "default": 0.46,
+          "value": 0.4932
+        },
+        "infantry_screen_cap": {
+          "default": 8.0,
+          "value": 9.0
+        },
+        "max_field_engineers": {
+          "default": 4.0,
+          "value": 4.0
+        },
+        "regroup_ticks": {
+          "default": 160.0,
+          "value": 70.0
+        },
+        "retreat_power_ratio": {
+          "default": 1.04,
+          "value": 1.0386
+        },
+        "wave_min_tanks": {
+          "default": 6.0,
+          "value": 7.0
+        },
+        "wave_power_lead": {
+          "default": 5.0,
+          "value": 7.0
+        },
+        "wounded_kite_hp": {
+          "default": 0.48,
+          "value": 0.4658
+        }
+      }
+    }
+  ],
+  "gate": {
+    "shipped": 0.6779855,
+    "candidate": 0.6542512,
+    "standard_error": 0.02919522,
+    "games": 160
+  }
+}

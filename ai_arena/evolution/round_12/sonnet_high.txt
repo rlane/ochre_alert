@@ -1,0 +1,8 @@
+sonnet_high R12: ACCEPTED  40.8% -> 43.1% (+2.3 +/- 3.8, 160 gate games each)
+  strike_min_tanks 8 -> 9 | strike_power_ratio 1.199 -> 1.713
+  retreat_ratio 0.816 -> 0.806 | screen_infantry 5 (unchanged)
+  infantry_cap 8 -> 26 | team_screen_scale 1.065 -> 1.397
+  engage_range 40 -> 39.51 | hedge_infantry 5 -> 8
+  reinforce_power 9 -> 8.731 | second_factory_bank 1817.595 -> 2375.225
+  join_discount 2 (unchanged) | sidestep 6 (unchanged)
+  At range limit: hedge_infantry

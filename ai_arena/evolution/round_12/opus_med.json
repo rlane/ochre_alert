@@ -1,0 +1,243 @@
+{
+  "bot": "opus_med",
+  "round": 12,
+  "fingerprint": 11957681827019666478,
+  "search": {
+    "generation": 4,
+    "population": [
+      {
+        "genome": [
+          0.85411906,
+          0.42857143,
+          1.0,
+          0.4911849,
+          0.33333334,
+          0.03650491,
+          0.29411766,
+          0.14886537,
+          0.22351414
+        ],
+        "total": 48.127174,
+        "games": 60
+      },
+      {
+        "genome": [
+          0.025080333,
+          0.34986302,
+          0.74257946,
+          0.28617832,
+          0.45136347,
+          0.32656777,
+          0.29411766,
+          0.48233747,
+          0.25131044
+        ],
+        "total": 14.983309,
+        "games": 20
+      },
+      {
+        "genome": [
+          0.0,
+          0.34986302,
+          0.7236752,
+          0.28617832,
+          0.33333334,
+          0.5110943,
+          0.29411766,
+          0.46143857,
+          0.22351414
+        ],
+        "total": 30.02732,
+        "games": 40
+      },
+      {
+        "genome": [
+          0.85411906,
+          0.498476,
+          1.0,
+          0.4911849,
+          0.33333334,
+          0.052438334,
+          0.29411766,
+          0.14886537,
+          0.21254478
+        ],
+        "total": 14.380449,
+        "games": 20
+      }
+    ],
+    "rng": 8628769905183176143
+  },
+  "finalists": [
+    {
+      "round": 12,
+      "genes": {
+        "divert_power": {
+          "default": 6.0,
+          "value": 1.6936
+        },
+        "dock_hp": {
+          "default": 0.75,
+          "value": 0.5978
+        },
+        "infantry_cap": {
+          "default": 8.0,
+          "value": 8.0
+        },
+        "launch_power": {
+          "default": 28.0,
+          "value": 28.0
+        },
+        "launch_tanks": {
+          "default": 6.0,
+          "value": 8.0
+        },
+        "picket_lead": {
+          "default": 24.0,
+          "value": 16.1682
+        },
+        "prior_margin": {
+          "default": 1.65,
+          "value": 2.4
+        },
+        "retreat_ratio": {
+          "default": 1.2,
+          "value": 1.2
+        },
+        "team_power_scale": {
+          "default": 1.2,
+          "value": 1.3894
+        }
+      }
+    },
+    {
+      "round": 12,
+      "genes": {
+        "divert_power": {
+          "default": 6.0,
+          "value": 7.2048
+        },
+        "dock_hp": {
+          "default": 0.75,
+          "value": 0.6099
+        },
+        "infantry_cap": {
+          "default": 8.0,
+          "value": 8.0
+        },
+        "launch_power": {
+          "default": 28.0,
+          "value": 25.7962
+        },
+        "launch_tanks": {
+          "default": 6.0,
+          "value": 3.0
+        },
+        "picket_lead": {
+          "default": 24.0,
+          "value": 25.5055
+        },
+        "prior_margin": {
+          "default": 1.65,
+          "value": 2.0654
+        },
+        "retreat_ratio": {
+          "default": 1.2,
+          "value": 1.3416
+        },
+        "team_power_scale": {
+          "default": 1.2,
+          "value": 1.1434
+        }
+      }
+    },
+    {
+      "round": 12,
+      "genes": {
+        "divert_power": {
+          "default": 6.0,
+          "value": 10.7108
+        },
+        "dock_hp": {
+          "default": 0.75,
+          "value": 0.5978
+        },
+        "infantry_cap": {
+          "default": 8.0,
+          "value": 8.0
+        },
+        "launch_power": {
+          "default": 28.0,
+          "value": 25.7962
+        },
+        "launch_tanks": {
+          "default": 6.0,
+          "value": 3.0
+        },
+        "picket_lead": {
+          "default": 24.0,
+          "value": 24.9203
+        },
+        "prior_margin": {
+          "default": 1.65,
+          "value": 2.0408
+        },
+        "retreat_ratio": {
+          "default": 1.2,
+          "value": 1.2
+        },
+        "team_power_scale": {
+          "default": 1.2,
+          "value": 1.1434
+        }
+      }
+    },
+    {
+      "round": 12,
+      "genes": {
+        "divert_power": {
+          "default": 6.0,
+          "value": 1.9963
+        },
+        "dock_hp": {
+          "default": 0.75,
+          "value": 0.593
+        },
+        "infantry_cap": {
+          "default": 8.0,
+          "value": 8.0
+        },
+        "launch_power": {
+          "default": 28.0,
+          "value": 29.9573
+        },
+        "launch_tanks": {
+          "default": 6.0,
+          "value": 8.0
+        },
+        "picket_lead": {
+          "default": 24.0,
+          "value": 16.1682
+        },
+        "prior_margin": {
+          "default": 1.65,
+          "value": 2.4
+        },
+        "retreat_ratio": {
+          "default": 1.2,
+          "value": 1.2
+        },
+        "team_power_scale": {
+          "default": 1.2,
+          "value": 1.3894
+        }
+      }
+    }
+  ],
+  "gate": {
+    "shipped": 0.70455575,
+    "candidate": 0.70661634,
+    "standard_error": 0.03359411,
+    "games": 160
+  }
+}
