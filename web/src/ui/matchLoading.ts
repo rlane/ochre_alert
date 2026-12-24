@@ -12,6 +12,10 @@ export class MatchLoadingCover {
     parent.appendChild(this.root);
   }
 
+  public get isShown(): boolean {
+    return this.loading > 0;
+  }
+
   /** Shows the cover until `load` settles and the new map has been drawn. */
   public async during<T>(load: () => Promise<T>): Promise<T> {
     this.loading++;

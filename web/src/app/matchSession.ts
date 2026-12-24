@@ -65,7 +65,7 @@ export class MatchSession {
   // --- Local matches ---
 
   public startSkirmish(setup: SkirmishSetup): Promise<void> {
-    return this.loadingCover.during(() => this.loadSkirmish(setup));
+    return this.startWhenShown(() => this.loadSkirmish(setup));
   }
 
   private async loadSkirmish(setup: SkirmishSetup): Promise<void> {
@@ -88,10 +88,23 @@ export class MatchSession {
       setup.mapId,
       layout
     );
-    await this.game.pause.set(false);
+    await this.game.pause.set(true);
     lobby.setAiCatalog(sim.getAiCatalog());
     sceneRenderer.rebuildTerrain();
     this.lookAtHomeBase();
+  }
+
+  /** Runs `load`, which leaves the new match paused, and resumes it when the player can see it. */
+  private async startWhenShown<T>(load: () => Promise<T>): Promise<T> {
+    const { pause, frames } = this.game;
+    const result = await this.loadingCover.during(async () => {
+      const loaded = await load();
+      frames.drawSoon();
+      return loaded;
+    });
+    // `false` says that nothing was loaded. If another match is loading, that one resumes.
+    if (result !== false && !this.loadingCover.isShown) await pause.set(false);
+    return result;
   }
 
   /** Starts another match with the last skirmish's settings on a new map. */
@@ -104,7 +117,7 @@ export class MatchSession {
 
   /** Two armies with `unitCount` units in all fight each other, without bots or fog. */
   public startBenchmark(seed: number, unitCount: number): Promise<void> {
-    return this.loadingCover.during(() => this.loadBenchmark(seed, unitCount));
+    return this.startWhenShown(() => this.loadBenchmark(seed, unitCount));
   }
 
   private async loadBenchmark(seed: number, unitCount: number): Promise<void> {
@@ -115,7 +128,7 @@ export class MatchSession {
     this.isBenchmark = true;
     this.setOmniscient(true);
     await this.startSim(seed, unitCount);
-    await this.game.pause.set(false);
+    await this.game.pause.set(true);
     sceneRenderer.rebuildTerrain();
     sceneRenderer.isoCamera.setZoomImmediate(
       22,
@@ -125,14 +138,14 @@ export class MatchSession {
   }
 
   public loadScenario(name: string): Promise<boolean> {
-    return this.loadingCover.during(() => this.showScenario(name));
+    return this.startWhenShown(() => this.showScenario(name));
   }
 
   private async showScenario(name: string): Promise<boolean> {
     const { sim, input, sceneRenderer, hud } = this.game;
     this.leaveMatch();
     if (!(await this.tryLoad(() => sim.loadScenario(name)))) return false;
-    await this.game.pause.set(false);
+    await this.game.pause.set(true);
     this.setOmniscient(name === 'strategic_zoom_32p');
     sceneRenderer.rebuildTerrain();
     if (name === 'strategic_zoom_32p') {
@@ -147,14 +160,14 @@ export class MatchSession {
   }
 
   public loadCheckpoint(bytes: Uint8Array): Promise<boolean> {
-    return this.loadingCover.during(() => this.showCheckpoint(bytes));
+    return this.startWhenShown(() => this.showCheckpoint(bytes));
   }
 
   private async showCheckpoint(bytes: Uint8Array): Promise<boolean> {
     const { sim, input, sceneRenderer, hud } = this.game;
     this.leaveMatch();
     if (!(await this.tryLoad(() => sim.loadCheckpoint(bytes)))) return false;
-    await this.game.pause.set(false);
+    await this.game.pause.set(true);
     this.setOmniscient(false);
     sceneRenderer.rebuildTerrain();
     input.jumpToHomeBase(true);
