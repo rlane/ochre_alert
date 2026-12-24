@@ -42,7 +42,7 @@ WRAPPER="/home/rlane/src/ochre-alert/scripts/arena-worker.sh"
 ```
 
 - **Why use the wrapper?** It auto-enables ONLY the Cargo features needed (`bot_<id>`, referenced opponents, and `hof_anchors` for `check`/`check2v2` or when a `hof:` spec is referenced), serializes builds/evals on a global compute lock so every `rts-arena` run gets all **4 CPU cores**, and writes a private `/tmp/rts-arena-<bot_id>` binary with zero cross-worktree collisions.
-- **Hall of Fame = the previous two winners.** `hof:prev1` is the most recent winner (`hof_r10_sonnet`, Round 10 #1, with its evolved genome) and anchors Elo at **`1900.0`**; `hof:prev2` is the winner before it (`hof_r9_neon`, Round 9 #1) and its Elo floats. Both are frozen, enter every official tournament and play under the 80 APM cap. Older benchmarks (`baseline`, `current`, `hof:r5_opus`) are gone, and the anchor changes every round, so Elo is not comparable between rounds.
+- **Hall of Fame = the previous two winners.** `hof:prev1` is the most recent winner (`hof_r11_opus`, Round 11 #1 `opus_med`) and anchors Elo at **`1900.0`**; `hof:prev2` is the winner before it (`hof_r10_sonnet`, Round 10 #1 `sonnet_high`, with its evolved genome) and its Elo floats. Both are frozen, enter every official tournament and play under the 80 APM cap. Older benchmarks (`baseline`, `current`, `hof:r5_opus`) are gone, and the anchor changes every round, so Elo is not comparable between rounds.
 - **Do NOT** run raw `cargo build` or `rts-arena` outside the wrapper.
 
 ## 2b. Tunable Constants (`genes.rs`)
@@ -74,7 +74,7 @@ Implement `CompetitorBot::hear` to use gunfire that your team hears but can't se
   1. Your own `crates/rts-ai/src/competitors/<bot_id>/NOTES.md` (your distilled history & architecture notes).
   2. [docs/SIM_MECHANICS.md](SIM_MECHANICS.md) (authoritative unit, building, combat, high-ground, and Oil Derrick mechanics).
   3. The latest tournament report (`ai_arena/tournaments/round_<N-1>.md`) and the current round brief (`ai_arena/reports/round_<N>_brief.md`).
-- **Update your `NOTES.md` (`<= 60` lines) before committing:** Keep a short **module/symbol map** (10–15 lines listing files, key functions, and line ranges) so next round's fresh session jumps straight to the right code, plus what you tried this round (with numbers) and 2–3 hypotheses for next round.
+- **Update your `NOTES.md` (`<= 60` lines) before committing:** Keep a short **module/symbol map** (10–15 lines, format `- \`file.rs\` — purpose; key fns`, no line counts) so next round's fresh session jumps straight to the right code, plus what you tried this round (with numbers) and 2–3 hypotheses for next round.
 - **Context, modularity & turn discipline (target `<= 25–30` turns):** Every turn re-sends the entire conversation history, so giant reads and chatty edits dominate token cost:
   - Keep your folder modular (**`< 3,000` lines total, `< 600` lines per file**; prune dead branches and legacy workarounds instead of piling patches into a monolith).
   - Locate symbols with `rg -n` first and read only targeted ~100-line slices — **never** page through an entire multi-thousand-line file.

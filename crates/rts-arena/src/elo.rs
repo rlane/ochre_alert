@@ -444,7 +444,7 @@ mod tests {
     #[test]
     fn elo_anchor_prefers_the_most_recent_hof_winner() {
         assert_eq!(
-            anchor(&["neon_high", "hof_r8_neon", "hof_r9_neon"]),
+            anchor(&["neon_high", "hof_r10_sonnet", "hof_r11_opus"]),
             Some((2, 1900.0))
         );
         // Rounds compare as numbers, not as text.
