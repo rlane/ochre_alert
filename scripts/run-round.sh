@@ -81,7 +81,7 @@ phase_prep() {
     || { echo "ERROR: working tree has uncommitted tracked/untracked changes; commit or stash first" >&2; exit 1; }
   scripts/agy-quota.sh snap "$ROUND" before > /dev/null || echo "warning: agy usage failed"
   source ai_arena/current_leaders.env
-  PREV1_BOT="${TOP1#bot:}"; PREV1_COMMIT="$(git rev-parse --short HEAD)"
+  PREV1_BOT="${TOP1#bot:}"; PREV1_COMMIT="$(git log -1 --format=%h -- "crates/rts-ai/src/competitors/${PREV1_BOT}")"   # last commit that touched the winner (its evolved tournament version)
   scripts/rotate-hof.py "$ROUND" "$PREV1_BOT" "$PREV1_COMMIT"
   sed -i "s/^CURRENT_ROUND=.*/CURRENT_ROUND=${ROUND}/" ai_arena/current_leaders.env
   log "[prep] verifying rotated Hall of Fame (0 warnings)"
