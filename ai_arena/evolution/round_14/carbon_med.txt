@@ -1,0 +1,6 @@
+carbon_med R14: REJECTED  61.0% -> 60.7% (-0.2 +/- 2.2, 160 gate games each)
+  wave_min_tanks 10 -> 8 | wave_power_lead 9 -> 11
+  retreat_power_ratio 1.08 -> 1.117 | regroup_ticks 260 -> 280
+  combat_dock_hp 0.493 -> 0.507 | infantry_screen_cap 7 (unchanged)
+  wounded_kite_hp 0.48 -> 0.399 | max_field_engineers 5 (unchanged)
+  At range limit: none

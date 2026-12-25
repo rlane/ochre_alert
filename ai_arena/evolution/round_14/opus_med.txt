@@ -1,0 +1,8 @@
+opus_med R14: REJECTED  69.2% -> 70.4% (+1.2 +/- 2.5, 160 gate games each)
+  launch_power 16 (unchanged) | prior_margin 1.942 -> 1.8
+  team_power_scale 1.652 -> 1.624 | retreat_ratio 1.363 (unchanged)
+  divert_power 13.247 (unchanged) | picket_lead 16.96 -> 23.254
+  storm_odds 1.062 -> 0.6 | dock_hp 0.73 -> 0.936
+  press_margin 1.6 -> 1.616 | team_parity_sec 780 -> 812.664
+  chest_tanks 18 -> 10 | barrage_worth 4 -> 3.95
+  At range limit: launch_power, storm_odds

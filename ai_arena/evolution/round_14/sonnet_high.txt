@@ -1,0 +1,8 @@
+sonnet_high R14: REJECTED  32.5% -> 31.6% (-0.9 +/- 2.2, 160 gate games each)
+  strike_min_tanks 20 -> 22 | strike_power_ratio 1.713 -> 2
+  retreat_ratio 0.7 -> 1.022 | screen_infantry 4 -> 3
+  strike_infantry 2 -> 3 | team_screen_scale 2 (unchanged)
+  engage_range 43.135 -> 39.137 | hedge_infantry 3 -> 4
+  reinforce_power 11.11 -> 11.36 | abort_loss 0.3 (unchanged)
+  join_discount 3 -> 4 | sidestep 5.63 -> 7.43
+  At range limit: strike_power_ratio, screen_infantry, team_screen_scale, join_discount

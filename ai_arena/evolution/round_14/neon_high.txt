@@ -1,0 +1,6 @@
+neon_high R14: ACCEPTED  26.5% -> 33.9% (+7.4 +/- 2.6, 160 gate games each)
+  strike_min_tanks 9 -> 10 | wave_retreat_ratio 1.02 -> 0.862
+  regroup_ticks 340 -> 405 | combat_dock_hp 0.498 -> 0.65
+  wounded_pullback_hp 0.309 (unchanged) | min_inf_screen 5 (unchanged)
+  infantry_cap 11 -> 15 | scrap_tank_clearance 44 -> 52.058
+  At range limit: combat_dock_hp
