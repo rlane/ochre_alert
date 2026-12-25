@@ -183,6 +183,7 @@ export function createTestHooks(game: Game) {
     isStartupLobbyOpen: () => lobby.visible && lobby.isStartup,
     getFps: () => hud.getDisplayedFps(),
     getRendererPerfStats: () => perf.get(),
+    getDecorations: () => sceneRenderer.decorations.map(({ design, x, z }) => ({ id: design.id, x, z })),
     downloadPerfStats: () => perf.download(),
     exportBugReportJson: (description?: string, screenshotPngB64?: string) =>
       bugReports.export(description, screenshotPngB64),

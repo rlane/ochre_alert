@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { TerrainKind } from '../bridge/abi';
 import { computeFallbackRiverSdf, emptyMapFeatures, type MapFeatures } from '../bridge/mapFeatures';
+import { GroundDecor } from './decor/groundDecor';
 import { buildFoliagePropsVisuals, type FoliagePropsVisuals } from './foliageProps';
 import type { BiomePalette, Rgb } from './biomes';
 import type { ProceduralTextureSuite } from './proceduralTextures';
@@ -22,6 +23,7 @@ export interface TerrainVisuals {
   waterMesh: THREE.Mesh | null;
   setFoliageVisible: (visible: boolean) => void;
   syncTreeFow: (fowGrid: Uint8Array, omniscient: boolean, fowEnabled: boolean) => void;
+  decor: GroundDecor;
   clearUnder: FoliagePropsVisuals['clearUnder'];
   crushUnder: FoliagePropsVisuals['crushUnder'];
   updateWaterTime: (elapsedSec: number) => void;
@@ -558,12 +560,13 @@ vec3 tTriW = vec3(0.0);
 
   // --- 5. Vector 0°/±45°/90° Roads, Urban Plazas & True 3D Masonry Bridges ---
   // The surface is needed for the whole match, when the simulation's memory may have moved.
+  const landTypes = types.slice();
   const ground = new RoadGround(
     mapWidth,
     mapHeight,
     heights.slice(),
     riverSdf.slice(),
-    types.slice()
+    landTypes
   );
   const roadLayout = new RoadLayout(features, ground);
   const roadBridge = buildRoadBridgeVisuals(roadLayout, textures, palette);
@@ -582,6 +585,20 @@ vec3 tTriW = vec3(0.0);
   );
   group.add(foliage.group);
 
+  // --- 7. Meadows, fences, carts and more on the open ground ---
+  const decor = new GroundDecor(
+    {
+      width: mapWidth,
+      height: mapHeight,
+      types: landTypes,
+      features,
+      heightAt: (x, z) => ground.interpolate(surfaceHeights, { x, z }),
+      occupied: foliage.occupied,
+    },
+    palette
+  );
+  group.add(decor.group);
+
   return {
     group,
     terrainMesh,
@@ -589,14 +606,22 @@ vec3 tTriW = vec3(0.0);
     waterMesh,
     setFoliageVisible: foliage.setCanopyVisible,
     syncTreeFow: foliage.syncFow,
-    clearUnder: foliage.clearUnder,
-    crushUnder: foliage.crushUnder,
+    decor,
+    clearUnder: (footprints) => {
+      foliage.clearUnder(footprints);
+      decor.clearUnder(footprints);
+    },
+    crushUnder: (x, z, heading) => {
+      foliage.crushUnder(x, z, heading);
+      decor.crushUnder(x, z, heading);
+    },
     updateWaterTime: (elapsedSec: number) => {
       waterUniforms.uTime.value = elapsedSec;
     },
     dispose: () => {
       roadBridge.dispose();
       foliage.dispose();
+      decor.dispose();
       for (const g of ownedGeos) g.dispose();
       for (const m of ownedMats) m.dispose();
       for (const t of ownedTexs) t.dispose();

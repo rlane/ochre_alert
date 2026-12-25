@@ -1,0 +1,228 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Map decoration study</title>
+<meta name="claude:search" content="An art study of 36 low-poly 3D decorations for the maps of a strategy game: alpine village, farmland, and desert city. A slider compares screenshots of each map without and with them. Each model turns when dragged. The reader marks each one keep, change, or drop, adds notes, and copies the picks. Dark game-style page, like an asset review board.">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@600;700&family=Barlow:wght@400;600&display=swap">
+<style>
+:root{color-scheme:dark;--bg:#1b2026;--panel:#262d35;--ink:#f4f1ea;--soft:#b3bcc5;--ochre:#f0a92e;--line:#3d4752;--side:max(16px,calc((100vw - 1360px)/2))}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 Barlow,"Segoe UI",sans-serif;overflow-x:clip}
+h1,h2,h3{font-family:"Barlow Condensed","Arial Narrow",sans-serif;font-weight:700;line-height:1.05;margin:0}
+h1{font-size:clamp(32px,5vw,46px)}h2{font-size:32px}h3{font-size:22px}
+p{margin:0;max-width:70ch}
+header,main,footer{padding-inline:var(--side)}
+header{padding-block:22px 14px;display:grid;gap:8px}
+header p,.soft{color:var(--soft)}
+nav{position:sticky;top:0;z-index:2;background:var(--bg);border-bottom:1px solid var(--line);padding:8px var(--side);display:flex;flex-wrap:wrap;gap:8px}
+nav a,button{font:600 16px/1 Barlow,"Segoe UI",sans-serif;min-height:44px;border:1px solid var(--line);border-radius:4px;background:var(--panel);color:var(--ink);padding:0 14px;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;text-decoration:none}
+nav a[aria-current],.views button[aria-pressed=true]{background:var(--ochre);border-color:var(--ochre);color:#1b1405}
+#copy{margin-left:auto}
+:focus-visible{outline:3px solid var(--ochre);outline-offset:2px}
+.compare{position:relative;aspect-ratio:16/10;width:100%;max-height:76vh;overflow:hidden;background:#39424c;margin-top:16px;--at:30%}
+.compare img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;user-select:none}
+#before{clip-path:inset(0 calc(100% - var(--at)) 0 0)}
+.compare i{position:absolute;inset-block:0;left:var(--at);width:3px;margin-left:-1.5px;background:var(--ochre);pointer-events:none}
+.compare i::after{content:"";position:absolute;top:50%;left:50%;width:38px;height:38px;margin:-19px;border-radius:50%;background:var(--ochre);border:3px solid #1b1405}
+.compare span{position:absolute;bottom:10px;background:#12161bd9;padding:4px 10px;border-radius:4px;font-weight:600;pointer-events:none}
+.compare span:nth-of-type(1){left:10px}.compare span:nth-of-type(2){right:10px}
+.compare input{position:absolute;inset:0;width:100%;height:100%;margin:0;opacity:0;cursor:ew-resize;touch-action:pan-y}
+.compare:focus-within{outline:3px solid var(--ochre);outline-offset:2px}
+.views{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}
+.why{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,320px),1fr));gap:12px 32px;margin-top:20px}
+section{padding-top:36px}
+section>p{margin-top:6px}
+canvas{display:block;width:100%;aspect-ratio:6/5;touch-action:pan-y;cursor:grab;background:#39424c}
+canvas:active{cursor:grabbing}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,300px),1fr));gap:16px;margin-top:14px}
+article{background:var(--panel);border-radius:4px;overflow:hidden;display:flex;flex-direction:column}
+.text{padding:12px 14px;display:grid;gap:8px;flex:1;align-content:start}
+dl{margin:0;display:grid;grid-template-columns:auto 1fr;gap:2px 10px;font-size:15px;color:var(--soft)}
+dt{color:var(--ink);font-weight:600}dd{margin:0}
+.marks{display:grid;grid-template-columns:repeat(3,1fr);border-top:1px solid var(--line)}
+.marks button{border:0;border-radius:0;background:none;color:var(--soft)}
+.marks button+button{border-left:1px solid var(--line)}
+.marks button[aria-pressed=true]{color:#101418}
+.marks [data-v=keep][aria-pressed=true]{background:#7fcf8a}
+.marks [data-v=change][aria-pressed=true]{background:var(--ochre)}
+.marks [data-v=drop][aria-pressed=true]{background:#ef7f6d}
+article input{font:16px Barlow,"Segoe UI",sans-serif;width:100%;min-height:44px;border:0;border-top:1px solid var(--line);background:var(--bg);color:var(--ink);padding:0 14px}
+textarea{width:100%;height:180px;font:15px/1.4 monospace;background:var(--bg);color:var(--ink);border:1px solid var(--line);padding:10px;margin-top:10px}
+footer{padding-block:36px 48px;display:grid;gap:10px}
+ul{margin:0;padding-left:20px;display:grid;gap:6px;max-width:80ch}
+[hidden]{display:none!important}
+@media(max-width:620px){#copy{margin-left:0;flex:1}nav a{flex:1;padding:0 8px}}
+</style>
+<script type="importmap">{"imports":{"three":"./three.js"}}</script>
+</head>
+<body>
+<header>
+<h1>Map decoration study</h1>
+<p>The 34 decorations that are in the game, drawn to scale: the tank beside each one has a hull 26 ft long, so a map tile is about 22 ft. Drag the slider to compare, drag a model to turn it, then mark what you want and copy your picks to Claude. Unmarked ones count as keep.</p>
+</header>
+<nav><a href="#alpine">Alpine Village</a><a href="#farmland">Farmland</a><a href="#desert">Urban Desert</a><button id="copy" type="button">Copy picks</button></nav>
+<main>
+<div class="compare" id="compare">
+<img id="after" alt=""><img id="before" alt=""><i></i><span>Before</span><span>With decorations</span>
+<input id="slide" type="range" min="0" max="100" value="30" aria-label="How much of the picture shows the map as it was">
+</div>
+<div class="views" id="views"></div>
+<div class="why" id="why"></div>
+<p id="status" role="status" style="padding-top:14px" hidden></p>
+<div id="layers"></div>
+</main>
+<footer>
+<h2>How they work in the game</h2>
+<ul>
+<li>The pictures come from the game itself, on the standard two-team Medium maps.</li>
+<li>None of it affects play: the simulation doesn’t know these things. The same map always gets the same ones.</li>
+<li>Tanks flatten only what they drive over. Trees fall when their trunk is hit. This stays until the map is loaded again.</li>
+<li>Buildings take the place of what is under them. A meadow only loses the part below; a cart or a stack goes as a whole and comes back when the building is gone.</li>
+<li>When units turn into icons, only the ground patches and the trees are still drawn.</li>
+<li>The scarecrow and the trail signpost are drawn about 1.5 times too large, so that they match the game’s soldiers, which are nearly 11 ft tall on this scale. Pumpkins are about twice life size.</li>
+</ul>
+<textarea id="picks" aria-label="Your picks as text" readonly hidden></textarea>
+</footer>
+<script type="module">
+const $ = (id) => document.getElementById(id);
+const KEY = 'decor-study-picks-2';
+let picks = {};
+try { picks = JSON.parse(localStorage.getItem(KEY)) ?? {}; } catch {}
+const count = () => { const n = Object.values(picks).filter((p) => p.mark).length; $('copy').textContent = n ? `Copy picks (${n} marked)` : 'Copy picks'; };
+const save = () => { try { localStorage.setItem(KEY, JSON.stringify(picks)); } catch {} count(); };
+const el = (tag, props = {}, ...kids) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids); return e; };
+
+const NAMES = { alpine: 'Alpine Village', farmland: 'Farmland', desert: 'Urban Desert' };
+const FILES = { alpine: 'alpine_village', farmland: 'farmland', desert: 'urban_desert' };
+const VIEWS = { base: 'Around a base', mid: 'Middle of the map', close: 'Close up' };
+const LAYERS = {
+  ground: ['Ground cover', 'Flat or ankle-high. This does the most against the repeating texture, and it never hides a unit.'],
+  low: ['Low clutter', 'Small things in groups, because one bale or beehive is hard to see at its real size.'],
+  tall: ['Accents and set pieces', 'Taller things that read from far away, and a few small scenes to remember a place by.'],
+};
+const WHY = {
+  alpine: ['The village already had its decorations. The bare parts were the snow around the bases and the lanes between the forests.', 'Thawed meadows and ponds break up the large white areas. Felled clearings, timber and fences line the forests and roads, and lanterns the streets.'],
+  farmland: ['Between the fields there was only grass, with a few shrubs near the ponds. This map gains the most.', 'Wildflowers and long grass cover the open ground, and bales, fences and scarecrows stand along the fields.'],
+  desert: ['The empty lots had small dry shrubs and nothing else, and every lot showed the same sand ripples.', 'Stony ground and crescent dunes break up the ripples, and acacias and prickly pears bring the green that the lots lacked.'],
+};
+let [biome, view] = ['alpine', 'base'];
+
+function showPicture() {
+  for (const side of ['before', 'after']) {
+    $(side).src = `./${FILES[biome]}-${view}-${side}.webp`;
+    $(side).alt = `${NAMES[biome]}, ${VIEWS[view].toLowerCase()}, ${side === 'before' ? 'as it was' : 'with decorations'}`;
+  }
+  for (const b of $('views').children) b.setAttribute('aria-pressed', b.dataset.view === view);
+}
+$('views').append(...Object.entries(VIEWS).map(([id, name]) => {
+  const b = el('button', { type: 'button', textContent: name, onclick: () => { view = id; showPicture(); } });
+  b.dataset.view = id;
+  return b;
+}));
+$('slide').oninput = (e) => $('compare').style.setProperty('--at', `${e.target.value}%`);
+
+function fit(canvas) {
+  const scale = Math.min(devicePixelRatio || 1, 2);
+  const box = canvas.getBoundingClientRect();
+  canvas.width = Math.max(1, Math.round(box.width * scale));
+  canvas.height = Math.max(1, Math.round(box.height * scale));
+}
+/** Turns a picture by dragging or with the arrow keys. */
+function turnable(canvas, draw) {
+  let [turn, from, queued] = [0, null, false];
+  const update = () => { if (!queued) { queued = true; requestAnimationFrame(() => { queued = false; draw(turn); }); } };
+  canvas.onpointerdown = (e) => { from = { x: e.clientX, turn }; canvas.setPointerCapture(e.pointerId); };
+  canvas.onpointermove = (e) => { if (from) { turn = from.turn + (e.clientX - from.x) * 0.012; update(); } };
+  canvas.onpointerup = canvas.onpointercancel = () => { from = null; };
+  canvas.ondblclick = () => { turn = 0; update(); };
+  canvas.onkeydown = (e) => {
+    const step = { ArrowLeft: -Math.PI / 8, ArrowRight: Math.PI / 8 }[e.key];
+    if (step) { e.preventDefault(); turn += step; update(); }
+  };
+  return update;
+}
+
+function card(study, kind, d) {
+  const about = notes[d.id];
+  const canvas = el('canvas', { tabIndex: 0, ariaLabel: `${d.name}. Drag or use the arrow keys to turn it.` });
+  canvas.setAttribute('role', 'img');
+  const note = el('input', { id: `note-${d.id}`, placeholder: 'What should change?', value: picks[d.id]?.note ?? '' });
+  note.setAttribute('aria-label', `Note on ${d.name}`);
+  const marks = el('div', { className: 'marks' });
+  const show = () => {
+    for (const b of marks.children) b.setAttribute('aria-pressed', picks[d.id]?.mark === b.dataset.v);
+    note.hidden = picks[d.id]?.mark !== 'change';
+  };
+  for (const [v, label] of [['keep', 'Keep'], ['change', 'Change'], ['drop', 'Drop']]) {
+    const b = el('button', { type: 'button', textContent: label, onclick: () => {
+      const p = (picks[d.id] ??= {});
+      p.mark = p.mark === v ? undefined : v;
+      save(); show();
+      if (p.mark === 'change') note.focus();
+    } });
+    b.dataset.v = v;
+    marks.append(b);
+  }
+  note.oninput = () => { (picks[d.id] ??= {}).note = note.value; save(); };
+  show();
+  const text = el('div', { className: 'text' }, el('h3', { textContent: d.name }));
+  text.append(el('p', { textContent: about.note }), el('dl', {}, ...[['Size', about.size], ['Where', about.where], ['Run over', about.crushed]].flatMap(([k, v]) => [el('dt', { textContent: k }), el('dd', { textContent: v })])));
+  return { canvas, update: turnable(canvas, (turn) => study.card(canvas, kind, d, 2.6 + d.halfSize[0] * 1.7, turn)), node: el('article', {}, canvas, text, marks, note) };
+}
+
+let study = null;
+let designs = null;
+let notes = null;
+let run = 0;
+async function open() {
+  const mine = ++run;
+  const wanted = location.hash.slice(1);
+  biome = NAMES[wanted] ? wanted : 'alpine';
+  for (const a of document.querySelectorAll('nav a')) a.hash === `#${biome}` ? a.setAttribute('aria-current', 'page') : a.removeAttribute('aria-current');
+  showPicture();
+  $('why').replaceChildren(...WHY[biome].map((t) => el('p', { textContent: t })));
+  if (!study) return;
+  const cards = [];
+  $('layers').replaceChildren(...Object.entries(LAYERS).map(([layer, [title, about]]) => {
+    const made = designs[biome].filter((d) => (d.layer === 'scene' ? 'tall' : d.layer) === layer).map((d) => card(study, biome, d));
+    cards.push(...made);
+    return el('section', {}, el('h2', { textContent: title }), el('p', { className: 'soft', textContent: about }), el('div', { className: 'grid' }, ...made.map((c) => c.node)));
+  }));
+  for (const c of cards) {
+    await new Promise((r) => setTimeout(r, 0));
+    if (mine !== run) return;
+    fit(c.canvas);
+    c.update();
+  }
+}
+addEventListener('hashchange', () => { scrollTo(0, 0); open(); });
+count();
+open();
+$('status').hidden = false;
+$('status').textContent = 'Loading the models…';
+try {
+  const module = await import('./study.js');
+  designs = module.DECOR;
+  notes = module.NOTES;
+  study = new module.Study();
+  $('status').hidden = true;
+  await open();
+} catch (e) {
+  console.error(e);
+  $('status').textContent = 'The models could not be drawn. This page needs WebGL, which is off or missing in this browser.';
+}
+$('copy').onclick = async () => {
+  if (!designs) return;
+  const lines = Object.entries(NAMES).flatMap(([id, name]) => {
+    const marked = designs[id].filter((d) => picks[d.id]?.mark);
+    return marked.length ? [`${name}:`, ...marked.map((d) => `- ${picks[d.id].mark}: ${d.name} (${d.id})${picks[d.id].mark === 'change' && picks[d.id].note ? ` - ${picks[d.id].note}` : ''}`)] : [];
+  });
+  const text = lines.length ? `Decoration picks (unmarked = keep)\n${lines.join('\n')}` : 'Decoration picks: keep all 34';
+  try { await navigator.clipboard.writeText(text); $('copy').textContent = 'Copied'; setTimeout(count, 1500); }
+  catch { $('picks').hidden = false; $('picks').value = text; $('picks').focus(); $('picks').select(); }
+};
+</script>
+</body>
+</html>

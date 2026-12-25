@@ -167,6 +167,11 @@ export class SceneRenderer {
     return this.frame.seconds;
   }
 
+  /** What stands on the open ground for its looks. */
+  public get decorations(): TerrainVisuals['decor']['items'] {
+    return this.terrainVisuals.decor.items;
+  }
+
   /** Call when the simulation has another map. */
   public rebuildTerrain(): void {
     this.scene.remove(this.terrainVisuals.group, this.fowOverlay.mesh);
@@ -242,6 +247,7 @@ export class SceneRenderer {
     terrainVisuals.updateWaterTime(frame.seconds);
     terrainVisuals.setFoliageVisible(frame.showWorld);
     terrainVisuals.syncTreeFow(fowGrid, this.omniscientView, fowOverlay.enabled);
+    terrainVisuals.decor.update(frame);
     fowOverlay.sync(fowGrid, this.omniscientView);
 
     this.updateWorld();

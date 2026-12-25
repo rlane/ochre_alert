@@ -1,0 +1,34 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<title>Decoration sheets</title>
+<script type="importmap">{"imports":{"three":"./three.js"}}</script>
+<script type="module">
+// Draws one labelled image per biome.
+import { DECOR, Study } from './study.js';
+const study = new Study();
+const TITLES = { alpine: 'Alpine Village', farmland: 'Farmland', desert: 'Urban Desert' };
+window.triangles = () => Object.entries(DECOR).flatMap(([biome, designs]) => designs.map((d) => [d.id, study.triangles(biome, d)]));
+window.drawSheet = (biome) => {
+  const out = document.createElement('canvas');
+  const g = out.getContext('2d');
+  const [W, H, CAP, TOP] = [480, 400, 52, 64];
+  [out.width, out.height] = [W * 4, TOP + (H + CAP) * 3];
+  g.fillStyle = '#1b2026';
+  g.fillRect(0, 0, out.width, out.height);
+  g.fillStyle = '#fff';
+  g.font = '700 30px "DejaVu Sans", sans-serif';
+  g.fillText(`${TITLES[biome]}: decorations`, 20, 43);
+  DECOR[biome].forEach((design, i) => {
+    const card = document.createElement('canvas');
+    [card.width, card.height] = [W - 4, H];
+    study.card(card, biome, design, 2.6 + design.halfSize[0] * 1.7);
+    const [x, y] = [(i % 4) * W, TOP + Math.floor(i / 4) * (H + CAP)];
+    g.drawImage(card, x + 2, y);
+    g.fillStyle = '#fff';
+    g.font = '700 20px "DejaVu Sans", sans-serif';
+    g.fillText(design.name, x + 14, y + H + 32);
+  });
+  return out.toDataURL('image/webp', 0.88);
+};
+window.sheets = Object.keys(DECOR);
+</script>
