@@ -80,13 +80,15 @@ export function buildRoadBridgeVisuals(
   );
   addMesh(
     builders.asphalt,
-    new THREE.MeshLambertMaterial({
-      map: textures.asphaltAlbedo,
-      normalMap: textures.asphaltNormal,
-      normalScale: new THREE.Vector2(0.55, 0.55),
-      vertexColors: true,
-      ...offsetBy(-2),
-    }),
+    withWheelTracks(
+      new THREE.MeshLambertMaterial({
+        map: textures.asphaltAlbedo,
+        normalMap: textures.asphaltNormal,
+        normalScale: new THREE.Vector2(0.55, 0.55),
+        vertexColors: true,
+        ...offsetBy(-2),
+      })
+    ),
     { renderOrder: 3, castShadow: false }
   );
   const pavings = [
@@ -148,6 +150,28 @@ export function buildRoadBridgeVisuals(
       for (const each of owned) each.dispose();
     },
   };
+}
+
+/**
+ * Darkens two tracks along the road where the vertices' alpha is 1. Where it is 0, on junctions, the
+ * same wear is spread evenly, so that they are as dark as the roads are on average.
+ */
+function withWheelTracks(material: THREE.Material): THREE.Material {
+  material.onBeforeCompile = (shader) => {
+    shader.fragmentShader = shader.fragmentShader.replace(
+      '#include <color_fragment>',
+      `#include <color_fragment>
+{
+  vec2 fromTracks = (vMapUv.x - vec2(0.27, 0.73)) * 9.5;
+  vec2 tracks = exp(-fromTracks * fromTracks);
+  // The average of both tracks over the width of the road: 2 * sqrt(pi) / 9.5
+  float wear = mix(0.373, tracks.x + tracks.y, vColor.a);
+  diffuseColor.rgb *= 1.0 - 0.14 * wear;
+}`
+    );
+  };
+  material.customProgramCacheKey = () => 'ochre-asphalt-wheel-tracks';
+  return material;
 }
 
 const offsetBy = (amount: number) => ({

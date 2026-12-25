@@ -38,7 +38,8 @@ export function addJunction(layout: RoadLayout, junction: Junction, builders: Ro
       asphaltY(p),
       0.5 + (p.x - center.x) * textureScale,
       0.5 + (p.z - center.z) * textureScale,
-      isBrick ? alpha : 1
+      // Without wheel tracks: the texture repeats here, and so would they
+      isBrick ? alpha : 0
     );
   const tint = surfaceTint(kind, builders.paving);
   outline.forEach((p, i) => {

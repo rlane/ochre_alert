@@ -399,7 +399,7 @@ export function createProceduralTextureSuite(
   const pixels = N * N;
   let ground = createGroundTextures(palette, maxAnisotropy);
 
-  // --- 5. Weathered Dark Charcoal Asphalt (aggregate grain + subtle tire polish) ---
+  // --- 5. Weathered Dark Charcoal Asphalt (aggregate grain; the road material adds the wheel tracks) ---
   const aspCol = new Uint8Array(pixels * 4);
   const aspH = new Float32Array(pixels);
   for (let y = 0; y < N; y++) {
@@ -407,20 +407,17 @@ export function createProceduralTextureSuite(
     for (let x = 0; x < N; x++) {
       const u = x / N;
       const idx = y * N + x;
-      const macro = tileFbm(u, v, 4, 3, 409);
-      const med = tileFbm(u, v, 24, 2, 433);
+      // Only fine noise: the texture is as wide as the road but repeats every few tiles along it, so
+      // larger blotches would show as evenly spaced bars across the road
+      const med = tileFbm(u, v, 48, 2, 433);
       const speck = tileHash(x, y, N, 457);
       const speck2 = tileHash(x >> 1, y >> 1, N >> 1, 479);
       // Subtle weathered asphalt crack lines
       const crackCell = tileWorley(u, v, 6, 491);
       const microCrack = crackCell.edge < 0.018 ? 1.0 - crackCell.edge / 0.018 : 0.0;
-      // Subtle longitudinal wheel-track darkening along road U (~0.27 & ~0.73)
-      const trackL = Math.exp(-Math.pow((u - 0.27) * 9.5, 2));
-      const trackR = Math.exp(-Math.pow((u - 0.73) * 9.5, 2));
-      const wear = (trackL + trackR) * 7.5;
 
       const base =
-        66 + (macro - 0.5) * 14 + (med - 0.5) * 10 + (speck - 0.5) * 20 + (speck2 - 0.5) * 12 - wear;
+        66 + (med - 0.5) * 10 + (speck - 0.5) * 20 + (speck2 - 0.5) * 12;
       const cVal = base * (1 - microCrack * 0.38);
 
       const o = idx * 4;
