@@ -19,7 +19,7 @@ import { footprintOf, roofHeightOf } from '../bridge/looks';
 import { isProductionBuilding } from '../bridge/production';
 import { heliPassengers } from '../bridge/records';
 import type { SimBridge } from '../bridge/simBridge';
-import type { StrategicIsoCamera } from '../renderer/camera';
+import { DEFAULT_FRUSTUM_HALF_H, type StrategicIsoCamera } from '../renderer/camera';
 import type { FormationPreviewState } from '../renderer/world/formationLine';
 import type { ArtilleryTargetState } from '../renderer/vfx/artilleryReticle';
 import type { BuildGhostState, RallyLineState } from '../renderer/vfx/placementOverlays';
@@ -484,7 +484,7 @@ export class InputController {
       this.isoCamera.desiredTargetX = this.isoCamera.mapWidth * 0.5;
       this.isoCamera.desiredTargetZ = this.isoCamera.mapHeight * 0.5;
     } else {
-      this.isoCamera.desiredFrustumHalfH = 22;
+      this.isoCamera.desiredFrustumHalfH = DEFAULT_FRUSTUM_HALF_H;
     }
   }
 
@@ -1281,11 +1281,11 @@ export class InputController {
     const tx = pt?.x ?? 44;
     const tz = pt?.z ?? 46;
     if (immediate) {
-      this.isoCamera.setZoomImmediate(22, tx, tz);
+      this.isoCamera.setZoomImmediate(DEFAULT_FRUSTUM_HALF_H, tx, tz);
     } else {
       this.isoCamera.desiredTargetX = tx;
       this.isoCamera.desiredTargetZ = tz;
-      this.isoCamera.desiredFrustumHalfH = 24;
+      this.isoCamera.desiredFrustumHalfH = DEFAULT_FRUSTUM_HALF_H;
     }
   }
 

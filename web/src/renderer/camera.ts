@@ -1,5 +1,8 @@
 import * as THREE from 'three';
 
+/** Vertical half-extent of the view, in tiles, at the start of a match and at the home base. */
+export const DEFAULT_FRUSTUM_HALF_H = 18;
+
 export type ZoomMode = 'TACTICAL' | 'MID' | 'STRATEGIC';
 
 /**
@@ -21,8 +24,8 @@ export class StrategicIsoCamera {
   public desiredTargetZ: number;
 
   // Orthographic vertical half-extent (world units)
-  public frustumHalfH = 22;
-  public desiredFrustumHalfH = 22;
+  public frustumHalfH = DEFAULT_FRUSTUM_HALF_H;
+  public desiredFrustumHalfH = DEFAULT_FRUSTUM_HALF_H;
   public readonly minFrustumHalfH = 8.5;
   public maxFrustumHalfH = 152;
 
