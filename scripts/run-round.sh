@@ -9,8 +9,10 @@
 #   prep        quota snapshot; headless Claude Opus rotates the dual Hall of Fame, writes round_<N>_brief.md and the
 #               4 worker prompts (templates: scripts/round-templates/prep.md); commit; reset the 4 worker worktrees.
 #   launch      start the 4 competitors detached (Gemini via agy -p, Claude via claude -p), one per worktree.
-#   collect     wait for all 4 (timeouts), nudge a worker that left no commit once (resume), auto-commit stray edits
-#               inside its own folder, record each bot's submission rev (bot with nothing keeps its old code).
+#   collect     wait for all 4 (timeouts), printing each worker's status/steps/output tokens/evals every
+#               ROUND_STATUS_INTERVAL seconds (default 60) and its thoughts as they appear;
+#               nudge a worker that left no commit once (resume), auto-commit stray edits inside its own folder,
+#               record each bot's submission rev (bot with nothing keeps its old code).
 #   audit       ownership + genome.json audit, check out the 4 folders, fair-play/APM/gene tests (0 warnings), commit.
 #   evolve      scripts/evolve-round.sh <N> (genetic constant tuning).
 #   tournament  official unseen-seed 1v1 + 2v2 (round:<N+1>), 0-drop/APM checks, round_<N>.md, current_leaders.env,
@@ -125,12 +127,18 @@ phase_launch() {
   done
 }
 
-wait_pid() { local pid="$1"; while kill -0 "$pid" 2>/dev/null; do sleep 30; done; }
+wait_pid() { local pid="$1"; while kill -0 "$pid" 2>/dev/null; do sleep 5; done; }
+watch_workers() { # watch_workers <bot>=<pid_file>...: show progress until all have exited
+  scripts/watch-workers.py "$ROUND" "$@" || echo "WARN: worker progress display failed; waiting without it"
+  local arg; for arg in "$@"; do wait_pid "$(cat "${arg#*=}")"; done
+}
 
 phase_collect() {
   [ -n "$PREP_HEAD" ] || { echo "ERROR: no PREP_HEAD" >&2; exit 1; }
   log "[collect] waiting for workers"
-  for bot in "${BOTS[@]}"; do [ -f "$RDIR/${bot}.pid" ] && wait_pid "$(cat "$RDIR/${bot}.pid")"; done
+  local watch=()
+  for bot in "${BOTS[@]}"; do [ ! -f "$RDIR/${bot}.pid" ] || watch+=("$bot=$RDIR/${bot}.pid"); done
+  [ "${#watch[@]}" -eq 0 ] || watch_workers "${watch[@]}"
   for bot in "${BOTS[@]}"; do
     wt="${WT[$bot]}"; folder="crates/rts-ai/src/competitors/$bot"
     [ -d "$wt" ] || { echo "WARN: no worktree for $bot; keeping old code"; continue; }
@@ -142,7 +150,10 @@ phase_collect() {
       echo "NUDGE: $bot has no commit; resuming once"
       STUB_WORKTREE="$wt" ARENA_ROUND="$ROUND" timeout 20m scripts/${LAUNCHER[$bot]} resume "$bot" \
         "You have not committed yet. Run test (0 warnings), then git commit your work inside your worktree and reply with the commit hash. Do not start new experiments." \
-        > "$RDIR/${bot}.nudge.log" 2>&1 || echo "WARN: nudge for $bot failed"
+        > "$RDIR/${bot}.nudge.log" 2>&1 < /dev/null &
+      nudge_pid=$!; echo "$nudge_pid" > "$RDIR/${bot}.nudge.pid"
+      watch_workers "$bot=$RDIR/${bot}.nudge.pid"
+      wait "$nudge_pid" || echo "WARN: nudge for $bot failed"
     fi
     rev="$(git -C "$wt" rev-parse HEAD)"
     [ "$rev" != "$PREP_HEAD" ] || echo "WARN: $bot submitted nothing; it keeps its previous code"

@@ -17,6 +17,7 @@ AGY_BIN="$(command -v agy || echo "$HOME/.local/bin/agy")"
 MAIN_REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 SESSION_DIR="$MAIN_REPO/ai_arena/gemini_sessions"; mkdir -p "$SESSION_DIR"
 SESSION_FILE="$SESSION_DIR/${BOT_ID}.conversation_id"
+AGY_LOG="$SESSION_DIR/${BOT_ID}.agy.log"   # names the conversation id while agy runs (scripts/watch-workers.py)
 
 case "$BOT_ID" in
   carbon_med) MODEL="${GEMINI_MODEL:-gemini-4-carbon-medium}"; EFFORT="${GEMINI_EFFORT:-medium}"
@@ -32,15 +33,18 @@ if [ -f "$PROMPT_INPUT" ]; then PROMPT_TEXT="$(cat "$PROMPT_INPUT")"; else PROMP
 TS="$(date -u +%Y%m%dT%H%M%SZ)"; OUT_JSON="$SESSION_DIR/${BOT_ID}_${MODE}_${TS}.json"
 ARGS=(-p "$PROMPT_TEXT" --model "$MODEL" --effort "$EFFORT" --output-format json
       --dangerously-skip-permissions --add-dir "$MAIN_REPO" --no-server
-      --print-timeout "${GEMINI_TIMEOUT:-45m}")
+      --print-timeout "${GEMINI_TIMEOUT:-45m}" --log-file "$AGY_LOG")
 case "$MODE" in
   resume)
+    # A worker killed before it finished never saved its id; recover it from the log
+    [ -s "$SESSION_FILE" ] || sed -nE 's/.*Created conversation ([0-9a-f-]{36}).*/\1/p' "$AGY_LOG" 2>/dev/null | head -n1 > "$SESSION_FILE" || true
     [ -s "$SESSION_FILE" ] || { echo "Error: no saved conversation id at $SESSION_FILE — run 'fresh' first" >&2; exit 1; }
     ARGS+=(--conversation "$(tr -d '[:space:]' < "$SESSION_FILE")") ;;
-  fresh|start) [ ! -f "$SESSION_FILE" ] || cp -f "$SESSION_FILE" "$SESSION_DIR/${BOT_ID}.prev_conversation_id" ;;
+  fresh|start) [ ! -f "$SESSION_FILE" ] || mv -f "$SESSION_FILE" "$SESSION_DIR/${BOT_ID}.prev_conversation_id" ;;
   *) echo "Error: mode must be fresh|start|resume" >&2; exit 1 ;;
 esac
 ARGS+=("$@")
+rm -f "$AGY_LOG"
 
 echo "=== Running agy ($BOT_ID: model=$MODEL effort=$EFFORT mode=$MODE) ===" >&2
 echo "Worktree: $WORKTREE" >&2; echo "Output log: $OUT_JSON" >&2
