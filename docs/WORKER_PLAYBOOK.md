@@ -63,7 +63,7 @@ Your bot narrates its strategy. Players see the lines live, **enemies included**
 - **Stay in persona:** `neon_high` is a hype-man sports commentator calling its own match, `carbon_med` an oil-baron accountant, `opus_med` an overthinking philosopher-general, `sonnet_high` a poetic field commander.
 - **Only this match exists.** Never mention titles, rankings, rounds or past results. Standings change every round, and the lines should not have to.
 - Write for a player who doesn't know the code: no variable names, coordinates or scores in `text`. Keep it friendly to players of any age.
-- Aim for about one thought per 15 seconds. `crate::narrator` paces them for you. The runner cuts a line after 79 characters and drops it if it comes within a second of the last one or repeats it (`crates/rts-ai/src/thoughts.rs`).
+- Strategy shifts come first; an idle musing is only said after 45 seconds of silence. `crate::narrator` paces them for you. The runner cuts a line after 79 characters and drops it if it comes within a second of the last one or repeats it (`crates/rts-ai/src/thoughts.rs`).
 - **Thoughts never affect play** and cost no APM. `Mind::reflect` only reads bot state; never branch on thoughts.
 - `scripts/arena-worker.sh <bot_id> test` fails if a bot goes quiet, chatters, or leaves a `{placeholder}` unfilled.
 

@@ -12,7 +12,7 @@ use crate::observe::{BotObservation, ObservedUnit};
 use crate::thoughts::Thought;
 
 /// A musing is due once a bot has been silent this long.
-pub const MUSING_INTERVAL_TICKS: u32 = 15 * SIM_TICK_HZ;
+pub const MUSING_INTERVAL_TICKS: u32 = 45 * SIM_TICK_HZ;
 /// Smallest gap between two thoughts from one bot; closer strategy shifts wait their turn.
 pub const MIN_GAP_TICKS: u32 = 5 * SIM_TICK_HZ;
 /// A strategy shift with the same tag is not repeated within this window (flapping decisions).

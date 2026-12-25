@@ -648,7 +648,7 @@ mod tests {
             for log in &said {
                 let name = cid.as_str();
                 let per_minute = log.len() as f32 / MINUTES as f32;
-                assert!((2.0..=8.0).contains(&per_minute), "{name}: {per_minute} thoughts/min");
+                assert!((1.0..=8.0).contains(&per_minute), "{name}: {per_minute} thoughts/min");
                 assert!(log.iter().any(|(_, t)| t.is_shift), "{name}: no shifts");
                 assert!(log.iter().any(|(_, t)| !t.is_shift), "{name}: no musings");
                 let paced = log.windows(2).all(|w| w[1].0 - w[0].0 >= MIN_GAP_TICKS);
