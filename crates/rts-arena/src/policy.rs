@@ -28,10 +28,10 @@ pub enum BotSpec {
 impl BotSpec {
     pub fn parse(spec: &str) -> Result<Self, String> {
         match spec {
-            "hof:prev1" | "hof:r11_opus" | "hof_prev1" | "hof_r11_opus" => {
+            "hof:prev1" | "hof:r12_carbon" | "hof_prev1" | "hof_r12_carbon" => {
                 Self::require_hof(spec, Self::HofPrev1)
             }
-            "hof:prev2" | "hof:r10_sonnet" | "hof_prev2" | "hof_r10_sonnet" => {
+            "hof:prev2" | "hof:r11_opus" | "hof_prev2" | "hof_r11_opus" => {
                 Self::require_hof(spec, Self::HofPrev2)
             }
             s if s.starts_with("bot:") => {
@@ -96,8 +96,8 @@ impl BotSpec {
         match self {
             Self::Competitor(cid) => cid.as_str().to_string(),
             Self::Evolved { label, .. } => label.clone(),
-            Self::HofPrev1 => "hof_r11_opus".to_string(),
-            Self::HofPrev2 => "hof_r10_sonnet".to_string(),
+            Self::HofPrev1 => "hof_r12_carbon".to_string(),
+            Self::HofPrev2 => "hof_r11_opus".to_string(),
         }
     }
 
@@ -137,12 +137,12 @@ mod tests {
     fn hof_specs_parse_and_labels_match_bot_ids() {
         for (specs, label) in [
             (
-                ["hof:prev1", "hof:r11_opus", "hof_prev1", "hof_r11_opus"],
-                "hof_r11_opus",
+                ["hof:prev1", "hof:r12_carbon", "hof_prev1", "hof_r12_carbon"],
+                "hof_r12_carbon",
             ),
             (
-                ["hof:prev2", "hof:r10_sonnet", "hof_prev2", "hof_r10_sonnet"],
-                "hof_r10_sonnet",
+                ["hof:prev2", "hof:r11_opus", "hof_prev2", "hof_r11_opus"],
+                "hof_r11_opus",
             ),
         ] {
             for spec in specs {
