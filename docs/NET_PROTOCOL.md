@@ -236,7 +236,7 @@ Sent every tick (or per interest tier) containing only FoW-culled creations, dir
 | `scrap_updated` | `Vec<ScrapDelta>` | `u16` count |
 | `scrap_destroyed` | `Vec<u32>` | `u16` count |
 | `shot_fx` | `Vec<ShotFxEvent>` | `u16` count of one-shot small-arms tracers (FoW culled) |
-| `ballistics` | `Vec<FireBallisticEvent>` | `u16` count of ordnance spawn events (FoW culled) |
+| `ballistics` | `Vec<FireBallisticEvent>` | `u16` count of ordnance spawn events (FoW culled). A shell or rocket that comes into a team's sight later is sent to that team then, with its position and velocity at that moment |
 | `impacts` | `Vec<ImpactEvent>` | `u16` count of impact/explosion events (FoW culled) |
 | `credit_popups` | `Vec<CreditPopupFxEvent>` *(optional trailing)* | `u16` count of floating credit award FX (`FX_KIND_CREDIT_POPUP = 5`, masked to owning player/team). Omitted together with subsequent trailing fields when all trailing sections are empty (0 B overhead on routine ticks, backwards-compatible with legacy readers). |
 | `tactical_alerts` | `Vec<TacticalAlertFxEvent>` *(optional trailing)* | `u16` count of Space-jump tactical alert FX (`FX_KIND_TACTICAL_ALERT = 6`, masked to owning player/team). |
@@ -408,7 +408,7 @@ What a bot thinks, in plain words. Goes to every player and spectator, enemies o
    - Enemy production buildings have `BLDG_FLAG_PRODUCING`, `BLDG_FLAG_RELOADING_HELI`, `BLDG_FLAG_REPAIRING_UNIT`, `garrison_count` (production progress), and completed `build_progress` (docked repair/reload progress) strictly masked so enemy production and vehicle repair states never leak.
    - Scrap piles are excluded unless their tile is `FowState::Visible (2)` for the viewer's team.
    - Unexplored buildings (`FowState::Unexplored`) are never sent; buildings in `Shroud` only reflect last-seen state (no live HP/build updates).
-   - Ballistic FX events are culled unless friendly or origin/impact lies within `FowState::Visible (2)`. Credit popups (`FX_KIND_CREDIT_POPUP`) and tactical alerts (`FX_KIND_TACTICAL_ALERT`) are strictly masked to the owning player/team (or omniscient spectator).
+   - Ballistic FX events are culled unless friendly or origin/impact lies within `FowState::Visible (2)`. Enemy ordnance fired out of sight is sent to a team in the tick in which it comes into that team's sight, from where it is then, so its origin stays hidden. Credit popups (`FX_KIND_CREDIT_POPUP`) and tactical alerts (`FX_KIND_TACTICAL_ALERT`) are strictly masked to the owning player/team (or omniscient spectator).
 2. **Interest / Priority Tiers:**
    - **Tier 0 (Full 20 Hz):** All newly created/destroyed visible entities, all visible enemy entities, all friendly entities inside the client's `CameraInterest` bounds (+8-tile margin), and any entity actively shooting or taking HP/flag/rocket changes.
    - **Tier 1 (Reduced ~6.7 Hz, every 3rd tick):** Off-screen friendly units whose only change is routine movement. Unsent updates remain dirty until flushed so client state never drifts.

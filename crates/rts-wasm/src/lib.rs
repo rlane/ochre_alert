@@ -2618,6 +2618,8 @@ mod tests {
         );
 
         // Step across 6.0s first impact + 3 more shells every 0.5s (total 160 ticks)
+        // The shells may land where the team sees nothing, which would hide their impacts
+        bridge.world.fow.reveal_to(Some(0));
         let mut saw_smoke_proj = false;
         let mut saw_smoke_impact = false;
         for _ in 0..160 {

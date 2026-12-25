@@ -228,6 +228,7 @@ fn infantry_rifle_and_bazooka_originate_at_exact_weapon_tip() {
 
     // 1. Rifle tracer origin vs enemy Infantry
     let mut w1 = new_open_arena();
+    skip_reactions(&mut w1);
     let inf = w1.spawn_match_unit(UnitKind::Infantry, 0, 0, 120.0, 128.0, 0.0);
     let _enemy_inf =
         w1.spawn_match_unit(UnitKind::Infantry, 1, 1, 128.0, 134.0, std::f32::consts::PI);
@@ -260,6 +261,7 @@ fn infantry_rifle_and_bazooka_originate_at_exact_weapon_tip() {
 
     // 2. Bazooka ordnance launch origin vs enemy Tank (fortified Infantry fires immediately on tick 1!)
     let mut w2 = new_open_arena();
+    skip_reactions(&mut w2);
     let inf2 = w2.spawn_match_unit(UnitKind::Infantry, 0, 0, 120.0, 128.0, 0.0);
     let ui2_init = w2.units.index_of(inf2).unwrap();
     w2.units.flags[ui2_init] |= UNIT_FLAG_FORTIFIED;
@@ -760,6 +762,7 @@ fn tank_shell_2x_speed_overhead_infantry_immunity_and_ff_garrisoned_civilian_tic
     // 1. Overhead Infantry immunity: friendly Infantry mid-flight does NOT block Tank LOF
     //    and does NOT take direct-hit damage; shell flies overhead and hits enemy Tank at 22 tiles!
     let mut w = new_open_arena();
+    skip_reactions(&mut w);
     let shooter = w.spawn_match_unit(UnitKind::Tank, 0, 0, 100.0, 128.0, 0.0);
     let mid_ally_inf = w.spawn_match_unit(UnitKind::Infantry, 0, 0, 110.0, 128.0, 0.0);
     let mid_enemy_inf =
@@ -817,6 +820,7 @@ fn tank_shell_2x_speed_overhead_infantry_immunity_and_ff_garrisoned_civilian_tic
 
     // 2. Splash STILL damages enemy Infantry when Tank aims at them (ground impact detonation!)
     let mut ws = new_open_arena();
+    skip_reactions(&mut ws);
     let t_splash = ws.spawn_match_unit(UnitKind::Tank, 0, 0, 100.0, 128.0, 0.0);
     let e_inf = ws.spawn_match_unit(UnitKind::Infantry, 1, 1, 118.0, 128.0, std::f32::consts::PI);
     let eii = ws.units.index_of(e_inf).unwrap();
@@ -837,6 +841,7 @@ fn tank_shell_2x_speed_overhead_infantry_immunity_and_ff_garrisoned_civilian_tic
     //    in direct firing corridor OR inside impact splash radius MUST hold fire & protect building!
     for case in ["corridor", "splash"] {
         let mut wf = new_open_arena();
+        skip_reactions(&mut wf);
         let tank = wf.spawn_match_unit(UnitKind::Tank, 0, 0, 100.0, 128.0, 0.0);
         let (civ_x, enemy_x) = if case == "corridor" {
             (110.0_f32, 122.0_f32)
@@ -1010,7 +1015,10 @@ fn tank_4_shell_ready_rack_reload_and_idle_refill() {
         );
         assert_eq!(w.units.ready_rack[idx], expected_rem);
         assert!(
-            (w.units.weapon_cd[idx] - defaults().weapons.tank_cannon.cooldown).abs() < 1e-4,
+            is_about(
+                w.units.weapon_cd[idx],
+                defaults().weapons.tank_cannon.cooldown
+            ),
             "Ready-rack shot must use 2.4 s reload, got {}",
             w.units.weapon_cd[idx]
         );
@@ -1033,7 +1041,7 @@ fn tank_4_shell_ready_rack_reload_and_idle_refill() {
     );
     assert_eq!(w.units.ready_rack[idx], 0);
     assert!(
-        (w.units.weapon_cd[idx] - 3.0).abs() < 1e-4,
+        is_about(w.units.weapon_cd[idx], 3.0),
         "Empty ready-rack shot must use 3.0 s reload (80% speed), got {}",
         w.units.weapon_cd[idx]
     );
@@ -1054,7 +1062,7 @@ fn tank_4_shell_ready_rack_reload_and_idle_refill() {
         &mut w.counters,
     );
     assert!(
-        (w.units.weapon_cd[idx] - 3.75).abs() < 1e-4,
+        is_about(w.units.weapon_cd[idx], 3.75),
         "Suppressed empty-rack Tank reload must be 3.75 s, got {}",
         w.units.weapon_cd[idx]
     );
@@ -1310,4 +1318,166 @@ fn ground_units_shoot_and_see_further_from_a_hill() {
     };
     assert!(!sees(1.0, 32.0));
     assert!(sees(4.8, 32.0));
+}
+
+/// Whether `cooldown` is `expected`, give or take the random part.
+fn is_about(cooldown: f32, expected: f32) -> bool {
+    let variation = defaults().reaction.cooldown_variation;
+    (cooldown + SIM_TICK_DT * 0.5 - expected).abs() <= expected * variation + 1e-4
+}
+
+/// The ticks at which each of twelve infantry of team 0 fires `kind` at a target that all of them can
+/// reach from the start.
+fn firing_ticks(kind: ProjectileKind, ticks: u32) -> Vec<Vec<u32>> {
+    let mut w = new_open_arena();
+    let ids: Vec<u32> = (0..12)
+        .map(|i| {
+            let z = 112.0 + 2.0 * i as f32;
+            w.spawn_match_unit(UnitKind::Infantry, 0, 0, 118.0, z, 0.0)
+        })
+        .collect();
+    let target = match kind {
+        ProjectileKind::Bazooka => UnitKind::Tank,
+        _ => UnitKind::Engineer,
+    };
+    let target = w.spawn_match_unit(target, 1, 1, 126.0, 123.0, 0.0);
+    w.refresh_spatial_and_fow();
+    let mut fired = vec![Vec::new(); ids.len()];
+    for tick in 0..ticks {
+        let ti = w.units.index_of(target).unwrap();
+        w.units.hp[ti] = 1e6;
+        w.units.weapon_cd[ti] = 99.0;
+        let cooldown = |w: &World, id: u32| {
+            let ui = w.units.index_of(id).unwrap();
+            match kind {
+                ProjectileKind::Bazooka => w.units.secondary_cd[ui],
+                _ => w.units.weapon_cd[ui],
+            }
+        };
+        let before: Vec<f32> = ids.iter().map(|&id| cooldown(&w, id)).collect();
+        w.step();
+        for (i, &id) in ids.iter().enumerate() {
+            if cooldown(&w, id) > before[i] {
+                fired[i].push(tick);
+            }
+        }
+    }
+    fired
+}
+
+fn most_at_once(ticks: impl Iterator<Item = u32>) -> usize {
+    let mut counts = std::collections::BTreeMap::new();
+    for tick in ticks {
+        *counts.entry(tick).or_insert(0) += 1;
+    }
+    counts.into_values().max().unwrap_or(0)
+}
+
+#[test]
+fn units_that_meet_an_enemy_together_do_not_fire_together() {
+    for (kind, ticks) in [
+        (ProjectileKind::RifleTracer, 200),
+        (ProjectileKind::Bazooka, 400),
+    ] {
+        let fired = firing_ticks(kind, ticks);
+        assert!(fired.iter().all(|f| f.len() >= 5), "{kind:?}: {fired:?}");
+        let first = most_at_once(fired.iter().map(|f| f[0]));
+        assert!(first <= 5, "{kind:?}: {first} first shots at once");
+        let later = most_at_once(fired.iter().map(|f| f[4]));
+        assert!(later <= 5, "{kind:?}: {later} fifth shots at once");
+    }
+    // Nobody needs longer than half a second to react.
+    let rifles = firing_ticks(ProjectileKind::RifleTracer, 40);
+    assert!(
+        rifles.iter().all(|f| (2..=11).contains(&f[0])),
+        "{rifles:?}"
+    );
+}
+
+#[test]
+fn random_cooldowns_keep_the_rate_of_fire() {
+    let fired = firing_ticks(ProjectileKind::RifleTracer, 1000);
+    let shots: usize = fired.iter().map(|f| f.len() - 1).sum();
+    let span: u32 = fired.iter().map(|f| f[f.len() - 1] - f[0]).sum();
+    let cooldown = span as f32 * SIM_TICK_DT / shots as f32;
+    let expected = defaults().weapons.rifle.cooldown;
+    assert!((cooldown / expected - 1.0).abs() < 0.03, "{cooldown}");
+}
+
+#[test]
+fn tank_shells_stray_in_direction_and_distance() {
+    let mut w = new_open_arena();
+    let shooter = w.spawn_match_unit(UnitKind::Tank, 0, 0, 70.0, 130.0, 0.0);
+    // Shells pass over infantry and go off where they land.
+    let target = w.spawn_match_unit(UnitKind::Infantry, 1, 1, 120.0, 130.0, 0.0);
+    w.spawn_match_unit(UnitKind::Engineer, 0, 0, 120.0, 145.0, 0.0);
+    w.refresh_spatial_and_fow();
+    let (mut along, mut across) = (Vec::new(), Vec::new());
+    for _ in 0..1500 {
+        let si = w.units.index_of(shooter).unwrap();
+        w.units.weapon_cd[si] = w.units.weapon_cd[si].min(0.2);
+        let ti = w.units.index_of(target).unwrap();
+        w.units.hp[ti] = 1e6;
+        w.units.weapon_cd[ti] = 99.0;
+        w.units.secondary_cd[ti] = 99.0;
+        w.step();
+        for impact in &w.fx.impacts {
+            along.push(impact.pos[0] - 120.0);
+            across.push(impact.pos[2] - 130.0);
+        }
+    }
+    assert!(along.len() > 200, "{} impacts", along.len());
+    for errors in [along, across] {
+        let n = errors.len() as f32;
+        let mean = errors.iter().sum::<f32>() / n;
+        let deviation = (errors.iter().map(|e| (e - mean).powi(2)).sum::<f32>() / n).sqrt();
+        assert!(mean.abs() < 0.35, "mean {mean}");
+        assert!((0.7..2.0).contains(&deviation), "deviation {deviation}");
+    }
+}
+
+#[test]
+fn shells_from_the_fog_are_reported_once_where_they_come_into_sight() {
+    let mut w = new_open_arena();
+    skip_reactions(&mut w);
+    let shooter = w.spawn_match_unit(UnitKind::Tank, 1, 1, 170.0, 130.0, std::f32::consts::PI);
+    let target = w.spawn_match_unit(UnitKind::Tank, 0, 0, 120.0, 130.0, 0.0);
+    // Sees the target for the shooter.
+    w.spawn_match_unit(UnitKind::Engineer, 1, 1, 120.0, 142.0, 0.0);
+    w.refresh_spatial_and_fow();
+    assert!(!w.fow.is_live_visible(0, 170.0, 130.0));
+    let (mut launched, mut sighted) = (0, 0);
+    for _ in 0..400 {
+        w.units.hp.fill(550.0);
+        let ti = w.units.index_of(target).unwrap();
+        w.units.weapon_cd[ti] = 99.0;
+        w.step();
+        launched += w.fx.ballistics.len();
+        for (event, teams) in &w.fx.sighted_ballistics {
+            assert_eq!((*teams, event.team), (0b01, 1));
+            assert!(w.fow.is_live_visible(0, event.origin[0], event.origin[2]));
+            assert!(event.velocity[0] < 0.0);
+            sighted += 1;
+        }
+    }
+    assert!(launched >= 5, "{launched}");
+    assert!(launched - sighted <= 1, "{sighted} of {launched}");
+    assert!(w.units.index_of(shooter).is_some());
+
+    // Whoever sees the launch needs no second report.
+    w.spawn_match_unit(UnitKind::Engineer, 0, 0, 170.0, 145.0, 0.0);
+    w.refresh_spatial_and_fow();
+    for _ in 0..20 {
+        w.step();
+    }
+    let mut launched = 0;
+    for _ in 0..200 {
+        w.units.hp.fill(550.0);
+        let ti = w.units.index_of(target).unwrap();
+        w.units.weapon_cd[ti] = 99.0;
+        w.step();
+        launched += w.fx.ballistics.len();
+        assert!(w.fx.sighted_ballistics.is_empty());
+    }
+    assert!(launched >= 2);
 }

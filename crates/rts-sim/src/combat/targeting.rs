@@ -52,6 +52,14 @@ pub(super) struct Shooter<'a> {
     suppression_spread_mult: f32,
 }
 
+/// Whether infantry unit `i` has found the footing to get its bazooka ready.
+pub(crate) fn is_steady(vars: &GameVars, units: &UnitStore, i: usize) -> bool {
+    let flags = units.flags[i];
+    (flags & (UNIT_FLAG_FORTIFIED | UNIT_FLAG_GARRISONED)) != 0
+        || ((flags & UNIT_FLAG_MOVING) == 0
+            && units.stationary_sec[i] >= vars.infantry.bazooka_wait - 1e-3)
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct Target {
     pub x: f32,
@@ -62,6 +70,7 @@ pub(super) struct Target {
     pub is_air: bool,
     /// A tank, a helicopter on the ground, or a building.
     pub is_armored: bool,
+    is_building: bool,
     is_helicopter: bool,
     /// The unit was ordered to attack this.
     pub is_ordered: bool,
@@ -117,8 +126,6 @@ impl<'a> Shooter<'a> {
         let (px, pz) = (units.pos_x[i], units.pos_z[i]);
         let is_moving = (flags & UNIT_FLAG_MOVING) != 0;
         let is_fortified = (flags & UNIT_FLAG_FORTIFIED) != 0;
-        let is_garrisoned = (flags & UNIT_FLAG_GARRISONED) != 0;
-        let stationary_sec = units.stationary_sec.get(i).copied().unwrap_or(0.0);
         let suppression = units.suppression.get(i).copied().unwrap_or(0.0);
         Some(Self {
             vars,
@@ -139,9 +146,7 @@ impl<'a> Shooter<'a> {
             is_moving,
             is_fortified,
             hold_fire: (flags & UNIT_FLAG_HOLD_FIRE) != 0,
-            can_use_bazooka: is_fortified
-                || is_garrisoned
-                || (!is_moving && stationary_sec >= vars.infantry.bazooka_wait - 1e-3),
+            can_use_bazooka: is_steady(vars, units, i) && units.bazooka_delay_sec[i] <= 1e-4,
             in_smoke: is_pos_in_smoke(smoke_clouds, px, pz),
             reach_mult: vars.reach_mult(units, i, buildings)
                 * vars.fog.range_mult(kind, units.pos_y[i]),
@@ -201,10 +206,10 @@ impl<'a> Shooter<'a> {
         match self.kind {
             UnitKind::Infantry if !(target.is_air || target.is_armored) => Some(weapons.rifle()),
             UnitKind::Infantry if self.can_use_bazooka => Some(weapons.bazooka()),
-            // Bullets do for a helicopter that they can reach.
-            UnitKind::Infantry => {
-                (target.is_helicopter && !target.is_air).then_some(weapons.rifle())
-            }
+            // Until the bazooka is ready, bullets do for buildings, and for a helicopter that they
+            // can reach.
+            UnitKind::Infantry => (target.is_building || (target.is_helicopter && !target.is_air))
+                .then_some(weapons.rifle()),
             UnitKind::Tank => (!target.is_air).then_some(weapons.tank_cannon()),
             // Rockets are too scarce to spend on infantry and engineers unasked.
             UnitKind::Helicopter
@@ -313,6 +318,7 @@ impl<'a> Shooter<'a> {
             vz: units.vel_z[ti],
             is_air: units.is_airborne(ti),
             is_armored: kind == UnitKind::Tank || (kind.is_air() && !units.is_airborne(ti)),
+            is_building: false,
             is_helicopter: kind.is_air(),
             is_ordered,
         }
@@ -327,6 +333,7 @@ impl<'a> Shooter<'a> {
             vz: 0.0,
             is_air: false,
             is_armored: true,
+            is_building: true,
             is_helicopter: false,
             is_ordered,
         }
@@ -390,9 +397,6 @@ impl<'a> Search<'_, 'a> {
 
     fn add_buildings(&mut self) {
         let s = self.shooter;
-        if s.kind == UnitKind::Infantry && !s.can_use_bazooka {
-            return;
-        }
         let scan_range = if s.in_smoke {
             s.max_range().min(s.vars.smoke.vision + 3.0)
         } else {

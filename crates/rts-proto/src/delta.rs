@@ -77,7 +77,11 @@ pub struct OmniscientTickView {
     pub players: Vec<PlayerEconomyState>,
     pub production_queues: Vec<BuildingQueueState>,
     pub shot_fx: Vec<ShotFxEvent>,
+    /// Launches of this tick.
     pub ballistics: Vec<FireBallisticEvent>,
+    /// What came into sight of some teams after its launch, and those teams (bit `t` = team `t`).
+    /// The viewer gets it as if it had been launched there, and doesn't learn where from.
+    pub sighted_ballistics: Vec<(FireBallisticEvent, u32)>,
     pub impacts: Vec<ImpactEvent>,
     pub credit_popups: Vec<CreditPopupFxEvent>,
     pub tactical_alerts: Vec<TacticalAlertFxEvent>,
@@ -369,12 +373,9 @@ impl ClientDeltaEncoder {
 
         let me = self.viewer_player_id;
         let smoke_clouds = visible(&world.smoke_clouds, |c| sight.sees_smoke(c));
-        let noises: Vec<NoiseFxEvent> = world
-            .noises
-            .iter()
-            .filter(|(_, heard_by)| self.viewer_team < 32 && heard_by & 1 << self.viewer_team != 0)
-            .map(|&(noise, _)| noise)
-            .collect();
+        let noises = events_for(&world.noises, self.viewer_team);
+        let mut ballistics = visible(&world.ballistics, |e| sight.sees_ballistic(e));
+        ballistics.extend(events_for(&world.sighted_ballistics, self.viewer_team));
         let emit_smoke_clouds =
             !smoke_clouds.is_empty() || self.had_smoke_clouds || !noises.is_empty();
         self.had_smoke_clouds = !smoke_clouds.is_empty();
@@ -408,7 +409,7 @@ impl ClientDeltaEncoder {
             scrap_updated: changes.scrap.updated,
             scrap_destroyed: changes.scrap.destroyed,
             shot_fx: visible(&world.shot_fx, |e| sight.sees_shot(e)),
-            ballistics: visible(&world.ballistics, |e| sight.sees_ballistic(e)),
+            ballistics,
             impacts: visible(&world.impacts, |e| sight.sees_impact(e)),
             credit_popups: visible(&world.credit_popups, |e| {
                 sight.hears_player(me, e.team, e.player_id)
@@ -673,6 +674,13 @@ fn as_remembered(b: QuantizedBuilding) -> QuantizedBuilding {
 
 fn visible<T: Copy>(events: &[T], is_visible: impl Fn(&T) -> bool) -> Vec<T> {
     events.iter().copied().filter(is_visible).collect()
+}
+
+/// The events whose mask has the bit of `team`.
+fn events_for<T: Copy>(events: &[(T, u32)], team: u8) -> Vec<T> {
+    let bit = 1_u32.checked_shl(u32::from(team)).unwrap_or(0);
+    let for_team = events.iter().filter(|(_, teams)| teams & bit != 0);
+    for_team.map(|&(event, _)| event).collect()
 }
 
 fn cooldown_changed(sent: f32, now: f32) -> bool {

@@ -163,10 +163,11 @@ export const DEFAULT_GAME_VARS = {
       splash_radius: 2.0,
       spread: {
         base: 0.0062,
-        at_range: 0.0415,
+        at_range: 0.031,
         curve: 1.8,
-        moving: 0.0373,
+        moving: 0.028,
         fortified_mult: 1.0,
+        distance_mult: 1.25,
       },
       flight: {
         speed: 88.0,
@@ -215,6 +216,13 @@ export const DEFAULT_GAME_VARS = {
     splash: {
       edge_mult: 0.75,
     },
+  },
+  reaction: {
+    min_time: 0.1,
+    max_time: 0.5,
+    reset_time: 1.0,
+    bazooka_stagger: 1.0,
+    cooldown_variation: 0.1,
   },
   infantry: {
     fortify_time: 3.5,

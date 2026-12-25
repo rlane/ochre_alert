@@ -1143,6 +1143,9 @@ impl Noise {
 pub struct WorldFxQueue {
     pub shots: Vec<ShotFxEvent>,
     pub ballistics: Vec<FireBallisticEvent>,
+    /// Shells and rockets that came into sight of some teams after their launch: where they are now,
+    /// and those teams (bit `t` = team `t`).
+    pub sighted_ballistics: Vec<(FireBallisticEvent, u32)>,
     pub impacts: Vec<ImpactEvent>,
     pub unit_deaths: Vec<UnitDeathEvent>,
     pub credit_popups: Vec<CreditPopupEvent>,
@@ -1158,6 +1161,7 @@ impl WorldFxQueue {
     pub fn clear(&mut self) {
         self.shots.clear();
         self.ballistics.clear();
+        self.sighted_ballistics.clear();
         self.impacts.clear();
         self.unit_deaths.clear();
         self.credit_popups.clear();

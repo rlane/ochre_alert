@@ -1,7 +1,9 @@
 //! Digging in, cover, bazookas, suppression and healing.
 
 use super::support::*;
-use crate::types::{UNIT_FLAG_FORTIFIED, UNIT_FLAG_GARRISONED, UNIT_FLAG_STEALTH};
+use crate::types::{
+    UNIT_FLAG_FORTIFIED, UNIT_FLAG_GARRISONED, UNIT_FLAG_MOVING, UNIT_FLAG_STEALTH,
+};
 use crate::*;
 
 #[test]
@@ -559,8 +561,8 @@ fn infantry_cannot_shoot_while_fortifying_or_unfortifying() {
 
 #[test]
 fn fortified_only_bazooka_unfortified_ground_infantry_never_fire_bazookas() {
-    // Unfortified ground Infantry must NEVER fire Bazookas at Tanks, Buildings, or Helicopters,
-    // and must NEVER fire Rifles at Helicopters — while still firing Rifles at enemy Infantry!
+    // Until they have stood still for a while, ground Infantry must never fire Bazookas, nor
+    // Rifles at Tanks and Helicopters. Buildings and enemy Infantry they do shoot with Rifles.
     for target_kind in ["tank", "building", "helicopter"] {
         let mut w = new_open_arena();
         let inf = w.spawn_match_unit(UnitKind::Infantry, 0, 0, 118.0, 128.0, 0.0);
@@ -617,8 +619,9 @@ fn fortified_only_bazooka_unfortified_ground_infantry_never_fire_bazookas() {
             "Unfortified ground Infantry must NEVER fire Bazookas at {target_kind} (fired {baz_shots})"
         );
         assert_eq!(
-            rifle_shots, 0,
-            "Unfortified ground Infantry must NOT fire rifles at {target_kind} (fired {rifle_shots})"
+            rifle_shots > 0,
+            target_kind == "building",
+            "rifle shots at {target_kind}: {rifle_shots}"
         );
     }
 
@@ -658,6 +661,7 @@ fn fortified_and_garrisoned_infantry_fire_bazookas_immediately_without_sight_del
     //    at Tanks, Helicopters, AND Buildings.
     for target_kind in ["tank", "helicopter", "building"] {
         let mut w = new_open_arena();
+        skip_reactions(&mut w);
         let inf = w.spawn_match_unit(UnitKind::Infantry, 0, 0, 118.0, 128.0, 0.0);
         let ui = w.units.index_of(inf).unwrap();
         w.units.flags[ui] |= UNIT_FLAG_FORTIFIED;
@@ -712,6 +716,7 @@ fn fortified_and_garrisoned_infantry_fire_bazookas_immediately_without_sight_del
     // 2. Garrisoned Infantry inside a Civilian Building also immediately fire Bazookas on tick 1!
     for target_kind in ["tank", "helicopter", "building"] {
         let mut w = new_open_arena();
+        skip_reactions(&mut w);
         let civ_id = w.spawn_match_building(
             BuildingKind::CivilianSmall,
             NEUTRAL_ID,
@@ -847,6 +852,40 @@ fn unfortified_infantry_attack_entity_walks_into_bazooka_range_of_building_tank_
 }
 
 #[test]
+fn infantry_shoot_rifles_at_buildings_until_their_bazookas_are_ready() {
+    let mut w = new_open_arena();
+    let inf = w.spawn_match_unit(UnitKind::Infantry, 0, 0, 118.0, 118.0, 0.0);
+    let target = w.spawn_match_building(BuildingKind::Barracks, 1, 1, 126.0, 128.0, 1.0);
+    w.refresh_spatial_and_fow();
+    let count = |w: &mut World, ticks: usize| {
+        let (mut rifle, mut bazooka) = (0, 0);
+        for _ in 0..ticks {
+            w.step();
+            rifle += w.fx.shots.len();
+            bazooka += w.fx.ballistics.len();
+        }
+        (rifle, bazooka)
+    };
+    let hp = |w: &World| w.buildings.hp[w.buildings.index_of(target).unwrap()];
+
+    move_unit(&mut w, inf, 118.0, 138.0, false);
+    let before = hp(&w);
+    let (rifle, bazooka) = count(&mut w, 60);
+    let ui = w.units.index_of(inf).unwrap();
+    assert_ne!(w.units.flags[ui] & UNIT_FLAG_MOVING, 0, "arrived too early");
+    assert!(
+        rifle >= 3 && bazooka == 0,
+        "{rifle} and {bazooka} on the move"
+    );
+    assert!(hp(&w) < before);
+
+    // Once it has stood still for long enough, it uses nothing but the bazooka.
+    count(&mut w, 200);
+    let (rifle, bazooka) = count(&mut w, 100);
+    assert!(rifle == 0 && bazooka >= 2, "{rifle} and {bazooka} at rest");
+}
+
+#[test]
 fn bazooka_range_28_and_unfortified_3s_wait_vs_fortified_0s() {
     {
         assert!(defaults().weapons.bazooka.range > defaults().weapons.heli_rocket.range);
@@ -858,6 +897,7 @@ fn bazooka_range_28_and_unfortified_3s_wait_vs_fortified_0s() {
     // 1. Unfortified ground Infantry at 25 tiles: 0 Bazookas during < 3.0s (first 58 ticks),
     //    then automatically fires Bazookas at >= 3.0s and hits the Tank at 25 tiles!
     let mut w = new_open_arena();
+    skip_reactions(&mut w);
     let inf = w.spawn_match_unit(UnitKind::Infantry, 0, 0, 100.0, 128.0, 0.0);
     let tank = w.spawn_match_unit(UnitKind::Tank, 1, 1, 125.0, 128.0, std::f32::consts::PI);
     let ti = w.units.index_of(tank).unwrap();
@@ -924,6 +964,7 @@ fn bazooka_range_28_and_unfortified_3s_wait_vs_fortified_0s() {
     // 2. Fortified Infantry at 27.5 tiles (with friendly forward spotter) fires on tick 1
     //    and projectile max lifetime comfortably covers >= 34.0 tiles!
     let mut w2 = new_open_arena();
+    skip_reactions(&mut w2);
     let fort_inf = w2.spawn_match_unit(UnitKind::Infantry, 0, 0, 100.0, 128.0, 0.0);
     let fui = w2.units.index_of(fort_inf).unwrap();
     w2.units.flags[fui] |= UNIT_FLAG_FORTIFIED;

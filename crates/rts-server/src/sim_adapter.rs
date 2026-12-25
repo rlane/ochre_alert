@@ -130,6 +130,11 @@ pub fn extract_tick_data_into(
             })
             .collect(),
         ballistics: extract_ballistics(world),
+        sighted_ballistics: fx
+            .sighted_ballistics
+            .iter()
+            .map(|(e, teams)| (quantize_ballistic(e), *teams))
+            .collect(),
         impacts: extract_impacts(world),
         credit_popups: fx
             .credit_popups
@@ -341,22 +346,22 @@ fn cooldowns(world: &World, cooldown: impl Fn(&PlayerState) -> f32) -> Vec<(u8, 
     cooldowns.filter(|&(_, seconds)| seconds > 0.0).collect()
 }
 
+fn quantize_ballistic(e: &rts_sim::types::FireBallisticEvent) -> FireBallisticEvent {
+    FireBallisticEvent {
+        kind: e.kind as u8,
+        team: e.team,
+        origin_x: quantize_coord(e.origin[0]),
+        origin_y: quantize_height(e.origin[1]),
+        origin_z: quantize_coord(e.origin[2]),
+        vel_x: quantize_ballistic_vel(e.velocity[0]),
+        vel_y: quantize_ballistic_vel(e.velocity[1]),
+        vel_z: quantize_ballistic_vel(e.velocity[2]),
+    }
+}
+
 fn extract_ballistics(world: &World) -> Vec<FireBallisticEvent> {
-    let mut ballistics: Vec<FireBallisticEvent> = world
-        .fx
-        .ballistics
-        .iter()
-        .map(|e| FireBallisticEvent {
-            kind: e.kind as u8,
-            team: e.team,
-            origin_x: quantize_coord(e.origin[0]),
-            origin_y: quantize_height(e.origin[1]),
-            origin_z: quantize_coord(e.origin[2]),
-            vel_x: quantize_ballistic_vel(e.velocity[0]),
-            vel_y: quantize_ballistic_vel(e.velocity[1]),
-            vel_z: quantize_ballistic_vel(e.velocity[2]),
-        })
-        .collect();
+    let mut ballistics: Vec<FireBallisticEvent> =
+        world.fx.ballistics.iter().map(quantize_ballistic).collect();
 
     // Synthesize FireBallisticEvent for newly spawned descending ArtilleryShell & SmokeShell projectiles
     // (`step_pending_artillery` spawns directly into `world.projectiles` before `step_ordnance_and_splash`,

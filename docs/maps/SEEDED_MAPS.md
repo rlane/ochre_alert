@@ -23,6 +23,7 @@ Seed 0 is the **standard layout**: the 36 hand-checked files in `crates/rts-sim/
 | Random numbers, symmetry, geometry | `mapgen/kit.rs` |
 | Recipes | `mapgen/alpine.rs`, `city.rs`, `farm.rs` |
 | Models of the civilian buildings | `crates/rts-sim/src/civilian.rs` |
+| Dirt roads to farmsteads and landmarks | `crates/rts-sim/src/farm_roads.rs` |
 | `MapLayout`, its encoding, and the terrain made from it | `crates/rts-sim/src/map_layout.rs` |
 | The checks and their limits | `crates/rts-sim/src/map_check.rs` |
 | Generation on the server | `prepare_layout` in `crates/rts-server/src/server.rs` |
@@ -69,6 +70,10 @@ A recipe decides where small, large, block, and tower buildings stand. `civilian
 
 [`BUILDING_STUDY.md`](BUILDING_STUDY.md) shows all models. To add one, add it to the end of `DESIGNS` in Rust and to the TypeScript list; the tests compare the two.
 
+### Dirt roads on Farmland
+
+After the models are set, `farm_roads::connect` joins every large building, block, and landmark on Farmland to the nearest road, on seeded and on standard layouts. The nearest buildings come first, so those further away can join their roads. A road goes around water, slopes, bases, and other buildings, and rather around woods and fields than through them. Every team gets a copy, also of a road to a landmark that only one team has. A building without a way of reasonable length stays without a road.
+
 ### Three teams
 
 A third of a turn does not fit a square grid. Each copy is placed by the engine's rules, and all three are dropped if one does not fit. The checks measure how fair the routes are.
@@ -105,7 +110,7 @@ The server makes the layout on a worker thread whenever the host changes a setti
 
 - **Layout:** Random, the default, or Standard. Standard hides the seed.
 - **Picture:** drawn from the layout itself, for the host and everyone in the lobby.
-- **Map code:** `farmland-4-320-v2-81732` or `farmland-4-320-standard`. Pasting one sets map, teams, size, and seed. A code from another generator version is refused.
+- **Map code:** `farmland-4-320-v3-81732` or `farmland-4-320-standard`. Pasting one sets map, teams, size, and seed. A code from another generator version is refused.
 - After a skirmish the menu picks a new seed and offers the last map again.
 
 ## Testing

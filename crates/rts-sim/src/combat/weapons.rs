@@ -42,6 +42,10 @@ pub struct Spread {
     pub moving: f32,
     /// Multiplier while the shooter is fortified.
     pub fortified_mult: f32,
+    /// How far a shot may fall short or go too far, relative to how far it may stray to each side.
+    /// `None` for a weapon that always gets the distance right.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub distance_mult: Option<f32>,
 }
 
 /// How a shell or rocket travels.

@@ -30,6 +30,12 @@ pub fn new_open_arena() -> World {
     w
 }
 
+/// For tests that need units to fire as soon as they have a target.
+pub fn skip_reactions(w: &mut World) {
+    w.vars.reaction.min_time = 0.0;
+    w.vars.reaction.max_time = 0.0;
+}
+
 pub fn alive_count(w: &World, team: u8, kind: UnitKind) -> usize {
     (0..w.units.len())
         .filter(|&i| w.units.team[i] == team && w.units.kind[i] == kind as u8)

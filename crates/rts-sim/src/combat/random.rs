@@ -15,6 +15,12 @@ pub(super) fn det_signed(seed_a: u32, seed_b: u32) -> f32 {
     ((hash(seed_a, seed_b) & 0xFFFF) as f32) / 32767.5 - 1.0
 }
 
+/// Pseudo-random float in `[0.0, 1.0]`.
+#[inline]
+pub(crate) fn det_unit(seed_a: u32, seed_b: u32) -> f32 {
+    (hash(seed_a, seed_b) & 0xFFFF) as f32 / 65535.0
+}
+
 /// Whether something with this `chance`, from 0 to 1, happens.
 #[inline]
 pub(super) fn det_chance(chance: f32, seed_a: u32, seed_b: u32) -> bool {

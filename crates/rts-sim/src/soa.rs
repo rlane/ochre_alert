@@ -168,6 +168,16 @@ soa_store! {
         // Combat, stance, stealth, garrison, engineer & helipad timers
         pub weapon_cd: f32 = 0.0;
         pub secondary_cd: f32 = 0.0;
+        /// Seconds until this unit has reacted to having a target, and may fire.
+        #[serde(default)]
+        pub reaction_sec: f32 = 0.0, missing = 0.0;
+        /// Seconds since this unit last had a target.
+        #[serde(default)]
+        pub no_target_sec: f32 = 60.0, missing = 60.0;
+        /// How much longer than `infantry.bazooka_wait`, or than digging in, this unit takes to get
+        /// its bazooka ready.
+        #[serde(default)]
+        pub bazooka_delay_sec: f32 = 0.0, missing = 0.0;
         /// Suppression meter (`0.0..=1.0`) built up by nearby enemy shots & ordnance.
         #[serde(default)]
         pub suppression: f32 = 0.0, missing = 0.0;
@@ -184,7 +194,7 @@ soa_store! {
         #[serde(default)]
         pub time_since_damaged: f32 = 10.0, missing = 10.0;
         /// Consecutive seconds this unit has been stationary (`speed <= 0.25`, not fortifying).
-        /// Unfortified ground Infantry can fire Bazookas once `stationary_sec >= 3.0`.
+        /// Unfortified ground Infantry can fire Bazookas `bazooka_delay_sec` after 3 of them.
         #[serde(default)]
         pub stationary_sec: f32 = 0.0, missing = 0.0;
         /// `1` after a unit has arrived at a `FormationSlot` destination (cleared on non-formation orders).
@@ -482,6 +492,9 @@ soa_store! {
         pub flags: u16 = PROJ_FLAG_ACTIVE;
         pub age_sec: f32 = 0.0;
         pub max_age_sec: f32 = s.max_age_sec;
+        /// The teams that have seen it (bit `t` = team `t`). Its own always has.
+        #[serde(default)]
+        pub seen_by: u32 = 1_u32.checked_shl(u32::from(s.team)).unwrap_or(0), missing = u32::MAX;
     }
 
     pub fn spawn_ordnance(s: ProjectileSpawn) {}
