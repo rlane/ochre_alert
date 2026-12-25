@@ -185,6 +185,8 @@ async fn main() -> ExitCode {
     let mut total_bldg_dead = 0u64;
     let mut total_civ_eject = 0u64;
     let mut total_heli_reloads = 0u64;
+    let mut total_garrisons = 0u64;
+    let mut total_scrap_reclaimed = 0u64;
     let mut worst_p99_ms = 0.0_f64;
 
     for scenario in &scenarios {
@@ -197,6 +199,8 @@ async fn main() -> ExitCode {
         total_bldg_dead += report.mechanics.buildings_destroyed;
         total_civ_eject += report.mechanics.civilian_collapse_ejections;
         total_heli_reloads += report.mechanics.heli_manual_reloads;
+        total_garrisons += report.mechanics.civilian_garrisons;
+        total_scrap_reclaimed += report.mechanics.scrap_reclaimed;
         worst_p99_ms = worst_p99_ms.max(report.tick_latency.p99_ms);
 
         if !report.invariant_violations.is_empty() {
@@ -223,6 +227,14 @@ async fn main() -> ExitCode {
         if total_heli_reloads == 0 {
             all_ok = false;
             println!("  SUITE MECHANICS GAP: total heli_manual_reloads == 0 across all matches");
+        }
+        if total_garrisons == 0 {
+            all_ok = false;
+            println!("  SUITE MECHANICS GAP: total civilian_garrisons == 0 across all matches");
+        }
+        if total_scrap_reclaimed == 0 {
+            all_ok = false;
+            println!("  SUITE MECHANICS GAP: total scrap_reclaimed == 0 across all matches");
         }
     }
 

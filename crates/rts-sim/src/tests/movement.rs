@@ -911,3 +911,31 @@ fn bugreport_tick33462_tank_paths_through_sparse_friendly_fortified_line() {
         w.units.order_queue[ti].front()
     );
 }
+
+#[test]
+fn tanks_crush_infantry_that_stands_in_their_way() {
+    let mut w = new_open_arena();
+    w.terrain.cells.fill(TerrainCell::Open as u8);
+    w.terrain.heights.fill(1.0);
+    w.terrain.building_occ.fill(0);
+    for k in 0..24 {
+        let (row, col) = ((k / 8) as f32, (k % 8) as f32);
+        let (x, z) = (118.0 + col * 2.1, 126.0 + row * 2.1);
+        w.spawn_match_unit(UnitKind::Infantry, 1, 1, x, z, 0.0);
+    }
+    let tanks = [126.0, 130.0].map(|z| w.spawn_match_unit(UnitKind::Tank, 0, 0, 105.0, z, 0.0));
+    // Nobody gets shot.
+    w.units.hp.fill(1e9);
+    w.refresh_spatial_and_fow();
+    for tank in tanks {
+        move_unit(&mut w, tank, 150.0, 128.0, false);
+    }
+    for _ in 0..300 {
+        w.step();
+    }
+    assert!(
+        w.counters.tank_crushes >= 6,
+        "only {} of 24 crushed",
+        w.counters.tank_crushes
+    );
+}
