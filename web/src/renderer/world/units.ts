@@ -5,6 +5,7 @@ import {
   TerrainKind,
   UnitFlags,
   UnitKind,
+  UNIT_SIZE_SCALE,
 } from '../../bridge/abi';
 import { highGroundRangeMult, vars, weaponRange } from '../../bridge/gameVars';
 import { BuildingRecord, NOBODY, UnitRecord } from '../../bridge/records';
@@ -169,9 +170,9 @@ export class UnitRenderer {
       frame.zoom < MAX_ZOOM.workEffects &&
       frame.isTurnOf(index, 4)
     ) {
-      const toolX = x + Math.cos(hullHeading) * 0.65;
-      const toolZ = z + Math.sin(hullHeading) * 0.65;
-      vfx.sparks.spawn(toolX, y + 0.56, toolZ);
+      const toolX = x + Math.cos(hullHeading) * 0.65 * UNIT_SIZE_SCALE;
+      const toolZ = z + Math.sin(hullHeading) * 0.65 * UNIT_SIZE_SCALE;
+      vfx.sparks.spawn(toolX, y + 0.56 * UNIT_SIZE_SCALE, toolZ);
       sfx.playWorld('weld', toolX, toolZ, 0.75);
     }
   }
@@ -193,7 +194,8 @@ export class UnitRenderer {
     if (progress <= 0.004) progress = isFortified ? 1 : isFortifying ? 0.15 : 0;
     let bodyY = y;
     if (isFortifying) {
-      bodyY = y - 0.12 * progress + Math.sin(frame.seconds * 14 + index) * 0.06;
+      const bob = Math.sin(frame.seconds * 14 + index) * 0.06;
+      bodyY = y + (bob - 0.12 * progress) * UNIT_SIZE_SCALE;
       if (!frame.isPaused && frame.zoom < MAX_ZOOM.diggingDust && frame.isTurnOf(index, 8)) {
         vfx.smoke.spawn(x, y + 0.18, z, DIGGING_DUST);
       }
@@ -211,7 +213,7 @@ export class UnitRenderer {
     const { sim, frame, vfx } = this.context;
     const { x, y, z, turretHeading } = unit;
     if (!frame.isPaused) this.recoil.advance(unit.id, unit.has(UnitFlags.Shooting), frame.dt);
-    const kick = this.recoil.get(unit.id) * 0.24;
+    const kick = this.recoil.get(unit.id) * 0.24 * UNIT_SIZE_SCALE;
     const turretX = x - Math.cos(turretHeading) * kick;
     const turretZ = z - Math.sin(turretHeading) * kick;
     this.tankHulls.add(placed(x, y, z, -unit.hullHeading), this.color);
@@ -245,26 +247,27 @@ export class UnitRenderer {
     this.heliRotors.add(placedTilted(x, y, z, roll * 0.5, spin + index * 0.7, pitch * 0.5));
     this.heliTailRotors.add(
       placedTilted(
-        x - forwardX * 2.44 + rightX * 0.16,
-        y + 0.84 - Math.sin(pitch) * 2.2,
-        z - forwardZ * 2.44 + rightZ * 0.16,
+        x + (rightX * 0.16 - forwardX * 2.44) * UNIT_SIZE_SCALE,
+        y + (0.84 - Math.sin(pitch) * 2.2) * UNIT_SIZE_SCALE,
+        z + (rightZ * 0.16 - forwardZ * 2.44) * UNIT_SIZE_SCALE,
         0,
         -hullHeading,
         spin * 1.45 + index
       )
     );
     if (frame.zoom < MAX_ZOOM.statusBars) {
-      const barY = y - 0.95;
+      const barY = y - 0.95 * UNIT_SIZE_SCALE;
+      const barWidth = 2.2 * UNIT_SIZE_SCALE;
       if (rockets > 0) {
         const { max_rockets } = vars.helicopter;
-        vfx.bars.addBar(x, barY, z, rockets / max_rockets, 2.2, 0.32, max_rockets, AMMO_COLOR);
+        vfx.bars.addBar(x, barY, z, rockets / max_rockets, barWidth, 0.32, max_rockets, AMMO_COLOR);
       } else {
-        vfx.bars.addBar(x, barY, z, 1, 2.2, 0.36, BarStyle.EmptyAmmo, AMMO_COLOR);
+        vfx.bars.addBar(x, barY, z, 1, barWidth, 0.36, BarStyle.EmptyAmmo, AMMO_COLOR);
       }
       if (unit.passengers > 0 && this.showsDetails(unit)) {
         const seats = vars.helicopter.passengers;
         const filled = unit.passengers / seats;
-        vfx.bars.addBar(x, barY - 0.5, z, filled, 2.2, 0.32, seats, PASSENGER_COLOR);
+        vfx.bars.addBar(x, barY - 0.5, z, filled, barWidth, 0.32, seats, PASSENGER_COLOR);
       }
     }
   }

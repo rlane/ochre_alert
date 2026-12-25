@@ -5,6 +5,7 @@ import {
   UnitFlags,
   UnitKind,
   UnitWord,
+  UNIT_SIZE_SCALE,
 } from '../bridge/abi';
 import { heliPassengers, heliRockets } from '../bridge/records';
 import type { SimBridge } from '../bridge/simBridge';
@@ -137,7 +138,9 @@ export function getVisibleEntitiesSample(game: Game, limit = 64): VisibleEntityS
     const x = uf32[base + UnitWord.PosX] + uf32[base + UnitWord.VelX] * extrapDt;
     const y = uf32[base + UnitWord.PosY];
     const z = uf32[base + UnitWord.PosZ] + uf32[base + UnitWord.VelZ] * extrapDt;
-    const centerY = y + (kind === UnitKind.Tank ? 0.78 : kind === UnitKind.Helicopter ? 0.55 : 0.52);
+    const centerY =
+      y +
+      (kind === UnitKind.Tank ? 0.78 : kind === UnitKind.Helicopter ? 0.55 : 0.52) * UNIT_SIZE_SCALE;
     sceneRenderer.isoCamera.worldToScreen(x, centerY, z, rect, screenScratch);
     if (
       screenScratch.x >= rect.left &&

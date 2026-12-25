@@ -162,10 +162,10 @@ export const DEFAULT_GAME_VARS = {
       siege_mult: 1.45,
       splash_radius: 2.0,
       spread: {
-        base: 0.0082,
-        at_range: 0.0548,
+        base: 0.0062,
+        at_range: 0.0415,
         curve: 1.8,
-        moving: 0.0493,
+        moving: 0.0373,
         fortified_mult: 1.0,
       },
       flight: {

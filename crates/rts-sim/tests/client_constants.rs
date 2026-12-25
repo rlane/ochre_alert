@@ -258,6 +258,7 @@ fn balance_ts() -> String {
         STARTING_CREDITS = STARTING_CREDITS,
         TANK_SHELL_GRAVITY = TANK_SHELL_GRAVITY,
         SAME_TEAM_BUILDING_KEEPOUT_TILES = SAME_TEAM_BUILDING_KEEPOUT_TILES,
+        UNIT_SIZE_SCALE = UNIT_SIZE_SCALE,
     );
 
     let by_difficulty: Vec<_> = (0..4).map(ai_income_multiplier_for_difficulty).collect();

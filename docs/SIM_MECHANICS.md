@@ -32,10 +32,10 @@ The numbers behind the rules in [DESIGN.md](../DESIGN.md). Most are defaults of 
 ## 2. Units (`UnitKind`)
 | Unit | Cost | Supply | Train | HP | Speed | Vision | Radius | Scrap | Passability |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---|
-| **Engineer** | 100 | 1 | 6.0s | 60 | 3.6 | 21.6 | 0.55 | 0 | Open, Crops, Road (`1.2×`), Bridge (`1.2×`), Forest (`0.85×`) |
-| **Infantry** | 80 | 1 | 4.0s | 80 | 4.0 | 27.0 | 0.55 | 0 | Open, Crops, Road (`1.2×`), Bridge (`1.2×`), Forest (`0.85×`) |
-| **Tank** | 400 | 3 | 12.0s | 550 | 5.4 | 30.0 | 1.25 | 200 | Open, Crops, Road (`1.28×`), Bridge (`1.28×`) only |
-| **Helicopter** | 650 | 4 | 16.0s | 260 | 10.5 | 39.0 | 1.20 | 325 | Air (ignores terrain; strafe/reverse speed `0.55×`/`0.45×`) |
+| **Engineer** | 100 | 1 | 6.0s | 60 | 3.6 | 21.6 | 0.37 | 0 | Open, Crops, Road (`1.2×`), Bridge (`1.2×`), Forest (`0.85×`) |
+| **Infantry** | 80 | 1 | 4.0s | 80 | 4.0 | 27.0 | 0.37 | 0 | Open, Crops, Road (`1.2×`), Bridge (`1.2×`), Forest (`0.85×`) |
+| **Tank** | 400 | 3 | 12.0s | 550 | 5.4 | 30.0 | 0.84 | 200 | Open, Crops, Road (`1.28×`), Bridge (`1.28×`) only |
+| **Helicopter** | 650 | 4 | 16.0s | 260 | 10.5 | 39.0 | 0.80 | 325 | Air (ignores terrain; strafe/reverse speed `0.55×`/`0.45×`) |
 
 > **High ground:** Each tile that a ground unit stands above height `1.0` adds **`2.0`** tiles of vision (`fog.high_ground_vision`) and **`5%`** range to all its weapons (`fog.high_ground_range`). The highest hilltops (`4.8`) give `+7.6` vision and `+19%` range: rifle `19.0`, bazooka `33.3`, cannon `64.3`. Low ground costs nothing, and helicopters gain nothing. Hills exist on the desert maps and on some farmland maps.
 >

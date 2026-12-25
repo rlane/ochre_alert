@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { UNIT_SIZE_SCALE } from '../bridge/abi';
 
 /**
  * Procedural low-poly 3D geometries crafted to the Red Alert 2 Visual Bar (`docs/RA2_VISUAL_BAR.md`):
@@ -131,7 +132,7 @@ export function createLowPolyGeometries(): LowPolyGeometrySet {
   ]);
 
   // 2. Infantry: neutral dark fatigues/boots & rifle, vivid team armor chest/pauldrons & helmet band
-  //    Exact muzzle tip preserved at local (+0.94, +0.56, +0.22) for sim tracer/bazooka alignment!
+  //    Muzzle tip at local (+0.94, +0.56, +0.22) * UNIT_SIZE_SCALE matches sim `INF_MUZZLE_*` for tracer/bazooka alignment!
   const infantry = mergeColoredParts([
     { geo: new THREE.BoxGeometry(0.44, 0.28, 0.5), color: 0x2a313b, ty: 0.14 }, // Dark boots/legs
     { geo: new THREE.BoxGeometry(0.46, 0.48, 0.54), color: 0x5c6672, ty: 0.51 }, // Neutral battle vest
@@ -488,6 +489,22 @@ export function createLowPolyGeometries(): LowPolyGeometrySet {
     { geo: new THREE.ConeGeometry(0.5, 0.48, 5), color: 0xffffff, tz: 0.26, rx: Math.PI * 0.5 },
     { geo: new THREE.ConeGeometry(0.46, 0.52, 5), color: 0xffe8a3, tz: -0.24, rx: -Math.PI * 0.5 },
   ]);
+
+  // Unit parts above are authored at 1.0 scale; shrink everything that belongs to a unit body here
+  // so live units and FoW ghosts stay in step with the sim's body radii and muzzle offsets.
+  for (const geo of [
+    engineer,
+    infantry,
+    sandbagRing,
+    tankHull,
+    tankTurret,
+    heliBody,
+    heliRotor,
+    heliTailRotor,
+    treadTrack,
+  ]) {
+    geo.scale(UNIT_SIZE_SCALE, UNIT_SIZE_SCALE, UNIT_SIZE_SCALE);
+  }
 
   return {
     engineer,
