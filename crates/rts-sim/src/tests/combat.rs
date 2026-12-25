@@ -1435,3 +1435,49 @@ fn tank_shells_stray_in_direction_and_distance() {
         assert!((0.7..2.0).contains(&deviation), "deviation {deviation}");
     }
 }
+
+#[test]
+fn shells_from_the_fog_are_reported_once_where_they_come_into_sight() {
+    let mut w = new_open_arena();
+    skip_reactions(&mut w);
+    let shooter = w.spawn_match_unit(UnitKind::Tank, 1, 1, 170.0, 130.0, std::f32::consts::PI);
+    let target = w.spawn_match_unit(UnitKind::Tank, 0, 0, 120.0, 130.0, 0.0);
+    // Sees the target for the shooter.
+    w.spawn_match_unit(UnitKind::Engineer, 1, 1, 120.0, 142.0, 0.0);
+    w.refresh_spatial_and_fow();
+    assert!(!w.fow.is_live_visible(0, 170.0, 130.0));
+    let (mut launched, mut sighted) = (0, 0);
+    for _ in 0..400 {
+        w.units.hp.fill(550.0);
+        let ti = w.units.index_of(target).unwrap();
+        w.units.weapon_cd[ti] = 99.0;
+        w.step();
+        launched += w.fx.ballistics.len();
+        for (event, teams) in &w.fx.sighted_ballistics {
+            assert_eq!((*teams, event.team), (0b01, 1));
+            assert!(w.fow.is_live_visible(0, event.origin[0], event.origin[2]));
+            assert!(event.velocity[0] < 0.0);
+            sighted += 1;
+        }
+    }
+    assert!(launched >= 5, "{launched}");
+    assert!(launched - sighted <= 1, "{sighted} of {launched}");
+    assert!(w.units.index_of(shooter).is_some());
+
+    // Whoever sees the launch needs no second report.
+    w.spawn_match_unit(UnitKind::Engineer, 0, 0, 170.0, 145.0, 0.0);
+    w.refresh_spatial_and_fow();
+    for _ in 0..20 {
+        w.step();
+    }
+    let mut launched = 0;
+    for _ in 0..200 {
+        w.units.hp.fill(550.0);
+        let ti = w.units.index_of(target).unwrap();
+        w.units.weapon_cd[ti] = 99.0;
+        w.step();
+        launched += w.fx.ballistics.len();
+        assert!(w.fx.sighted_ballistics.is_empty());
+    }
+    assert!(launched >= 2);
+}

@@ -492,6 +492,9 @@ soa_store! {
         pub flags: u16 = PROJ_FLAG_ACTIVE;
         pub age_sec: f32 = 0.0;
         pub max_age_sec: f32 = s.max_age_sec;
+        /// The teams that have seen it (bit `t` = team `t`). Its own always has.
+        #[serde(default)]
+        pub seen_by: u32 = 1_u32.checked_shl(u32::from(s.team)).unwrap_or(0), missing = u32::MAX;
     }
 
     pub fn spawn_ordnance(s: ProjectileSpawn) {}

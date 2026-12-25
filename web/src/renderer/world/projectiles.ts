@@ -89,13 +89,17 @@ export class ProjectileRenderer {
     const count = sim.getProjectileCount();
     for (let index = 0; index < count; index++) {
       const projectile = this.projectile.read(sim.views, index);
-      const { kind, prevX, prevY, prevZ } = projectile;
+      const { kind, team, prevX, prevY, prevZ } = projectile;
       const dx = projectile.x - prevX;
       let dy = projectile.y - prevY;
       const dz = projectile.z - prevZ;
       const x = prevX + dx * t;
       let y = prevY + dy * t;
       const z = prevZ + dz * t;
+      const fallsFromSky =
+        kind === ProjectileKind.ArtilleryShell || kind === ProjectileKind.SmokeShell;
+      // Enemy shells show only where the player sees, or they would give away who fired them.
+      if (!fallsFromSky && team !== sim.localTeamId && !frame.isVisible(x, z)) continue;
       switch (kind) {
         case ProjectileKind.TankShell:
           // Between the ticks it follows a parabola, too.

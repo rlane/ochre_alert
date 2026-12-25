@@ -888,6 +888,39 @@ mod tests {
     }
 
     #[test]
+    fn each_team_gets_the_shells_that_come_into_its_sight() {
+        let shell = |origin_x| FireBallisticEvent {
+            kind: ProjectileKind::TankShell as u8,
+            team: 1,
+            origin_x,
+            origin_y: 64,
+            origin_z: 64,
+            vel_x: 100,
+            vel_y: 0,
+            vel_z: 0,
+        };
+        // Nobody sees where the first was launched.
+        let world = OmniscientTickView {
+            tick: 11,
+            map_width: 8,
+            map_height: 8,
+            ballistics: vec![shell(1)],
+            sighted_ballistics: vec![(shell(2), 0b001), (shell(3), 0b100)],
+            ..Default::default()
+        };
+        let fow = [FowState::Shroud as u8; 64];
+        for (team, expected) in [
+            (0, vec![shell(2)]),
+            (1, vec![shell(1)]),
+            (2, vec![shell(3)]),
+            (OMNISCIENT_TEAM, vec![shell(1)]),
+        ] {
+            let delta = ClientDeltaEncoder::new(0, team).build_delta(&world, &fow);
+            assert_eq!(delta.ballistics, expected, "team {team}");
+        }
+    }
+
+    #[test]
     fn interest_tiering_throttles_offscreen_friendly_and_flushes_cleanly() {
         let w = 128u16;
         let h = 128u16;

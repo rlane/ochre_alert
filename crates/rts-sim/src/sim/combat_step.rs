@@ -6,8 +6,9 @@ use crate::combat::{
 };
 use crate::sim::World;
 use crate::types::{
-    turn_toward, wrap_angle, UnitKind, UnitOrder, ALERT_KIND_BUILDING_UNDER_ATTACK,
-    ALERT_KIND_UNIT_UNDER_ATTACK, SIM_TICK_DT, UNIT_FLAG_LOF_BLOCKED,
+    turn_toward, wrap_angle, FireBallisticEvent, ProjectileKind, UnitKind, UnitOrder,
+    ALERT_KIND_BUILDING_UNDER_ATTACK, ALERT_KIND_UNIT_UNDER_ATTACK, SIM_TICK_DT,
+    UNIT_FLAG_LOF_BLOCKED,
 };
 #[cfg(feature = "parallel")]
 use rayon::prelude::*;
@@ -61,6 +62,7 @@ impl World {
             self.fow
                 .sync_tile_grid(self.local_team_id, &mut self.terrain);
         }
+        self.spot_ballistics();
         self.throttle_under_attack_alerts(alerts_before_combat);
 
         cleanup_destroyed_entities(
@@ -74,6 +76,46 @@ impl World {
             &mut self.fx,
             &mut self.counters,
         );
+    }
+
+    /// Reports shells and rockets to the teams that see them only now, because they were launched out
+    /// of sight. Whoever sees a launch learns of it from that. Artillery and smoke shells come down
+    /// from the sky, and are left to `TeamSight::sees_ballistic`.
+    fn spot_ballistics(&mut self) {
+        let shells = &mut self.projectiles;
+        for i in 0..shells.len() {
+            let kind = ProjectileKind::from_u8(shells.kind[i]);
+            if matches!(
+                kind,
+                ProjectileKind::ArtilleryShell | ProjectileKind::SmokeShell
+            ) {
+                continue;
+            }
+            let is_new = shells.age_sec[i] <= SIM_TICK_DT * 1.5;
+            let mut sighted_by = 0_u32;
+            for team in 0..self.team_count.min(32) {
+                let bit = 1 << team;
+                if shells.seen_by[i] & bit != 0 {
+                    continue;
+                }
+                let sees = |x: f32, z: f32| self.fow.is_live_visible(team, x, z);
+                if is_new && sees(shells.prev_x[i], shells.prev_z[i]) {
+                    shells.seen_by[i] |= bit;
+                } else if sees(shells.pos_x[i], shells.pos_z[i]) {
+                    shells.seen_by[i] |= bit;
+                    sighted_by |= bit;
+                }
+            }
+            if sighted_by != 0 {
+                let event = FireBallisticEvent {
+                    origin: [shells.pos_x[i], shells.pos_y[i], shells.pos_z[i]],
+                    velocity: [shells.vel_x[i], shells.vel_y[i], shells.vel_z[i]],
+                    kind,
+                    team: shells.team[i],
+                };
+                self.fx.sighted_ballistics.push((event, sighted_by));
+            }
+        }
     }
 
     /// Picks a target for every unit, in `combat_aim_scratch`.
