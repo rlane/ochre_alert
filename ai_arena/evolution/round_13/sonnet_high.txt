@@ -1,0 +1,8 @@
+sonnet_high R13: ACCEPTED  22.7% -> 28.9% (+6.2 +/- 3.1, 160 gate games each)
+  strike_min_tanks 9 -> 14 | strike_power_ratio 1.713 (unchanged)
+  retreat_ratio 0.806 -> 0.7 | screen_infantry 5 -> 4
+  strike_infantry 4 -> 2 | team_screen_scale 1.397 -> 2
+  engage_range 39.51 -> 43.135 | hedge_infantry 4 -> 3
+  reinforce_power 8.731 -> 11.11 | second_factory_bank 2375.225 -> 2500
+  join_discount 2 -> 3 | sidestep 6 -> 5.63
+  At range limit: strike_min_tanks, retreat_ratio, team_screen_scale, second_factory_bank

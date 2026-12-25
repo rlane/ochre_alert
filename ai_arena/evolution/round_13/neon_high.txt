@@ -1,0 +1,6 @@
+neon_high R13: REJECTED  29.8% -> 30.5% (+0.7 +/- 3.0, 160 gate games each)
+  strike_min_tanks 9 (unchanged) | wave_retreat_ratio 1.161 -> 1.123
+  regroup_ticks 180 -> 60 | combat_dock_hp 0.498 -> 0.571
+  wounded_pullback_hp 0.309 -> 0.356 | min_inf_screen 5 -> 2
+  infantry_cap 19 -> 6 | scrap_tank_clearance 44 (unchanged)
+  At range limit: regroup_ticks, min_inf_screen, infantry_cap

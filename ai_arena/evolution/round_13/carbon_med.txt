@@ -1,0 +1,6 @@
+carbon_med R13: ACCEPTED  55.2% -> 66.7% (+11.5 +/- 3.0, 160 gate games each)
+  wave_min_tanks 8 -> 10 | wave_power_lead 9 (unchanged)
+  retreat_power_ratio 0.969 -> 1.128 | regroup_ticks 191 (unchanged)
+  combat_dock_hp 0.493 (unchanged) | infantry_screen_cap 8 -> 14
+  wounded_kite_hp 0.48 (unchanged) | max_field_engineers 4 -> 5
+  At range limit: none

@@ -1,45 +1,45 @@
 {
-  "round": 12,
+  "round": 13,
   "genes": {
     "engage_range": {
       "default": 40.0,
-      "value": 39.5099
+      "value": 43.1354
     },
     "hedge_infantry": {
-      "default": 5.0,
-      "value": 8.0
-    },
-    "infantry_cap": {
-      "default": 18.0,
-      "value": 26.0
+      "default": 4.0,
+      "value": 3.0
     },
     "join_discount": {
       "default": 2.0,
-      "value": 2.0
+      "value": 3.0
     },
     "reinforce_power": {
       "default": 9.0,
-      "value": 8.7309
+      "value": 11.1102
     },
     "retreat_ratio": {
       "default": 1.1,
-      "value": 0.8061
+      "value": 0.7
     },
     "screen_infantry": {
       "default": 6.0,
-      "value": 5.0
+      "value": 4.0
     },
     "second_factory_bank": {
       "default": 1600.0,
-      "value": 2375.225
+      "value": 2500.0
     },
     "sidestep": {
       "default": 6.0,
-      "value": 6.0
+      "value": 5.6295
+    },
+    "strike_infantry": {
+      "default": 4.0,
+      "value": 2.0
     },
     "strike_min_tanks": {
       "default": 6.0,
-      "value": 9.0
+      "value": 14.0
     },
     "strike_power_ratio": {
       "default": 1.2,
@@ -47,7 +47,7 @@
     },
     "team_screen_scale": {
       "default": 1.5,
-      "value": 1.3965
+      "value": 2.0
     }
   }
 }

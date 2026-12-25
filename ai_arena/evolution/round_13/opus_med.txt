@@ -1,0 +1,7 @@
+opus_med R13: ACCEPTED  63.4% -> 70.9% (+7.5 +/- 3.3, 160 gate games each)
+  launch_tanks 6 (unchanged) | launch_power 28 -> 16
+  prior_margin 1.65 -> 1.942 | team_power_scale 1.2 -> 1.652
+  retreat_ratio 1.2 -> 1.363 | divert_power 6 -> 13.247
+  infantry_cap 8 (unchanged) | picket_lead 24 -> 16.96
+  storm_odds 1.5 -> 1.062 | dock_hp 0.75 -> 0.73
+  At range limit: launch_power
