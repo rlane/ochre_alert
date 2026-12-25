@@ -604,15 +604,29 @@ pub fn run_single_match(
         Some(true) => 1.0,
         Some(false) => 0.0,
         None => {
-            // Smooth tie-break score in [0.10, 0.90] based on remaining buildings HP + army value + scrap
+            // Smooth tie-break score in [0.10, 0.90]:
+            // 50% material (buildings HP + army value + scrap)
+            // + 50% midfield control (derrick hold time + alive unit value near map center).
             let pow_a = team_a.final_bldg_hp * 0.45
                 + team_a.final_army_value * 1.4
                 + team_a.scrap_collected as f32 * 0.3;
             let pow_b = team_b.final_bldg_hp * 0.45
                 + team_b.final_army_value * 1.4
                 + team_b.scrap_collected as f32 * 0.3;
-            let total = (pow_a + pow_b).max(1.0);
-            let frac = (pow_a / total).clamp(0.0, 1.0);
+            let mat_frac = (pow_a / (pow_a + pow_b).max(1.0)).clamp(0.0, 1.0);
+
+            let ctrl_a =
+                team_a.derrick_held_secs * 10.0 + midfield_unit_value(&world, team_a_id);
+            let ctrl_b =
+                team_b.derrick_held_secs * 10.0 + midfield_unit_value(&world, team_b_id);
+            let ctrl_total = ctrl_a + ctrl_b;
+            let ctrl_frac = if ctrl_total > 0.0 {
+                (ctrl_a / ctrl_total).clamp(0.0, 1.0)
+            } else {
+                0.5
+            };
+
+            let frac = (0.50 * mat_frac + 0.50 * ctrl_frac).clamp(0.0, 1.0);
             0.10 + 0.80 * frac
         }
     };
@@ -637,6 +651,43 @@ pub fn run_single_match(
         scrap_destroyed: world.counters.scrap_destroyed,
         fortifies_completed: world.counters.fortifies_completed,
     }
+}
+
+/// Computes the midfield-control weight in `[0.0, 1.0]` for a unit position relative to map center.
+///
+/// Full credit (`1.0`) inside `0.25 * span` of center, tapering linearly to `0.0` at `0.40 * span`
+/// so passive armies camped inside a home base earn zero midfield presence.
+fn midfield_weight(pos_x: f32, pos_z: f32, width: f32, height: f32) -> f32 {
+    let cx = width * 0.5;
+    let cz = height * 0.5;
+    let span = width.min(height).max(1.0);
+    let dist = (pos_x - cx).hypot(pos_z - cz);
+    let inner = 0.25 * span;
+    let outer = 0.40 * span;
+    if dist <= inner {
+        1.0
+    } else if dist >= outer {
+        0.0
+    } else {
+        1.0 - (dist - inner) / (outer - inner)
+    }
+}
+
+/// Sums the credit value of a team's alive units weighted by their proximity to the map center.
+fn midfield_unit_value(world: &World, team_id: u8) -> f32 {
+    let w = world.terrain.width as f32;
+    let h = world.terrain.height as f32;
+    let mut sum = 0.0_f32;
+    for ui in 0..world.units.len() {
+        if (world.units.flags[ui] & UNIT_FLAG_ALIVE) == 0 || world.units.team[ui] != team_id {
+            continue;
+        }
+        if let Some(uk) = UnitKind::from_u8(world.units.kind[ui]) {
+            let wt = midfield_weight(world.units.pos_x[ui], world.units.pos_z[ui], w, h);
+            sum += wt * uk.credit_cost() as f32;
+        }
+    }
+    sum
 }
 
 fn capture_timeline(world: &World, team_id: u8, sec: u32) -> TimelinePoint {
@@ -978,4 +1029,20 @@ pub fn run_trace_match(
         println!("{ev}");
     }
     println!("================================================================================");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::midfield_weight;
+
+    #[test]
+    fn midfield_weight_rewards_center_and_zeroes_home_base() {
+        let (w, h) = (100.0, 100.0);
+        assert_eq!(midfield_weight(50.0, 50.0, w, h), 1.0);
+        assert_eq!(midfield_weight(75.0, 50.0, w, h), 1.0); // 0.25 * span
+        let mid = midfield_weight(82.5, 50.0, w, h); // halfway between 0.25 and 0.40
+        assert!((mid - 0.5).abs() < 1e-4, "expected 0.5, got {mid}");
+        assert_eq!(midfield_weight(90.0, 50.0, w, h), 0.0); // 0.40 * span
+        assert_eq!(midfield_weight(5.0, 5.0, w, h), 0.0); // corner / home base
+    }
 }
