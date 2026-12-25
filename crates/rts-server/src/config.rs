@@ -16,6 +16,22 @@ pub const DEFAULT_EMPTY_MATCH_GRACE_SECS: u64 = 300;
 /// and players of the match can still open a new lobby list.
 pub const DEFAULT_DRAIN_LINGER: Duration = Duration::from_secs(10);
 
+/// Default maximum size of one saved replay. A match of 8 players makes about 7 MB in 10 minutes.
+pub const DEFAULT_MAX_REPLAY_BYTES: u64 = 64 << 20;
+
+/// Old replays are deleted when less than this much of the disk is free.
+pub const DEFAULT_MIN_FREE_DISK_PERCENT: u8 = 20;
+
+/// Where and how to save the replay of every match.
+#[derive(Debug, Clone)]
+pub struct ReplayStorage {
+    /// Old replays in here are deleted, whoever made them.
+    pub dir: PathBuf,
+    /// A replay that would get larger ends early. The match goes on.
+    pub max_file_bytes: u64,
+    pub min_free_percent: u8,
+}
+
 /// TLS certificate chain and private key configuration for serving `wss://`.
 #[derive(Debug, Clone)]
 pub struct TlsConfig {
@@ -49,8 +65,10 @@ pub struct ServerConfig {
     pub unit_cap_per_player: u16,
     /// Maximum concurrent spectator connections per match.
     pub max_spectators: u8,
-    /// Enable Zstd omniscient replay recording.
+    /// Enable Zstd omniscient replay recording in memory, for programs that embed the server.
     pub record_replay: bool,
+    /// Saves the replay of every match to disk. `record_replay` then has no effect.
+    pub replay_storage: Option<ReplayStorage>,
     /// Keyframe cadence in ticks for Zstd replay recording (default: 100 ticks = 5 s at 20 Hz).
     pub replay_keyframe_interval: u32,
     /// Optional cadence in ticks for embedding forkable `WorldCheckpoint` (`.oastate`) frames
@@ -74,6 +92,7 @@ impl Default for ServerConfig {
             unit_cap_per_player: defaults().economy.unit_cap,
             max_spectators: 16,
             record_replay: true,
+            replay_storage: None,
             replay_keyframe_interval: 100,
             replay_checkpoint_interval: None,
             tick_limit: None,

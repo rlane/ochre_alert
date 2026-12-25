@@ -13,6 +13,7 @@ mod lobby;
 mod lobby_requests;
 mod metrics;
 pub mod replay;
+mod replay_store;
 mod running_match;
 mod server;
 mod session;
@@ -20,7 +21,8 @@ pub mod sim_adapter;
 mod tls;
 
 pub use config::{
-    MatchSettings, ServerConfig, TlsConfig, DEFAULT_EMPTY_MATCH_GRACE_SECS, DEFAULT_MAX_MATCHES,
+    MatchSettings, ReplayStorage, ServerConfig, TlsConfig, DEFAULT_EMPTY_MATCH_GRACE_SECS,
+    DEFAULT_MAX_MATCHES, DEFAULT_MAX_REPLAY_BYTES, DEFAULT_MIN_FREE_DISK_PERCENT,
 };
 pub use handle::{MatchWorld, ServerHandle, ServerShutdownReport};
 pub use metrics::ServerMetrics;
