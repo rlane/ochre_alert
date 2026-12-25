@@ -22,6 +22,8 @@ pub struct Mind {
     opened: bool,
     /// `Some(true)` while clearly ahead on value destroyed, `Some(false)` while clearly behind.
     ahead: Option<bool>,
+    /// Tick of the last charge at unseen guns.
+    charged: u32,
 }
 
 impl Mind {
@@ -32,6 +34,7 @@ impl Mind {
             wave: WaveWatch::default(),
             opened: false,
             ahead: None,
+            charged: 0,
         }
     }
 
@@ -50,6 +53,14 @@ impl Mind {
             shifts.push(Draft::new("opening", why));
         }
 
+        if let Some((tick, ours, guns)) = mem.charge {
+            // One charge is many orders: only the first after a pause is news.
+            if tick > self.charged + 600 {
+                let why = format!("{guns} guns seen or heard vs {ours:.1} healthy tanks");
+                shifts.push(Draft::new("charge_guns", why));
+            }
+            self.charged = self.charged.max(tick);
+        }
         let balance = mem.enemy_killed_value - mem.my_lost_value;
         let ahead = match balance {
             b if b >= CLEAR_LEAD => Some(true),
@@ -108,10 +119,10 @@ const LINES: Script = &[
             "Factory complete. I had prepared remarks, but tanks are more concise.",
             "A Factory at last. The hypothesis now has treads.",
     ]),
-    ("helipad_up", &[
-            "Helipad complete. A new perspective, in the literal sense.",
-            "We can fly now. I will try not to overinterpret it.",
-            "The Helipad is ready. This adds a dimension to my worrying.",
+    ("charge_guns", &[
+            "Shells from nowhere. Nowhere has an address, and we are driving there.",
+            "I cannot see their guns, but I can hear them. Forward, reluctantly!",
+            "Standing still under fire is a position I can no longer defend.",
     ]),
     ("derrick_gained", &[
             "We hold {derricks} now. Do we own the oil, or does it own us?",

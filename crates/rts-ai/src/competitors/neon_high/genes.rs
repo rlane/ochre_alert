@@ -7,21 +7,21 @@ crate::gene::genes! {
     pub struct Params {
         /// Minimum reserve Tanks required before launching a coordinated strike wave
         /// (large >= 300 maps add +1).
-        strike_min_tanks: usize = 8, 4..=12;
+        strike_min_tanks: usize = 9, 5..=14;
         /// Enemy-to-friendly local power ratio that triggers a forward wave abort & regroup.
         wave_retreat_ratio: f32 = 1.18, 0.85..=1.55;
         /// Cooldown ticks after aborting a wave before launching the next assault.
-        regroup_ticks: u32 = 140, 60..=260;
+        regroup_ticks: u32 = 180, 60..=360;
         /// Tank HP fraction below which a wounded Tank disengages to dock at a Factory.
         combat_dock_hp: f32 = 0.46, 0.25..=0.65;
         /// Tank HP fraction below which an engaged Tank pulls back out of 54t cannon range.
         wounded_pullback_hp: f32 = 0.38, 0.15..=0.55;
         /// Core post-Factory Infantry screen floor protected before Tank credit reserves.
-        min_inf_screen: usize = 5, 1..=10;
+        min_inf_screen: usize = 5, 2..=10;
         /// Maximum post-Factory Infantry trained from genuine surplus credits above Tank upkeep.
         infantry_cap: usize = 14, 6..=26;
         /// Minimum tile clearance from enemy Tanks for shielded Engineer scrap reclamation
         /// (unshielded adds +8 tiles).
-        scrap_tank_clearance: f32 = 35.0, 22.0..=48.0;
+        scrap_tank_clearance: f32 = 44.0, 30.0..=58.0;
     }
 }

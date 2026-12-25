@@ -15,24 +15,24 @@
 - `support.rs` — Tank dock repair and artillery; `docking`, `artillery`
 - `thoughts.rs` — what the bot says about its strategy (reads state only, playbook 2c); `Mind::reflect`, `LINES`
 
-## Round 12 (8/8 evals used; mini = 8 games, deterministic)
-- Split `engineers`/`production` into helpers; 4 traces identical before and after.
-- KEY FIX: Tanks in a clump hold fire (`is_lof_blocked`); a blocked Tank now sidesteps.
-  1v1 mini vs hof:prev1 (R11 opus): 17.3% -> 41.3%. vs hof:prev2 (R10 sonnet): 87.5%.
-- 2v2 mini vs hof:prev1: 25.8% before, 21.2% after (8 games, noise-level; still the weak side).
-- Genes: `ally_weight` -> `sidestep`; `strike_min_tanks` 3..=14; `infantry_cap` 3..=40.
-
-## Tried and rejected (R12, 1v1 mini, baseline 17.3%)
-- Tank-only strikes (Infantry stays home): 19.1%, no real gain.
-- Tank-only plus 5 more Tanks before striking: 21.6% (evolution can now tune strike_min_tanks).
-- Marching Tanks with `FormationMove` abreast, on top of the sidestep: 18.9% vs 41.3%.
+## Round 13 (8/8 evals; `mini` 64 games vs hof:prev1 = R12 carbon, new sim)
+- Opening: `hedge_infantry` default 4, range 2..=6 (8 shipped before); the +3 against a crowd now
+  needs 6 enemy Infantry (10 in 2v2); the third Engineer ignores Factory savings.
+  1v1 13.2% -> 18.7%, Factory 207s -> 195s (rival 201s).
+- `infantry_cap` and surplus Infantry buying removed (as the brief suggested); new gene
+  `strike_infantry` (Infantry escorting a strike, default 4). Both together: 18.7% -> 19.1% (noise),
+  so neither is shown to help. The cap gene itself was never tested alone.
+- 2v2: 12.3% with all of the above. NOT measured before the changes this round.
+- Tried: strike only at `strike_min_tanks + 6` Tanks: 16.2% (rejected).
+  Third Engineer blocked by savings in 2v2 only: 8.3% vs 12.3% (rejected).
 
 ## Next Hypotheses
-- Lost games: 8-Tank waves meet a bigger army mid-map and die one by one. After a failed strike,
-  require more Tanks for the next.
-- 2v2 trains more Infantry than the enemy (77 vs 56) and fewer Tanks (50 vs 56): cap the screen.
-- Strikes see only the front enemy Tanks (vision 30, cannon 54); test a forward spotter.
-- We never use smoke or garrisons.
+- Still far behind: we lose 60 units to 38 (1v1) and 135 to 66 (2v2), training far more Infantry
+  (36 vs 25, 78 vs 47). Cut the rush screen/hedge (`rush_screen` 7..14, 16 before the Factory) first.
+- 2v2 Factory averages 197s vs 192s. One Farmland trace was ~60s behind: the rival took a second
+  Derrick at t=85s and we did not contest it.
+- The rival uses field repair and FormationMove heavily; we never field-repair.
+- `check`/`mini` is one matchup only; no eval vs opus_med or neon_high was run this round.
 
 ## Older findings (R6-R11)
 - Rush hedge (Infantry before Factory) beat mass-Infantry openers; cutting it lost (60% -> 36%).

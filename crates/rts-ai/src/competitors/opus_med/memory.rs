@@ -3,7 +3,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use rts_sim::types::{BuildingKind, FowState, PlayerCommand, UnitKind};
-use rts_sim::vars::defaults;
 
 use super::geom::*;
 use super::orders::command_unit_ids;
@@ -43,8 +42,6 @@ pub struct TacticalMemory {
     pub pending_build: Option<PendingBuild>,
     pub build_retry_count: u32,
     pub rallied_buildings: Vec<u32>,
-    /// Helicopters returning to / reloading at a friendly Helipad.
-    pub reloading_helis: BTreeSet<u32>,
     /// Last-seen positions of enemy production buildings (kept in shroud).
     pub remembered_enemy_buildings: Vec<(f32, f32)>,
     /// Civilian buildings that recently housed enemy shooters (`id -> last_seen_tick`).
@@ -70,6 +67,7 @@ pub struct TacticalMemory {
     pub wave_call: WaveCall,
     /// Tick of our last Engineer `QueueUnit` (queued units are invisible until spawned).
     pub last_eng_queue_tick: u32,
+    pub engs_ordered: u32,
     /// Combat power we lost, our teammates lost, and we destroyed (kills are booked for the team).
     pub my_lost_value: f32,
     pub ally_lost_value: f32,
@@ -80,15 +78,19 @@ pub struct TacticalMemory {
     pub ally_units_prev: BTreeMap<u32, UnitKind>,
     /// Garrisons stay empty until this tick after a wave launches.
     pub no_garrison_until: u32,
-    /// Infantry exploring our half for Oil Derricks (one per flank) and their current goals.
+    /// Infantry exploring our half for Oil Derricks and the goals of all scouts.
     pub scouts: [Option<u32>; 2],
-    pub scout_goals: [Option<(f32, f32)>; 2],
+    pub scout_goals: BTreeMap<u32, (f32, f32)>,
     /// Dug-in lookouts ahead of the home Tank line.
     pub pickets: [super::pickets::Picket; 2],
     /// Last focus-fire target ordered per Tank.
     pub tank_targets: BTreeMap<u32, u32>,
     /// Engineer -> Oil Derrick capture assignments.
     pub derrick_jobs: BTreeMap<u32, u32>,
+    /// Enemy cannons heard firing out of the fog.
+    pub guns: Vec<super::guns::Gun>,
+    /// Latest charge at unseen guns: tick, our healthy Tanks, their guns (for `thoughts.rs` only).
+    pub charge: Option<(u32, f32, usize)>,
 }
 
 /// Adds up the combat power of units present in `prev` but gone now, and updates `prev`.
@@ -155,6 +157,11 @@ impl TacticalMemory {
             .sum()
     }
 
+    /// Whether a unit at `p` is still on its way home from a lost battle.
+    pub fn falls_back(&self, obs: &BotObservation<'_>, p: impl Pos) -> bool {
+        obs.tick < self.retreat_until && d2(p, self.home(obs)) > 45.0 * 45.0
+    }
+
     /// Mean position of the committed wave.
     pub fn wave_center(&self, obs: &BotObservation<'_>) -> Option<(f32, f32)> {
         centroid(obs.my_units.iter().filter(|u| self.is_attacker(u.id)))
@@ -204,9 +211,6 @@ impl TacticalMemory {
             }
         }
 
-        let max_rockets = defaults().helicopter.max_rockets;
-        self.reloading_helis
-            .retain(|id| obs.my_units.iter().any(|u| u.id == *id && u.rocket_count < max_rockets));
         self.derrick_jobs.retain(|id, _| obs.my_units.iter().any(|u| u.id == *id));
         if obs.tick.is_multiple_of(100) {
             let alive: BTreeSet<u32> = obs.my_units.iter().map(|u| u.id).collect();
@@ -214,6 +218,7 @@ impl TacticalMemory {
         }
 
         self.track_enemies(obs);
+        self.track_guns(obs);
         self.track_buildings(obs);
         self.track_sector(obs);
         self.update_wave(obs);

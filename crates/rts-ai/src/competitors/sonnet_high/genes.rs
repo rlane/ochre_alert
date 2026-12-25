@@ -14,14 +14,14 @@ crate::gene::genes! {
         retreat_ratio: f32 = 1.1, 0.7..=1.8;
         /// Infantry screen kept once the Factory is up.
         screen_infantry: usize = 6, 3..=12;
-        /// Own Infantry above which spare credits stop buying more.
-        infantry_cap: usize = 18, 3..=40;
+        /// Infantry that march with a strike as spotters; the rest hold at home.
+        strike_infantry: usize = 4, 0..=16;
         /// Screen size multiplier in team games.
         team_screen_scale: f32 = 1.5, 1.0..=2.0;
         /// Tanks open fire on units within this distance (cannon range is the upper limit).
         engage_range: f32 = 40.0, 28.0..=53.0;
         /// Infantry trained as insurance before the first Factory (three more against a crowd).
-        hedge_infantry: usize = 5, 3..=8;
+        hedge_infantry: usize = 4, 2..=6;
         /// Reserve strength that is sent after an ongoing strike.
         reinforce_power: f32 = 9.0, 3.0..=20.0;
         /// Bank that buys a second Factory once four Tanks are out.

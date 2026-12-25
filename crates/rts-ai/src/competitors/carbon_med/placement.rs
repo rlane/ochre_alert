@@ -127,14 +127,14 @@ pub fn is_valid_build_site(obs: &BotObservation<'_>, kind: BuildingKind, cx: f32
     }
     clear_of_ally_builder(obs, cx, cz, 7.8)
         && !obs.my_units.iter().any(|u| (u.is_fortified() || u.is_fortifying()) && (u.x - cx).abs() <= (fx as f32 * 0.5 + 1.4) && (u.z - cz).abs() <= (fz as f32 * 0.5 + 1.4))
-        && !obs.enemy_units.iter().any(|e| (e.x - cx).abs() <= (fx as f32 * 0.5 + 2.0) && (e.z - cz).abs() <= (fz as f32 * 0.5 + 2.0))
+        && !obs.enemy_units.iter().any(|e| if e.kind == UnitKind::Engineer { (e.x - cx).abs() <= (fx as f32 * 0.5 + 2.0) && (e.z - cz).abs() <= (fz as f32 * 0.5 + 2.0) } else { (e.x - cx).powi(2) + (e.z - cz).powi(2) < 18.5 * 18.5 })
 }
 
 pub fn is_valid_build_site_relaxed(obs: &BotObservation<'_>, kind: BuildingKind, cx: f32, cz: f32) -> bool {
     let (fx, fz) = kind.footprint();
     crate::planner::is_valid_build_site_with_spacing(obs, kind, cx, cz, 1.2)
         && clear_of_ally_builder(obs, cx, cz, 6.8)
-        && !obs.enemy_units.iter().any(|e| (e.x - cx).abs() <= (fx as f32 * 0.5 + 1.5) && (e.z - cz).abs() <= (fz as f32 * 0.5 + 1.5))
+        && !obs.enemy_units.iter().any(|e| if e.kind == UnitKind::Engineer { (e.x - cx).abs() <= (fx as f32 * 0.5 + 1.5) && (e.z - cz).abs() <= (fz as f32 * 0.5 + 1.5) } else { (e.x - cx).powi(2) + (e.z - cz).powi(2) < 13.5 * 13.5 })
 }
 
 pub fn find_build_site(obs: &BotObservation<'_>, kind: BuildingKind, anchor_x: f32, anchor_z: f32, player_id: u8, attempt_offset: u32, failed_sites: &[(f32, f32)]) -> Option<(f32, f32)> {
@@ -145,9 +145,12 @@ pub fn find_build_site(obs: &BotObservation<'_>, kind: BuildingKind, anchor_x: f
     let base_angle = if kind == BuildingKind::Factory && own_factories >= 1 {
         toward_center + (if (team_slot + player_id as usize).is_multiple_of(2) { 0.78 } else { -0.78 }) + ((attempt_offset as f32) * 0.72)
     } else if matches!(kind, BuildingKind::Factory | BuildingKind::Helipad) {
+        let near_threat = obs.enemy_units.iter().filter(|e| e.kind != UnitKind::Engineer && (e.x - anchor_x).powi(2) + (e.z - anchor_z).powi(2) < 62.0 * 62.0)
+            .min_by(|a, b| ((a.x - anchor_x).powi(2) + (a.z - anchor_z).powi(2)).total_cmp(&((b.x - anchor_x).powi(2) + (b.z - anchor_z).powi(2))));
+        let away_ang = near_threat.map(|e| (anchor_z - e.z).atan2(anchor_x - e.x)).unwrap_or(toward_center + std::f32::consts::PI);
         let slot_sign = if distinct_allies >= 1 && team_slot.is_multiple_of(2) { -1.0 } else { 1.0 };
-        let side = if kind == BuildingKind::Helipad { 0.65 * slot_sign } else if distinct_allies >= 1 { 0.85 * slot_sign } else { -0.35 };
-        toward_center + std::f32::consts::PI + side + ((attempt_offset as f32) * 0.75)
+        let side = if near_threat.is_some() { 0.0 } else if kind == BuildingKind::Helipad { 0.65 * slot_sign } else if distinct_allies >= 1 { 0.85 * slot_sign } else { -0.35 };
+        away_ang + side + ((attempt_offset as f32) * 0.75)
     } else if obs.my_buildings.is_empty() && attempt_offset == 0 && obs.ally_units.len() < 3 {
         toward_center + ((player_id % 2) as f32 - 0.5) * 0.25
     } else {

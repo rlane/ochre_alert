@@ -122,7 +122,6 @@ pub fn command_unit_ids(c: &PlayerCommand) -> Vec<u32> {
         PlayerCommand::RepairOrAssist { engineer_ids, .. }
         | PlayerCommand::CollectScrap { engineer_ids, .. }
         | PlayerCommand::EngineerAutoMode { engineer_ids, .. } => engineer_ids.clone(),
-        PlayerCommand::HelipadReload { heli_ids, .. } => heli_ids.clone(),
         PlayerCommand::BuildOrder { engineer_id, .. } => vec![*engineer_id],
         _ => Vec::new(),
     }
@@ -132,14 +131,13 @@ pub fn command_unit_ids(c: &PlayerCommand) -> Vec<u32> {
 /// single-unit micro, group movement and housekeeping.
 pub fn command_priority(obs: &BotObservation<'_>, c: &PlayerCommand) -> CommandPriority {
     match c {
-        PlayerCommand::HelipadReload { .. }
-        | PlayerCommand::RepairAtBuilding { .. }
+        PlayerCommand::RepairAtBuilding { .. }
         | PlayerCommand::Fortify { .. } => CommandPriority::CriticalSurvival,
         PlayerCommand::BuildOrder { .. } | PlayerCommand::QueueUnit { .. } => CommandPriority::MacroProduction,
         PlayerCommand::Move { unit_ids, .. } if unit_ids.len() == 1 => {
             match obs.my_units.iter().find(|u| u.id == unit_ids[0]).map(|u| u.kind) {
                 Some(UnitKind::Engineer) => CommandPriority::CriticalSurvival,
-                Some(UnitKind::Tank | UnitKind::Helicopter) => CommandPriority::TacticalMicro,
+                Some(UnitKind::Tank) => CommandPriority::TacticalMicro,
                 _ => CommandPriority::ArmyMovement,
             }
         }

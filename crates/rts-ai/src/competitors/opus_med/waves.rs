@@ -8,7 +8,7 @@ use super::targets::pick_ground_combat_target;
 use crate::narrator::WaveCall;
 use crate::observe::{BotObservation, ObservedUnit};
 
-/// Tanks and Helicopters lose fighting power with their health.
+/// Tanks lose fighting power with their health.
 fn scaled_power(u: &ObservedUnit) -> f32 {
     unit_power(u.kind) * (0.4 + 0.6 * (u.hp / u.max_hp.max(1.0)).clamp(0.0, 1.0))
 }
@@ -61,7 +61,6 @@ impl TacticalMemory {
             let p = match u.kind {
                 UnitKind::Infantry => 1.0,
                 UnitKind::Tank => scaled_power(u),
-                UnitKind::Helicopter if u.rocket_count > 0 => scaled_power(u),
                 _ => continue,
             };
             if self.is_attacker(u.id) {
@@ -94,7 +93,7 @@ impl TacticalMemory {
             let floor = prior * if obs.tick > 15600 { 0.9 } else { 1.2 };
             prior_need = prior_need.min((self.enemy_power_est(obs.tick) * 1.6 + 8.0).max(floor));
         }
-        let base_need = if has_t2(obs) { self.params.launch_power } else { 12.0 };
+        let base_need = if has_complete(obs, BuildingKind::Factory) { self.params.launch_power } else { 12.0 };
         let team_scale = if has_team(obs) { self.params.team_power_scale } else { 1.0 };
         self.seen_need(obs).max(base_need * team_scale).max(prior_need)
     }
@@ -150,7 +149,7 @@ impl TacticalMemory {
         // Never launch a new wave while our own base is still being raided: defend first.
         let base_raided =
             enemy_fighters(obs).any(|e| production(&obs.my_buildings).any(|b| within(e, b, 40.0)));
-        if base_raided || !has_t2(obs) {
+        if base_raided || !has_complete(obs, BuildingKind::Factory) {
             return false;
         }
         let tanks = of_kind(&obs.my_units, UnitKind::Tank).filter(|u| !self.is_attacker(u.id)).count();
@@ -170,11 +169,6 @@ impl TacticalMemory {
                 && total >= 15.0
                 && total >= self.seen_need(obs).max(self.enemy_army_prior(obs) * 1.3))
     }
-}
-
-/// A Factory or Helipad stands.
-fn has_t2(obs: &BotObservation<'_>) -> bool {
-    has_complete(obs, BuildingKind::Factory) || has_complete(obs, BuildingKind::Helipad)
 }
 
 /// Tells teammates where our wave is going (and that it is going at all).

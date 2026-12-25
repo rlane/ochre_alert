@@ -159,5 +159,5 @@ pub fn push_build(out: &mut CmdVec, pid: u8, engineer_id: u32, kind: BuildingKin
 
 #[inline]
 pub fn push_scrap(out: &mut CmdVec, pid: u8, eng_id: u32, scrap_id: u32, x: f32, z: f32) {
-    out.push((CommandPriority::TacticalMicro, PlayerCommand::CollectScrap { player_id: pid, engineer_ids: vec![eng_id], scrap_id, x, z, radius: 24.0, shift_queue: false }));
+    out.push((CommandPriority::TacticalMicro, PlayerCommand::CollectScrap { player_id: pid, engineer_ids: vec![eng_id], scrap_id, x, z, radius: 12.0, shift_queue: false }));
 }

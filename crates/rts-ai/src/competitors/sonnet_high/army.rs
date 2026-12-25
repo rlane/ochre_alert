@@ -187,6 +187,19 @@ impl Army {
         self.artillery(obs, orders);
     }
 
+    /// Adds the reserve's Tanks to the strike, with only a few Infantry to spot for them.
+    fn enlist(&mut self, reserve: &[&ObservedUnit], mut foot: usize) {
+        for u in reserve {
+            if u.kind != UnitKind::Tank {
+                if foot >= self.params.strike_infantry {
+                    continue;
+                }
+                foot += 1;
+            }
+            self.strike.insert(u.id);
+        }
+    }
+
     fn decide(
         &mut self,
         obs: &BotObservation<'_>,
@@ -236,7 +249,7 @@ impl Army {
                 && threat < POKE
                 && (join || (tanks >= min_tanks && ready >= needed) || tanks >= self.params.strike_min_tanks + 2 || (near_cap && ready >= 8.0))
             {
-                self.strike = reserve.iter().map(|u| u.id).collect();
+                self.enlist(&reserve, 0);
                 let reason = match (join, near_cap) {
                     (true, _) => "joining ally push",
                     (_, true) => "near supply cap",
@@ -265,7 +278,8 @@ impl Army {
         } else if power(&strikers) < 5.0 {
             self.strike.clear();
         } else if power(&reserve) >= self.params.reinforce_power && threat < POKE {
-            self.strike.extend(reserve.iter().map(|u| u.id));
+            let foot = strikers.iter().filter(|u| u.kind == UnitKind::Infantry).count();
+            self.enlist(&reserve, foot);
         }
     }
 

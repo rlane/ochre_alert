@@ -1,1 +1,45 @@
-{ "round": 0, "genes": {} }
+{
+  "round": 13,
+  "genes": {
+    "divert_power": {
+      "default": 6.0,
+      "value": 13.2465
+    },
+    "dock_hp": {
+      "default": 0.75,
+      "value": 0.7296
+    },
+    "infantry_cap": {
+      "default": 8.0,
+      "value": 8.0
+    },
+    "launch_power": {
+      "default": 28.0,
+      "value": 16.0
+    },
+    "launch_tanks": {
+      "default": 6.0,
+      "value": 6.0
+    },
+    "picket_lead": {
+      "default": 24.0,
+      "value": 16.9599
+    },
+    "prior_margin": {
+      "default": 1.65,
+      "value": 1.9419
+    },
+    "retreat_ratio": {
+      "default": 1.2,
+      "value": 1.3631
+    },
+    "storm_odds": {
+      "default": 1.5,
+      "value": 1.0617
+    },
+    "team_power_scale": {
+      "default": 1.2,
+      "value": 1.6516
+    }
+  }
+}

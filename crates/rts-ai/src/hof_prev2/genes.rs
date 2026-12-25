@@ -1,24 +1,30 @@
-//! Frozen gene table of `hof_r10_sonnet`; `genome.json` holds the values evolved for Round 10.
-//! Do not edit: changing a default or range would change how the anchor plays.
+//! Frozen gene table of `hof_r11_opus`; `genome.json` is empty, so the defaults below are used.
+//! Do not edit: changing a default would change how the anchor plays.
 
 crate::gene::genes! {
     pub struct Params {
-        /// Tanks (plus enough power) before a strike. One fewer if no armor was seen; two more
-        /// strike regardless of power.
-        strike_min_tanks: usize = 6, 3..=9;
-        /// Strike power wanted per unit of known enemy strength.
-        strike_power_ratio: f32 = 1.2, 0.8..=2.0;
-        /// Break off when local enemy strength exceeds ours by this factor.
-        retreat_ratio: f32 = 1.1, 0.7..=1.8;
-        /// Ticks to regroup after breaking off a strike.
-        regroup_ticks: u32 = 140, 40..=300;
-        /// Tanks below this HP fraction dock in a Factory.
-        dock_hp: f32 = 0.45, 0.25..=0.70;
-        /// Infantry screen kept once the Factory is up.
-        screen_infantry: usize = 6, 3..=12;
-        /// Own Infantry above which spare credits stop buying more.
-        infantry_cap: usize = 18, 8..=26;
-        /// Screen size multiplier in team games.
-        team_screen_scale: f32 = 1.5, 1.0..=2.0;
+        /// Tanks in reserve before a wave may launch (team games: one fewer each).
+        launch_tanks: usize = 6, 3..=9;
+        /// Combat power floor for a wave (Infantry = 1, Tank = 4.2).
+        launch_power: f32 = 28.0, 16.0..=44.0;
+        /// Launch margin demanded over the symmetric-economy estimate; fades by 0.3 in 3 minutes.
+        prior_margin: f32 = 1.3, 0.9..=1.6;
+        /// Multiplier on the launch power floor in team games.
+        team_power_scale: f32 = 1.2, 0.8..=2.0;
+        /// Break off when local enemy power exceeds ours by this factor.
+        retreat_ratio: f32 = 1.2, 0.8..=2.0;
+        /// A wave goes for the enemy base (not a Derrick) once the enemy's estimated army is below
+        /// this share of our team's.
+        press_ratio: f32 = 0.85, 0.5..=1.15;
+        /// Own Infantry above which spare credits wait for Tanks instead.
+        infantry_cap: usize = 8, 5..=24;
+        /// How far ahead of the home Tank line the two Infantry pickets dig in.
+        picket_lead: f32 = 24.0, 12.0..=40.0;
+    }
+}
+
+impl Default for Params {
+    fn default() -> Self {
+        Self::decode(&crate::gene::default_genome(GENES))
     }
 }

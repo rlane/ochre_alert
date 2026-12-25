@@ -8,12 +8,15 @@ use super::state::TacticalMemory;
 
 impl TacticalMemory {
     pub fn staging_point(&self, obs: &BotObservation<'_>, staging_dist: f32) -> (f32, f32) {
-        let (hx, hz) = self.home(obs);
+        let (hx, hz) = obs.my_buildings.iter()
+            .find(|b| b.kind == rts_sim::types::BuildingKind::Factory && b.is_complete())
+            .map(|b| (b.x, b.z))
+            .unwrap_or_else(|| self.home(obs));
         let (tx, tz) = self.remembered_enemy_buildings.first().copied().unwrap_or((obs.map_width as f32 * 0.5, obs.map_height as f32 * 0.5));
         let (dx, dz) = (tx - hx, tz - hz);
         let d = (dx * dx + dz * dz).sqrt().max(1.0);
         let (fx, fz) = (dx / d, dz / d);
-        let lat = if self.is_2v2() { if self.is_lead_2v2_slot(obs) { 9.5 } else { -9.5 } } else { 0.0 };
+        let lat = if self.is_2v2() { if self.is_lead_2v2_slot(obs) { 8.5 } else { -8.5 } } else { 0.0 };
         let (sx, sz) = clamp_pos(obs, hx + fx * staging_dist - fz * lat, hz + fz * staging_dist + fx * lat, 8.0);
         obs.find_nearest_fair_passable(UnitKind::Tank, sx, sz, 10)
     }
@@ -54,15 +57,16 @@ impl TacticalMemory {
             let (rx, rz) = clamp_pos(obs, bx, bz, 14.0);
             obs.find_nearest_fair_passable(UnitKind::Infantry, rx, rz, 10)
         };
-        let (nf, nl) = ((map_min * 0.25).clamp(34.0, 84.0), (map_min * 0.175).clamp(24.0, 58.0));
-        let (ef, el) = ((map_min * 0.16).clamp(22.0, 56.0), (map_min * 0.34).clamp(46.0, 108.0));
-        let (fb, fl) = ((map_min * 0.08).clamp(14.0, 30.0), (map_min * 0.36).clamp(52.0, 114.0));
+        let (nf, nl) = ((map_min * 0.22).clamp(30.0, 76.0), (map_min * 0.20).clamp(28.0, 64.0));
+        let (bf, bl) = ((map_min * 0.08).clamp(12.0, 26.0), (map_min * 0.36).clamp(50.0, 114.0));
+        let (ef, el) = ((map_min * 0.14).clamp(20.0, 50.0), (map_min * 0.46).clamp(64.0, 136.0));
+        let (fb, fl) = ((map_min * 0.08).clamp(14.0, 30.0), (map_min * 0.38).clamp(54.0, 118.0));
         [
             mk(hx + fwd_x * nf + perp_x * s1 * nl, hz + fwd_z * nf + perp_z * s1 * nl),
             mk(hx + fwd_x * ef + perp_x * s1 * el, hz + fwd_z * ef + perp_z * s1 * el),
-            mk(cx - fwd_x * fb + perp_x * s1 * fl, cz - fwd_z * fb + perp_z * s1 * fl),
+            mk(hx - fwd_x * bf + perp_x * s1 * bl, hz - fwd_z * bf + perp_z * s1 * bl),
             wp1,
-            mk(hx + fwd_x * nf - perp_x * s1 * nl, hz + fwd_z * nf - perp_z * s1 * nl),
+            mk(hx - fwd_x * bf - perp_x * s1 * bl, hz - fwd_z * bf - perp_z * s1 * bl),
             mk(cx - fwd_x * fb - perp_x * s1 * fl, cz - fwd_z * fb - perp_z * s1 * fl),
         ]
     }
@@ -190,11 +194,19 @@ pub fn pick_ground_combat_target(obs: &BotObservation<'_>, mem: &TacticalMemory,
     }
 
     if !is_attacker {
-        if let Some(p) = mem.ally_defend_ping { return p; }
-        if let Some((dx, dz)) = mem.intel.enemy_capturing_derrick {
-            if in_r(hx, hz, dx, dz, 115.0) { return (dx, dz); }
+        if obs.tick >= mem.regroup_until_tick {
+            if let Some(p) = mem.ally_defend_ping { return p; }
+            if let Some((dx, dz)) = mem.intel.enemy_capturing_derrick {
+                let (ox, oz) = mem.mirrored_enemy_corner(obs);
+                let our_half = dist_sq(hx, hz, dx, dz) < dist_sq(ox, oz, dx, dz) && in_r(hx, hz, dx, dz, 85.0);
+                let safe_contest = !prefer_buildings || (
+                    obs.my_units.iter().filter(|u| u.kind == UnitKind::Tank && !u.is_docked() && !mem.is_attacker(u.id)).count() >= 3
+                    && obs.enemy_units.iter().filter(|e| e.kind == UnitKind::Tank && in_r(e.x, e.z, dx, dz, 58.0)).count() <= 1
+                );
+                if our_half && safe_contest { return (dx, dz); }
+            }
         }
-        return mem.staging_point(obs, 22.0);
+        return mem.staging_point(obs, 15.0);
     }
 
     let tank_siege = |bx: f32, bz: f32| {

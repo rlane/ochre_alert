@@ -30,7 +30,7 @@ fn micro_garrison_evacuation(obs: &BotObservation<'_>, mem: &TacticalMemory, has
         let base_help = (mem.intel.own_under_attack || !mem.bldg_under_fire_until.is_empty()) && no_rifle;
         let no_near = !obs.enemy_units.iter().any(|e| in_r(e.x, e.z, civ.x, civ.z, 28.0 + r))
             && !obs.enemy_buildings.iter().any(|b| in_r(b.x, b.z, civ.x, civ.z, 28.0 + r));
-        if ((has_fac || has_push_tanks) && no_near && obs.tick % 24 == 0) || (base_help && obs.tick % 12 == 0) {
+        if ((has_fac || has_push_tanks) && no_near && (obs.tick / 6) % 2 == 0) || (base_help && (obs.tick / 6) % 2 == 0) {
             push_ungarrison(out_cmds, CommandPriority::TacticalMicro, obs.player_id, civ.id);
         }
     }
@@ -39,6 +39,7 @@ fn micro_garrison_evacuation(obs: &BotObservation<'_>, mem: &TacticalMemory, has
 /// Assign dedicated Derrick scouts and the stealthed enemy-base perimeter observer.
 fn assign_infantry_scouts(obs: &BotObservation<'_>, mem: &mut TacticalMemory, infantry: &[ObservedUnit], has_fac: bool, rush_blocks: bool, target_nat_derricks: usize, max_derrick_tick: u32) {
     if mem.scout_unit_id.is_none() && mem.intel.owned_derricks < target_nat_derricks && obs.tick < max_derrick_tick
+        && !(has_fac && mem.intel.owned_derricks >= 2)
         && !mem.intel.own_under_attack && !rush_blocks && (!mem.early_scout_sent || infantry.len() >= 2)
     {
         let free = |u: &&ObservedUnit, ok_fort: bool| {
@@ -73,7 +74,8 @@ fn assign_infantry_scouts(obs: &BotObservation<'_>, mem: &mut TacticalMemory, in
 #[allow(clippy::too_many_arguments)]
 fn micro_derrick_scout(obs: &BotObservation<'_>, mem: &mut TacticalMemory, inf: &ObservedUnit, since: u32, is_s1: bool, is_s2: bool, has_fac: bool, rush_blocks: bool, target_nat_derricks: usize, max_derrick_tick: u32, hx: f32, hz: f32, ox: f32, oz: f32, hf_off: &mut Vec<u32>, out_cmds: &mut CmdVec) -> bool {
     let max_t = if is_s2 { 4200 } else { max_derrick_tick };
-    if mem.intel.own_under_attack || rush_blocks || obs.tick > max_t || (mem.intel.owned_derricks >= target_nat_derricks && has_fac) {
+    let tanks_rolling = has_fac && (mem.intel.owned_derricks >= 3 || obs.my_units.iter().filter(|u| u.kind == UnitKind::Tank).count() >= 4);
+    if mem.intel.own_under_attack || rush_blocks || obs.tick > max_t || tanks_rolling || (mem.intel.owned_derricks >= target_nat_derricks && has_fac) {
         if is_s1 { mem.scout_unit_id = None; } else { mem.scout_unit_id_2 = None; }
         if inf.is_hold_fire() { hf_off.push(inf.id); }
         return false;
@@ -95,15 +97,15 @@ fn micro_derrick_scout(obs: &BotObservation<'_>, mem: &mut TacticalMemory, inf: 
     }
     let next_wp = if *wp_idx < lim {
         Some(wps[*wp_idx])
-    } else if is_s1 && mem.intel.owned_derricks < target_nat_derricks {
+    } else if mem.intel.owned_derricks < target_nat_derricks {
         let mut best: Option<(f32, f32, f32)> = None;
         for iz in (16..obs.map_height as i32 - 16).step_by(16) {
             for ix in (16..obs.map_width as i32 - 16).step_by(16) {
                 let (fx, fz) = (ix as f32 + 0.5, iz as f32 + 0.5);
                 if obs.fow_at(fx, fz) != FowState::Unexplored { continue; }
                 let (dh, do_) = (dist(hx, hz, fx, fz), dist(ox, oz, fx, fz));
-                if dh < 34.0 || dh + 10.0 >= do_ || !obs.terrain.is_terrain_passable(UnitKind::Infantry, fx, fz) { continue; }
-                let sc = dh * 0.55 + dist(inf.x, inf.z, fx, fz) * 0.45;
+                if dh < 30.0 || dh + 6.0 >= do_ || !obs.terrain.is_terrain_passable(UnitKind::Infantry, fx, fz) { continue; }
+                let sc = dh * 0.45 + dist(inf.x, inf.z, fx, fz) * 0.55;
                 if best.is_none_or(|b| sc < b.0) { best = Some((sc, fx, fz)); }
             }
         }
@@ -243,7 +245,7 @@ fn micro_infantry_cover_and_aa(obs: &BotObservation<'_>, mem: &TacticalMemory, i
         }
         return true;
     }
-    let allow_garr = !has_fac && !is_atk && (pre_t2_rush || mem.intel.enemy_inf_near_base >= 4) && inf_len >= 4
+    let allow_garr = !has_fac && !is_atk && mem.intel.enemy_inf_near_base >= 4 && inf_len >= 4
         && !(mem.intel.enemy_rush_advancing && mem.intel.enemy_inf_near_base >= 6);
     if allow_garr && (!inf.is_busy || !inf.is_moving()) && since >= 22 {
         let (gr, hgr) = if pre_t2_rush { (30.0, 38.0) } else { (24.0, 34.0) };
@@ -347,12 +349,13 @@ pub fn micro_infantry(obs: &BotObservation<'_>, mem: &mut TacticalMemory, out_cm
         if inf.is_hold_fire() { hf_off.push(inf.id); }
 
         if inf.is_fortified() || inf.is_fortifying() {
-            let in_range = obs.enemy_units.iter().any(|e| in_r(inf.x, inf.z, e.x, e.z, if matches!(e.kind, UnitKind::Tank | UnitKind::Helicopter) { 32.5 } else { 16.5 }))
+            let regroup_fwd = !is_atk && obs.tick < mem.regroup_until_tick && !in_r(inf.x, inf.z, hx, hz, 52.0);
+            let in_range = !regroup_fwd && (obs.enemy_units.iter().any(|e| in_r(inf.x, inf.z, e.x, e.z, if matches!(e.kind, UnitKind::Tank | UnitKind::Helicopter) { 32.5 } else { 16.5 }))
                 || (is_atk && obs.enemy_buildings.iter().any(|b| b.kind.is_production() && in_r(inf.x, inf.z, b.x, b.z, 28.0)))
-                || obs.civilian_buildings.iter().any(|c| c.team != obs.team_id && mem.contested_civ_buildings.contains_key(&c.id) && in_r(inf.x, inf.z, c.x, c.z, 28.0 + civ_rad(c)));
+                || obs.civilian_buildings.iter().any(|c| c.team != obs.team_id && mem.contested_civ_buildings.contains_key(&c.id) && in_r(inf.x, inf.z, c.x, c.z, 28.0 + civ_rad(c))));
             let raided_oor = (mem.intel.own_under_attack || !mem.bldg_under_fire_until.is_empty()) && !in_range;
             let on_post = in_r(inf.x, inf.z, stg_tgt.0, stg_tgt.1, 20.0) || in_cover;
-            if in_range || (!is_atk && on_post && !mem.intel.ally_under_attack && !raided_oor) { continue; }
+            if in_range || (!is_atk && !regroup_fwd && on_post && !mem.intel.ally_under_attack && !raided_oor) { continue; }
             fort_cnt = fort_cnt.saturating_sub(1);
         }
         let aa_urg = obs.enemy_units.iter().any(|e| e.kind == UnitKind::Helicopter && in_r_le(inf.x, inf.z, e.x, e.z, 28.0));
