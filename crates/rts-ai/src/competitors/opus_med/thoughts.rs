@@ -24,6 +24,8 @@ pub struct Mind {
     ahead: Option<bool>,
     /// Tick of the last charge at unseen guns.
     charged: u32,
+    /// The army has moved up to the midfield for the end of the match.
+    centered: bool,
 }
 
 impl Mind {
@@ -35,6 +37,7 @@ impl Mind {
             opened: false,
             ahead: None,
             charged: 0,
+            centered: false,
         }
     }
 
@@ -60,6 +63,11 @@ impl Mind {
                 shifts.push(Draft::new("charge_guns", why));
             }
             self.charged = self.charged.max(tick);
+        }
+        if mem.forward && !self.centered {
+            self.centered = true;
+            let why = format!("time runs out at {}s, base is quiet", obs.tick / 20);
+            shifts.push(Draft::new("hold_center", why));
         }
         let balance = mem.enemy_killed_value - mem.my_lost_value;
         let ahead = match balance {
@@ -123,6 +131,10 @@ const LINES: Script = &[
             "Shells from nowhere. Nowhere has an address, and we are driving there.",
             "I cannot see their guns, but I can hear them. Forward, reluctantly!",
             "Standing still under fire is a position I can no longer defend.",
+    ]),
+    ("hold_center", &[
+            "Time is short. To the middle, where all moderate positions are held.",
+            "We move to the center. I have always wanted to be balanced.",
     ]),
     ("derrick_gained", &[
             "We hold {derricks} now. Do we own the oil, or does it own us?",

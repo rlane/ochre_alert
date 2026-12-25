@@ -102,39 +102,27 @@ pub fn find_build_site_with_fallback(
             for s in 0..8 {
                 let ang = base_ang + signed_step(s) * (std::f32::consts::TAU / 8.0);
                 let (cx, cz) = (snap(anchor_x + ang.cos() * r), snap(anchor_z + ang.sin() * r));
-                if clear_ally(cx, cz) && crate::planner::is_valid_build_site_with_spacing(obs, kind, cx, cz, def_sp) {
-                    return Some((cx, cz));
-                }
+                if clear_ally(cx, cz) && crate::planner::is_valid_build_site_with_spacing(obs, kind, cx, cz, def_sp) { return Some((cx, cz)); }
             }
         }
     }
-
     let search = |ax: f32, az: f32, rings: usize, step: f32, sp: f32, avoid_civ: bool, check_ally: bool| {
         for ring in 1..=rings {
             let (r, samples) = ((ring as f32) * step, (8 + ring * 2).min(36));
             for s in 0..samples {
                 let ang = base_ang + signed_step(s) * (std::f32::consts::TAU / (samples as f32));
                 let (cx, cz) = (snap(ax + ang.cos() * r), snap(az + ang.sin() * r));
-                if (ring > 4 || !check_ally || clear_ally(cx, cz))
-                    && (!avoid_civ || safe_civ(cx, cz))
+                if (ring > 4 || !check_ally || clear_ally(cx, cz)) && (!avoid_civ || safe_civ(cx, cz))
                     && crate::planner::is_valid_build_site_with_spacing(obs, kind, cx, cz, sp)
-                {
-                    return Some((cx, cz));
-                }
+                { return Some((cx, cz)); }
             }
         }
         None
     };
-
-    if let Some(p) = search(anchor_x, anchor_z, 18, 3.2, def_sp, true, true) { return Some(p); }
-    if let Some(p) = search(anchor_x, anchor_z, 24, 3.4, def_sp, false, true) { return Some(p); }
-    for sp in [1.4_f32, 0.5, 0.0] {
-        if let Some(p) = search(anchor_x, anchor_z, 26, 3.0, sp, false, false) { return Some(p); }
-    }
+    if let Some(p) = search(anchor_x, anchor_z, 18, 3.2, def_sp, true, true).or_else(|| search(anchor_x, anchor_z, 24, 3.4, def_sp, false, true)) { return Some(p); }
+    for sp in [1.4_f32, 0.5, 0.0] { if let Some(p) = search(anchor_x, anchor_z, 26, 3.0, sp, false, false) { return Some(p); } }
     if let Some((ex, ez)) = fallback_anchor {
-        for sp in [1.8_f32, 0.5, 0.0] {
-            if let Some(p) = search(ex, ez, 24, 3.0, sp, false, false) { return Some(p); }
-        }
+        for sp in [1.8_f32, 0.5, 0.0] { if let Some(p) = search(ex, ez, 24, 3.0, sp, false, false) { return Some(p); } }
     }
     let mut best: Option<(f32, f32, f32)> = None;
     for iz in (8..obs.map_height as i32 - 8).step_by(6) {

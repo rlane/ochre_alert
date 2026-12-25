@@ -6,6 +6,7 @@ use rts_sim::types::{BuildingKind, FowState, TerrainCell, UnitKind};
 
 use crate::apm::CommandPriority;
 use crate::observe::{BotObservation, ObservedUnit};
+use super::genes::Params;
 use super::geo::{pick_ground_combat_target, siege_arc_point, unit_group_centroid, vanguard_tank_centroid};
 use super::helpers::{
     civ_rad, clamp_pos, dist, dist_sq, has_complete, in_r, in_r_le, min_score, push_attack,
@@ -14,12 +15,11 @@ use super::helpers::{
 use super::state::TacticalMemory;
 
 /// Assign dual-flank Derrick scouts in both 1v1 and 2v2 so natural Derricks are uncovered early.
-fn assign_infantry_scouts(obs: &BotObservation<'_>, mem: &mut TacticalMemory, infantry: &[ObservedUnit], has_fac: bool, rush_blocks: bool, target_nat_derricks: usize, max_derrick_tick: u32) {
+fn assign_infantry_scouts(obs: &BotObservation<'_>, mem: &mut TacticalMemory, infantry: &[ObservedUnit], rush_blocks: bool, target_nat_derricks: usize, max_derrick_tick: u32) {
     let is_free = |u: &&ObservedUnit, other: Option<u32>, ok_fort: bool, atk: &std::collections::BTreeSet<u32>| {
         other != Some(u.id) && (ok_fort || !u.is_fortified()) && !u.is_fortifying() && !atk.contains(&u.id)
     };
     if mem.scout_unit_id.is_none() && mem.intel.owned_derricks < target_nat_derricks && obs.tick < max_derrick_tick
-        && !(has_fac && mem.intel.owned_derricks >= 2)
         && !mem.intel.own_under_attack && !rush_blocks && (!mem.early_scout_sent || infantry.len() >= 2)
     {
         if let Some(c) = infantry.iter().find(|u| is_free(u, mem.scout_unit_id_2, false, &mem.committed_attackers))
@@ -61,8 +61,11 @@ fn micro_derrick_scout(obs: &BotObservation<'_>, mem: &mut TacticalMemory, inf: 
     }
     let wps = mem.natural_scout_waypoints(obs, is_s2);
     let wp_idx = if is_s1 { &mut mem.scout_waypoint_idx } else { &mut mem.scout_waypoint_idx_2 };
-    let lim = if is_s2 { 3 } else { wps.len() };
-    while *wp_idx < lim && (in_r(inf.x, inf.z, wps[*wp_idx].0, wps[*wp_idx].1, 15.0) || obs.fow_at(wps[*wp_idx].0, wps[*wp_idx].1) != FowState::Unexplored) {
+    let lim = if is_s2 { 4 } else { wps.len() };
+    while *wp_idx < lim
+        && (in_r(inf.x, inf.z, wps[*wp_idx].0, wps[*wp_idx].1, 8.0)
+            || (obs.fow_at(wps[*wp_idx].0, wps[*wp_idx].1) == FowState::Shroud && !in_r(inf.x, inf.z, wps[*wp_idx].0, wps[*wp_idx].1, 30.0)))
+    {
         *wp_idx += 1;
     }
     let next_wp = if *wp_idx < lim {
@@ -95,19 +98,18 @@ fn micro_derrick_scout(obs: &BotObservation<'_>, mem: &mut TacticalMemory, inf: 
 
 /// Handle forward spotting, blast-zone clearing, and Bazooka bunker/building siege for one Infantry.
 #[allow(clippy::too_many_arguments)]
-fn micro_infantry_support_and_siege(obs: &BotObservation<'_>, mem: &TacticalMemory, inf: &ObservedUnit, is_atk: bool, since: u32, near_en_d2: Option<f32>, forward_spotter_id: Option<u32>, tank_centroid: Option<(f32, f32)>, hx: f32, hz: f32, fort_cnt: &mut usize, frt_tac: &mut Vec<u32>, atk_batches: &mut BTreeMap<u32, Vec<u32>>, blast_ids: &mut Vec<u32>, blast_tgt: &mut Option<(f32, f32)>, out_cmds: &mut CmdVec) -> bool {
-    if forward_spotter_id == Some(inf.id) {
+fn micro_infantry_support_and_siege(obs: &BotObservation<'_>, mem: &TacticalMemory, params: &Params, inf: &ObservedUnit, is_atk: bool, since: u32, near_en_d2: Option<f32>, spotter_side: Option<f32>, tank_centroid: Option<(f32, f32)>, hx: f32, hz: f32, fort_cnt: &mut usize, frt_tac: &mut Vec<u32>, atk_batches: &mut BTreeMap<u32, Vec<u32>>, blast_ids: &mut Vec<u32>, blast_tgt: &mut Option<(f32, f32)>, out_cmds: &mut CmdVec) -> bool {
+    if let Some(side) = spotter_side {
         if let Some((tcx, tcz)) = tank_centroid {
-            let (obj_x, obj_z) = pick_ground_combat_target(obs, mem, true, true);
+            let (obj_x, obj_z) = if is_atk { pick_ground_combat_target(obs, mem, params, true, true) } else { mem.mirrored_enemy_corner(obs) };
             let (dx, dz) = (obj_x - tcx, obj_z - tcz);
             let d = (dx * dx + dz * dz).sqrt().max(1.0);
-            if d > 22.0 && d < 95.0 {
+            if d > 20.0 && d < 140.0 {
                 let (fx, fz) = (dx / d, dz / d);
-                let side = if (obs.player_id as u32 + inf.id) % 2 == 0 { 1.0 } else { -1.0 };
-                let lead = (d - 22.0).clamp(16.0, 23.0);
-                let (rx, rz) = clamp_pos(obs, tcx + fx * lead - fz * side * 8.5, tcz + fz * lead + fx * side * 8.5, 6.0);
+                let lead = if is_atk { (d - 20.0).clamp(16.0, 23.0) } else { 18.0 };
+                let (rx, rz) = clamp_pos(obs, tcx + fx * lead - fz * side * 9.5, tcz + fz * lead + fx * side * 9.5, 6.0);
                 let (sx, sz) = obs.find_nearest_fair_passable(UnitKind::Infantry, rx, rz, 6);
-                if !in_r_le(inf.x, inf.z, sx, sz, 4.0) && ((!inf.is_busy && since >= 22) || (since >= 46 && !mem.moved_near_recently(inf.id, sx, sz, 4.0))) {
+                if !in_r_le(inf.x, inf.z, sx, sz, 7.5) && ((!inf.is_busy && since >= 28) || (since >= 64 && !mem.moved_near_recently(inf.id, sx, sz, 7.5))) {
                     push_move(out_cmds, CommandPriority::TacticalMicro, obs.player_id, vec![inf.id], sx, sz);
                 }
                 return true;
@@ -198,7 +200,7 @@ fn flush_infantry_movement(obs: &BotObservation<'_>, mem: &TacticalMemory, infan
     }
 }
 
-pub fn micro_infantry(obs: &BotObservation<'_>, mem: &mut TacticalMemory, out_cmds: &mut CmdVec) {
+pub fn micro_infantry(obs: &BotObservation<'_>, mem: &mut TacticalMemory, params: &Params, out_cmds: &mut CmdVec) {
     let ((hx, hz), has_fac) = (mem.home(obs), has_complete(obs, BuildingKind::Factory));
     let infantry: Vec<ObservedUnit> = obs.my_units.iter().copied().filter(|u| u.kind == UnitKind::Infantry && !u.is_garrisoned()).collect();
     if infantry.is_empty() { return; }
@@ -207,17 +209,23 @@ pub fn micro_infantry(obs: &BotObservation<'_>, mem: &mut TacticalMemory, out_cm
     let (small_map, large_map) = (obs.map_width.min(obs.map_height) <= 210, obs.map_width.max(obs.map_height) >= 300);
     let target_nat_derricks = if large_map { 5 } else if small_map { 3 } else { 4 };
     let max_derrick_tick = if large_map { 10800 } else if small_map { 6600 } else { 8400 };
-    assign_infantry_scouts(obs, mem, &infantry, has_fac, rush_blocks, target_nat_derricks, max_derrick_tick);
+    assign_infantry_scouts(obs, mem, &infantry, rush_blocks, target_nat_derricks, max_derrick_tick);
 
-    let atk_tanks: Vec<ObservedUnit> = obs.my_units.iter().copied().filter(|u| u.kind == UnitKind::Tank && !u.is_docked() && mem.is_attacker(u.id)).collect();
+    let field_tanks: Vec<ObservedUnit> = obs.my_units.iter().copied().filter(|u| u.kind == UnitKind::Tank && !u.is_docked()).collect();
+    let atk_tanks: Vec<ObservedUnit> = field_tanks.iter().copied().filter(|u| mem.is_attacker(u.id)).collect();
     let (ox, oz) = mem.mirrored_enemy_corner(obs);
-    let tank_centroid = vanguard_tank_centroid(&atk_tanks, ox, oz);
-    let forward_spotter_id = tank_centroid.and_then(|(tcx, tcz)| {
+    let active_tanks = if !atk_tanks.is_empty() { &atk_tanks } else { &field_tanks };
+    let tank_centroid = (active_tanks.len() >= 2).then(|| vanguard_tank_centroid(active_tanks, ox, oz)).flatten();
+    let spotter_ids: Vec<(u32, f32)> = tank_centroid.map_or_else(Vec::new, |(tcx, tcz)| {
         let heli_spot = obs.my_units.iter().any(|u| u.kind == UnitKind::Helicopter && in_r(u.x, u.z, tcx, tcz, 42.0));
-        (!heli_spot).then(|| min_score(
-            infantry.iter().filter(|u| mem.is_attacker(u.id) && !u.is_fortified() && !u.is_fortifying() && in_r(u.x, u.z, tcx, tcz, 48.0)),
-            |u| dist_sq(u.x, u.z, tcx, tcz),
-        ).map(|u| u.id))?
+        if heli_spot { return Vec::new(); }
+        let want_atk = !atk_tanks.is_empty();
+        let mut cands: Vec<&ObservedUnit> = infantry.iter()
+            .filter(|u| mem.is_attacker(u.id) == want_atk && !u.is_fortified() && !u.is_fortifying()
+                && mem.scout_unit_id != Some(u.id) && mem.scout_unit_id_2 != Some(u.id) && in_r(u.x, u.z, tcx, tcz, 52.0))
+            .collect();
+        cands.sort_by(|a, b| dist_sq(a.x, a.z, tcx, tcz).total_cmp(&dist_sq(b.x, b.z, tcx, tcz)));
+        cands.into_iter().take(2).enumerate().map(|(i, u)| (u.id, if i == 0 { 1.0 } else { -1.0 })).collect()
     });
 
     let mut forest_used: Vec<bool> = mem.home_forest_spots.iter().map(|&(fx, fz)| infantry.iter().any(|u| in_r(u.x, u.z, fx, fz, 2.8))).collect();
@@ -226,12 +234,12 @@ pub fn micro_infantry(obs: &BotObservation<'_>, mem: &mut TacticalMemory, out_cm
     let max_fort = if pre_t2_rush { ((infantry.len() as f32 * 0.90).ceil() as usize).clamp(4, 16) }
         else if mem.intel.own_under_attack && mem.intel.enemy_has_air { ((infantry.len() as f32 * 0.85).ceil() as usize).clamp(3, 14) }
         else if mem.intel.own_under_attack { ((infantry.len() as f32 * 0.65).ceil() as usize).clamp(2, 10) }
-        else { ((infantry.len() as f32 * 0.40).round() as usize).clamp(2, 8) };
+        else { ((infantry.len() as f32 * 0.55).round() as usize).clamp(2, 8) };
 
     let (mut atk_grp, mut stg_grp, mut frt_urg, mut frt_tac, mut hf_off) = (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
     let mut atk_batches: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
     let (mut blast_ids, mut blast_tgt): (Vec<u32>, Option<(f32, f32)>) = (Vec::new(), None);
-    let (stg_tgt, atk_tgt) = (pick_ground_combat_target(obs, mem, false, false), pick_ground_combat_target(obs, mem, false, true));
+    let (stg_tgt, atk_tgt) = (pick_ground_combat_target(obs, mem, params, false, false), pick_ground_combat_target(obs, mem, params, false, true));
     let peaceful_stg = !mem.intel.own_under_attack && mem.ally_defend_ping.is_none() && mem.intel.enemy_capturing_derrick.is_none();
 
     for inf in &infantry {
@@ -248,16 +256,17 @@ pub fn micro_infantry(obs: &BotObservation<'_>, mem: &mut TacticalMemory, out_cm
 
         if inf.is_fortified() || inf.is_fortifying() {
             let regroup_fwd = !is_atk && obs.tick < mem.regroup_until_tick && !in_r(inf.x, inf.z, hx, hz, 52.0);
-            let in_range = !regroup_fwd && (obs.enemy_units.iter().any(|e| in_r(inf.x, inf.z, e.x, e.z, if matches!(e.kind, UnitKind::Tank | UnitKind::Helicopter) { 32.5 } else { 16.5 }))
+            let in_range = !regroup_fwd && (obs.enemy_units.iter().any(|e| in_r(inf.x, inf.z, e.x, e.z, if matches!(e.kind, UnitKind::Tank | UnitKind::Helicopter) { 38.0 } else { 16.5 }))
                 || (is_atk && obs.enemy_buildings.iter().any(|b| b.kind.is_production() && in_r(inf.x, inf.z, b.x, b.z, 28.0)))
                 || obs.civilian_buildings.iter().any(|c| c.team != obs.team_id && mem.contested_civ_buildings.contains_key(&c.id) && in_r(inf.x, inf.z, c.x, c.z, 28.0 + civ_rad(c))));
             let raided_oor = (mem.intel.own_under_attack || !mem.bldg_under_fire_until.is_empty()) && !in_range;
-            let on_post = in_r(inf.x, inf.z, stg_tgt.0, stg_tgt.1, 20.0) || in_cover;
+            let on_post = in_r(inf.x, inf.z, stg_tgt.0, stg_tgt.1, 22.0) || in_cover;
             if in_range || (!is_atk && !regroup_fwd && on_post && !mem.intel.ally_under_attack && !raided_oor) { continue; }
             fort_cnt = fort_cnt.saturating_sub(1);
         }
         let aa_urg = obs.enemy_units.iter().any(|e| e.kind == UnitKind::Helicopter && in_r_le(inf.x, inf.z, e.x, e.z, 28.0));
-        let at_urg = near_tank_d2.is_some_and(|d2| d2 <= 26.5 * 26.5) && (!is_atk || fort_cnt < ((infantry.len() * 2) / 3).max(2));
+        // Fortify early (33.5t) against Tanks so Infantry take 0.095x shell damage instead of getting 1-shot!
+        let at_urg = near_tank_d2.is_some_and(|d2| d2 <= 33.5 * 33.5) && (!is_atk || fort_cnt < ((infantry.len() * 3) / 4).max(2));
         if aa_urg || at_urg {
             if since >= 20 { frt_urg.push(inf.id); fort_cnt += 1; }
             continue;
@@ -265,26 +274,29 @@ pub fn micro_infantry(obs: &BotObservation<'_>, mem: &mut TacticalMemory, out_cm
 
         let swarm = obs.enemy_units.iter().filter(|e| e.kind == UnitKind::Infantry && in_r(inf.x, inf.z, e.x, e.z, 15.5)).count() >= 4;
         let raided_elsewhere = (mem.intel.own_under_attack || !mem.bldg_under_fire_until.is_empty()) && near_en_d2.is_none_or(|d2| d2 > 16.5 * 16.5);
-        let at_post = in_r(inf.x, inf.z, stg_tgt.0, stg_tgt.1, 15.0) || in_r(inf.x, inf.z, hx, hz, 32.0);
-        let want_fort = !is_atk && at_post && !raided_elsewhere && (
+        let at_post = in_r(inf.x, inf.z, stg_tgt.0, stg_tgt.1, 20.0) || in_r(inf.x, inf.z, hx, hz, 32.0);
+        let is_spotter = spotter_ids.iter().any(|&(id, _)| id == inf.id);
+        let want_fort = !is_atk && !is_spotter && at_post && !raided_elsewhere && (
             (in_cover && !inf.is_moving())
             || (!swarm && (near_en_d2.is_some_and(|d2| d2 <= 16.5 * 16.5) || (pre_t2_rush && !inf.is_moving() && !in_r(inf.x, inf.z, hx, hz, 6.5))))
-            || (!swarm && !inf.is_moving() && fort_cnt < 4 && in_r(inf.x, inf.z, stg_tgt.0, stg_tgt.1, 15.0))
+            || (!swarm && !inf.is_moving() && fort_cnt < 6 && in_r(inf.x, inf.z, stg_tgt.0, stg_tgt.1, 20.0))
         );
         if want_fort && fort_cnt < max_fort && since >= 24 { frt_tac.push(inf.id); fort_cnt += 1; continue; }
 
-        if micro_infantry_cover_and_aa(obs, mem, inf, is_atk, since, in_cover, raided_elsewhere, near_en_d2, &mut forest_used, out_cmds) {
+        let mid_staged = has_fac && !in_r(hx, hz, stg_tgt.0, stg_tgt.1, 35.0);
+        if !mid_staged && micro_infantry_cover_and_aa(obs, mem, inf, is_atk, since, in_cover, raided_elsewhere, near_en_d2, &mut forest_used, out_cmds) {
             continue;
         }
-        if micro_infantry_support_and_siege(obs, mem, inf, is_atk, since, near_en_d2, forward_spotter_id, tank_centroid, hx, hz, &mut fort_cnt, &mut frt_tac, &mut atk_batches, &mut blast_ids, &mut blast_tgt, out_cmds) {
+        let spotter_side = spotter_ids.iter().find(|&&(id, _)| id == inf.id).map(|&(_, s)| s);
+        if micro_infantry_support_and_siege(obs, mem, params, inf, is_atk, since, near_en_d2, spotter_side, tank_centroid, hx, hz, &mut fort_cnt, &mut frt_tac, &mut atk_batches, &mut blast_ids, &mut blast_tgt, out_cmds) {
             continue;
         }
         if is_atk {
-            let marching = inf.is_moving() && mem.moved_near_recently(inf.id, atk_tgt.0, atk_tgt.1, 6.5);
-            if (!inf.is_busy && since >= 36) || (!marching && since >= 110) || since >= 160 { atk_grp.push(inf.id); }
+            let marching = inf.is_moving() && mem.moved_near_recently(inf.id, atk_tgt.0, atk_tgt.1, 10.0);
+            if (!inf.is_busy && since >= 36) || (!marching && since >= 110) || since >= 170 { atk_grp.push(inf.id); }
         } else {
-            let parked = peaceful_stg && !inf.is_moving() && in_r_le(inf.x, inf.z, stg_tgt.0, stg_tgt.1, 10.5);
-            if !parked && ((!inf.is_busy && since >= 40) || since >= 120) { stg_grp.push(inf.id); }
+            let parked = peaceful_stg && !inf.is_moving() && in_r_le(inf.x, inf.z, stg_tgt.0, stg_tgt.1, 18.0);
+            if !parked && ((!inf.is_busy && since >= 50) || since >= 140) { stg_grp.push(inf.id); }
         }
     }
 

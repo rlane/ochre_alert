@@ -32,7 +32,7 @@ use rts_sim::PlayerCommand;
 use crate::apm::ApmLimiter;
 use crate::competitors::{shipped_genome, CompetitorBot, EvolvableBot};
 use crate::gene::Gene;
-use crate::observe::BotObservation;
+use crate::observe::{BotObservation, ObservedNoise};
 use crate::thoughts::Thought;
 use crate::BotDifficulty;
 
@@ -41,6 +41,8 @@ pub struct Competitor {
     team_id: u8,
     interval: u32,
     next_tick: u32,
+    /// Whether the 1v1 or team tuning has been chosen (needs the first observation).
+    mode_set: bool,
     intel: intel::Intel,
     orders: orders::Orders,
     economy: economy::Economy,
@@ -77,6 +79,7 @@ impl EvolvableBot for Competitor {
             team_id,
             interval,
             next_tick: u32::from(player_id % 3),
+            mode_set: false,
             intel: intel::Intel::default(),
             orders: orders::Orders::default(),
             economy: economy::Economy::new(params),
@@ -111,6 +114,15 @@ impl CompetitorBot for Competitor {
         }
         self.next_tick = obs.tick + self.interval;
 
+        if !self.mode_set {
+            self.mode_set = true;
+            if obs.ally_units.is_empty() && obs.ally_buildings.is_empty() {
+                self.army.params = self.army.params.solo();
+                self.army.solo = true;
+                self.economy.params = self.economy.params.solo();
+            }
+        }
+
         self.intel.update(obs);
         self.orders.sync(obs);
         self.scouts.run(obs, &self.intel, &mut self.orders);
@@ -120,6 +132,10 @@ impl CompetitorBot for Competitor {
         let issued = self.orders.flush(&mut self.apm, obs.tick);
         self.mind.reflect(obs, &self.intel, &self.army, &issued);
         issued
+    }
+
+    fn hear(&mut self, noises: &[ObservedNoise]) {
+        self.intel.hear(noises);
     }
 
     fn take_thought(&mut self) -> Option<Thought> {

@@ -8,7 +8,7 @@ use crate::apm::CommandPriority;
 use crate::narrator::WaveCall;
 use crate::observe::{BotObservation, ObservedUnit};
 
-use super::genes::Params;
+use super::genes::{Params, HOLD_TANKS, JOIN_DISCOUNT};
 use super::intel::{strength, Intel};
 use super::micro::{nearest, step};
 use super::orders::{dist, Orders};
@@ -23,6 +23,10 @@ pub const BASE_RECALL: &str = "base cannot hold alone";
 
 pub struct Army {
     pub(super) params: Params,
+    /// No teammate: hold the midfield, charge unseen guns, and only strike from strength.
+    pub(super) solo: bool,
+    /// The reserve's post is out in the midfield (for `thoughts.rs` only).
+    pub holding: bool,
     pub(super) strike: BTreeSet<u32>,
     regroup_until: u32,
     /// Every Tank sent on the current strike, the dead included.
@@ -76,6 +80,8 @@ impl Army {
     pub fn new(params: Params) -> Self {
         Self {
             params,
+            solo: false,
+            holding: false,
             strike: BTreeSet::new(),
             regroup_until: 0,
             committed: BTreeSet::new(),
@@ -146,7 +152,8 @@ impl Army {
 
         // Reserve: meet intruders, otherwise hold ahead of home. Against a rush, stand by the
         // Barracks and never chase.
-        let rally = intel.along_axis(obs, if intel.rush { 7.0 } else { 24.0 });
+        let rally = self.rally(obs, intel, &reserve);
+        self.holding = dist(rally.0, rally.1, intel.home().0, intel.home().1) > 40.0;
         let reserve_goal = match intruder {
             Some(i) if !intel.rush => (i.x, i.z),
             _ => rally,
@@ -188,6 +195,33 @@ impl Army {
             self.control(obs, intel, orders, &strikers, goal, true, false);
         }
         self.artillery(obs, orders);
+    }
+
+    /// Where the reserve waits: forward in the midfield once it has armor, near home while it is
+    /// small, regrouping or outmatched.
+    fn rally(
+        &self,
+        obs: &BotObservation<'_>,
+        intel: &Intel,
+        reserve: &[&ObservedUnit],
+    ) -> (f32, f32) {
+        if intel.rush {
+            return intel.along_axis(obs, 7.0);
+        }
+        let home = intel.along_axis(obs, 24.0);
+        let tanks = reserve.iter().filter(|u| u.kind == UnitKind::Tank).count();
+        if !self.solo || tanks < HOLD_TANKS || obs.tick < self.regroup_until {
+            return home;
+        }
+        let (hx, hz) = intel.home();
+        let (ex, ez) = intel.enemy_anchor(obs);
+        let front = intel.along_axis(obs, dist(hx, hz, ex, ez) * self.params.forward_hold);
+        let facing = intel.enemy_strength_near(obs, front.0, front.1, 36.0);
+        if facing > power(reserve) * self.params.retreat_ratio {
+            home
+        } else {
+            front
+        }
     }
 
     /// Adds the reserve's Tanks to the strike, with only a few Infantry to spot for them.
@@ -250,11 +284,11 @@ impl Army {
             };
             // A teammate is attacking: two smaller groups together beat one group alone.
             let join = ally_call(obs).is_some()
-                && tanks >= min_tanks.saturating_sub(self.params.join_discount).max(2);
+                && tanks >= min_tanks.saturating_sub(JOIN_DISCOUNT).max(2);
             if obs.tick >= self.regroup_until
                 && !intel.rush
                 && threat < POKE
-                && (join || (tanks >= min_tanks && ready >= needed) || tanks >= self.params.strike_min_tanks + 2 || (near_cap && ready >= 8.0))
+                && (join || (tanks >= min_tanks && ready >= needed) || tanks >= self.params.strike_min_tanks + 2 || (near_cap && ready >= 8.0 && (!self.solo || ready >= needed * 2.0)))
             {
                 self.enlist(&reserve, 0);
                 let reason = match (join, near_cap) {

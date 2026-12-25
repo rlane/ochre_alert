@@ -17,12 +17,7 @@ pub struct SupportState {
 impl SupportState {
     /// Sends the nearest battered Tank to a free Factory: 70 HP/s to full beats losing 400 credits.
     /// Between fights even lightly damaged reserve Tanks go: a full repair costs 18% of a new one.
-    pub fn dock_tanks(
-        &mut self,
-        obs: &BotObservation<'_>,
-        mem: &TacticalMemory,
-        out: &mut Vec<PlayerCommand>,
-    ) {
+    pub fn dock_tanks(&mut self, obs: &BotObservation<'_>, mem: &TacticalMemory, out: &mut Vec<PlayerCommand>) {
         let tick = obs.tick;
         self.docking.retain(|id, sent| {
             obs.my_units.iter().any(|u| {
@@ -49,12 +44,8 @@ impl SupportState {
             });
         if let Some((unit, building_id, _)) = best(candidates, |c| c.2) {
             self.docking.insert(unit, tick);
-            out.push(PlayerCommand::RepairAtBuilding {
-                player_id: obs.player_id,
-                unit_ids: vec![unit],
-                building_id,
-                shift_queue: false,
-            });
+            let (player_id, unit_ids, shift_queue) = (obs.player_id, vec![unit], false);
+            out.push(PlayerCommand::RepairAtBuilding { player_id, unit_ids, building_id, shift_queue });
         }
     }
 

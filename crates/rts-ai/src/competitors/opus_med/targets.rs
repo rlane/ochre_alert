@@ -12,11 +12,7 @@ pub const TANK_STANDOFF: f32 = 38.0;
 const INF_FLANK_STANDOFF: f32 = 10.5;
 
 /// Remembered enemy base, else the best unexplored (then shrouded) sector far from home.
-pub fn pick_exploration_target(
-    obs: &BotObservation<'_>,
-    mem: &TacticalMemory,
-    scout_phase: u32,
-) -> (f32, f32) {
+pub fn pick_exploration_target(obs: &BotObservation<'_>, mem: &TacticalMemory, scout_phase: u32) -> (f32, f32) {
     let sites = &mem.remembered_enemy_buildings;
     if !sites.is_empty() {
         return sites[(scout_phase as usize) % sites.len()];

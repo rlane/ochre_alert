@@ -8,6 +8,7 @@ use crate::apm::CommandPriority;
 use crate::observe::{BotObservation, ObservedUnit};
 
 use super::army::Army;
+use super::genes::SIDESTEP;
 use super::intel::Intel;
 use super::orders::{dist, Orders};
 
@@ -67,6 +68,29 @@ fn sidestep(
     let side = if (u.x - cx) * px + (u.z - cz) * pz >= 0.0 { reach } else { -reach };
     let (x, z) = obs.find_nearest_fair_passable(UnitKind::Tank, u.x + px * side, u.z + pz * side, 6);
     orders.move_to(obs, CommandPriority::TacticalMicro, &[u], x, z);
+}
+
+/// The nearest enemy cannon we hear but cannot see, when our idle Tanks outnumber the guns.
+/// Cannons out-range Tank sight, so standing still under them only loses.
+fn heard_guns(intel: &Intel, tanks: &[&ObservedUnit]) -> Option<(f32, f32)> {
+    let healthy = tanks.iter().filter(|u| u.hp > u.max_hp * 0.5).count();
+    if healthy < 4 {
+        return None;
+    }
+    let n = tanks.len() as f32;
+    let cx = tanks.iter().map(|u| u.x).sum::<f32>() / n;
+    let cz = tanks.iter().map(|u| u.z).sum::<f32>() / n;
+    let guns: Vec<(f32, f32)> = intel
+        .guns
+        .iter()
+        .copied()
+        .filter(|&(x, z)| dist(x, z, cx, cz) < 75.0)
+        .collect();
+    if guns.len() > healthy {
+        return None;
+    }
+    guns.into_iter()
+        .min_by(|a, b| dist(a.0, a.1, cx, cz).total_cmp(&dist(b.0, b.1, cx, cz)))
 }
 
 impl Army {
@@ -172,7 +196,9 @@ impl Army {
         let screen =
             obs.find_nearest_fair_passable(UnitKind::Infantry, screen.0, screen.1, 8);
         settle(orders, inf_march, screen.0, screen.1, 7.0);
-        settle(orders, tank_march, goal.0, goal.1, 8.0);
+        let guns = if self.solo { heard_guns(intel, &tank_march) } else { None };
+        let (tx, tz) = guns.unwrap_or(goal);
+        settle(orders, tank_march, tx, tz, 8.0);
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -230,7 +256,7 @@ impl Army {
             });
         if let Some(t) = target {
             if u.is_lof_blocked() {
-                sidestep(obs, orders, u, group, (t.x, t.z), self.params.sidestep);
+                sidestep(obs, orders, u, group, (t.x, t.z), SIDESTEP);
                 return;
             }
             attacks.entry(t.id).or_default().push(u);

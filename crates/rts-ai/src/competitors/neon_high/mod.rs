@@ -100,9 +100,9 @@ impl CompetitorBot for Competitor {
         let full_tech = self.difficulty != BotDifficulty::Easy;
 
         planner::plan_production(obs, &self.memory, &self.params, self.focus, full_tech, rally, &mut cmds);
-        support::micro_support_abilities(obs, &mut self.memory, &mut cmds);
+        support::micro_support_abilities(obs, &mut self.memory, &self.params, &mut cmds);
         engineers::micro_engineers(obs, &mut self.memory, &self.params, self.focus, full_tech, &mut cmds);
-        infantry::micro_infantry(obs, &mut self.memory, &mut cmds);
+        infantry::micro_infantry(obs, &mut self.memory, &self.params, &mut cmds);
         tanks::micro_tanks(obs, &mut self.memory, &self.params, &mut cmds);
         helicopters::micro_helicopters(obs, &mut self.memory, &mut cmds);
 

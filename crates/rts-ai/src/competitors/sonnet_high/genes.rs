@@ -26,9 +26,33 @@ crate::gene::genes! {
         reinforce_power: f32 = 9.0, 3.0..=20.0;
         /// Break off once this share of the Tanks sent forward has been destroyed.
         abort_loss: f32 = 0.3, 0.1..=0.8;
-        /// Tanks fewer than usual that still join a teammate's strike.
-        join_discount: usize = 2, 0..=4;
-        /// How far a Tank steps sideways when a friend blocks its shot.
-        sidestep: f32 = 6.0, 3.0..=10.0;
+        /// 1v1 value of `strike_min_tanks`; high means hold the midfield rather than attack.
+        solo_strike_tanks: usize = 26, 3..=30;
+        /// 1v1: share of the way to the enemy base where the reserve holds (0.5 is the center).
+        forward_hold: f32 = 0.42, 0.1..=0.55;
+    }
+}
+
+/// Tanks fewer than usual that still join a teammate's strike.
+pub const JOIN_DISCOUNT: usize = 3;
+/// How far a Tank steps sideways when a friend blocks its shot.
+pub const SIDESTEP: f32 = 5.6295;
+/// 1v1 values of `retreat_ratio`, `engage_range` and `screen_infantry`.
+const SOLO_RETREAT_RATIO: f32 = 1.3;
+const SOLO_ENGAGE_RANGE: f32 = 52.0;
+const SOLO_SCREEN: usize = 8;
+/// 1v1: reserve Tanks needed before it leaves home for the forward position.
+pub const HOLD_TANKS: usize = 4;
+
+impl Params {
+    /// The 1v1 set: games without a teammate are tuned apart from team games.
+    pub fn solo(self) -> Self {
+        Self {
+            strike_min_tanks: self.solo_strike_tanks,
+            retreat_ratio: SOLO_RETREAT_RATIO,
+            engage_range: SOLO_ENGAGE_RANGE,
+            screen_infantry: SOLO_SCREEN,
+            ..self
+        }
     }
 }

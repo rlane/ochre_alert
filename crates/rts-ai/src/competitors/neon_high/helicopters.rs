@@ -23,43 +23,27 @@ pub fn micro_helicopters(obs: &BotObservation<'_>, mem: &mut TacticalMemory, out
     let mut reserved_pads: BTreeSet<u32> = BTreeSet::new();
     let (mut strike_ids, mut strike_tgt): (Vec<u32>, Option<(f32, f32)>) = (Vec::new(), None);
     let mut intercept_batches: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
-
     for heli in &helis {
         if heli.is_docked() { continue; }
         let since = mem.ticks_since_order(obs.tick, heli.id);
-
-        // 1. Helipad Reload & Dock Repair
         let near_kill = obs.enemy_units.iter().any(|e| matches!(e.kind, UnitKind::Tank | UnitKind::Helicopter) && e.hp <= 170.0 && in_r(heli.x, heli.z, e.x, e.z, 23.0));
-        let needs_reload = heli.rocket_count == 0 || heli.is_low_ammo() || (heli.rocket_count <= 1 && !near_kill)
-            || (heli.rocket_count < max_rockets && heli.hp < heli.max_hp * 0.52) || heli.hp < heli.max_hp * 0.45;
+        let needs_reload = heli.rocket_count == 0 || heli.is_low_ammo() || (heli.rocket_count <= 1 && !near_kill) || (heli.rocket_count < max_rockets && heli.hp < heli.max_hp * 0.52) || heli.hp < heli.max_hp * 0.45;
         if needs_reload || mem.reloading_helis.contains(&heli.id) || mem.docking_units.contains(&heli.id) {
-            if heli.rocket_count >= max_rockets && heli.hp >= heli.max_hp * 0.92 {
-                mem.reloading_helis.remove(&heli.id);
-                mem.docking_units.remove(&heli.id);
-            } else if !pads.is_empty() {
+            if heli.rocket_count >= max_rockets && heli.hp >= heli.max_hp * 0.92 { mem.reloading_helis.remove(&heli.id); mem.docking_units.remove(&heli.id); }
+            else if !pads.is_empty() {
                 let ordered = mem.reloading_helis.contains(&heli.id) || mem.docking_units.contains(&heli.id);
                 let at_pad = pads.iter().any(|p| in_r_le(heli.x, heli.z, p.x, p.z, 4.5));
                 if !ordered || (!at_pad && !heli.is_busy && since >= 140) {
-                    let pad = min_score(pads.iter().copied(), |p| {
-                        (if p.is_reloading_heli() || p.is_repairing_unit() || reserved_pads.contains(&p.id) { 1200.0 } else { 0.0 }) + dist_sq(heli.x, heli.z, p.x, p.z)
-                    }).unwrap();
+                    let pad = min_score(pads.iter().copied(), |p| (if p.is_reloading_heli() || p.is_repairing_unit() || reserved_pads.contains(&p.id) { 1200.0 } else { 0.0 }) + dist_sq(heli.x, heli.z, p.x, p.z)).unwrap();
                     reserved_pads.insert(pad.id);
-                    if heli.hp < heli.max_hp * 0.80 {
-                        push_dock(out_cmds, CommandPriority::CriticalSurvival, obs.player_id, vec![heli.id], pad.id);
-                    } else {
-                        out_cmds.push((CommandPriority::CriticalSurvival, PlayerCommand::HelipadReload {
-                            player_id: obs.player_id, heli_ids: vec![heli.id], helipad_id: pad.id, shift_queue: false,
-                        }));
-                    }
+                    if heli.hp < heli.max_hp * 0.80 { push_dock(out_cmds, CommandPriority::CriticalSurvival, obs.player_id, vec![heli.id], pad.id); }
+                    else { out_cmds.push((CommandPriority::CriticalSurvival, PlayerCommand::HelipadReload { player_id: obs.player_id, heli_ids: vec![heli.id], helipad_id: pad.id, shift_queue: false })); }
                 }
                 continue;
             }
         }
-
-        // 2. Emergency Anti-AA Evasion & 3. Air-to-Air / Ground Strike / Recon
         let aa: Vec<(f32, f32)> = obs.enemy_units.iter().filter(|e| is_heli_aa_threat(e) && in_r(heli.x, heli.z, e.x, e.z, 28.8)).map(|e| (e.x, e.z))
-            .chain(obs.civilian_buildings.iter().filter(|c| c.team != obs.team_id && mem.contested_civ_buildings.contains_key(&c.id) && in_r(heli.x, heli.z, c.x, c.z, 28.8 + civ_rad(c))).map(|c| (c.x, c.z)))
-            .collect();
+            .chain(obs.civilian_buildings.iter().filter(|c| c.team != obs.team_id && mem.contested_civ_buildings.contains_key(&c.id) && in_r(heli.x, heli.z, c.x, c.z, 28.8 + civ_rad(c))).map(|c| (c.x, c.z))).collect();
         if !aa.is_empty() {
             if since >= 10 {
                 let (ax, az) = (aa.iter().map(|p| p.0).sum::<f32>() / aa.len() as f32, aa.iter().map(|p| p.1).sum::<f32>() / aa.len() as f32);
@@ -78,38 +62,24 @@ pub fn micro_helicopters(obs: &BotObservation<'_>, mem: &mut TacticalMemory, out
                 continue;
             }
         }
-        let ground_tgt = min_score(
-            obs.enemy_units.iter().filter(|e| matches!(e.kind, UnitKind::Tank | UnitKind::Engineer) || (e.kind == UnitKind::Infantry && e.is_moving()) || in_r(e.x, e.z, hx, hz, 52.0)),
-            |e| dist(heli.x, heli.z, e.x, e.z) * match e.kind { UnitKind::Tank => 0.42, UnitKind::Engineer => 0.58, UnitKind::Infantry => 1.35, UnitKind::Helicopter => 99.0 } + hp_frac(e.hp, e.max_hp) * 12.0,
-        ).map(|e| (e.x, e.z))
+        let ground_tgt = min_score(obs.enemy_units.iter().filter(|e| matches!(e.kind, UnitKind::Tank | UnitKind::Engineer) || (e.kind == UnitKind::Infantry && e.is_moving()) || in_r(e.x, e.z, hx, hz, 52.0)), |e| dist(heli.x, heli.z, e.x, e.z) * match e.kind { UnitKind::Tank => 0.42, UnitKind::Engineer => 0.58, UnitKind::Infantry => 1.35, UnitKind::Helicopter => 99.0 } + hp_frac(e.hp, e.max_hp) * 12.0).map(|e| (e.x, e.z))
             .or_else(|| min_score(obs.enemy_buildings.iter().filter(|b| b.kind.is_production()), |b| dist(heli.x, heli.z, b.x, b.z) + hp_frac(b.hp, b.max_hp) * 24.0).map(|b| (b.x, b.z)));
         if let Some((tx, tz)) = ground_tgt {
-            let aa_guard = obs.enemy_units.iter().any(|e| is_heli_aa_threat(e) && in_r(e.x, e.z, tx, tz, 20.0));
-            let standoff: f32 = if aa_guard { 32.5 } else if heli.rocket_count > 0 { 19.2 } else { 15.5 };
+            let standoff: f32 = if obs.enemy_units.iter().any(|e| is_heli_aa_threat(e) && in_r(e.x, e.z, tx, tz, 20.0)) { 32.5 } else if heli.rocket_count > 0 { 19.2 } else { 15.5 };
             if !heli.is_moving() && ((standoff - 2.2).powi(2)..=(standoff + 2.2).powi(2)).contains(&dist_sq(heli.x, heli.z, tx, tz)) { continue; }
             let (sx, sz) = safe_heli_standoff(obs, tx, tz, hx, hz, standoff);
-            if !mem.moved_near_recently(heli.id, sx, sz, 3.0) || !heli.is_busy {
-                strike_ids.push(heli.id);
-                if strike_tgt.is_none() { strike_tgt = Some((sx, sz)); }
-            }
-            continue;
-        }
-        let (sx, sz) = pick_exploration_target(obs, hx, hz, &mem.remembered_enemy_buildings, mem.scout_phase.wrapping_add(heli.id), true);
-        if !mem.moved_near_recently(heli.id, sx, sz, 6.0) || !heli.is_busy {
-            push_move(out_cmds, CommandPriority::ArmyMovement, obs.player_id, vec![heli.id], sx, sz);
+            if !mem.moved_near_recently(heli.id, sx, sz, 3.0) || !heli.is_busy { strike_ids.push(heli.id); if strike_tgt.is_none() { strike_tgt = Some((sx, sz)); } }
+        } else {
+            let (sx, sz) = pick_exploration_target(obs, hx, hz, &mem.remembered_enemy_buildings, mem.scout_phase.wrapping_add(heli.id), true);
+            if !mem.moved_near_recently(heli.id, sx, sz, 6.0) || !heli.is_busy { push_move(out_cmds, CommandPriority::ArmyMovement, obs.player_id, vec![heli.id], sx, sz); }
         }
     }
-
     for (tid, hids) in intercept_batches { push_attack(out_cmds, CommandPriority::TacticalMicro, obs.player_id, hids, tid); }
-    if !strike_ids.is_empty() {
-        if let Some((sx, sz)) = strike_tgt {
-            if strike_ids.len() >= 2 {
-                let (cx, cz) = unit_group_centroid(&helis, &strike_ids, hx, hz);
-                push_formation(out_cmds, CommandPriority::TacticalMicro, obs.player_id, strike_ids, sx, sz, (sz - cz).atan2(sx - cx), 4.3);
-            } else {
-                push_move(out_cmds, CommandPriority::TacticalMicro, obs.player_id, strike_ids, sx, sz);
-            }
-        }
+    if let (false, Some((sx, sz))) = (strike_ids.is_empty(), strike_tgt) {
+        if strike_ids.len() >= 2 {
+            let (cx, cz) = unit_group_centroid(&helis, &strike_ids, hx, hz);
+            push_formation(out_cmds, CommandPriority::TacticalMicro, obs.player_id, strike_ids, sx, sz, (sz - cz).atan2(sx - cx), 4.3);
+        } else { push_move(out_cmds, CommandPriority::TacticalMicro, obs.player_id, strike_ids, sx, sz); }
     }
 }
 

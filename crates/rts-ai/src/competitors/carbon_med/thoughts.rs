@@ -19,6 +19,7 @@ pub struct Mind {
     opened: bool,
     rushed: bool,
     saving_factory: bool,
+    recalling: bool,
 }
 
 /// Stores `now` and reports whether it differs from before.
@@ -35,6 +36,7 @@ impl Mind {
             opened: false,
             rushed: false,
             saving_factory: false,
+            recalling: false,
         }
     }
 
@@ -78,6 +80,12 @@ impl Mind {
                 mem.recent_enemy_tanks
             );
             shifts.push(Draft::new("second_factory", why));
+        }
+        if edge(&mut self.recalling, !mem.recalling_tank_ids.is_empty()) && self.recalling {
+            shifts.push(Draft::new(
+                "base_recall",
+                format!("recalling {} tanks, threat {:.1}", mem.recalling_tank_ids.len(), mem.base_intruder_pwr),
+            ));
         }
         if let Some(change) = self.wave.update(
             obs,
@@ -189,6 +197,11 @@ const LINES: Script = &[
             "We are winning enough to franchise. Saving for a second Factory.",
             "Demand exceeds supply. Budgeting for another Factory.",
             "Profits are up. Time to double the production line.",
+    ]),
+    ("base_recall", &[
+            "Headquarters is under fire. Recalling the armored division at once.",
+            "Protect the plant! Assets mean nothing if the office burns.",
+            "Emergency board meeting at home base. All tanks report back.",
     ]),
     ("early", &[
             "Groundbreaking ceremony underway. Please admire the Barracks.",

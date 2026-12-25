@@ -149,31 +149,16 @@ pub fn find_build_site(obs: &BotObservation<'_>, kind: BuildingKind, anchor_x: f
         let (sx, sz) = (snap_build_center(anchor_x, fx), snap_build_center(anchor_z, fz));
         if !is_failed(sx, sz) && is_valid_build_site(obs, kind, sx, sz) { return Some((sx, sz)); }
     }
-    for ring in 1..=38 {
-        let (radius, samples) = (if ring == 1 && obs.my_buildings.is_empty() { 3.8 } else { (ring as f32) * 3.0 + 1.0 }, (8 + ring * 3).min(64));
-        for s in 0..samples {
-            let step_idx = if s % 2 == 0 { (s / 2) as f32 } else { -(((s + 1) / 2) as f32) };
-            let ang = base_angle + step_idx * (std::f32::consts::TAU / (samples as f32));
-            let (cx, cz) = (snap_build_center(anchor_x + ang.cos() * radius, fx), snap_build_center(anchor_z + ang.sin() * radius, fz));
-            if !is_failed(cx, cz) && is_valid_build_site(obs, kind, cx, cz) { return Some((cx, cz)); }
-        }
-    }
-
-    let (base_ix, base_iz) = (snap_build_center(anchor_x, fx), snap_build_center(anchor_z, fz));
-    for relaxed in [false, true] {
-        for r in 2..=(if relaxed { 48_i32 } else { 34_i32 }) {
-            let mut best_in_ring: Option<(f32, f32, f32)> = None;
-            for dz in -r..=r {
-                for dx in -r..=r {
-                    if dx.abs() != r && dz.abs() != r { continue; }
-                    let (cx, cz) = (base_ix + (dx * 2) as f32, base_iz + (dz * 2) as f32);
-                    if !is_failed(cx, cz) && if relaxed { is_valid_build_site_relaxed(obs, kind, cx, cz) } else { is_valid_build_site(obs, kind, cx, cz) } {
-                        let d2 = (cx - anchor_x).powi(2) + (cz - anchor_z).powi(2);
-                        if best_in_ring.is_none_or(|b| d2 < b.0) { best_in_ring = Some((d2, cx, cz)); }
-                    }
-                }
+    for (relaxed, max_ring) in [(false, 38), (true, 46)] {
+        for ring in 1..=max_ring {
+            let (radius, samples) = (if !relaxed && ring == 1 && obs.my_buildings.is_empty() { 3.8 } else { (ring as f32) * 3.0 + 1.0 }, (8 + ring * 3).min(64));
+            for s in 0..samples {
+                let step_idx = if s % 2 == 0 { (s / 2) as f32 } else { -(((s + 1) / 2) as f32) };
+                let ang = base_angle + step_idx * (std::f32::consts::TAU / (samples as f32));
+                let (cx, cz) = (snap_build_center(anchor_x + ang.cos() * radius, fx), snap_build_center(anchor_z + ang.sin() * radius, fz));
+                let ok = if relaxed { is_valid_build_site_relaxed(obs, kind, cx, cz) } else { is_valid_build_site(obs, kind, cx, cz) };
+                if !is_failed(cx, cz) && ok { return Some((cx, cz)); }
             }
-            if let Some((_, bx, bz)) = best_in_ring { return Some((bx, bz)); }
         }
     }
     None

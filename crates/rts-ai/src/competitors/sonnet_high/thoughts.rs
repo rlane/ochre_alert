@@ -20,6 +20,7 @@ pub struct Mind {
     opened: bool,
     rushed: bool,
     rush_hot: bool,
+    held: bool,
 }
 
 /// Stores `now` and reports whether it differs from before.
@@ -36,6 +37,7 @@ impl Mind {
             opened: false,
             rushed: false,
             rush_hot: false,
+            held: false,
         }
     }
 
@@ -75,6 +77,10 @@ impl Mind {
         }
         if edge(&mut self.rush_hot, intel.hot) && self.rush_hot {
             shifts.push(Draft::new("rush_hot", why()));
+        }
+        if edge(&mut self.held, army.holding) && self.held {
+            let why = format!("own {}", report.mine);
+            shifts.push(Draft::new("hold_midfield", why));
         }
         if let Some(change) =
             self.wave
@@ -128,6 +134,11 @@ const LINES: Script = &[
             "A derrick nods for us now. {derricks} in all, bowing to the dusk.",
             "Oil rises, dark and patient. It is ours.",
             "We raised our colors on the derrick. The wind approves.",
+    ]),
+    ("hold_midfield", &[
+            "Forward to the middle ground. Let them walk into our evening.",
+            "We pitch our line where the two roads of the war cross.",
+            "Not their gate, not our hearth: the wide field between.",
     ]),
     ("derrick_lost", &[
             "The derrick bows to another flag tonight.",

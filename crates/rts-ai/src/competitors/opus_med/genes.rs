@@ -5,8 +5,8 @@
 
 crate::gene::genes! {
     pub struct Params {
-        /// Combat power floor for a wave (Infantry = 1, Tank = 4.2).
-        launch_power: f32 = 28.0, 16.0..=44.0;
+        /// A wave turns back once our power falls below this share of what its launch needed.
+        give_up: f32 = 0.55, 0.3..=0.9;
         /// Launch margin demanded over the symmetric-economy estimate; fades by 0.3 in 3 minutes.
         prior_margin: f32 = 1.65, 1.1..=2.4;
         /// Multiplier on the launch power floor in team games.
@@ -27,8 +27,8 @@ crate::gene::genes! {
         team_parity_sec: f32 = 780.0, 600.0..=960.0;
         /// Own Tanks from which on credits for an artillery barrage are held back.
         chest_tanks: usize = 18, 4..=24;
-        /// Standing enemy Tanks in one cluster that are worth a barrage.
-        barrage_worth: f32 = 4.0, 2.0..=10.0;
+        /// Most Tanks we build; the money beyond that goes into Infantry.
+        tank_cap: usize = 32, 18..=34;
     }
 }
 

@@ -5,11 +5,12 @@ use rts_sim::vars::defaults;
 
 use crate::apm::CommandPriority;
 use crate::observe::{BotObservation, ObservedUnit};
+use super::genes::Params;
 use super::geo::pick_ground_combat_target;
 use super::helpers::{has_complete, in_r, push_ping, step_along, CmdVec};
 use super::state::TacticalMemory;
 
-pub fn micro_support_abilities(obs: &BotObservation<'_>, mem: &mut TacticalMemory, out_cmds: &mut CmdVec) {
+pub fn micro_support_abilities(obs: &BotObservation<'_>, mem: &mut TacticalMemory, params: &Params, out_cmds: &mut CmdVec) {
     let (hx, hz) = mem.home(obs);
     let has_fac = has_complete(obs, BuildingKind::Factory);
 
@@ -77,14 +78,17 @@ pub fn micro_support_abilities(obs: &BotObservation<'_>, mem: &mut TacticalMemor
         }
     }
 
-    // 4. Team-only Map Pings
-    if (!obs.ally_buildings.is_empty() || !obs.ally_units.is_empty()) && obs.tick.saturating_sub(mem.last_ping_tick) >= 140 {
+    // 4. Team-only Map Pings (Defend home, Attack sync, or Repair = coordinated wave pullback)
+    if (!obs.ally_buildings.is_empty() || !obs.ally_units.is_empty()) && obs.tick.saturating_sub(mem.last_ping_tick) >= 80 {
         if mem.intel.own_bldg_taking_heavy_dmg || mem.intel.enemy_tanks_near_base >= 2 {
             push_ping(out_cmds, obs.player_id, MapPingKind::Defend, hx, hz);
+        } else if obs.tick.saturating_sub(mem.last_abort_tick) <= 24 && mem.committed_attackers.is_empty() {
+            let (sx, sz) = mem.staging_point(obs, params, 18.0);
+            push_ping(out_cmds, obs.player_id, MapPingKind::Repair, sx, sz);
         } else if obs.tick.saturating_sub(mem.wave_state_tick) <= 24
-            && obs.my_units.iter().filter(|u| u.kind == UnitKind::Tank && mem.committed_attackers.contains(&u.id)).count() >= 6
+            && obs.my_units.iter().filter(|u| u.kind == UnitKind::Tank && mem.committed_attackers.contains(&u.id)).count() >= 5
         {
-            let (tx, tz) = pick_ground_combat_target(obs, mem, true, true);
+            let (tx, tz) = pick_ground_combat_target(obs, mem, params, true, true);
             push_ping(out_cmds, obs.player_id, MapPingKind::Attack, tx, tz);
         }
     }

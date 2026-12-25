@@ -68,39 +68,24 @@ pub fn micro_helicopters(obs: &BotObservation<'_>, mem: &mut TacticalMemory, out
             sc(a).total_cmp(&sc(b))
         });
 
-        if let Some(target) = best_unit {
-            if target.kind == UnitKind::Helicopter && heli.rocket_count > 0 {
-                if mem.needs_attack_order(heli, target.id, obs.tick, 22) { out_cmds.push(PrioritizedCmd::attack(CommandPriority::TacticalMicro, obs.player_id, vec![heli.id], target.id, target.x, target.z)); }
+        if let Some((tid, tx, tz, standoff, cd, aa_cap)) = best_unit.map(|t| (t.id, t.x, t.z, if t.kind == UnitKind::Infantry || heli.rocket_count == 0 { 15.6 } else { 19.2 }, 24u32, if has_friendly_tanks { 1 } else { 2 }))
+            .or_else(|| obs.enemy_buildings.iter().filter(|b| b.kind.is_production()).min_by(|a, b| (dist_sq(heli.x, heli.z, a.x, a.z).sqrt() + (a.hp / a.max_hp.max(1.0)) * 28.0).total_cmp(&(dist_sq(heli.x, heli.z, b.x, b.z).sqrt() + (b.hp / b.max_hp.max(1.0)) * 28.0))).map(|b| (b.id, b.x, b.z, if heli.rocket_count > 0 { 19.2 } else { 15.8 }, 32u32, if has_friendly_tanks { 1 } else { 99 })))
+        {
+            if best_unit.is_some_and(|t| t.kind == UnitKind::Helicopter) && heli.rocket_count > 0 {
+                if mem.needs_attack_order(heli, tid, obs.tick, 22) { out_cmds.push(PrioritizedCmd::attack(CommandPriority::TacticalMicro, obs.player_id, vec![heli.id], tid, tx, tz)); }
                 continue;
             }
-            let standoff = if target.kind == UnitKind::Infantry || heli.rocket_count == 0 { 15.6 } else { 19.2 };
-            let (hx, hz) = pick_safe_heli_hover(obs, mem, heli, target.x, target.z, standoff, home_x, home_z, &claimed_hover_pts);
+            let (hx, hz) = pick_safe_heli_hover(obs, mem, heli, tx, tz, standoff, home_x, home_z, &claimed_hover_pts);
             let aa_hover = count_enemy_aa_at(obs, mem, hx, hz, 28.8);
-            if aa_hover >= 2 || (aa_hover >= 1 && has_friendly_tanks) {
-                let (ax, az) = pick_safe_heli_hover(obs, mem, heli, target.x, target.z, 33.5, home_x, home_z, &claimed_hover_pts);
+            if aa_hover >= aa_cap {
+                let (ax, az) = pick_safe_heli_hover(obs, mem, heli, tx, tz, 33.5, home_x, home_z, &claimed_hover_pts);
                 claimed_hover_pts.push((ax, az));
                 mem.push_move(obs, out_cmds, if aa_danger { CommandPriority::CriticalSurvival } else { CommandPriority::TacticalMicro }, heli, ax, az, 16, 2.5);
             } else if aa_danger || aa_hover >= 1 {
                 claimed_hover_pts.push((hx, hz));
-                mem.push_move(obs, out_cmds, CommandPriority::TacticalMicro, heli, hx, hz, 16, 2.2);
-            } else if mem.needs_attack_order(heli, target.id, obs.tick, 26) {
-                out_cmds.push(PrioritizedCmd::attack(CommandPriority::TacticalMicro, obs.player_id, vec![heli.id], target.id, target.x, target.z));
-            }
-            continue;
-        }
-
-        if let Some(bldg) = obs.enemy_buildings.iter().filter(|b| b.kind.is_production()).min_by(|a, b| (dist_sq(heli.x, heli.z, a.x, a.z).sqrt() + (a.hp / a.max_hp.max(1.0)) * 28.0).total_cmp(&(dist_sq(heli.x, heli.z, b.x, b.z).sqrt() + (b.hp / b.max_hp.max(1.0)) * 28.0))) {
-            let (hx, hz) = pick_safe_heli_hover(obs, mem, heli, bldg.x, bldg.z, if heli.rocket_count > 0 { 19.2 } else { 15.8 }, home_x, home_z, &claimed_hover_pts);
-            let aa_hover = count_enemy_aa_at(obs, mem, hx, hz, 28.8);
-            if aa_hover >= 1 && has_friendly_tanks {
-                let (ax, az) = pick_safe_heli_hover(obs, mem, heli, bldg.x, bldg.z, 33.5, home_x, home_z, &claimed_hover_pts);
-                claimed_hover_pts.push((ax, az));
-                mem.push_move(obs, out_cmds, CommandPriority::TacticalMicro, heli, ax, az, 18, 2.5);
-            } else if aa_danger || aa_hover >= 1 {
-                claimed_hover_pts.push((hx, hz));
-                mem.push_move(obs, out_cmds, CommandPriority::TacticalMicro, heli, hx, hz, 18, 2.4);
-            } else if mem.needs_attack_order(heli, bldg.id, obs.tick, 32) {
-                out_cmds.push(PrioritizedCmd::attack(CommandPriority::TacticalMicro, obs.player_id, vec![heli.id], bldg.id, bldg.x, bldg.z));
+                mem.push_move(obs, out_cmds, CommandPriority::TacticalMicro, heli, hx, hz, 16, 2.3);
+            } else if mem.needs_attack_order(heli, tid, obs.tick, cd) {
+                out_cmds.push(PrioritizedCmd::attack(CommandPriority::TacticalMicro, obs.player_id, vec![heli.id], tid, tx, tz));
             }
             continue;
         }

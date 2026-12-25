@@ -18,17 +18,39 @@
 - `geom.rs` — distances, filters, `siege_arc_point`, `blast_zone`
 - `thoughts.rs` — what the bot says about its strategy (reads state only, playbook 2c); `Mind::reflect`, `LINES`
 
-## Current State (Round 14, same sim as Round 13)
+## Current State (Round 15; timeouts now score 50% midfield, games last 25 min)
 - **Identity:** three Engineers (1v1) that find Derricks themselves, Factory ~160-185s, small Infantry
   screen, Tanks that win the first fight near home, then one superior wave straight at the base.
-- **The defender wins an even Tank battle.** Attacking first at parity is the worst thing we tried, so
-  teams wait for the rival's wave, break it, and press only with a real edge (`press_margin`).
-- **Barrages (2v2):** 1000 cr at >= 4 standing Tanks in view, paid from money the single Factory cannot
-  spend; `chest_tanks` starts saving for one. 1v1 plays as in Round 13 except for the salvage rule.
-- **Salvage:** Engineers skip wrecks within 56 tiles of two firing guns (they fell 6 -> 0 per battle).
-- `storm_guns` drives at guns heard in the fog; `falls_back` makes a beaten wave leave together.
+- **The defender wins an even Tank battle.** Teams wait for the rival's wave, break it, and press only
+  with a real edge (`press_margin`).
+- **Barrages (2v2):** 1000 cr at >= 4 standing Tanks in view; `chest_tanks` starts saving for one.
+- **Tank cap** was a hidden 21 (supply share 0.52): from 600s on, money went into Infantry. Now gene
+  `tank_cap` (32). More decisive games, no measurable score change in the mirror.
+- **`closing` (1425-1500s):** waves not yet at the enemy base and the whole reserve go to the edge of the
+  midfield, unless the base is hurt or raided. Assumes the official 25 min limit.
+- **`may_raid`:** one idle Engineer captures enemy-half Derricks already in view; pauses 60s after a loss.
+- `give_up` (was a fixed 0.55) is a gene; `launch_power` (16) and `barrage_worth` (4) are constants.
 
-## Round 14 evals (`mini`, 64 games; +-6 points is noise)
+## Round 15 evals (`mini`, 64 games, `--max-mins 25`; +-6 points is noise)
+  | step | opponent | mode | score (W-L-TO) |
+  | :-- | :-- | :--: | :--: |
+  | baseline (18 min limit!) | carbon_med | 1v1 | 50.9% (19-18-27) |
+  | + `may_raid` | prev1 | 1v1 | 50.7% (11-10-43) |
+  | + walk to unseen Derricks, army waits at the midfield (REVERTED) | prev1 | 1v1 | 43.9% (9-18-37) |
+  | same, midfield only when ahead or in the last 2 min (REVERTED) | prev1 | 1v1 | 39.2% (8-22-34) |
+  | `may_raid` + closing from 1380s + give_up 0.35 (REVERTED) | prev1 | 1v1 | 44.1% (11-19-34) |
+  | `may_raid` + closing from 1425s + give_up 0.55 | prev1 | 1v1 | 49.5% (10-11-43) |
+  | + up to 32 Tanks (**shipped**) | prev1 | 1v1 | 48.4% (16-18-30) |
+  | same build | prev1 | 2v2 | 52.3% (8-6-50) |
+  | same build | carbon_med | 2v2 | 50.2% (21-20-23); urban 76%, alpine and farmland 36% |
+- No step beat the noise. The shipped build was not run against carbon_med in 1v1.
+- Walking an Engineer to the mirror image of a known Derrick fails: enemy pickets near the center turn
+  him back or kill him, and the base then lacks its third Engineer.
+- Derrick seconds x 10 (~40,000 per side) dwarf units at the center (~8,000): only a 4th Derrick held
+  for long moves the midfield half.
+- The folder is at 2,999 of 3,000 lines: prune before adding. `check`, `eval` and `trace` default to 18 min: always pass `--max-mins 25`.
+
+## Round 14 evals (old scoring, 18 min)
   | step | opponent | mode | score (W-L-TO) |
   | :-- | :-- | :--: | :--: |
   | baseline (R13 genome) | prev2 | 2v2 | 57.1% (16-5-43) |
@@ -50,7 +72,8 @@
 - REJECTED: idle reserve raiding Derricks (R6), rush all-in, no regrouping near known enemies (R12).
 
 ## Ideas for Next Round
-- Two patient teams still time out (58 of 64 vs prev1). Attack only after a barrage has landed.
-- Both teams' waves arrive strung out at the rival base and lose to parked guns there: gather out of
-  cannon range (60 tiles) before the last leg.
-- Kill booking looks too optimistic: the prior sat ~20 power under the real enemy after big battles.
+- Every retreat reads "wave depleted" and none "outgunned", because the threshold follows the inflated
+  launch need. Compare with enemies seen and heard near the wave instead.
+- 2v2 vs carbon_med loses on alpine and farmland (36%): trace those maps first.
+- Clear the enemy pickets with 3-4 Tanks around 300-450s, then send the Engineer behind them.
+- Waves arrive strung out at the rival base and lose to parked guns: gather 60 tiles away first.

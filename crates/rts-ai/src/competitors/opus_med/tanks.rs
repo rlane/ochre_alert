@@ -7,7 +7,7 @@ use rts_sim::types::{PlayerCommand, UnitKind};
 use super::geom::*;
 use super::guns::storm_guns;
 use super::memory::TacticalMemory;
-use super::orders::{attack, formation, move_to};
+use super::orders::{attack, formation, group_move, move_to};
 use super::targets::{drop_settled, pick_ground_combat_target, TANK_STANDOFF};
 use super::waves::ally_attacks;
 use crate::observe::{BotObservation, ObservedUnit};
@@ -208,9 +208,9 @@ fn send_groups(
     drop_settled(obs, &mut mem.last_tank_group_cmd_tick, &mut groups.staging, stage, 11.0);
     if !groups.staging.is_empty() {
         let quiet = obs.enemy_units.is_empty() && obs.enemy_buildings.is_empty();
-        let order = if groups.staging.len() >= 3 && quiet {
-            let facing = (stage.1 - home.1).atan2(stage.0 - home.0);
-            formation(obs, groups.staging, stage, facing, SPACING)
+        let facing = (stage.1 - home.1).atan2(stage.0 - home.0);
+        let order = if quiet {
+            group_move(obs, groups.staging, stage, facing, SPACING)
         } else {
             move_to(obs, groups.staging, stage)
         };
@@ -327,12 +327,7 @@ fn pick_focus<'a>(
 
 /// Where a strung-out column closes up before it reaches the enemy: Tanks that arrive one by one are
 /// shelled one by one. Distant reinforcements are not waited for.
-fn form_up(
-    mem: &TacticalMemory,
-    tanks: &[ObservedUnit],
-    lead: (f32, f32),
-    left: f32,
-) -> Option<(f32, f32)> {
+fn form_up(mem: &TacticalMemory, tanks: &[ObservedUnit], lead: (f32, f32), left: f32) -> Option<(f32, f32)> {
     let column = || tanks.iter().filter(|t| mem.is_attacker(t.id) && within(*t, lead, 60.0));
     let center = centroid(column())?;
     let strung_out = column().filter(|t| !within(*t, center, 17.0)).count() * 4 > column().count();

@@ -75,39 +75,29 @@ fn try_call_artillery(obs: &BotObservation<'_>, mem: &TacticalMemory, home_x: f3
     Some((ax, az))
 }
 
-/// Deploys tactical Smoke to screen retreating wounded Tanks, blind enemy flanks, or protect sieged buildings.
-#[allow(clippy::too_many_arguments)]
-fn try_call_smoke(obs: &BotObservation<'_>, mem: &TacticalMemory, home_x: f32, home_z: f32, has_t2: bool, my_active_tanks: usize, banking_major_tech: bool, distinct_allies: usize, team_slot: usize, avail_credits: f32, out_cmds: &mut Vec<PrioritizedCmd>) {
-    let active_tanks: Vec<ObservedUnit> = obs.my_units.iter().copied().filter(|u| u.kind == UnitKind::Tank && !u.is_docked()).collect();
+/// Deploys tactical Smoke to screen retreating wounded Tanks or protect sieged buildings.
+fn try_call_smoke(obs: &BotObservation<'_>, mem: &TacticalMemory, home_x: f32, home_z: f32, has_t2: bool, banking_major_tech: bool, avail_credits: f32, out_cmds: &mut Vec<PrioritizedCmd>) {
     let cannon_near = |tx: f32, tz: f32| obs.enemy_units.iter().any(|e| e.kind == UnitKind::Tank && dist_sq(e.x, e.z, tx, tz) < 55.0 * 55.0)
         || mem.recent_shell_shooters.iter().any(|&(sx, sz, _)| dist_sq(sx, sz, tx, tz) < 57.0 * 57.0);
     let retreating_under_fire: Vec<ObservedUnit> = if obs.tick < mem.regroup_until_tick {
-        active_tanks.iter().copied().filter(|t| cannon_near(t.x, t.z)).collect()
+        obs.my_units.iter().copied().filter(|u| u.kind == UnitKind::Tank && !u.is_docked() && cannon_near(u.x, u.z)).collect()
     } else { Vec::new() };
-    let urgent_retreat_smoke = !retreating_under_fire.is_empty();
     let crit_bldg = obs.my_buildings.iter().any(|b| b.kind.is_production() && b.is_complete() && b.hp < b.max_hp * 0.58);
-    if !has_t2 || mem.pending_build.is_some() || obs.economy.smoke_cooldown_sec > 0.0
-        || avail_credits < 500.0 || (!urgent_retreat_smoke && !crit_bldg)
-        || (banking_major_tech && !crit_bldg && avail_credits < 2500.0)
+    if !has_t2 || mem.pending_build.is_some() || obs.economy.smoke_cooldown_sec > 0.0 || avail_credits < 500.0
+        || (retreating_under_fire.is_empty() && !crit_bldg) || (banking_major_tech && !crit_bldg && avail_credits < 2500.0)
         || !mem.last_smoke_strike.is_none_or(|(_, _, t)| obs.tick.saturating_sub(t) > 100)
     { return; }
-    let _ = (distinct_allies, team_slot, my_active_tanks);
 
     let already_smoked = |x: f32, z: f32| obs.smoke_clouds.iter().any(|s| s.remaining_sec > 4.0 && dist_sq(s.x, s.z, x, z) < 9.5 * 9.5);
     let mut smoke_pt: Option<(f32, f32)> = None;
     if !retreating_under_fire.is_empty() {
         let w_ids: Vec<u32> = retreating_under_fire.iter().map(|t| t.id).collect();
         let (wx, wz) = unit_group_centroid(&retreating_under_fire, &w_ids, home_x, home_z);
-        let shooter_pt = obs.enemy_units.iter().filter(|e| e.kind == UnitKind::Tank).map(|e| (e.x, e.z))
-            .chain(mem.recent_shell_shooters.iter().map(|&(sx, sz, _)| (sx, sz)))
-            .min_by(|a, b| dist_sq(wx, wz, a.0, a.1).total_cmp(&dist_sq(wx, wz, b.0, b.1)))
-            .filter(|&(ex, ez)| dist_sq(ex, ez, wx, wz).sqrt().max(1.0) > 15.0);
-        if let Some((ex, ez)) = shooter_pt {
+        if let Some((ex, ez)) = obs.enemy_units.iter().filter(|e| e.kind == UnitKind::Tank).map(|e| (e.x, e.z)).chain(mem.recent_shell_shooters.iter().map(|&(sx, sz, _)| (sx, sz))).min_by(|a, b| dist_sq(wx, wz, a.0, a.1).total_cmp(&dist_sq(wx, wz, b.0, b.1))).filter(|&(ex, ez)| dist_sq(ex, ez, wx, wz) > 15.0 * 15.0) {
             let (sx, sz) = step_clamped(obs, wx, wz, ex - wx, ez - wz, 1.0, 12.5, 6.0);
             if obs.fow_at(sx, sz) != FowState::Unexplored && !already_smoked(sx, sz) { smoke_pt = Some((sx, sz)); }
         }
     }
-
     if smoke_pt.is_none() {
         if let Some(ub) = obs.my_buildings.iter().find(|b| b.kind.is_production() && b.is_complete() && b.hp < b.max_hp * 0.68) {
             if let Some(sh) = obs.enemy_units.iter().filter(|e| matches!(e.kind, UnitKind::Tank | UnitKind::Infantry) && (20.0 * 20.0..=55.0 * 55.0).contains(&dist_sq(e.x, e.z, ub.x, ub.z))).min_by(|a, b| dist_sq(ub.x, ub.z, a.x, a.z).total_cmp(&dist_sq(ub.x, ub.z, b.x, b.z))) {
@@ -127,7 +117,7 @@ pub fn micro_support_abilities(obs: &BotObservation<'_>, mem: &mut TacticalMemor
     let banking_major_tech = mem.saving_second_factory || (mem.enemy_has_active_air(obs.tick) && !obs.my_buildings.iter().chain(obs.ally_buildings.iter()).any(|b| b.kind == BuildingKind::Helipad));
 
     let just_fired_arty = try_call_artillery(obs, mem, home_x, home_z, has_t2, my_active_tanks, banking_major_tech, distinct_allies_sup, team_slot_sup, &mut avail_credits, out_cmds);
-    try_call_smoke(obs, mem, home_x, home_z, has_t2, my_active_tanks, banking_major_tech, distinct_allies_sup, team_slot_sup, avail_credits, out_cmds);
+    try_call_smoke(obs, mem, home_x, home_z, has_t2, banking_major_tech, avail_credits, out_cmds);
 
     let just_retreated = obs.tick < mem.regroup_until_tick && obs.tick.saturating_sub(mem.wave_state_tick) <= 24;
     let ping_cd = if just_fired_arty.is_some() || just_retreated { 42 } else { 420 };

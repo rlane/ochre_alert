@@ -136,7 +136,8 @@ fn queue_barracks_units(st: &mut PlanState<'_>, mem: &TacticalMemory, need_reser
     let opening_armor = mem.seen_own_tank_ids.len() >= 2 || (st.tank_count + st.factory_queued >= 2) || st.heli_count >= 2;
     let base_inf_cap = if st.is_2v2 { st.params.infantry_screen_cap.saturating_sub(1).max(5) }
         else if st.tank_count >= 16 { st.params.infantry_screen_cap + 2 } else { st.params.infantry_screen_cap };
-    let mode_inf_cap = if mem.recent_enemy_inf >= 14 { (mem.recent_enemy_inf * 3 / 5).clamp(base_inf_cap, if st.is_2v2 { 11 } else { 15 }) } else { base_inf_cap };
+    let max_mode_cap = (if st.is_2v2 { 11 } else { 15 }).max(base_inf_cap);
+    let mode_inf_cap = if mem.recent_enemy_inf >= 14 { (mem.recent_enemy_inf * 3 / 5).clamp(base_inf_cap, max_mode_cap) } else { base_inf_cap };
     let emergency_inf_floor = if st.enemy_air && mem.recent_enemy_tanks == 0 { (mem.peak_enemy_air_seen * 2 + 3).clamp(7, 10) }
         else if st.enemy_air { 5 } else if st.has_factory && opening_armor { if st.is_2v2 { 4 } else if mem.recent_enemy_inf >= 8 { 6 } else { 5 } } else { 3 };
     let desired_inf_screen = if st.enemy_air && mem.recent_enemy_tanks == 0 { (mem.peak_enemy_air_seen * 2 + 3).clamp(7, 11) }
@@ -255,24 +256,18 @@ pub fn plan_production(obs: &BotObservation<'_>, mem: &mut TacticalMemory, focus
     let small_map = obs.map_width.min(obs.map_height) <= 210;
     let rush_est = mem.distinct_enemy_inf_recent().max(mem.peak_pre_t2_enemy_inf).max(mem.recent_enemy_inf).div_ceil((distinct_allies + 1).max(1)).max(attackers_near_base);
     let pre_t2_inf_goal = if enemy_air { 7 }
-        else if mem.enemy_rush_advancing {
-            let cap = if attackers_near_base >= 4 { 13 } else { 10 };
-            (rush_est + 1).clamp(7, cap)
-        } else if mem.enemy_rush_detected {
-            rush_est.saturating_sub(1).clamp(5, 9)
-        } else { 3 };
+        else if mem.enemy_rush_advancing { (rush_est + 1).clamp(7, if attackers_near_base >= 4 { 13 } else { 10 }) }
+        else if mem.enemy_rush_detected { rush_est.saturating_sub(1).clamp(5, 9) } else { 3 };
 
     let mut st = PlanState {
-        obs, params, bc, focus, allow_heavy: allow_heavy_production, unit_cap,
-        remaining_cap: unit_cap.saturating_sub(effective_units), pending_eng, effective_eng: eng_count + pending_eng,
-        inf_count, tank_count, heli_count, barracks_queued, factory_queued, helipad_queued,
-        is_2v2, team_slot, small_map, has_factory, has_helipad, has_t2, enemy_air,
-        attackers_near_base, base_bldg_critical, serious_emergency, home_x, home_z, pre_t2_inf_goal,
-        budget: obs.economy.credits, avail: 0.0, saving_for_tech: 0.0, support_reserve: 0.0,
+        obs, params, bc, focus, allow_heavy: allow_heavy_production, unit_cap, remaining_cap: unit_cap.saturating_sub(effective_units),
+        pending_eng, effective_eng: eng_count + pending_eng, inf_count, tank_count, heli_count, barracks_queued, factory_queued, helipad_queued,
+        is_2v2, team_slot, small_map, has_factory, has_helipad, has_t2, enemy_air, attackers_near_base, base_bldg_critical, serious_emergency,
+        home_x, home_z, pre_t2_inf_goal, budget: obs.economy.credits, avail: 0.0, saving_for_tech: 0.0, support_reserve: 0.0,
         want_arty_charge: false, want_smoke_charge: false, dominant_stalemate_arty: false, enemy_tanks_vis: 0,
     };
     compute_tech_and_support_reserves(&mut st, mem);
-    let (need_reserve_heli, need_reserve_tank) = queue_heavy_vehicles(&mut st, mem, out_cmds);
-    queue_barracks_units(&mut st, mem, need_reserve_heli, need_reserve_tank, out_cmds);
+    let (need_heli, need_tank) = queue_heavy_vehicles(&mut st, mem, out_cmds);
+    queue_barracks_units(&mut st, mem, need_heli, need_tank, out_cmds);
     st.budget.max(0.0)
 }

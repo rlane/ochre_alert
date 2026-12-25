@@ -57,6 +57,8 @@ pub struct TacticalMemory {
     pub last_ping_tick: u32,
     pub ally_defend_ping: Option<(f32, f32)>,
     pub ally_attack_ping: Option<(f32, f32)>,
+    pub ally_retreat_ping: Option<(f32, f32)>,
+    pub last_abort_tick: u32,
     pub seen_ally_players: BTreeSet<u8>,
     pub last_attack_target: BTreeMap<u32, u32>,
     pub remembered_enemy_buildings: Vec<(f32, f32)>,
@@ -169,6 +171,7 @@ impl TacticalMemory {
         };
         self.ally_defend_ping = latest_ping(MapPingKind::Defend, 240);
         self.ally_attack_ping = latest_ping(MapPingKind::Attack, 220);
+        self.ally_retreat_ping = latest_ping(MapPingKind::Repair, 100);
 
         for slot in [&mut self.scout_unit_id, &mut self.scout_unit_id_2] {
             if slot.is_some_and(|id| !alive_ids.contains(&id)) { *slot = None; }

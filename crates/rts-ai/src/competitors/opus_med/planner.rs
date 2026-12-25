@@ -11,8 +11,7 @@ use super::targets::pick_exploration_target;
 use crate::observe::{BotObservation, ObservedBuilding, ObservedUnit};
 use crate::planner::is_valid_build_site;
 
-/// Share of the unit cap (in supply) that each kind may fill.
-const TANK_CAP_RATIO: f32 = 0.52;
+/// Share of the unit cap (in supply) that Infantry may fill.
 const INF_CAP_RATIO: f32 = 0.42;
 /// Own Infantry above which spare credits wait for Tanks instead.
 const INF_SCREEN: usize = 8;
@@ -46,10 +45,7 @@ pub fn desired_next_building(obs: &BotObservation<'_>, credits: f32, full_tech: 
 /// Deterministic spiral search for a valid build site around `anchor`. `attempt` turns the
 /// starting angle when retrying after a blocked arrival.
 pub fn find_build_site(
-    obs: &BotObservation<'_>,
-    kind: BuildingKind,
-    anchor: (f32, f32),
-    attempt: u32,
+    obs: &BotObservation<'_>, kind: BuildingKind, anchor: (f32, f32), attempt: u32,
 ) -> Option<(f32, f32)> {
     // Factories go to the rear, away from the map center.
     let base_angle = if kind == BuildingKind::Factory {
@@ -156,7 +152,7 @@ pub fn plan_production(
     let avail = if c.serious_attack { credits } else { (credits - saving).max(0.0) };
     let chest = war_chest(obs, mem, c.tanks);
     let mut purse = Purse { budget: (credits - chest).max(0.0), avail: (avail - chest).max(0.0) };
-    let reserve = queue_heavy(obs, &mut c, &mut purse, saving, full_tech, out);
+    let reserve = queue_heavy(obs, &mut c, &mut purse, saving, (full_tech, mem.params.tank_cap), out);
 
     // Behind a basic screen, Infantry leave the money for an idle heavy line.
     let screen = match c.tanks {
@@ -206,13 +202,12 @@ fn queue_heavy(
     c: &mut Census,
     purse: &mut Purse,
     saving: f32,
-    full_tech: bool,
+    (full_tech, tank_cap): (bool, usize),
     out: &mut Vec<PlayerCommand>,
 ) -> f32 {
     let kind = UnitKind::Tank;
     let (cost, supply) = (kind.credit_cost() as f32, kind.supply_cost() as usize);
-    let share = (obs.economy.unit_cap as f32 * TANK_CAP_RATIO / supply as f32).round() as usize;
-    let target = if full_tech { share.clamp(4, 24) } else { 2 };
+    let target = if full_tech { tank_cap } else { 2 };
     // One Tank may be paid for ahead of time, while its Factory is still under construction.
     let max_queue = |b: &ObservedBuilding| 1 + (full_tech && b.is_complete()) as usize;
     let mut waiting = false;
@@ -237,12 +232,7 @@ fn queue_heavy(
 
 /// How many Engineers we want: salvage and Derrick crews pay for themselves once armor can cover
 /// them.
-fn desired_engineers(
-    obs: &BotObservation<'_>,
-    mem: &TacticalMemory,
-    c: &Census,
-    full_tech: bool,
-) -> usize {
+fn desired_engineers(obs: &BotObservation<'_>, mem: &TacticalMemory, c: &Census, full_tech: bool) -> usize {
     let open = open_derricks(obs, mem);
     if !full_tech || c.under_attack || c.behind {
         1
@@ -257,11 +247,7 @@ fn desired_engineers(
 
 /// How many Infantry we want at most.
 fn max_infantry(
-    obs: &BotObservation<'_>,
-    mem: &TacticalMemory,
-    c: &Census,
-    credits: f32,
-    full_tech: bool,
+    obs: &BotObservation<'_>, mem: &TacticalMemory, c: &Census, credits: f32, full_tech: bool,
 ) -> usize {
     let share = |ratio: f32| (obs.economy.unit_cap as f32 * ratio).round() as usize;
     let max_inf = if !full_tech {

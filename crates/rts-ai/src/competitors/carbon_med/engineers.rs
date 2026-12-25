@@ -168,10 +168,10 @@ fn try_assign_scrap_or_derrick(obs: &BotObservation<'_>, mem: &TacticalMemory, e
             if (!has_t2 && (dh2 > own_derrick_r * own_derrick_r || dh2 > do2 * 0.98)) || enemy_blocks_eng_path(obs, mem, d.x, d.z, mx, mz, 55.0, 50.0, 28.0, 20.5, 25.0) { return false; }
             let in_death = mem.engineer_death_zones.iter().any(|&(zx, zz, _)| dist_sq(d.x, d.z, zx, zz) < 42.0 * 42.0 || dist_sq(mx, mz, zx, zz) < 34.0 * 34.0);
             let screened = has_t2 && has_fwd_tanks && (d.team == NEUTRAL_ID || obs.fow_at(d.x, d.z) != FowState::Unexplored)
-                && do2 >= dist_sq(vanguard_tcx, vanguard_tcz, opp_x, opp_z) * 0.96 && dist_sq(d.x, d.z, vanguard_tcx, vanguard_tcz) <= 68.0 * 68.0;
+                && do2 >= dist_sq(vanguard_tcx, vanguard_tcz, opp_x, opp_z) * 0.90 && dist_sq(d.x, d.z, vanguard_tcx, vanguard_tcz) <= 74.0 * 74.0;
             let safe_our_side = if !has_t2 { dh2 <= own_derrick_r * own_derrick_r && dh2 <= do2 * 0.98 }
-                else if d.team == NEUTRAL_ID { dh2 <= own_derrick_r * own_derrick_r && dh2 <= do2 * 1.18 }
-                else { dh2 <= (own_derrick_r * 0.90).clamp(112.0, 172.0).powi(2) && dh2 <= do2 * 0.90 && (obs.fow_at(d.x, d.z) == FowState::Visible || (obs.fow_at(d.x, d.z) != FowState::Unexplored && dh2 <= do2 * 0.84 && !in_death)) };
+                else if d.team == NEUTRAL_ID { dh2 <= own_derrick_r * own_derrick_r && dh2 <= do2 * 1.28 }
+                else { dh2 <= (own_derrick_r * 0.96).clamp(116.0, 184.0).powi(2) && dh2 <= do2 * 1.06 && (obs.fow_at(d.x, d.z) == FowState::Visible || (obs.fow_at(d.x, d.z) != FowState::Unexplored && dh2 <= do2 * 0.92 && !in_death)) };
             let (mut combat_escort, mut tank_escort, mut direct_escort) = (0usize, false, false);
             for a in obs.my_units.iter().chain(obs.ally_units.iter()).filter(|a| a.kind != UnitKind::Engineer && !a.is_docked()) {
                 let da2 = dist_sq(a.x, a.z, d.x, d.z);
@@ -249,7 +249,7 @@ pub fn micro_engineers(obs: &BotObservation<'_>, mem: &mut TacticalMemory, focus
     let need_home_guard = has_t2 || enemy_near_home || mem.enemy_rush_advancing || mem.pending_build.is_some() || obs.economy.credits + incoming_bounty >= (2200.0 - ((max_eng_dist / 3.6) + 3.5) * 13.5).clamp(1650.0, 1980.0);
     let home_guard_id = need_home_guard.then(|| engineers.iter().filter(|e| !assigned.contains(&e.id)).min_by(|a, b| dist_sq(a.x, a.z, home_x, home_z).total_cmp(&dist_sq(b.x, b.z, home_x, home_z))).map(|e| e.id)).flatten();
 
-    let forward_tanks: Vec<ObservedUnit> = if has_t2 { obs.my_units.iter().copied().filter(|u| u.kind == UnitKind::Tank && !u.is_docked() && dist_sq(u.x, u.z, home_x, home_z) > 32.0 * 32.0).collect() } else { Vec::new() };
+    let forward_tanks: Vec<ObservedUnit> = if has_t2 { obs.my_units.iter().copied().filter(|u| u.kind == UnitKind::Tank && !u.is_docked() && dist_sq(u.x, u.z, home_x, home_z) > 24.0 * 24.0).collect() } else { Vec::new() };
     let forward_tank_ids: Vec<u32> = forward_tanks.iter().map(|t| t.id).collect();
     let (vanguard_tcx, vanguard_tcz) = vanguard_tank_centroid(&forward_tanks, &forward_tank_ids, opp_x, opp_z, home_x, home_z);
     if !has_t2 || engineers.len() < 2 || forward_tanks.is_empty() {
@@ -296,27 +296,27 @@ pub fn micro_engineers(obs: &BotObservation<'_>, mem: &mut TacticalMemory, focus
         }
 
         let prev_work_t = mem.last_unit_order.get(&eng.id).filter(|o| o.kind_tag == ORDER_WORK).map(|o| o.target_id);
-        if has_t2 && Some(eng.id) == mem.field_medic_id {
+        let is_medic = Some(eng.id) == mem.field_medic_id;
+        let is_home_guard = Some(eng.id) == home_guard_id;
+        if has_t2 && is_medic {
             if let Some(wt) = pick_medic_tank(obs, mem, eng, prev_work_t, 0.36, 4.0, |t| dist_sq(eng.x, eng.z, t.x, t.z) <= 58.0 * 58.0 || dist_sq(vanguard_tcx, vanguard_tcz, t.x, t.z) <= 44.0 * 44.0) {
                 assigned.insert(eng.id);
                 if mem.needs_work_order(eng, wt.id, obs.tick, 28) { out_cmds.push(PrioritizedCmd::repair_unit(CommandPriority::TacticalMicro, obs.player_id, vec![eng.id], wt.id, wt.x, wt.z)); }
                 continue;
             }
         }
-        let is_home_guard = Some(eng.id) == home_guard_id;
         if try_assign_scrap_or_derrick(obs, mem, eng, engineers.len(), is_home_guard, is_dedicated_medic, has_t2, enemy_near_home, recalled_for_factory, map_diag, home_x, home_z, opp_x, opp_z, vanguard_tcx, vanguard_tcz, has_fwd_tanks, &mut claimed_scrap, &mut derrick_claims, out_cmds) {
             assigned.insert(eng.id); continue;
         }
         if !has_t2 && !is_home_guard && !enemy_near_home && !mem.enemy_rush_detected && obs.economy.credits < 1680.0 {
-            let flank = if eng.id.is_multiple_of(2) { 1 } else { -1 };
-            if let Some((fx, fz)) = pick_own_half_fow_frontier(obs, (home_x, home_z), (eng.x, eng.z), flank).or_else(|| pick_own_half_fow_frontier(obs, (home_x, home_z), (eng.x, eng.z), 0)) {
-                mem.push_move(obs, out_cmds, CommandPriority::TacticalMicro, eng, fx, fz, 36, 3.2);
-                assigned.insert(eng.id); continue;
+            let fl = if eng.id.is_multiple_of(2) { 1 } else { -1 };
+            if let Some((fx, fz)) = pick_own_half_fow_frontier(obs, (home_x, home_z), (eng.x, eng.z), fl).or_else(|| pick_own_half_fow_frontier(obs, (home_x, home_z), (eng.x, eng.z), 0)) {
+                mem.push_move(obs, out_cmds, CommandPriority::TacticalMicro, eng, fx, fz, 36, 3.2); assigned.insert(eng.id); continue;
             }
         }
         if has_t2 {
-            let medic_r = if Some(eng.id) == mem.field_medic_id { 58.0 } else { 46.0 };
-            if let Some(wt) = pick_medic_tank(obs, mem, eng, prev_work_t, 0.495, 3.0, |t| (dist_sq(eng.x, eng.z, t.x, t.z) <= medic_r * medic_r || (Some(eng.id) == mem.field_medic_id && dist_sq(vanguard_tcx, vanguard_tcz, t.x, t.z) <= 44.0 * 44.0)) && (!is_home_guard || dist_sq(home_x, home_z, t.x, t.z) <= 48.0 * 48.0)) {
+            let mr = if is_medic { 58.0 } else { 46.0 };
+            if let Some(wt) = pick_medic_tank(obs, mem, eng, prev_work_t, 0.495, 3.0, |t| (dist_sq(eng.x, eng.z, t.x, t.z) <= mr * mr || (is_medic && dist_sq(vanguard_tcx, vanguard_tcz, t.x, t.z) <= 44.0 * 44.0)) && (!is_home_guard || dist_sq(home_x, home_z, t.x, t.z) <= 48.0 * 48.0)) {
                 assigned.insert(eng.id);
                 if mem.needs_work_order(eng, wt.id, obs.tick, 28) { out_cmds.push(PrioritizedCmd::repair_unit(CommandPriority::TacticalMicro, obs.player_id, vec![eng.id], wt.id, wt.x, wt.z)); }
                 continue;

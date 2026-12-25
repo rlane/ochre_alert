@@ -22,6 +22,13 @@ pub fn formation(
     PlayerCommand::FormationMove { player_id, unit_ids, center_x, center_z, facing_rad, spacing, shift_queue }
 }
 
+/// Three or more units move as a formation, fewer directly.
+pub fn group_move(
+    obs: &BotObservation<'_>, ids: Vec<u32>, at: (f32, f32), facing: f32, spacing: f32,
+) -> PlayerCommand {
+    if ids.len() >= 3 { formation(obs, ids, at, facing, spacing) } else { move_to(obs, ids, at) }
+}
+
 pub fn attack(obs: &BotObservation<'_>, unit_ids: Vec<u32>, target_id: u32) -> PlayerCommand {
     PlayerCommand::AttackEntity { player_id: obs.player_id, unit_ids, target_id, shift_queue: false }
 }
