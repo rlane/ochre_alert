@@ -272,6 +272,10 @@ export class SceneRenderer {
 
     this.gpuTimer.beginFrame();
     this.renderer.render(this.scene, isoCamera.camera);
+    // Three.js uploads instances once per frame number, and raises the number just before it draws
+    // the shadows. Without this, what cast a shadow now would count as uploaded in the next frame
+    // too, which would draw new instance counts with old instances: trees deep in the fog.
+    this.renderer.info.render.frame++;
     this.gpuTimer.endFrame();
   }
 
