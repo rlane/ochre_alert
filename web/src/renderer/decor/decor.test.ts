@@ -6,14 +6,18 @@ import { DESERT_BIOME, SNOW_BIOME, TEMPERATE_BIOME } from '../biomes';
 import { buildDecor, DECOR } from './designs';
 import { GroundDecor, type DecorView } from './groundDecor';
 import { flatten } from './patchMesh';
-import { placeDecor, reachOf, type DecorMap } from './placement';
+import { placeDecor, reachOf, type DecorItem, type DecorMap } from './placement';
+import { findForks, FORK_REACH } from './spots';
 
 const SIZE = 128;
 const PALETTES = { alpine: SNOW_BIOME, farmland: TEMPERATE_BIOME, desert: DESERT_BIOME };
 const LOOKS = [['alpine', 'Snow'], ['farmland', 'Temperate'], ['desert', 'Desert']] as const;
 const HOUSES = [
-  { x: 20, z: 40, halfX: 2, halfZ: 3 },
-  { x: 100, z: 90, halfX: 3, halfZ: 3 },
+  { x: 20, z: 40, halfX: 2, halfZ: 3, design: 'farmland-foursquare' },
+  { x: 90, z: 90, halfX: 3, halfZ: 3, design: 'farmland-stable' },
+  { x: 40, z: 80, halfX: 2, halfZ: 2, design: 'alpine-ski-hire' },
+  { x: 76, z: 110, halfX: 2, halfZ: 2, design: 'desert-souk' },
+  { x: 14, z: 84, halfX: 2, halfZ: 2, design: 'oil-derrick' },
 ];
 
 /** A road with a square on it, a wood, a field and a lake; open ground elsewhere. */
@@ -24,9 +28,14 @@ function makeMap(biome: BiomeKind): DecorMap {
     roads: [
       { kind: 'DirtTrack', width: 3, points: [[2, 64], [126, 64]], crosswalks: [] },
       { kind: 'BrickStreet', width: 4, points: [[64, 64], [64, 120]], crosswalks: [] },
+      { kind: 'DirtTrack', width: 3, points: [[112, 64], [112, 126]], crosswalks: [] },
     ],
     round_squares: [{ x: 64, z: 64, radius: 7 }],
     plazas: [{ x: 30, z: 100, half_x: 8, half_z: 5, angle_rad: 0.5 }],
+    fields: [
+      { x: 58, z: 18, half_x: 8, half_z: 8, angle_rad: 0, kind: 'grain' },
+      { x: 94, z: 46, half_x: 8, half_z: 8, angle_rad: 0, kind: 'corn' },
+    ],
   };
   const types = new Uint8Array(SIZE * SIZE).fill(TerrainKind.Open);
   const fill = (x0: number, z0: number, kind: TerrainKind) => {
@@ -34,7 +43,8 @@ function makeMap(biome: BiomeKind): DecorMap {
   };
   fill(10, 10, TerrainKind.Forest);
   fill(50, 10, TerrainKind.Crops);
-  fill(100, 20, TerrainKind.Water);
+  fill(86, 38, TerrainKind.Crops);
+  fill(104, 8, TerrainKind.Water);
   const occupied = Array.from({ length: 60 }, (_, i) => ({ x: (i * 37) % 128, z: (i * 53) % 128, radius: 0.5 }));
   return { width: SIZE, height: SIZE, types, features, heightAt: (x) => 1 + x * 0.01, occupied };
 }
@@ -86,7 +96,7 @@ describe('placement of decorations', () => {
         const [x, z] = [item.x + c * reach, item.z + s * reach];
         const kind = map.types[Math.floor(z) * SIZE + Math.floor(x)];
         if (kind !== TerrainKind.Open && kind !== TerrainKind.Forest) wrong.push(`${about}: tile ${kind}`);
-        const isOnRoad = Math.abs(z - 64) < 1.5 || (z > 64 && z < 120 && Math.abs(x - 64) < 2);
+        const isOnRoad = Math.abs(z - 64) < 1.5 || (z > 64 && z < 120 && Math.abs(x - 64) < 2) || (z > 64 && Math.abs(x - 112) < 1.5);
         if (isOnRoad || Math.hypot(x - 64, z - 64) < 7) wrong.push(`${about}: road`);
         if (HOUSES.some((b) => Math.abs(x - b.x) < b.halfX && Math.abs(z - b.z) < b.halfZ)) wrong.push(`${about}: house`);
       }
@@ -95,7 +105,7 @@ describe('placement of decorations', () => {
         const [dx, dz] = [other.x - item.x, other.z - item.z];
         const gap = Math.hypot(dx, dz);
         const needed = reachOf(item, dx / gap, dz / gap) + reachOf(other, dx / gap, dz / gap);
-        if (gap < needed) wrong.push(`${about}: ${other.design.id}`);
+        if (gap < needed - 1e-6) wrong.push(`${about}: ${other.design.id}`);
       }
       if (item.design.layer === 'ground') continue;
       for (const o of map.occupied) {
@@ -105,6 +115,71 @@ describe('placement of decorations', () => {
       }
     }
     expect(wrong).toEqual([]);
+  });
+});
+
+describe('spots of decorations', () => {
+  const maps = Object.fromEntries(LOOKS.map(([look, biome]) => [look, placeDecor(DECOR[look], makeMap(biome), HOUSES)]));
+  const find = (look: string, id: string): DecorItem[] => {
+    const found = maps[look].filter(({ design }) => design.id === id);
+    expect(found.length, id).toBeGreaterThan(0);
+    return found;
+  };
+  const besideBuilding = ({ x, z, design }: DecorItem, names: readonly string[]) =>
+    HOUSES.some(
+      (b) =>
+        names.includes(b.design) &&
+        Math.hypot(Math.max(0, Math.abs(x - b.x) - b.halfX), Math.max(0, Math.abs(z - b.z) - b.halfZ)) < design.halfSize[0] + 2.5
+    );
+
+  it('finds where roads fork, and with how many arms', () => {
+    const forks = findForks(makeMap('Snow').features.roads);
+    expect(forks.map(({ x, z, arms }) => [x, z, arms.length])).toEqual([[64, 64, 3], [112, 64, 3]]);
+    const bend = { kind: 'DirtTrack' as const, width: 3, crosswalks: [] };
+    expect(findForks([{ ...bend, points: [[0, 0], [30, 0]] }, { ...bend, points: [[30, 0], [30, 30]] }])).toEqual([]);
+  });
+
+  it('puts one signpost at each fork of a track, and none elsewhere', () => {
+    const signs = find('alpine', 'trail-sign');
+    const forks = findForks(makeMap('Snow').features.roads);
+    expect(signs).toHaveLength(forks.length);
+    for (const { x, z } of signs) {
+      expect(Math.min(...forks.map((f) => Math.hypot(f.x - x, f.z - z)))).toBeLessThanOrEqual(FORK_REACH);
+    }
+  });
+
+  it('lines the brick street with lanterns', () => {
+    const lanterns = find('alpine', 'lantern').sort((a, b) => a.z - b.z);
+    expect(lanterns.length).toBeGreaterThan(6);
+    for (const { x } of lanterns) expect(Math.abs(x - 64)).toBeLessThan(4);
+    lanterns.slice(1).forEach(({ z }, i) => expect(z - lanterns[i].z).toBeLessThan(13));
+  });
+
+  it('keeps farm things at farms, ski racks at ski huts and squares, and carts at shops, squares and corners', () => {
+    for (const item of find('farmland', 'pumpkins')) expect(besideBuilding(item, ['farmland-foursquare'])).toBe(true);
+    expect(find('farmland', 'bale-stack').some((item) => besideBuilding(item, ['farmland-stable']))).toBe(true);
+    for (const item of find('alpine', 'skis')) {
+      expect(besideBuilding(item, ['alpine-ski-hire']) || Math.hypot(item.x - 64, item.z - 64) < 13 || Math.hypot(item.x - 30, item.z - 100) < 14).toBe(true);
+    }
+    expect(find('desert', 'melon-cart').some((item) => besideBuilding(item, ['desert-souk']))).toBe(true);
+    for (const id of ['clay-jars']) for (const item of find('desert', id)) expect(besideBuilding(item, ['desert-souk'])).toBe(true);
+  });
+
+  it('leads wheel tracks from the road to the field', () => {
+    for (const { x, z, angle, scale, design } of find('farmland', 'tractor-ruts')) {
+      const reach = design.halfSize[0] * scale + 1.2;
+      const ends = [1, -1].map((side) => [x + Math.cos(angle) * reach * side, z - Math.sin(angle) * reach * side]);
+      const isAt = (test: (x: number, z: number) => boolean) => ends.some(([ex, ez]) => test(ex, ez));
+      expect(isAt((ex, ez) => Math.abs(ez - 64) < 2.5 || Math.abs(ex - 112) < 2.5)).toBe(true);
+      expect(isAt((ex, ez) => (Math.abs(ex - 94) < 9 && Math.abs(ez - 46) < 9))).toBe(true);
+    }
+  });
+
+  it('joins fences into runs along tracks and fields', () => {
+    const fences = find('farmland', 'split-fence');
+    const isJoined = (a: DecorItem) => fences.some((b) => a !== b && Math.hypot(a.x - b.x, a.z - b.z) < 5.3);
+    expect(fences.filter(isJoined).length).toBeGreaterThan(fences.length / 3);
+    for (const { angle } of fences) expect(Math.min(Math.abs(Math.sin(angle)), Math.abs(Math.cos(angle)))).toBeLessThan(0.01);
   });
 });
 

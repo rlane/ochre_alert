@@ -173,8 +173,9 @@ export const ALPINE_DECOR: readonly DecorDesign[] = [
     id: 'rail-fence',
     name: 'Half-buried fence',
     layer: 'low',
-    halfSize: [2.6, 0.4],
-    near: ['road', 'house'],
+    halfSize: [2.35, 0.4],
+    spots: ['track'],
+    near: ['house'],
     weight: 1.3,
     turn: 'road',
     draw(s) {
@@ -196,7 +197,10 @@ export const ALPINE_DECOR: readonly DecorDesign[] = [
     name: 'Logging sledge',
     layer: 'low',
     halfSize: [1, 0.4],
-    near: ['house', 'village'],
+    spots: ['building'],
+    beside: ['alpine-log-cabin', 'alpine-tall-chalet', 'alpine-hay-barn', 'alpine-crooked-farmhouse', 'alpine-long-farm', 'alpine-courtyard-farm'],
+    share: 0.6,
+    near: ['village'],
     weight: 0.7,
     draw(s) {
       s.copy(0.36, [0.3, 0], 0, () => sledge(s));
@@ -208,7 +212,9 @@ export const ALPINE_DECOR: readonly DecorDesign[] = [
     name: 'Ski racks',
     layer: 'low',
     halfSize: [0.8, 0.5],
-    near: ['house', 'village'],
+    spots: ['building', 'square'],
+    beside: ['alpine-ski-hire', 'alpine-cable-car', 'alpine-ski-flats', 'alpine-grand-hotel'],
+    near: [],
     weight: 0.6,
     draw(s) {
       s.patch(0x9fb4d2, [1, 0.7], [0, 0], 0.5, 0.4, 5);
@@ -228,7 +234,8 @@ export const ALPINE_DECOR: readonly DecorDesign[] = [
     name: 'Trail signpost',
     layer: 'tall',
     halfSize: [0.3, 0.3],
-    near: ['road'],
+    spots: ['fork'],
+    near: [],
     weight: 0.5,
     turn: 'fixed',
     draw(s) {
@@ -240,7 +247,8 @@ export const ALPINE_DECOR: readonly DecorDesign[] = [
     name: 'Village lantern',
     layer: 'tall',
     halfSize: [0.6, 0.6],
-    near: ['village'],
+    spots: ['street'],
+    near: [],
     weight: 5,
     turn: 'fixed',
     draw(s) {
@@ -253,7 +261,7 @@ export const ALPINE_DECOR: readonly DecorDesign[] = [
     name: 'Snowball fight',
     layer: 'scene',
     halfSize: [1.1, 1],
-    near: ['house', 'village', 'open'],
+    near: ['house', 'village'],
     weight: 0.5,
     most: 5,
     turn: 'fixed',

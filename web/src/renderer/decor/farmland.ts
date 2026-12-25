@@ -58,6 +58,7 @@ export const FARMLAND_DECOR: readonly DecorDesign[] = [
     halfSize: [5.8, 4.6],
     near: ['open', 'forest', 'road'],
     weight: 2.2,
+    isGrouped: true,
     draw(s) {
       s.patch(0x4a6a24, [6.2, 4.8], [0, 0], 0.85, 0.5, 5, 0.4);
       s.patch(0x7d9438, [3.2, 2.1], [1.4, 0.8], 0.7, 0.3, 6, 0.4);
@@ -80,6 +81,7 @@ export const FARMLAND_DECOR: readonly DecorDesign[] = [
     halfSize: [2.6, 2],
     near: ['open', 'forest', 'field', 'road'],
     weight: 2.4,
+    favours: ['field', 'water'],
     draw(s) {
       s.patch(0x6a8a2c, [3, 2.2], [0, 0], 0.6, 0.3, 12, 0.45);
       s.patch(0x8f9a40, [1.6, 1.1], [-0.4, 0.2], 0.4, 0.2, 13, 0.4);
@@ -91,7 +93,8 @@ export const FARMLAND_DECOR: readonly DecorDesign[] = [
     name: 'Mud and puddles',
     layer: 'ground',
     halfSize: [1.9, 1.4],
-    near: ['road', 'house'],
+    beside: ['farmland-gambrel-barn', 'farmland-stable', 'farmland-dairy', 'farmland-machine-shed'],
+    near: ['road'],
     weight: 1,
     draw(s) {
       s.patch(DIRT, [2, 1.4], [0, 0], 0.85, 0.5, 14, 0.45);
@@ -108,8 +111,10 @@ export const FARMLAND_DECOR: readonly DecorDesign[] = [
     name: 'Tractor ruts',
     layer: 'ground',
     halfSize: [4.6, 1.3],
-    near: ['field', 'road'],
+    spots: ['fieldRoad'],
+    near: [],
     weight: 1.1,
+    most: 24,
     draw(s) {
       s.track(0xa3a351, winding(10, 0.8, 0, 22), 0.75, 0.5);
       for (const o of [-0.155, 0.155]) {
@@ -123,8 +128,9 @@ export const FARMLAND_DECOR: readonly DecorDesign[] = [
     name: 'Round bales',
     layer: 'low',
     halfSize: [2.5, 1.7],
-    near: ['field', 'open'],
+    near: ['grain'],
     weight: 1.2,
+    turn: 'field',
     draw(s) {
       s.patch(0x8f9a40, [3, 2.2], [0, 0], 0.6, 0.35, 21, 0.4);
       for (const z of [-0.9, -0.3, 0.3, 0.9]) s.track(0xb5aa52, [[-2.4, z], [-1.2, z], [1.2, z], [2.4, z]], 0.4, 0.4);
@@ -139,7 +145,9 @@ export const FARMLAND_DECOR: readonly DecorDesign[] = [
     name: 'Bale stack',
     layer: 'low',
     halfSize: [1.4, 0.9],
-    near: ['house', 'field'],
+    spots: ['building', 'fieldCorner'],
+    beside: ['farmland-gambrel-barn', 'farmland-stable', 'farmland-dairy', 'farmland-machine-shed'],
+    near: [],
     weight: 0.6,
     draw(s) {
       s.patch(0xb0a24c, [1.6, 1.1], [0, 0], 0.65, 0.45, 23, 0.4);
@@ -159,8 +167,9 @@ export const FARMLAND_DECOR: readonly DecorDesign[] = [
     id: 'split-fence',
     name: 'Split-rail fence',
     layer: 'low',
-    halfSize: [2.7, 0.4],
-    near: ['road', 'field'],
+    halfSize: [2.5, 0.4],
+    spots: ['track', 'field'],
+    near: [],
     weight: 1.4,
     turn: 'road',
     draw(s) {
@@ -186,6 +195,7 @@ export const FARMLAND_DECOR: readonly DecorDesign[] = [
     near: ['field', 'open'],
     weight: 0.8,
     most: 10,
+    turn: 'field',
     draw(s) {
       s.patch(0x3f6a22, [3.3, 0.9], [0, 0.25], 0.8, 0.5, 25, 0.3);
       const [r, reach] = [3 * FT, 3];
@@ -209,7 +219,10 @@ export const FARMLAND_DECOR: readonly DecorDesign[] = [
     name: 'Pumpkin field',
     layer: 'low',
     halfSize: [2.2, 1.5],
-    near: ['house'],
+    spots: ['building'],
+    beside: ['farmland-clapboard-farmhouse', 'farmland-ranch-house', 'farmland-foursquare', 'farmland-saltbox', 'farmland-victorian', 'farmland-farm-stand'],
+    share: 0.6,
+    near: [],
     weight: 0.9,
     draw(s) {
       s.patch(0x6b4c2e, [2.3, 1.7], [0, 0], 0.9, 0.75, 27, 0.2);
@@ -229,7 +242,7 @@ export const FARMLAND_DECOR: readonly DecorDesign[] = [
     name: 'Beehives',
     layer: 'low',
     halfSize: [1, 0.5],
-    near: ['forest', 'house'],
+    near: ['forest'],
     weight: 0.5,
     draw(s) {
       s.patch(0x5d8a35, [1.1, 0.7], [0, 0], 0.7, 0.4, 29, 0.4);

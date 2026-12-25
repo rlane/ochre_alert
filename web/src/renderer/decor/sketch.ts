@@ -11,7 +11,14 @@ export type DecorBiome = 'alpine' | 'farmland' | 'desert';
 export type DecorLayer = 'ground' | 'low' | 'tall' | 'scene';
 
 /** What is close to a place. */
-export type Near = 'open' | 'forest' | 'road' | 'house' | 'field' | 'village';
+export type Near = 'open' | 'forest' | 'road' | 'house' | 'field' | 'grain' | 'village' | 'hill' | 'water';
+
+/**
+ * Kinds of spots that a design is made for: where dirt roads fork, at street corners, beside squares
+ * or certain buildings, along brick streets, dirt tracks or the edges of fields, at a corner of a
+ * field, and between a road and a field.
+ */
+export type Spots = 'fork' | 'corner' | 'square' | 'building' | 'street' | 'track' | 'field' | 'fieldCorner' | 'fieldRoad';
 
 export interface DecorDesign {
   id: string;
@@ -21,14 +28,24 @@ export interface DecorDesign {
   isTree?: boolean;
   /** Half of the ellipse of free ground that it needs, along x and z, in tiles. */
   halfSize: readonly [number, number];
-  /** It may stand where any of these is close by. */
+  /** These spots are filled first. */
+  spots?: readonly Spots[];
+  /** Civilian designs, or `oil-derrick`, beside which it may stand. */
+  beside?: readonly string[];
+  /** How many of the buildings in `beside` get one, from 0 to 1. */
+  share?: number;
+  /** It is also scattered where any of these is close by. */
   near: readonly Near[];
+  /** Much denser close to these than elsewhere. */
+  favours?: readonly Near[];
+  /** Grows in groups, with wide gaps between them. */
+  isGrouped?: boolean;
   /** How often it is chosen, relative to others that fit there. */
   weight: number;
   /** How many a map gets at most. */
   most?: number;
-  /** Turned to the camera, more or less, or along the nearest road; by default at random. */
-  turn?: 'fixed' | 'road';
+  /** Turned to the camera, more or less, or along the nearest road or field; by default at random. */
+  turn?: 'fixed' | 'road' | 'field';
   draw(s: Sketch): void;
 }
 

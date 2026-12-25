@@ -163,7 +163,7 @@ export const DESERT_DECOR: readonly DecorDesign[] = [
     name: 'Layered sandstone',
     layer: 'low',
     halfSize: [1.6, 1.3],
-    near: ['open'],
+    near: ['open', 'hill'],
     weight: 1,
     draw(s) {
       s.patch(0xa87d48, [2, 1.5], [0, 0], 0.55, 0.45, 48);
@@ -188,7 +188,10 @@ export const DESERT_DECOR: readonly DecorDesign[] = [
     name: 'Potter’s yard',
     layer: 'low',
     halfSize: [0.9, 0.6],
-    near: ['house'],
+    spots: ['building'],
+    beside: ['desert-courtyard-house', 'desert-terrace-house', 'desert-vaulted-house', 'desert-beehive-house', 'desert-wind-catcher', 'desert-merchant-house', 'desert-souk'],
+    share: 0.5,
+    near: [],
     weight: 0.6,
     draw(s) {
       s.patch(0xb98f5a, [1.1, 0.8], [0, 0], 0.6, 0.5, 51, 0.3);
@@ -227,7 +230,10 @@ export const DESERT_DECOR: readonly DecorDesign[] = [
     name: 'Rubble heap',
     layer: 'low',
     halfSize: [1.1, 0.9],
-    near: ['house', 'road'],
+    spots: ['building'],
+    beside: ['desert-unfinished-house', 'oil-derrick'],
+    share: 0.7,
+    near: ['open'],
     weight: 0.6,
     draw(s) {
       s.copy(0.55, [0, 0], 0, () => rubble(s));
@@ -261,9 +267,11 @@ export const DESERT_DECOR: readonly DecorDesign[] = [
     name: 'Street market',
     layer: 'scene',
     halfSize: [1.2, 0.8],
-    near: ['road', 'house'],
+    spots: ['building', 'square', 'corner'],
+    beside: ['desert-souk', 'desert-corner-shop', 'desert-shophouses'],
+    near: [],
     weight: 0.5,
-    most: 8,
+    most: 12,
     turn: 'fixed',
     draw(s) {
       s.patch(0xb98f5a, [1.3, 1], [0, 0], 0.55, 0.5, 58, 0.3);
