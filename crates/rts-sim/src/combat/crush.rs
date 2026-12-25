@@ -4,8 +4,12 @@ use crate::soa::{ScrapStore, UnitStore};
 use crate::spatial::SpatialHash;
 use crate::types::{
     MechanicsCounters, UnitKind, SCRAP_FLAG_ACTIVE, UNIT_FLAG_ALIVE, UNIT_FLAG_FORTIFIED,
-    UNIT_FLAG_GARRISONED, UNIT_FLAG_MOVING,
+    UNIT_FLAG_GARRISONED, UNIT_FLAG_MOVING, UNIT_SIZE_SCALE,
 };
+
+/// How close (tiles) the center of a moving Tank must come to what it crushes.
+const CRUSH_UNIT_DIST: f32 = 1.15 * UNIT_SIZE_SCALE;
+const CRUSH_SCRAP_DIST: f32 = UNIT_SIZE_SCALE;
 
 /// Tank crush check: moving Tanks instantly crush unfortified enemy Infantry & Engineers
 /// and crush battlefield Scrap piles under their treads (DESIGN.md Sections 3 & 4).
@@ -48,7 +52,7 @@ pub fn resolve_tank_crush(
                 return;
             }
             let d_sq = (units.pos_x[vi] - tx).powi(2) + (units.pos_z[vi] - tz).powi(2);
-            if d_sq <= 1.15 * 1.15 {
+            if d_sq <= CRUSH_UNIT_DIST * CRUSH_UNIT_DIST {
                 crushed_units.push(vi);
             }
         });
@@ -58,7 +62,7 @@ pub fn resolve_tank_crush(
                 return;
             }
             let d_sq = (scrap.pos_x[si] - tx).powi(2) + (scrap.pos_z[si] - tz).powi(2);
-            if d_sq <= 1.0 * 1.0 {
+            if d_sq <= CRUSH_SCRAP_DIST * CRUSH_SCRAP_DIST {
                 crushed_scrap.push(si);
             }
         });

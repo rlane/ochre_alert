@@ -11,6 +11,7 @@ import {
   UnitFlags,
   UnitKind,
   UnitWord,
+  UNIT_SIZE_SCALE,
   isCivilian,
 } from '../bridge/abi';
 import { buildingCost, vars } from '../bridge/gameVars';
@@ -54,13 +55,13 @@ interface ControlGroupEntry {
 function unitVisualCenterOffsetY(kind: UnitKind): number {
   switch (kind) {
     case UnitKind.Tank:
-      return 0.78;
+      return 0.78 * UNIT_SIZE_SCALE;
     case UnitKind.Helicopter:
-      return 0.55;
+      return 0.55 * UNIT_SIZE_SCALE;
     case UnitKind.Engineer:
     case UnitKind.Infantry:
     default:
-      return 0.52;
+      return 0.52 * UNIT_SIZE_SCALE;
   }
 }
 

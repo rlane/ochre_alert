@@ -10,13 +10,20 @@ use crate::fow::FowSystem;
 use crate::soa::{BuildingStore, ProjectileSpawn, UnitStore};
 use crate::spatial::SpatialHash;
 use crate::terrain::TerrainGrid;
-use crate::types::{wrap_angle, ProjectileKind, SmokeCloud, TerrainCell, UnitKind, SIM_TICK_DT};
+use crate::types::{
+    wrap_angle, ProjectileKind, SmokeCloud, TerrainCell, UnitKind, SIM_TICK_DT, UNIT_SIZE_SCALE,
+};
 use crate::vars::GameVars;
 
 /// How far a tank's turret may be off its aim when it fires.
 const TANK_MAX_AIM_RAD: f32 = 0.35;
-const TANK_MUZZLE_FWD: f32 = 1.2;
-const TANK_MUZZLE_HEIGHT: f32 = 0.95;
+const TANK_MUZZLE_FWD: f32 = 1.2 * UNIT_SIZE_SCALE;
+const TANK_MUZZLE_HEIGHT: f32 = 0.95 * UNIT_SIZE_SCALE;
+/// How far a helicopter's rockets and gun are in front of its center and below it.
+const HELI_ROCKET_FWD: f32 = UNIT_SIZE_SCALE;
+const HELI_ROCKET_DROP: f32 = 0.3 * UNIT_SIZE_SCALE;
+const HELI_GUN_FWD: f32 = 0.8 * UNIT_SIZE_SCALE;
+const HELI_GUN_DROP: f32 = 0.35 * UNIT_SIZE_SCALE;
 
 /// Detailed output of per-unit combat target acquisition & fire planning.
 #[derive(Debug, Clone, Copy)]
@@ -369,7 +376,11 @@ impl Shooter<'_> {
             let yaw = aim_angle + self.stray(self.spread(&gun, dist, self.is_moving));
             let (c, s) = (yaw.cos(), yaw.sin());
             let ray_len = (dist + 2.5).min(gun.range + 1.5);
-            let origin = [self.px + c * 0.8, self.py - 0.35, self.pz + s * 0.8];
+            let origin = [
+                self.px + c * HELI_GUN_FWD,
+                self.py - HELI_GUN_DROP,
+                self.pz + s * HELI_GUN_FWD,
+            ];
             let end = [self.px + c * ray_len, target.y, self.pz + s * ray_len];
             return PlannedCombat::fire(aim_angle, self.shoot_ray(gun, origin, end));
         }
@@ -383,9 +394,9 @@ impl Shooter<'_> {
         let yaw = lead.aim + self.stray(self.spread(&weapon, lead.dist, self.is_moving));
         let speed = flight.speed;
         let muzzle = [
-            self.px + yaw.cos() * 1.0,
-            self.py - 0.3,
-            self.pz + yaw.sin() * 1.0,
+            self.px + yaw.cos() * HELI_ROCKET_FWD,
+            self.py - HELI_ROCKET_DROP,
+            self.pz + yaw.sin() * HELI_ROCKET_FWD,
         ];
         let velocity = [
             yaw.cos() * speed,

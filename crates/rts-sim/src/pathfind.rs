@@ -802,8 +802,9 @@ fn build_cost_grid(
                     passable_sub += 1;
 
                     // Footprint clearance check in integer tile space:
-                    // - Tank (r=1.30 around tx+0.5): 3×3 neighborhood must be passable
-                    // - Infantry (r=0.58 around tx+0.5): center + 4 cardinal neighbors must be passable
+                    // - Tank (r=0.98 around tx+0.5): 3×3 neighborhood must be passable
+                    // - Infantry (r=0.43 around tx+0.5): center + 4 cardinal neighbors must be passable
+                    //   (conservative by a hair; keeps routes off terrain edges)
                     let fp_ok = if tx >= 2 && tx + 2 < w && tz >= 2 && tz + 2 < h {
                         if is_tank {
                             passable[idx - w - 1] != 0
@@ -841,7 +842,7 @@ fn build_cost_grid(
             }
 
             let cost = if footprint_sub == 0 {
-                // Infantry (diameter 1.1) can still pass a full 2×2 open corridor; Tanks (diameter 2.5) cannot
+                // Infantry (diameter 0.74) can still pass a full 2×2 open corridor; Tanks (hull + clearance ~1.96) are kept out
                 if !is_tank && passable_sub == 4 {
                     best_cost.saturating_add(edge_penalty)
                 } else {

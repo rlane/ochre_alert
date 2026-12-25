@@ -1,4 +1,4 @@
-import { UnitFlags, UnitKind } from '../../bridge/abi';
+import { UnitFlags, UnitKind, UNIT_SIZE_SCALE } from '../../bridge/abi';
 import { IconIndex } from '../iconAtlas';
 
 /** Sizes of what is shown around a unit. */
@@ -12,14 +12,24 @@ export interface UnitLook {
   badgeSize: number;
 }
 
-const PERSON = { selectionRing: 0.9, ownUnitRing: 0.84, barWidth: 1.25, badgeSize: 0.62 };
-const VEHICLE = { selectionRing: 1.45, ownUnitRing: 1.38, barWidth: 2.0, badgeSize: 0.72 };
+const PERSON = {
+  selectionRing: 0.9 * UNIT_SIZE_SCALE,
+  ownUnitRing: 0.84 * UNIT_SIZE_SCALE,
+  barWidth: 1.25 * UNIT_SIZE_SCALE,
+  badgeSize: 0.62,
+};
+const VEHICLE = {
+  selectionRing: 1.45 * UNIT_SIZE_SCALE,
+  ownUnitRing: 1.38 * UNIT_SIZE_SCALE,
+  barWidth: 2.0 * UNIT_SIZE_SCALE,
+  badgeSize: 0.72,
+};
 
 export const UNIT_LOOKS: Record<UnitKind, UnitLook> = {
-  [UnitKind.Engineer]: { ...PERSON, barY: 1.45 },
-  [UnitKind.Infantry]: { ...PERSON, barY: 1.45 },
-  [UnitKind.Tank]: { ...VEHICLE, barY: 1.9 },
-  [UnitKind.Helicopter]: { ...VEHICLE, barY: 2.1 },
+  [UnitKind.Engineer]: { ...PERSON, barY: 1.45 * UNIT_SIZE_SCALE },
+  [UnitKind.Infantry]: { ...PERSON, barY: 1.45 * UNIT_SIZE_SCALE },
+  [UnitKind.Tank]: { ...VEHICLE, barY: 1.9 * UNIT_SIZE_SCALE },
+  [UnitKind.Helicopter]: { ...VEHICLE, barY: 2.1 * UNIT_SIZE_SCALE },
 };
 
 export interface IconLook {
@@ -51,4 +61,4 @@ export function unitIcon(kind: UnitKind, flags: number, rockets: number): IconLo
 /** Height of the icon of a unit above it. */
 export const UNIT_ICON_Y = 2.2;
 /** How deep a fortified soldier stands in the sand bags. */
-export const FORTIFIED_DEPTH = 0.1;
+export const FORTIFIED_DEPTH = 0.1 * UNIT_SIZE_SCALE;

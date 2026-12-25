@@ -229,7 +229,14 @@ fn artillery_call_validation_fow_flare_scatter_damage_suppression_and_checkpoint
     wf.units.flags[afi] |= UNIT_FLAG_FORTIFIED;
     wf.units.hp[afi] = 300.0;
     wf.units.max_hp[afi] = 300.0;
-    let edge_tank = wf.spawn_match_unit(UnitKind::Tank, 1, 1, 129.25, 120.0, 0.0); // center dist 9.25 - radius 1.25 = 8.0 edge!
+    let edge_tank = wf.spawn_match_unit(
+        UnitKind::Tank,
+        1,
+        1,
+        127.99 + UnitKind::Tank.radius(),
+        120.0,
+        0.0,
+    ); // hull just inside the 8.0 edge
     wf.refresh_spatial_and_fow();
     wf.projectiles.spawn_ordnance(ProjectileSpawn {
         x: 120.0,

@@ -10,6 +10,7 @@ export const DEFAULT_MAP_HEIGHT = 256;
 export const STARTING_CREDITS = 1500;
 export const TANK_SHELL_GRAVITY = 18;
 export const SAME_TEAM_BUILDING_KEEPOUT_TILES = 6;
+export const UNIT_SIZE_SCALE = 0.67;
 
 /** Indexed by AI difficulty. */
 export const AI_INCOME_MULTIPLIERS = [0.7, 1.0, 1.3, 1.6];

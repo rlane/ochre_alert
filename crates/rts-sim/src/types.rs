@@ -178,6 +178,10 @@ pub const SIM_FLAG_MATCH_OVER: u32 = 0x0008;
 // Enums
 // ---------------------------------------------------------------------------
 
+/// Global unit size multiplier applied to body radii and weapon muzzle offsets.
+/// The web client scales the rendered models by it too, through its generated constants.
+pub const UNIT_SIZE_SCALE: f32 = 0.67;
+
 /// The 4 unit archetypes defined in DESIGN.md Section 4.
 #[repr(u8)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -210,10 +214,10 @@ impl UnitKind {
     #[inline]
     pub const fn radius(self) -> f32 {
         match self {
-            Self::Engineer => 0.55,
-            Self::Infantry => 0.55,
-            Self::Tank => 1.25,
-            Self::Helicopter => 1.20,
+            Self::Engineer => 0.55 * UNIT_SIZE_SCALE,
+            Self::Infantry => 0.55 * UNIT_SIZE_SCALE,
+            Self::Tank => 1.25 * UNIT_SIZE_SCALE,
+            Self::Helicopter => 1.20 * UNIT_SIZE_SCALE,
         }
     }
 

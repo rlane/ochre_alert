@@ -324,7 +324,10 @@ fn phase4_fx_events_complete_and_fow_culled() {
                             f32::from_bits(snap.fx_events[b + FX_POS_Y]) > 3.0,
                             "Helicopter death FX should preserve air altitude"
                         );
-                        assert!(f32::from_bits(snap.fx_events[b + FX_SCALE_OR_AGE]) > 1.0);
+                        assert_eq!(
+                            f32::from_bits(snap.fx_events[b + FX_SCALE_OR_AGE]),
+                            UnitKind::Helicopter.radius()
+                        );
                         let _ = f32::from_bits(snap.fx_events[b + FX_END_X]);
                     } else if sub_kind == UnitKind::Infantry as u8 {
                         saw_hidden_death = true;

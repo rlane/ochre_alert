@@ -307,9 +307,11 @@ fn explosive_splash_radius_and_aoe_damage_reduced_while_direct_hits_stay_strong(
     let mut w = World::new_match(MatchConfig::on_proving_ground(2));
     let (cx, cz) = (128.0_f32, 128.0_f32);
     let direct_u = w.spawn_match_unit(UnitKind::Tank, 1, 1, cx, cz, 0.0);
-    let near_u = w.spawn_match_unit(UnitKind::Tank, 1, 1, cx + 1.15, cz, 0.0);
-    // 2.35 tiles used to be inside the old 2.7 Tank splash radius, now safely outside 2.0!
-    let far_u = w.spawn_match_unit(UnitKind::Tank, 1, 1, cx + 2.35, cz, 0.0);
+    // Both stand beside the direct target, at legal spawn spacing: the hull of `near_u` is just
+    // inside the 2.0 splash radius of the impact, and that of `far_u` is ~2.9 tiles away.
+    let adjacent = 2.0 * UnitKind::Tank.radius() * 1.38 + 0.05;
+    let near_u = w.spawn_match_unit(UnitKind::Tank, 1, 1, cx, cz + adjacent, 0.0);
+    let far_u = w.spawn_match_unit(UnitKind::Tank, 1, 1, cx, cz - adjacent - 1.2, 0.0);
 
     let y = w.terrain.sample_height(cx, cz) + 0.5;
     w.projectiles.spawn_ordnance(ProjectileSpawn {
@@ -351,7 +353,7 @@ fn explosive_splash_radius_and_aoe_damage_reduced_while_direct_hits_stay_strong(
     );
     assert!(
         far_dmg < 1e-3,
-        "unit at 2.35 tiles should be outside reduced Tank splash radius (2.0), took {far_dmg:.1}"
+        "unit ~2.9 tiles from the impact should be outside reduced Tank splash radius (2.0), took {far_dmg:.1}"
     );
 }
 

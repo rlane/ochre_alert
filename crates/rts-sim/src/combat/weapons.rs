@@ -4,7 +4,7 @@ use std::ops::Deref;
 
 use serde::{Deserialize, Serialize};
 
-use crate::types::ProjectileKind;
+use crate::types::{ProjectileKind, UNIT_SIZE_SCALE};
 use crate::vars::WeaponsVars;
 
 /// The numbers of one weapon, from `game_vars.toml`, which explains them.
@@ -156,9 +156,9 @@ pub const TANK_SHELL_GRAVITY: f32 = 18.0;
 
 /// Exact local Infantry weapon muzzle tip offset matching `web/src/renderer/geometries.ts`
 /// (`+X` forward, `+Z` right, `+Y` up with Three.js `rotation.y = -hull_heading`).
-const INF_MUZZLE_FWD: f32 = 0.94;
-const INF_MUZZLE_RIGHT: f32 = 0.22;
-const INF_MUZZLE_HEIGHT: f32 = 0.56;
+const INF_MUZZLE_FWD: f32 = 0.94 * UNIT_SIZE_SCALE;
+const INF_MUZZLE_RIGHT: f32 = 0.22 * UNIT_SIZE_SCALE;
+const INF_MUZZLE_HEIGHT: f32 = 0.56 * UNIT_SIZE_SCALE;
 
 /// Computes world-space Infantry rifle/bazooka muzzle tip position for a given heading `h`.
 #[inline]
