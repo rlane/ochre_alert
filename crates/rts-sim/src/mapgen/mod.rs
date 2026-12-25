@@ -14,6 +14,7 @@ mod farm;
 mod kit;
 
 use crate::civilian;
+use crate::farm_roads;
 use crate::map_check;
 use crate::map_features::{CropKind, RoadKind};
 use crate::map_layout::{
@@ -24,7 +25,7 @@ use crate::types::{MapId, MAP_SIZES, MAP_TEAM_COUNTS};
 use kit::{Dice, Draft, Frame, Point, Rng, HILL_HEIGHT, HILL_RADIUS};
 
 /// Part of every share code. The same seed may give a different map under another version.
-pub const GENERATOR_VERSION: u8 = 2;
+pub const GENERATOR_VERSION: u8 = 3;
 
 /// Each attempt as `(structure, scatter, cautious)`: first other furniture on the same map, then other
 /// maps, and at last maps closer to the middle of every range.
@@ -94,6 +95,9 @@ pub fn try_attempt(
 ) -> Result<MapLayout, String> {
     let mut layout = draft_attempt(map, seed, teams, size, attempt)?;
     civilian::dress(&mut layout);
+    if map == MapId::Farmland {
+        farm_roads::connect(&mut layout);
+    }
     map_check::check(&layout)?;
     Ok(layout)
 }

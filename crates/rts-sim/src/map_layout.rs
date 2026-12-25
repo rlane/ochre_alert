@@ -15,6 +15,7 @@ use std::f32::consts::TAU;
 use serde::{Deserialize, Serialize};
 
 use crate::civilian::{self, Look};
+use crate::farm_roads;
 use crate::map_features::{
     BiomeKind, BridgeSpan, CliffRidge, CropField, CropKind, CrosswalkMarker, ForestSpecies,
     MapFeatures, RiverPoint, RiverSpline, RoadKind, RoadPolyline, RoundSquare, UrbanPlaza,
@@ -281,6 +282,9 @@ pub fn standard_layout(map: MapId, teams: u8, size: u32) -> Option<MapLayout> {
         layout.bases = regions.iter().map(|r| [r.center_x, r.center_z]).collect();
     }
     civilian::dress(&mut layout);
+    if map == MapId::Farmland {
+        farm_roads::connect(&mut layout);
+    }
     Some(layout)
 }
 

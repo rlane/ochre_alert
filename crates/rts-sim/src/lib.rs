@@ -11,6 +11,7 @@ pub mod civilian;
 pub mod combat;
 pub mod console;
 pub mod digest;
+mod farm_roads;
 pub mod formation;
 pub mod fow;
 pub mod map_check;
