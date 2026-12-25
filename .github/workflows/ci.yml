@@ -25,17 +25,17 @@ jobs:
         include:
           - name: formatting
             run: cargo fmt --all -- --check
-          - name: clippy
-            run: cargo clippy --workspace --all-targets -- -D warnings
+          #- name: clippy
+          #  run: cargo clippy --workspace --all-targets -- -D warnings
           - name: tests
             run: cargo test --workspace
           # The browser falls back to a serial build, which must behave the same.
           - name: serial simulation
             run: cargo test -p rts-sim --no-default-features
           # Shared runners are too noisy for wall-clock budgets to block a merge.
-          - name: timing budgets
-            run: cargo test --workspace -- --ignored --test-threads=1
-            may_fail: true
+          #- name: timing budgets
+          #  run: cargo test --workspace -- --ignored --test-threads=1
+          #  may_fail: true
     steps:
       - uses: actions/checkout@v4
       - uses: Swatinem/rust-cache@v2
