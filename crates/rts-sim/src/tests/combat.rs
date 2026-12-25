@@ -1403,3 +1403,35 @@ fn random_cooldowns_keep_the_rate_of_fire() {
     let expected = defaults().weapons.rifle.cooldown;
     assert!((cooldown / expected - 1.0).abs() < 0.03, "{cooldown}");
 }
+
+#[test]
+fn tank_shells_stray_in_direction_and_distance() {
+    let mut w = new_open_arena();
+    let shooter = w.spawn_match_unit(UnitKind::Tank, 0, 0, 70.0, 130.0, 0.0);
+    // Shells pass over infantry and go off where they land.
+    let target = w.spawn_match_unit(UnitKind::Infantry, 1, 1, 120.0, 130.0, 0.0);
+    w.spawn_match_unit(UnitKind::Engineer, 0, 0, 120.0, 145.0, 0.0);
+    w.refresh_spatial_and_fow();
+    let (mut along, mut across) = (Vec::new(), Vec::new());
+    for _ in 0..1500 {
+        let si = w.units.index_of(shooter).unwrap();
+        w.units.weapon_cd[si] = w.units.weapon_cd[si].min(0.2);
+        let ti = w.units.index_of(target).unwrap();
+        w.units.hp[ti] = 1e6;
+        w.units.weapon_cd[ti] = 99.0;
+        w.units.secondary_cd[ti] = 99.0;
+        w.step();
+        for impact in &w.fx.impacts {
+            along.push(impact.pos[0] - 120.0);
+            across.push(impact.pos[2] - 130.0);
+        }
+    }
+    assert!(along.len() > 200, "{} impacts", along.len());
+    for errors in [along, across] {
+        let n = errors.len() as f32;
+        let mean = errors.iter().sum::<f32>() / n;
+        let deviation = (errors.iter().map(|e| (e - mean).powi(2)).sum::<f32>() / n).sqrt();
+        assert!(mean.abs() < 0.35, "mean {mean}");
+        assert!((0.7..2.0).contains(&deviation), "deviation {deviation}");
+    }
+}

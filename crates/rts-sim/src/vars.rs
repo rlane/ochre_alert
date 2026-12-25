@@ -514,6 +514,7 @@ pub(crate) fn limits(path: &str) -> (f64, f64) {
         "rocket_aim_degrees" | "gun_aim_degrees" => (0.0, 180.0),
         "base" | "at_range" | "moving" | "spread_base" | "spread_at_range" => (0.0, 3.0),
         "curve" => (0.0, 20.0),
+        "distance_mult" => (0.0, 10.0),
         "capture_time"
         | "capture_decay_time"
         | "recovery_time"

@@ -5,7 +5,7 @@ use super::fire::FireAction;
 use super::geometry::longest_side;
 use super::random::det_signed;
 use super::targeting::{Candidate, Choice, Shooter, Target};
-use super::weapons::{infantry_muzzle_world_pos, Flight, Weapon, TANK_SHELL_GRAVITY};
+use super::weapons::{infantry_muzzle_world_pos, Flight, Weapon, WeaponStats, TANK_SHELL_GRAVITY};
 use crate::fow::FowSystem;
 use crate::soa::{BuildingStore, ProjectileSpawn, UnitStore};
 use crate::spatial::SpatialHash;
@@ -138,6 +138,13 @@ impl Shooter<'_> {
     /// How far off its aim this shot goes, at most `spread` to either side.
     fn stray(&self, spread: f32) -> f32 {
         det_signed(self.id, self.tick) * spread
+    }
+
+    /// How much too far a shot that may stray by `spread` to the side goes, in tiles.
+    fn distance_error(&self, weapon: &WeaponStats, dist: f32, spread: f32) -> f32 {
+        const SALT: u32 = 0x0D15_7A9C;
+        let most = weapon.spread.distance_mult.unwrap_or(0.0) * spread * dist;
+        det_signed(self.id, self.tick ^ SALT) * most
     }
 
     /// Launches a shell or rocket from `muzzle` with `velocity`.
@@ -301,7 +308,9 @@ impl Shooter<'_> {
             return PlannedCombat::aim_only(lead.aim);
         }
 
-        let yaw = lead.aim + self.stray(self.spread(&weapon, lead.dist, self.is_moving));
+        let spread = self.spread(&weapon, lead.dist, self.is_moving);
+        let yaw = lead.aim + self.stray(spread);
+        let distance_error = self.distance_error(&weapon, lead.dist, spread);
         let arc = ShellArc {
             muzzle: [
                 self.px + yaw.cos() * TANK_MUZZLE_FWD,
@@ -309,9 +318,9 @@ impl Shooter<'_> {
                 self.pz + yaw.sin() * TANK_MUZZLE_FWD,
             ],
             yaw,
-            dist: (lead.dist - TANK_MUZZLE_FWD).max(0.5),
+            dist: (lead.dist + distance_error - TANK_MUZZLE_FWD).max(0.5),
         };
-        let aim_y = arc.aim_height(&target, self.terrain);
+        let aim_y = arc.aim_height(&target, distance_error < 0.0, self.terrain);
         let mut flight_sec = (arc.dist / flight.speed).clamp(0.03, flight.max_time);
         if let Some(terrain) = self.terrain {
             flight_sec = arc.lob_over_rises(flight_sec, aim_y, terrain);
@@ -432,9 +441,11 @@ impl ShellArc {
     /// The height to hit `target` at.
     ///
     /// Shells pass over infantry and engineers and go off on the ground, so for them it is that
-    /// of the terrain or bridge deck where the shell should land.
-    fn aim_height(&self, target: &Target, terrain: Option<&TerrainGrid>) -> f32 {
-        if target.is_armored {
+    /// of the terrain or bridge deck where the shell should land. The same goes for shells that
+    /// fall short. Those that go too far for a tank or building still hit it, if their direction
+    /// is right.
+    fn aim_height(&self, target: &Target, is_short: bool, terrain: Option<&TerrainGrid>) -> f32 {
+        if target.is_armored && !is_short {
             return target.y;
         }
         let Some(terrain) = terrain else {

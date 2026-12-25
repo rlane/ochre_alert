@@ -138,6 +138,7 @@ vision = 10.0
 #   curve: how late in the range that sets in. 1 is linear, more is later
 #   moving: added while the shooter moves
 #   fortified_mult: for fortified shooters
+#   distance_mult: how far it may fall short or go too far, relative to the straying to the side
 #
 # flight is how a shell or rocket travels. Bullets hit at once and have none.
 #   max_lead: how far ahead of a moving target the shooter aims at most
@@ -191,10 +192,11 @@ cooldown = 2.4               # longer with an empty ready rack, and under suppre
 siege_mult = 1.45
 splash_radius = 2.0
 spread.base = 0.0062         # with at_range, hits a tank at full range half of the time
-spread.at_range = 0.0415
+spread.at_range = 0.031
 spread.curve = 1.8
-spread.moving = 0.0373
+spread.moving = 0.028
 spread.fortified_mult = 1.0
+spread.distance_mult = 1.25
 flight.speed = 88.0
 flight.max_lead = 8.0
 flight.min_time = 0.04
