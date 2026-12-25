@@ -74,9 +74,9 @@ impl Economy {
         }
         let muster = self.muster(obs, intel, orders, reserve);
         // Factories first: a Tank is the best use of credits once a screen exists.
-        let tank_fund = train_tanks(obs, orders, &muster, &mut purse, reserve);
+        train_tanks(obs, orders, &muster, &mut purse, reserve);
         for b in complete(obs, BuildingKind::Barracks) {
-            self.train_at_barracks(obs, intel, orders, &muster, &mut purse, b, reserve, tank_fund);
+            self.train_at_barracks(obs, intel, orders, &muster, &mut purse, b, reserve);
         }
     }
 
@@ -147,7 +147,7 @@ impl Economy {
     /// Early insurance against a mass-Infantry opener; a confirmed rush gets all spare cash.
     fn hedging(&self, obs: &BotObservation<'_>, intel: &Intel, m: &Muster, credits: f32) -> bool {
         let crowd = 4 * if obs.ally_units.is_empty() { 1 } else { 2 };
-        let extra = if intel.enemy_infantry() >= crowd { 3 } else { 0 };
+        let extra = if intel.enemy_infantry() >= crowd + 2 { 3 } else { 0 };
         let insure = m.team_scale * (self.params.hedge_infantry + extra) as f32;
         !m.has_factory
             && ((obs.tick < 3200 && (m.infantry as f32) < insure)
@@ -168,7 +168,6 @@ impl Economy {
         purse: &mut Purse,
         b: &ObservedBuilding,
         reserve: f32,
-        tank_fund: f32,
     ) {
         let hedge = self.hedging(obs, intel, m, purse.credits);
         let depth = if intel.rush && hedge { 3 } else if intel.hot || hedge { 2 } else { 1 };
@@ -176,7 +175,10 @@ impl Economy {
             return;
         }
         if m.engineers < m.want_engineers && (m.infantry >= 1 || m.engineers < 2) {
-            let held = if m.armor_first && m.engineers >= 2 {
+            // The third Engineer pays for itself on a Derrick: savings do not block it.
+            let held = if !m.has_factory && m.engineers < 3 {
+                0.0
+            } else if m.armor_first && m.engineers >= 2 {
                 reserve + 400.0
             } else {
                 reserve
@@ -197,12 +199,8 @@ impl Economy {
             && (free >= cost || (m.pressure > 0.0 && credits >= cost));
         // A base being overrun has no use for savings.
         let dying = m.pressure > m.defence + 1.0 && credits >= cost;
-        let tank_saving = if m.has_factory { 400.0 } else { 0.0 };
-        let surplus = m.own_infantry < self.params.infantry_cap
-            && m.infantry < self.params.infantry_cap.max(30)
-            && free - tank_fund.max(tank_saving) >= cost + 200.0;
         let bare = m.own_infantry < 3 && credits >= cost;
-        if (core || surplus || dying || bare || (hedge && credits >= cost))
+        if (core || dying || bare || (hedge && credits >= cost))
             && purse.fits(UnitKind::Infantry)
         {
             purse.train(obs, orders, b.id, UnitKind::Infantry);
@@ -210,15 +208,14 @@ impl Economy {
     }
 }
 
-/// Queues Tanks and returns the price of one an idle Factory is still saving for.
+/// Queues Tanks.
 fn train_tanks(
     obs: &BotObservation<'_>,
     orders: &mut Orders,
     m: &Muster,
     purse: &mut Purse,
     reserve: f32,
-) -> f32 {
-    let mut tank_fund = 0.0;
+) {
     for b in complete(obs, BuildingKind::Factory) {
         if b.queue_len >= 2 {
             continue;
@@ -232,9 +229,6 @@ fn train_tanks(
         };
         if spare >= cost && purse.fits(UnitKind::Tank) && (m.infantry >= 3 || m.pressure == 0.0) {
             purse.train(obs, orders, b.id, UnitKind::Tank);
-        } else if b.queue_len == 0 {
-            tank_fund = cost;
         }
     }
-    tank_fund
 }

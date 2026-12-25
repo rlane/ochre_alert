@@ -13,6 +13,7 @@ use super::orders::RememberedBuilding;
 #[inline] pub fn clamp_map(obs: &BotObservation<'_>, x: f32, z: f32, m: f32) -> (f32, f32) { (x.clamp(m, obs.map_width as f32 - m), z.clamp(m, obs.map_height as f32 - m)) }
 #[inline] pub fn opp_base(obs: &BotObservation<'_>, hx: f32, hz: f32) -> (f32, f32) { clamp_map(obs, obs.map_width as f32 - hx, obs.map_height as f32 - hz, 16.0) }
 #[inline] pub fn civ_extra_r(c: &ObservedBuilding) -> f32 { ((c.footprint_x.max(c.footprint_z) as f32) - 3.0).max(0.0) * 0.5 }
+#[inline] pub fn cannon_range_at(obs: &BotObservation<'_>, x: f32, z: f32) -> f32 { 54.0 * (1.0 + (obs.terrain.sample_height(x, z) - 1.0).max(0.0) * 0.05) }
 
 #[inline] #[allow(clippy::too_many_arguments)]
 pub fn step_clamped(obs: &BotObservation<'_>, ox: f32, oz: f32, dx: f32, dz: f32, min_d: f32, dist: f32, margin: f32) -> (f32, f32) {
@@ -50,13 +51,17 @@ pub fn pick_exploration_target(obs: &BotObservation<'_>, home_x: f32, home_z: f3
     }) { return (best.x, best.z); }
 
     let (w, h) = (obs.map_width as f32, obs.map_height as f32);
-    let (opp_x, opp_z) = opp_base(obs, home_x, home_z);
+    let (ahx, ahz, salt) = if !for_air && !obs.ally_buildings.is_empty() {
+        let ab = &obs.ally_buildings[0];
+        ((home_x + ab.x) * 0.5, (home_z + ab.z) * 0.5, obs.team_id as usize)
+    } else { (home_x, home_z, if for_air { obs.player_id as usize } else { obs.team_id as usize }) };
+    let (opp_x, opp_z) = opp_base(obs, ahx, ahz);
     let (fair_ox, fair_oz) = if for_air { (opp_x, opp_z) } else { obs.find_nearest_fair_passable(UnitKind::Tank, opp_x, opp_z, 12) };
     if obs.fow_at(fair_ox, fair_oz) == FowState::Unexplored { return (fair_ox, fair_oz); }
 
     for &ring_r in &[22.0_f32, 42.0] {
         for k in 0..8usize {
-            let ang = (((k + (scout_phase as usize) + (obs.player_id as usize)) % 8) as f32) * (std::f32::consts::TAU / 8.0);
+            let ang = (((k + (scout_phase as usize) + salt) % 8) as f32) * (std::f32::consts::TAU / 8.0);
             let (rx, rz) = clamp_map(obs, opp_x + ang.cos() * ring_r, opp_z + ang.sin() * ring_r, 12.0);
             let (fx, fz) = if for_air { (rx, rz) } else { obs.find_nearest_fair_passable(UnitKind::Tank, rx, rz, 10) };
             if obs.fow_at(fx, fz) == FowState::Unexplored { return (fx, fz); }
@@ -80,7 +85,7 @@ pub fn pick_exploration_target(obs: &BotObservation<'_>, home_x: f32, home_z: f3
             };
             let fow = obs.fow_at(cx, cz);
             if fow == FowState::Visible { continue; }
-            let hash = ((gx * 7 + gz * 13 + (obs.player_id as usize) * 5 + (scout_phase as usize) * 3) % 11) as f32;
+            let hash = ((gx * 7 + gz * 13 + salt * 5 + (scout_phase as usize) * 3) % 11) as f32;
             let score = ((cx - home_x).powi(2) + (cz - home_z).powi(2)).sqrt() * 0.45 - ((cx - opp_x).powi(2) + (cz - opp_z).powi(2)).sqrt() * 1.25
                 + if fow == FowState::Unexplored { 46.0 } else { 0.0 } + hash * 1.8;
             if best_cand.is_none_or(|b| score > b.0) { best_cand = Some((score, cx, cz)); }
@@ -93,18 +98,22 @@ pub fn pick_own_half_fow_frontier(obs: &BotObservation<'_>, (hx, hz): (f32, f32)
     let (w, h) = (obs.map_width as f32, obs.map_height as f32);
     let (ox, oz) = opp_base(obs, hx, hz);
     let max_sweep_r = ((w * w + h * h).sqrt() * 0.43).clamp(124.0, 198.0);
+    let pre_t2 = !has_complete_t2(obs);
+    let min_r2 = if pre_t2 { 19.5 * 19.5 } else { 26.0 * 26.0 };
     let mut best: Option<(f32, f32, f32)> = None;
     for kz in -16..=16 {
         let z = (hz + (kz as f32) * 11.5).clamp(8.0, h - 8.0);
         for kx in -16..=16 {
             let x = (hx + (kx as f32) * 11.5).clamp(8.0, w - 8.0);
             let (dh2, do2) = (dist_sq(x, z, hx, hz), dist_sq(x, z, ox, oz));
-            if dh2 >= 26.0 * 26.0 && dh2 <= max_sweep_r * max_sweep_r && dh2 <= do2 * 1.02 && obs.fow_at(x, z) == FowState::Unexplored {
+            if dh2 >= min_r2 && dh2 <= max_sweep_r * max_sweep_r && dh2 <= do2 * 1.02 && obs.fow_at(x, z) == FowState::Unexplored {
                 let cross = (x - hx) * (oz - hz) - (z - hz) * (ox - hx);
                 if (flank_pref > 0 && cross < -180.0) || (flank_pref < 0 && cross > 180.0) { continue; }
                 let (fx, fz) = if obs.terrain.is_terrain_passable(UnitKind::Infantry, x, z) { (x, z) } else { obs.find_nearest_fair_passable(UnitKind::Infantry, x, z, 6) };
                 if obs.fow_at(fx, fz) == FowState::Unexplored && obs.terrain.is_terrain_passable(UnitKind::Infantry, fx, fz) {
-                    let score = obs.terrain.sample_height(fx, fz) * 7.5 - dist_sq(fx, fz, sx, sz).sqrt() * 0.42 - (dist_sq(fx, fz, hx, hz).sqrt() - 66.0).abs() * 0.14;
+                    let dh = dist_sq(fx, fz, hx, hz).sqrt();
+                    let score = if pre_t2 { (obs.terrain.sample_height(fx, fz) - 1.0).clamp(0.0, 2.0) * 2.0 - dist_sq(fx, fz, sx, sz).sqrt() * 0.36 - dh * 0.34 }
+                        else { obs.terrain.sample_height(fx, fz) * 5.0 - dist_sq(fx, fz, sx, sz).sqrt() * 0.42 - (dh - 66.0).abs() * 0.14 };
                     if best.is_none_or(|b| score > b.0) { best = Some((score, fx, fz)); }
                 }
             }
@@ -218,7 +227,7 @@ pub fn pick_ground_combat_target(obs: &BotObservation<'_>, mem: &TacticalMemory,
         }
         let stage_d = if mem.enemy_has_active_air(obs.tick) { if prefer_buildings { 11.5 } else { 17.5 } }
             else if has_complete_t2(obs) {
-                if prefer_buildings { if obs.enemy_units.iter().any(|e| dist_sq(e.x, e.z, home_x, home_z) < 75.0 * 75.0) || mem.recent_enemy_inf >= 10 { 11.5 } else { 14.5 } } else { 18.5 }
+                if prefer_buildings { if obs.enemy_units.iter().any(|e| dist_sq(e.x, e.z, home_x, home_z) < 75.0 * 75.0) || mem.recent_enemy_inf >= 10 { 11.5 } else { 15.5 } } else { 19.5 }
             } else if mem.enemy_rush_detected { 13.8 } else { 15.5 };
         return mem.staging_point(obs, stage_d);
     }

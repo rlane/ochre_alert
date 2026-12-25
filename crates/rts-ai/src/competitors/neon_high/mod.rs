@@ -20,7 +20,7 @@ use rts_sim::PlayerCommand;
 use crate::apm::ApmLimiter;
 use crate::competitors::{shipped_genome, CompetitorBot, EvolvableBot};
 use crate::gene::Gene;
-use crate::observe::BotObservation;
+use crate::observe::{BotObservation, ObservedNoise};
 use crate::thoughts::Thought;
 use crate::BotDifficulty;
 use build_site::TechFocus;
@@ -80,6 +80,10 @@ impl CompetitorBot for Competitor {
     fn display_name(&self) -> &'static str { "Gemini Neon High" }
     fn player_id(&self) -> u8 { self.player_id }
     fn team_id(&self) -> u8 { self.team_id }
+
+    fn hear(&mut self, noises: &[ObservedNoise]) {
+        self.memory.heard_noises.extend_from_slice(noises);
+    }
 
     fn think_observation(&mut self, obs: &BotObservation<'_>) -> Vec<PlayerCommand> {
         let tick = obs.tick;

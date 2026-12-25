@@ -35,18 +35,20 @@ fn ungarrison_civilian_buildings(obs: &BotObservation<'_>, home_x: f32, home_z: 
 fn assign_infantry_scouts(obs: &BotObservation<'_>, mem: &mut TacticalMemory, infantry: &[ObservedUnit], attacking_tanks: &[ObservedUnit], home_x: f32, home_z: f32, opp_x: f32, opp_z: f32, has_t2: bool, real_base_attack: bool) -> i8 {
     let own_half_derricks_seen = obs.oil_derricks.iter().filter(|d| dist_sq(d.x, d.z, home_x, home_z) <= dist_sq(d.x, d.z, opp_x, opp_z) * 1.04).count();
     let any_frontier = pick_own_half_fow_frontier(obs, (home_x, home_z), (home_x, home_z), 1).is_some() || pick_own_half_fow_frontier(obs, (home_x, home_z), (home_x, home_z), -1).is_some();
-    let allow_spotter = if !has_t2 { !mem.enemy_rush_advancing && (mem.pre_t2_spotter_attempts == 0 || (mem.pre_t2_spotter_attempts < 2 && !mem.enemy_rush_detected && own_half_derricks_seen < 4 && any_frontier)) }
+    let rush_close = !has_t2 && mem.enemy_rush_detected && obs.enemy_units.iter().filter(|e| e.kind != UnitKind::Engineer && dist_sq(e.x, e.z, home_x, home_z) < 76.0 * 76.0).count() >= 2;
+    let recall_scouts = real_base_attack || rush_close || (!has_t2 && mem.enemy_rush_advancing);
+    if recall_scouts { (mem.spotter_id, mem.sweeper_2_id, mem.observer_id) = (None, None, None); }
+    let allow_spotter = if !has_t2 { !recall_scouts && (mem.pre_t2_spotter_attempts == 0 || (mem.pre_t2_spotter_attempts < 2 && !mem.enemy_rush_detected && own_half_derricks_seen < 4 && any_frontier)) }
         else { !attacking_tanks.is_empty() || any_frontier };
-    if mem.spotter_id.is_none() && infantry.len() >= if !has_t2 { 1 } else { 2 } && !real_base_attack && allow_spotter {
+    if mem.spotter_id.is_none() && infantry.len() >= if !has_t2 { 1 } else { 2 } && !recall_scouts && allow_spotter {
         if let Some(cand) = pick_farthest_healthy_scout(infantry, home_x, home_z, |u| Some(u.id) != mem.sweeper_2_id && Some(u.id) != mem.observer_id) {
             mem.spotter_id = Some(cand.id);
             if !has_t2 { mem.pre_t2_spotter_attempts += 1; }
         }
     }
-    if !has_t2 && mem.enemy_rush_advancing { mem.spotter_id = None; }
     let opp_flank = if mem.spotter_flank_sign > 0 { -1 } else if mem.spotter_flank_sign < 0 { 1 } else { -1 };
     let opp_frontier_open = pick_own_half_fow_frontier(obs, (home_x, home_z), (home_x, home_z), opp_flank).is_some();
-    let need_sweeper_2 = !real_base_attack && !mem.enemy_rush_advancing
+    let need_sweeper_2 = !recall_scouts
         && ((!has_t2 && infantry.len() >= 2 && own_half_derricks_seen < 5 && opp_frontier_open)
             || (has_t2 && infantry.len() >= if mem.sweeper_2_id.is_some() { 3 } else { 4 } && (!attacking_tanks.is_empty() || opp_frontier_open)));
     if !need_sweeper_2 { mem.sweeper_2_id = None; }
@@ -54,7 +56,7 @@ fn assign_infantry_scouts(obs: &BotObservation<'_>, mem: &mut TacticalMemory, in
         mem.sweeper_2_id = pick_farthest_healthy_scout(infantry, home_x, home_z, |u| Some(u.id) != mem.spotter_id && Some(u.id) != mem.observer_id && !mem.is_attacker(u.id)).map(|c| c.id);
     }
 
-    if !has_t2 && obs.team_count == 2 && obs.tick < 2200 && !real_base_attack && mem.pre_t2_observer_attempts < 1 && mem.observer_id.is_none()
+    if !has_t2 && obs.team_count == 2 && obs.tick < 2200 && !recall_scouts && !mem.enemy_rush_detected && mem.pre_t2_observer_attempts < 1 && mem.observer_id.is_none()
         && (infantry.len() >= 3 || (infantry.len() >= 2 && !opp_frontier_open && own_half_derricks_seen >= 2))
     {
         if let Some(cand) = pick_farthest_healthy_scout(infantry, home_x, home_z, |u| Some(u.id) != mem.spotter_id && Some(u.id) != mem.sweeper_2_id) {

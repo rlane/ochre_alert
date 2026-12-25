@@ -21,6 +21,8 @@ crate::gene::genes! {
         infantry_cap: usize = 8, 3..=20;
         /// How far ahead of the home Tank line the two Infantry pickets dig in.
         picket_lead: f32 = 24.0, 12.0..=40.0;
+        /// Charge unseen guns while they number at most this many per healthy Tank of ours.
+        storm_odds: f32 = 1.5, 0.6..=3.0;
         /// While no enemy is near, home Tanks below this share of their health dock for repair.
         dock_hp: f32 = 0.75, 0.5..=0.9375;
     }

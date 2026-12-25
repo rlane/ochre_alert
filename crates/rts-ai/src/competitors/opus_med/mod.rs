@@ -9,7 +9,7 @@ pub mod derricks;
 pub mod engineers;
 pub mod genes;
 pub mod geom;
-pub mod helicopters;
+pub mod guns;
 pub mod infantry;
 pub mod memory;
 pub mod orders;
@@ -29,7 +29,7 @@ use rts_sim::PlayerCommand;
 use crate::apm::{ApmLimiter, CommandPriority};
 use crate::competitors::{shipped_genome, CompetitorBot, EvolvableBot};
 use crate::gene::Gene;
-use crate::observe::BotObservation;
+use crate::observe::{BotObservation, ObservedNoise};
 use crate::thoughts::Thought;
 use crate::BotDifficulty;
 use memory::TacticalMemory;
@@ -42,6 +42,7 @@ pub struct Competitor {
     pub difficulty: BotDifficulty,
     decision_interval_ticks: u32,
     last_decision_tick: u32,
+    heard_tick: u32,
     initialized: bool,
     memory: TacticalMemory,
     mind: thoughts::Mind,
@@ -67,6 +68,7 @@ impl Competitor {
             difficulty,
             decision_interval_ticks,
             last_decision_tick: 0,
+            heard_tick: 0,
             initialized: false,
             memory: TacticalMemory { params, ..TacticalMemory::default() },
             mind: thoughts::Mind::new(player_id),
@@ -89,9 +91,6 @@ impl Competitor {
         }
         match c {
             PlayerCommand::BuildOrder { .. } => mem.pending_build = snap.pending_build,
-            PlayerCommand::HelipadReload { heli_ids, .. } => {
-                mem.reloading_helis.retain(|h| !heli_ids.contains(h) || snap.reloading_helis.contains(h));
-            }
             PlayerCommand::SetRally { building_id, .. } => {
                 if !snap.rallied_buildings.contains(building_id) {
                     mem.rallied_buildings.retain(|b| b != building_id);
@@ -135,6 +134,7 @@ impl CompetitorBot for Competitor {
 
     fn think_observation(&mut self, obs: &BotObservation<'_>) -> Vec<PlayerCommand> {
         let tick = obs.tick;
+        self.heard_tick = tick;
         if self.initialized
             && tick.saturating_sub(self.last_decision_tick) < self.decision_interval_ticks
         {
@@ -164,7 +164,6 @@ impl CompetitorBot for Competitor {
         pickets::micro_pickets(obs, mem, &mut cmds);
         infantry::micro_infantry(obs, mem, &mut cmds);
         tanks::micro_tanks(obs, mem, &mut cmds);
-        helicopters::micro_helicopters(obs, mem, &mut cmds);
         waves::ping_wave(obs, mem, &mut cmds);
         self.support.shield_docking(&mut cmds);
         self.support.dock_tanks(obs, mem, &mut cmds);
@@ -188,6 +187,10 @@ impl CompetitorBot for Competitor {
         self.dedupe.record(tick, &admitted);
         self.mind.reflect(obs, &self.memory, &admitted);
         admitted
+    }
+
+    fn hear(&mut self, noises: &[ObservedNoise]) {
+        self.memory.hear_guns(self.heard_tick, noises);
     }
 
     fn take_thought(&mut self) -> Option<Thought> {

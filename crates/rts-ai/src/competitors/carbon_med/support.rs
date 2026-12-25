@@ -78,10 +78,10 @@ fn try_call_artillery(obs: &BotObservation<'_>, mem: &TacticalMemory, home_x: f3
 /// Deploys tactical Smoke to screen retreating wounded Tanks, blind enemy flanks, or protect sieged buildings.
 #[allow(clippy::too_many_arguments)]
 fn try_call_smoke(obs: &BotObservation<'_>, mem: &TacticalMemory, home_x: f32, home_z: f32, has_t2: bool, my_active_tanks: usize, banking_major_tech: bool, distinct_allies: usize, team_slot: usize, avail_credits: f32, out_cmds: &mut Vec<PrioritizedCmd>) {
-    let my_window = distinct_allies == 0 || (((obs.tick / 160) as usize) + team_slot).is_multiple_of(2);
+    let my_window = distinct_allies == 0 || (((obs.tick / 160) as usize) + team_slot).is_multiple_of(2) || obs.tick < mem.regroup_until_tick;
     let crit_bldg = obs.my_buildings.iter().any(|b| b.kind.is_production() && b.is_complete() && b.hp < b.max_hp * 0.58);
     let fac_busy = obs.my_buildings.iter().any(|b| b.kind == BuildingKind::Factory && b.is_complete() && b.queue_len >= 1);
-    let min_smoke_cr = if crit_bldg || (my_active_tanks >= 4 && fac_busy) || my_active_tanks >= 6 { 500.0 } else { 780.0 };
+    let min_smoke_cr = if crit_bldg || obs.tick < mem.regroup_until_tick || (my_active_tanks >= 4 && fac_busy) || my_active_tanks >= 6 { 500.0 } else { 780.0 };
     if !has_t2 || mem.pending_build.is_some() || obs.economy.smoke_cooldown_sec > 0.0
         || avail_credits < min_smoke_cr || (banking_major_tech && !crit_bldg && avail_credits < 2500.0)
         || (!my_window && !crit_bldg) || !mem.last_smoke_strike.is_none_or(|(_, _, t)| obs.tick.saturating_sub(t) > 100)
@@ -149,10 +149,12 @@ pub fn micro_support_abilities(obs: &BotObservation<'_>, mem: &mut TacticalMemor
     let just_fired_arty = try_call_artillery(obs, mem, home_x, home_z, has_t2, my_active_tanks, banking_major_tech, distinct_allies_sup, team_slot_sup, &mut avail_credits, out_cmds);
     try_call_smoke(obs, mem, home_x, home_z, has_t2, my_active_tanks, banking_major_tech, distinct_allies_sup, team_slot_sup, avail_credits, out_cmds);
 
-    let ping_cd = if just_fired_arty.is_some() { 45 } else { 420 };
+    let just_retreated = obs.tick < mem.regroup_until_tick && obs.tick.saturating_sub(mem.wave_state_tick) <= 24;
+    let ping_cd = if just_fired_arty.is_some() || just_retreated { 42 } else { 420 };
     if has_teammate(obs) && mem.last_ping_tick.is_none_or(|t| obs.tick.saturating_sub(t) >= ping_cd) {
         let base_att = obs.enemy_units.iter().find(|e| e.kind != UnitKind::Engineer && obs.my_buildings.iter().any(|b| b.kind.is_production() && dist_sq(e.x, e.z, b.x, b.z) < 34.0 * 34.0));
-        let ping_choice = if let Some((ax, az)) = just_fired_arty { Some((MapPingKind::Attack, ax, az)) }
+        let ping_choice = if just_retreated { Some((MapPingKind::Repair, home_x, home_z)) }
+            else if let Some((ax, az)) = just_fired_arty { Some((MapPingKind::Attack, ax, az)) }
             else if let Some(att) = base_att { Some((MapPingKind::Defend, att.x, att.z)) }
             else if let Some((ax, az, t)) = mem.last_artillery_strike { (obs.tick.saturating_sub(t) <= 30).then_some((MapPingKind::Attack, ax, az)) }
             else if !mem.committed_attackers.is_empty() && obs.tick.saturating_sub(mem.wave_state_tick) <= 24 {

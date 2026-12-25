@@ -11,32 +11,24 @@ use super::helpers::{has_complete, in_r, push_queue, step_along, CmdVec};
 use super::state::TacticalMemory;
 
 struct EarlyDefensePlan {
-    base_min_inf: usize,
     dyn_def_inf: usize,
     desired_engs: usize,
     adv_rush: bool,
     act_rush: bool,
-    blind_any: bool,
     enemy_camping: bool,
 }
 
 /// Compute anti-rush Infantry floor, desired Engineer count, and camp/blind flags.
 #[allow(clippy::too_many_arguments)]
 fn compute_early_defense(obs: &BotObservation<'_>, mem: &TacticalMemory, has_fac: bool, allow_heavy: bool, budget: f32, inf_cnt: usize, tank_cnt: usize) -> EarlyDefensePlan {
-    let (small_map, large_map) = (obs.map_width.min(obs.map_height) <= 210, obs.map_width.max(obs.map_height) >= 300);
+    let small_map = obs.map_width.min(obs.map_height) <= 210;
     let (is_2v2, ts) = (mem.is_2v2(), mem.team_size().max(1));
     let enemy_camping = obs.my_buildings.iter().any(|b| {
         let close = obs.enemy_units.iter().filter(|e| e.kind != UnitKind::Engineer && in_r(e.x, e.z, b.x, b.z, 17.5)).count();
         let hit_unbuilt = !b.is_complete() && mem.bldg_under_fire_until.get(&b.id).is_some_and(|&u| obs.tick < u);
         (b.kind == BuildingKind::Barracks && close >= 2) || (!b.is_complete() && close >= 1) || hit_unbuilt
     });
-    let blind_base = !has_fac && obs.tick < 3600 && mem.perimeter_obs_1.is_none() && mem.remembered_enemy_buildings.is_empty() && !mem.intel.enemy_inf_rush;
-    let both_lost_blind = blind_base && obs.tick >= if large_map { 2200 } else { 1500 } && mem.perimeter_obs_dispatches >= 2;
-    let obs_blind = blind_base && obs.tick >= if large_map { 2700 } else { 2100 };
-    let base_min_inf = if is_2v2 { if both_lost_blind { 4 } else { 3 } }
-        else if both_lost_blind { if large_map { 4 } else { 5 } }
-        else if obs_blind { if large_map { 3 } else { 4 } }
-        else { 3 };
+    let base_min_inf = 3;
     let adv_rush = !has_fac && (mem.intel.enemy_rush_advancing || mem.intel.enemy_inf_near_base >= 4 * ts);
     let act_rush = !has_fac && !mem.intel.rush_repelled && (mem.intel.enemy_inf_rush || adv_rush);
     let peak_inf = mem.intel.enemy_inf_peak.max(mem.intel.enemy_inf_near_base).div_ceil(ts);
@@ -59,14 +51,14 @@ fn compute_early_defense(obs: &BotObservation<'_>, mem: &TacticalMemory, has_fac
     };
 
     let early_3rd_eng = (!is_2v2 || mem.is_lead_2v2_slot(obs)) && !has_fac && !act_rush && !mem.intel.own_under_attack && inf_cnt >= 2 && budget < 1150.0;
-    let want_3rd_eng = has_fac && (tank_cnt >= 2 || mem.seen_own_tank_ids.len() >= 2)
-        && (budget >= 200.0 || !mem.remembered_scrap.is_empty() || mem.intel.has_unowned_derrick);
+    let want_3rd_eng = has_fac && !mem.intel.own_under_attack && (tank_cnt >= 2 || mem.seen_own_tank_ids.len() >= 2)
+        && (budget >= 250.0 || !mem.remembered_scrap.is_empty() || mem.intel.has_unowned_derrick);
     let desired_engs = if !allow_heavy { 1 }
         else if enemy_camping { usize::from(inf_cnt >= 4) }
         else if want_3rd_eng || early_3rd_eng || (adv_rush && inf_cnt >= 10 && budget < 1450.0) || mem.intel.own_bldg_taking_heavy_dmg { 3 }
         else { 2 };
 
-    EarlyDefensePlan { base_min_inf, dyn_def_inf, desired_engs, adv_rush, act_rush, blind_any: both_lost_blind || obs_blind, enemy_camping }
+    EarlyDefensePlan { dyn_def_inf, desired_engs, adv_rush, act_rush, enemy_camping }
 }
 
 /// Compute credit reservation required to build the next tech structure without stalling defense.
@@ -91,7 +83,7 @@ fn compute_tech_reserve(obs: &BotObservation<'_>, mem: &TacticalMemory, next_bld
             } else {
                 budget >= (cost - 550.0) && eng_cnt >= 1 && inf_cnt >= 2 && !crit_danger
             };
-            let min_mid_inf = if mem.intel.enemy_inf_rush { if is_2v2 { 6 } else { 8 } } else if def.blind_any { def.base_min_inf } else { 2 };
+            let min_mid_inf = if mem.intel.enemy_inf_rush { if is_2v2 { 6 } else { 8 } } else { 2 };
             let mid_lock = !def.act_rush && budget >= 850.0 && eng_cnt >= 2 && inf_cnt >= min_mid_inf && mem.intel.enemy_total_near_base < 3 * ts && !crit_danger;
             if have_def || close_lock || mid_lock { cost } else { 0.0 }
         }
@@ -114,7 +106,7 @@ pub fn plan_production(obs: &BotObservation<'_>, mem: &TacticalMemory, params: &
 
     let (eff_units, unit_cap) = (obs.effective_supply_used(), obs.economy.unit_cap as usize);
     for b in &obs.my_buildings {
-        if b.is_complete() && b.kind.is_production() && !mem.rallied_buildings.contains(&b.id) {
+        if b.kind.is_production() && !mem.rallied_buildings.contains(&b.id) {
             let (rx, rz) = step_along(obs, b.x, b.z, rally_target.0 - b.x, rally_target.1 - b.z, 1.0, 8.5, 5.0);
             out_cmds.push((CommandPriority::Housekeeping, PlayerCommand::SetRally { player_id: obs.player_id, building_id: b.id, x: rx, z: rz }));
         }
@@ -123,6 +115,7 @@ pub fn plan_production(obs: &BotObservation<'_>, mem: &TacticalMemory, params: &
 
     let mut budget = obs.economy.credits;
     let (has_fac, has_pad) = (has_complete(obs, BuildingKind::Factory), has_complete(obs, BuildingKind::Helipad));
+    let has_fac_any = has_fac || obs.my_buildings.iter().any(|b| b.kind == BuildingKind::Factory);
     let (is_2v2, ts) = (mem.is_2v2(), mem.team_size().max(1));
     let next_bldg = desired_next_building(obs, mem, focus, allow_heavy);
     let def = compute_early_defense(obs, mem, has_fac, allow_heavy, budget, inf_cnt, tank_cnt);
@@ -165,7 +158,8 @@ pub fn plan_production(obs: &BotObservation<'_>, mem: &TacticalMemory, params: &
     let mut tank_avail = (avail - res_heli_before_tank).max(0.0);
     let (t_sup, t_cost) = (UnitKind::Tank.supply_cost() as usize, UnitKind::Tank.credit_cost() as f32);
     for b in &obs.my_buildings {
-        if rem_cap < t_sup || !b.is_complete() || b.queue_len >= heavy_q || b.kind != BuildingKind::Factory || tank_cnt >= target_tanks { continue; }
+        let ready_q = b.is_complete() || b.build_progress >= 0.65;
+        if rem_cap < t_sup || !ready_q || b.queue_len >= heavy_q || b.kind != BuildingKind::Factory || tank_cnt >= target_tanks { continue; }
         let idle_exempt = has_fac && b.queue_len == 0 && mem.pending_build.is_none() && !mem.saving_helipad_latch
             && arty_res <= 0.0 && res_heli_before_tank <= 0.0 && saving_tech > 0.0 && budget >= t_cost && budget + 520.0 < saving_tech;
         if tank_avail >= t_cost || idle_exempt {
@@ -175,6 +169,7 @@ pub fn plan_production(obs: &BotObservation<'_>, mem: &TacticalMemory, params: &
             if b.queue_len == 0 { need_res_tank = true; } else if b.queue_len == 1 { need_part_tank = true; }
         }
     }
+    if has_fac_any && !has_fac && tank_cnt == 0 { need_res_tank = true; }
 
     let heavy_inf = mem.intel.enemy_inf_peak >= 12 * ts;
     let min_screen = if air_only { if is_2v2 { 7 } else { 10 } }
@@ -182,7 +177,7 @@ pub fn plan_production(obs: &BotObservation<'_>, mem: &TacticalMemory, params: &
         else if has_fac && tank_cnt >= 2 { params.min_inf_screen + if heavy_inf { 2 } else { 0 } }
         else if has_fac { params.min_inf_screen.min(4) + usize::from(heavy_inf) }
         else { def.dyn_def_inf };
-    let heavy_res = if allow_heavy && inf_cnt >= min_screen {
+    let heavy_res = if allow_heavy && (inf_cnt >= min_screen || (has_fac && need_res_tank && inf_cnt >= 4)) {
         if need_res_tank { t_cost } else if need_res_heli { h_cost } else if need_part_tank { 360.0 } else { 0.0 }
     } else { 0.0 };
 
@@ -196,7 +191,8 @@ pub fn plan_production(obs: &BotObservation<'_>, mem: &TacticalMemory, params: &
         else { def.dyn_def_inf };
 
     for b in &obs.my_buildings {
-        if rem_cap == 0 || !b.is_complete() || b.kind != BuildingKind::Barracks || b.queue_len >= bar_q { continue; }
+        let ready_q = b.is_complete() || b.build_progress >= 0.70;
+        if rem_cap == 0 || !ready_q || b.kind != BuildingKind::Barracks || b.queue_len >= bar_q { continue; }
         let want_scout_first = !has_fac && inf_cnt == 0 && eng_cnt >= 1;
         let eng_pool = if eng_cnt >= 2 && has_fac && !mem.intel.own_bldg_taking_heavy_dmg { inf_avail } else { budget };
         if !want_scout_first && eng_cnt < def.desired_engs && rem_cap >= e_sup && eng_pool >= e_cost {

@@ -2,11 +2,11 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use rts_sim::types::{BuildingKind, FowState, MapPingKind, PlayerCommand, UnitKind};
+use rts_sim::types::{BuildingKind, FowState, MapPingKind, PlayerCommand, ProjectileKind, UnitKind};
 use rts_sim::vars::defaults;
 
 use crate::narrator::WaveCall;
-use crate::observe::BotObservation;
+use crate::observe::{BotObservation, ObservedNoise};
 use super::genes::Params;
 use super::geo::{find_home_forest_spots, pick_exploration_target};
 use super::helpers::{civ_rad, count_kind, dist_sq, in_r, in_r_le, min_score};
@@ -91,6 +91,7 @@ pub struct TacticalMemory {
     pub saving_helipad_latch: bool,
     pub home_forest_spots: Vec<(f32, f32)>,
     pub forest_cache_anchor: Option<(f32, f32)>,
+    pub heard_noises: Vec<ObservedNoise>,
     pub intel: EnemyIntel,
 }
 
@@ -195,11 +196,26 @@ impl TacticalMemory {
             self.remembered_scrap.insert(s.id, (s.x, s.z, s.credit_value as u32, obs.tick));
         }
         self.remembered_scrap.retain(|&sid, &mut (sx, sz, _, seen)| {
-            obs.tick.saturating_sub(seen) <= 1000 && (obs.fow_at(sx, sz) != FowState::Visible || obs.visible_scrap.iter().any(|s| s.id == sid))
+            obs.tick.saturating_sub(seen) <= 700 && (obs.fow_at(sx, sz) != FowState::Visible || obs.visible_scrap.iter().any(|s| s.id == sid))
         });
         for e in obs.enemy_units.iter().filter(|e| e.kind != UnitKind::Engineer) {
             let key = ((e.x / 12.0) as i16, (e.z / 12.0) as i16);
             self.recent_enemy_combat.insert(key, (e.x, e.z, obs.tick));
+        }
+        for n in self.heard_noises.drain(..) {
+            match n.kind {
+                ProjectileKind::TankShell => {
+                    self.intel.enemy_has_armor = true;
+                    let key = ((n.x / 12.0) as i16, (n.z / 12.0) as i16);
+                    self.recent_enemy_combat.insert(key, (n.x, n.z, obs.tick.saturating_sub(n.age_ticks)));
+                }
+                ProjectileKind::HeliRocket | ProjectileKind::HeliGunTracer => { self.intel.enemy_has_air = true; }
+                ProjectileKind::Bazooka | ProjectileKind::RifleTracer => {
+                    let key = ((n.x / 12.0) as i16, (n.z / 12.0) as i16);
+                    self.recent_enemy_combat.insert(key, (n.x, n.z, obs.tick.saturating_sub(n.age_ticks)));
+                }
+                _ => {}
+            }
         }
         self.recent_enemy_combat.retain(|_, &mut (rx, rz, seen)| {
             obs.tick.saturating_sub(seen) <= 360

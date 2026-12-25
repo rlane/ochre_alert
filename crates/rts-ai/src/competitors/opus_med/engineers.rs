@@ -10,6 +10,7 @@ use super::geom::*;
 use super::memory::{PendingBuild, TacticalMemory};
 use super::orders::{assist, move_to};
 use super::planner::{desired_next_building, find_build_site};
+use super::scout::scout_with_engineer;
 use crate::observe::{BotObservation, ObservedBuilding, ObservedScrap, ObservedUnit};
 
 const REPAIR_SEARCH_R: f32 = 76.0;
@@ -65,8 +66,13 @@ pub fn micro_engineers(
                 continue;
             }
         }
-        if capture_derrick(obs, mem, eng, &engineers, credits, out)
+        // The last free Engineer stays home once the Factory is nearly affordable.
+        let stays = credits >= 1700.0
+            && !obs.my_buildings.iter().any(|b| b.kind == BuildingKind::Factory)
+            && engineers.iter().all(|o| o.id == eng.id || mem.derrick_jobs.contains_key(&o.id));
+        if capture_derrick(obs, mem, eng, stays, out)
             || salvage(obs, mem, eng, &mut claimed_scrap, out)
+            || (!stays && scout_with_engineer(obs, mem, eng, out))
         {
             continue;
         }
@@ -91,14 +97,13 @@ fn repair_queue<'a>(obs: &'a BotObservation<'_>) -> Vec<&'a ObservedBuilding> {
     queue
 }
 
-/// Oil Derricks: +1 cr/s each, permanently. Jobs persist until captured. Returns whether the
+/// Oil Derricks: a bounty and permanent income. Jobs persist until captured. Returns whether the
 /// Engineer has one.
 fn capture_derrick(
     obs: &BotObservation<'_>,
     mem: &mut TacticalMemory,
     eng: &ObservedUnit,
-    engineers: &[ObservedUnit],
-    credits: f32,
+    stays: bool,
     out: &mut Vec<PlayerCommand>,
 ) -> bool {
     if let Some(&did) = mem.derrick_jobs.get(&eng.id) {
@@ -110,16 +115,12 @@ fn capture_derrick(
     }
     let big_scrap_near =
         obs.visible_scrap.iter().any(|s| s.credit_value >= 150 && within(s, eng, 40.0));
-    // The last free Engineer stays home once the Factory is nearly affordable.
-    let needed_for_factory = credits >= 1700.0
-        && has_complete(obs, BuildingKind::Barracks)
-        && !obs.my_buildings.iter().any(|b| b.kind == BuildingKind::Factory)
-        && engineers.iter().all(|o| o.id == eng.id || mem.derrick_jobs.contains_key(&o.id));
-    if big_scrap_near || mem.pending_build.is_some() || needed_for_factory {
+    if big_scrap_near || mem.pending_build.is_some() || stays {
         return false;
     }
     let Some(d) = pick_derrick(obs, mem, eng) else { return false };
     mem.derrick_jobs.insert(eng.id, d);
+    mem.scout_goals.remove(&eng.id);
     mem.issue(obs, out, assist(obs, eng.id, d));
     true
 }
@@ -199,8 +200,7 @@ fn construct(
     if mem.pending_build.is_some() {
         return;
     }
-    let enemy_helis = mem.enemy_count_est(obs.tick, UnitKind::Helicopter);
-    let Some(kind) = desired_next_building(obs, credits, full_tech, enemy_helis) else { return };
+    let Some(kind) = desired_next_building(obs, credits, full_tech) else { return };
     let cost = kind.credit_cost() as f32;
     if credits < cost - 320.0 {
         return;

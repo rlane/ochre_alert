@@ -78,10 +78,12 @@ pub fn micro_support_abilities(obs: &BotObservation<'_>, mem: &mut TacticalMemor
     }
 
     // 4. Team-only Map Pings
-    if (!obs.ally_buildings.is_empty() || !obs.ally_units.is_empty()) && obs.tick.saturating_sub(mem.last_ping_tick) >= 100 {
+    if (!obs.ally_buildings.is_empty() || !obs.ally_units.is_empty()) && obs.tick.saturating_sub(mem.last_ping_tick) >= 140 {
         if mem.intel.own_bldg_taking_heavy_dmg || mem.intel.enemy_tanks_near_base >= 2 {
             push_ping(out_cmds, obs.player_id, MapPingKind::Defend, hx, hz);
-        } else if obs.tick.saturating_sub(mem.wave_state_tick) <= 24 && !mem.committed_attackers.is_empty() {
+        } else if obs.tick.saturating_sub(mem.wave_state_tick) <= 24
+            && obs.my_units.iter().filter(|u| u.kind == UnitKind::Tank && mem.committed_attackers.contains(&u.id)).count() >= 6
+        {
             let (tx, tz) = pick_ground_combat_target(obs, mem, true, true);
             push_ping(out_cmds, obs.player_id, MapPingKind::Attack, tx, tz);
         }

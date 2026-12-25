@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use rts_sim::types::{PlayerCommand, UnitKind};
 
 use super::geom::*;
+use super::guns::storm_guns;
 use super::memory::TacticalMemory;
 use super::orders::{attack, formation, move_to};
 use super::targets::{drop_settled, pick_ground_combat_target, TANK_STANDOFF};
@@ -25,6 +26,7 @@ const SPACING: f32 = 4.2;
 struct Groups {
     attackers: Vec<u32>,
     staging: Vec<u32>,
+    beaten: Vec<u32>,
     fire: BTreeMap<u32, Vec<u32>>,
     /// Damage already pledged to each target by the platoon.
     pledged: BTreeMap<u32, f32>,
@@ -40,8 +42,16 @@ pub fn micro_tanks(obs: &BotObservation<'_>, mem: &mut TacticalMemory, out: &mut
         return;
     }
     let mut groups = Groups::default();
+    let storming = storm_guns(obs, mem, &tanks, out);
     // Rules are ordered by urgency; the first match wins.
-    for tank in &tanks {
+    for tank in tanks.iter().filter(|t| !storming.contains(&t.id)) {
+        // A beaten wave leaves as one body: whoever stays to duel is shot by the whole enemy army.
+        if mem.falls_back(obs, tank) {
+            if mem.since(obs, tank.id) >= 60 || !tank.is_moving() {
+                groups.beaten.push(tank.id);
+            }
+            continue;
+        }
         let armor_near = of_kind(&obs.enemy_units, UnitKind::Tank).any(|e| within(tank, e, 50.0));
         if evade(obs, mem, &tanks, tank, &mut groups, out)
             || duel(obs, mem, &tanks, tank, armor_near, &mut groups)
@@ -184,6 +194,9 @@ fn send_groups(
         let n = dist(groups.kite_dir, (0.0, 0.0)).max(0.5);
         let p = clamp_map(obs, along(c, groups.kite_dir, n, 12.0), 5.0);
         mem.issue(obs, out, move_to(obs, groups.kiters, passable(obs, UnitKind::Tank, p, 6)));
+    }
+    if !groups.beaten.is_empty() {
+        mem.issue(obs, out, move_to(obs, groups.beaten, mem.staging_point(obs)));
     }
     for (target, ids) in groups.fire {
         mem.issue(obs, out, attack(obs, ids, target));

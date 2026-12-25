@@ -1,10 +1,10 @@
 //! Persistent FoW tactical memory, order deduplication, rush/air intelligence, and 2nd-Factory latch.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
-use rts_sim::types::{BuildingKind, FowState, UnitKind};
+use rts_sim::types::{BuildingKind, FowState, ProjectileKind, UnitKind};
 use rts_sim::vars::defaults;
 use crate::apm::CommandPriority;
-use crate::observe::{BotObservation, ObservedUnit};
+use crate::observe::{BotObservation, ObservedNoise, ObservedUnit};
 
 use super::genes::Params;
 use crate::narrator::WaveCall;
@@ -17,7 +17,8 @@ use super::wave::refresh_wave_controller;
 pub struct TacticalMemory {
     pub home_pos: Option<(f32, f32)>, pub pending_build: Option<PendingBuild>, pub build_retry_count: u32, pub failed_build_sites: Vec<(f32, f32)>,
     pub rallied_buildings: BTreeSet<u32>, pub reloading_helis: BTreeSet<u32>, pub remembered_enemy_buildings: Vec<RememberedBuilding>, pub contested_civ_buildings: BTreeMap<u32, u32>,
-    pub committed_sector: Option<(f32, f32, u32)>, pub committed_attackers: BTreeSet<u32>, pub wave_state_tick: u32, pub regroup_until_tick: u32,
+    pub committed_sector: Option<(f32, f32, u32)>, pub committed_attackers: BTreeSet<u32>, pub wave_state_tick: u32, pub regroup_until_tick: u32, pub wave_peak_tanks: usize,
+    pub pending_noises: Vec<ObservedNoise>,
     /// Numbers behind the latest attack or fall-back decision (for `thoughts.rs` only).
     pub wave_call: WaveCall,
     pub last_unit_order: BTreeMap<u32, IssuedOrder>, pub last_hold_fire_order: BTreeMap<u32, (bool, u32)>, pub last_eng_queued_tick: Option<u32>, pub admitted_cmd_ticks: VecDeque<u32>,
@@ -223,8 +224,15 @@ impl TacticalMemory {
                 UnitKind::Tank => vis_tanks += 1, UnitKind::Helicopter => vis_helis += 1, UnitKind::Engineer => {}
             }
         }
+        let (mut unseen_cannons, mut unseen_mid_inf) = (0usize, 0usize);
+        for (idx, n) in self.pending_noises.iter().enumerate() {
+            if self.pending_noises[..idx].iter().any(|p| p.kind == n.kind && dist_sq(p.x, p.z, n.x, n.z) < 7.0 * 7.0) { continue; }
+            if n.kind == ProjectileKind::TankShell { unseen_cannons += 1; }
+            else if matches!(n.kind, ProjectileKind::RifleTracer | ProjectileKind::Bazooka) && dist_sq(n.x, n.z, hx, hz) < dist_sq(n.x, n.z, ox, oz) * 0.78 { unseen_mid_inf += 1; }
+            else if matches!(n.kind, ProjectileKind::HeliGunTracer | ProjectileKind::HeliRocket) { self.last_seen_enemy_air_tick = Some(obs.tick); self.peak_enemy_air_seen = self.peak_enemy_air_seen.max(1); }
+        }
         self.seen_enemy_inf_ticks.retain(|_, seen_t| obs.tick.saturating_sub(*seen_t) <= 560);
-        if obs.enemy_buildings.iter().any(|b| matches!(b.kind, BuildingKind::Factory | BuildingKind::Helipad)) || vis_tanks > 0 || vis_helis > 0 { self.seen_enemy_t2_bldg = true; }
+        if obs.enemy_buildings.iter().any(|b| matches!(b.kind, BuildingKind::Factory | BuildingKind::Helipad)) || vis_tanks > 0 || unseen_cannons > 0 || vis_helis > 0 { self.seen_enemy_t2_bldg = true; }
         if vis_helis > 0 { self.last_seen_enemy_air_tick = Some(obs.tick); self.peak_enemy_air_seen = self.peak_enemy_air_seen.max(vis_helis); }
         if obs.tick.saturating_sub(self.last_intel_decay_tick) >= 160 {
             self.last_intel_decay_tick = obs.tick;
@@ -233,30 +241,31 @@ impl TacticalMemory {
                 self.peak_enemy_air_seen = self.peak_enemy_air_seen.saturating_sub(1).max(vis_helis);
             }
         }
-        let distinct_inf = self.seen_enemy_inf_ticks.len();
-        (self.recent_enemy_inf, self.recent_enemy_tanks, self.recent_enemy_helis) = (self.recent_enemy_inf.max(vis_inf).max(distinct_inf), self.recent_enemy_tanks.max(vis_tanks), self.recent_enemy_helis.max(vis_helis));
+        let (distinct_inf, vis_tanks_eff) = (self.seen_enemy_inf_ticks.len(), vis_tanks + unseen_cannons);
+        (self.recent_enemy_inf, self.recent_enemy_tanks, self.recent_enemy_helis) = (self.recent_enemy_inf.max(vis_inf + unseen_mid_inf).max(distinct_inf), self.recent_enemy_tanks.max(vis_tanks_eff), self.recent_enemy_helis.max(vis_helis));
 
         let has_t2 = has_complete_t2(obs);
-        if !has_t2 { self.peak_pre_t2_enemy_inf = self.peak_pre_t2_enemy_inf.max(vis_inf).max(distinct_inf); }
+        if !has_t2 { self.peak_pre_t2_enemy_inf = self.peak_pre_t2_enemy_inf.max(vis_inf + unseen_mid_inf).max(distinct_inf); }
         if self.seen_enemy_t2_bldg {
             (self.blunted_enemy_rush, self.enemy_rush_detected, self.enemy_rush_advancing) = (false, false, false);
         } else if !has_t2 {
             let tm = if has_teammate(obs) { 2 } else { 1 };
-            let real_mass = distinct_inf >= 6 * tm || vis_inf >= 5 * tm || close_rushers >= 4 * tm;
-            let early_mass = (distinct_inf >= 8 * tm && obs.tick <= 1900) || vis_inf >= 9 * tm + 1;
+            let eff_mid = crossed_mid_inf + unseen_mid_inf.min(2);
+            let real_mass = distinct_inf >= 6 * tm || vis_inf >= 5 * tm || close_rushers >= 3 * tm;
+            let early_mass = (distinct_inf >= 7 * tm && obs.tick <= 2100) || vis_inf >= 8 * tm;
             let early_probe = obs.tick <= if obs.map_width.max(obs.map_height) >= 300 { 3800 } else { 3200 }
-                && real_mass && (crossed_mid_inf >= 3 * tm + 1 || close_rushers >= 2 * tm + 1);
-            if real_mass && (crossed_mid_inf >= 4 * tm || close_rushers >= 3 * tm) {
+                && (close_rushers >= 2 * tm + 1 || (distinct_inf >= 5 * tm && eff_mid >= 3 * tm));
+            if (real_mass && (crossed_mid_inf >= 4 * tm + 1 || close_rushers >= 3 * tm)) || close_rushers >= 3 * tm + 1 {
                 self.last_rush_advance_tick = Some(obs.tick);
                 (self.enemy_rush_advancing, self.enemy_rush_detected, self.blunted_enemy_rush) = (true, true, true);
-            } else if self.last_rush_advance_tick.is_none_or(|t| obs.tick.saturating_sub(t) > 220) {
+            } else if self.last_rush_advance_tick.is_none_or(|t| obs.tick.saturating_sub(t) > 200) {
                 self.enemy_rush_advancing = false;
             }
-            if distinct_inf >= 10 * tm + 1 || early_mass || early_probe { (self.enemy_rush_detected, self.blunted_enemy_rush) = (true, true); }
+            if distinct_inf >= 9 * tm || early_mass || early_probe { (self.enemy_rush_detected, self.blunted_enemy_rush) = (true, true); }
         } else {
             (self.enemy_rush_detected, self.enemy_rush_advancing) = (false, false);
         }
-        (ox, oz, vis_tanks, has_t2)
+        (ox, oz, vis_tanks_eff, has_t2)
     }
 
     /// Refreshes all FoW tactical memory, unit tracking, enemy intel, and wave state for the tick.
