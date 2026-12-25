@@ -1,156 +1,240 @@
-//! Multi-layer LRU-cached Flow-Field Pathfinding (`InfantryLayer` & `TankLayer`).
+//! Which way to go: flow fields, shared by all units of a team that head for the same place.
 //!
-//! Uses a 2-tile coarse navigation grid (`128x128` for a 256x256 map) with 4-cell
-//! (8-world-tile) goal bucketing so large armies share flow fields without LRU
-//! thrashing, and shoreline/edge cells always steer cleanly toward the nearest
-//! reachable neighbor (never straight into water or cliffs).
+//! The nav grid has one cell per tile. A cell is open if a unit fits when it stands in the
+//! middle. A field holds the travel time from every cell to its goal, as the solution of the
+//! eikonal equation (a fast marching method), so units can walk in any direction, not just eight.
+//!
+//! Besides terrain and buildings, fields know about a team's own dug_in: see [`DugIn`].
 
 use std::collections::HashMap;
 use std::sync::Arc;
 
 #[cfg(feature = "parallel")]
 use rayon::prelude::*;
+use serde::{Deserialize, Serialize};
 
 use crate::terrain::TerrainGrid;
 pub use crate::types::NavLayer;
-use crate::types::TerrainCell;
+use crate::types::{TerrainCell, MAX_TEAMS};
 
-/// Coarse navigation tile shift (`1 << 1` = 2 world tiles per flow cell).
-const NAV_SHIFT: u32 = 1;
-/// Goal quantization shift (`1 << 2` = 4 nav cells = 8 world tiles per shared flow field).
-const GOAL_BUCKET_SHIFT: u32 = 2;
-/// Cache capacity sized for 32-player `384x384` late-game battles (zero LRU thrashing!).
+/// Goals in the same square of this many tiles share a field, unless something separates them.
+const GOAL_BUCKET: usize = 8;
 const MAX_CACHED_FIELDS: usize = 384;
-/// Maximum stale flow fields rebuilt per tick after a building placement/destruction event
-/// (prevents single-tick 200ms+ stutter spikes in 32p battles while keeping immediate 1v1 rebuilds).
-const MAX_STALE_REBUILDS_PER_TICK: usize = 8;
+/// Fields that nobody has asked for this long are dropped.
+const FIELD_LIFETIME_TICKS: u32 = 200;
+/// How many fields to bring up to date per tick after a building came or went, so that it doesn't
+/// cost one long tick in big battles.
+const MAX_STALE_REBUILDS_PER_TICK: usize = 3;
+/// How often to call [`FlowFieldCache::set_dug_in`].
+pub const DUG_IN_INTERVAL_TICKS: u32 = 20;
+/// Closer than this, units head for their exact goal instead of following the shared field.
+const NEAR_GOAL: f32 = 12.0;
+
+/// Cost of crossing a tile of open ground.
+const OPEN_COST: u16 = 40;
+/// Cost added where someone is dug in: worth a detour of about 50 tiles per tile.
+const DUG_IN_COST: u16 = 2000;
+/// Blocked cells around the grid, so that neighbors' coordinates need no bounds checks.
+const PAD: usize = 2;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 struct FlowKey {
     layer: u8,
-    bucket_x: u16,
-    bucket_z: u16,
-}
-
-impl FlowKey {
-    #[inline]
-    fn new(layer: NavLayer, bucket_x: u16, bucket_z: u16) -> Self {
-        Self {
-            layer: layer as u8,
-            bucket_x,
-            bucket_z,
-        }
-    }
-
-    #[inline]
-    fn nav_layer(self) -> NavLayer {
-        if self.layer == NavLayer::Tank as u8 {
-            NavLayer::Tank
-        } else {
-            NavLayer::Infantry
-        }
-    }
+    team: u8,
+    /// The cell that the field leads to.
+    seed: u32,
 }
 
 /// A unit's need to know which way to go to reach `goal`.
 #[derive(Debug, Clone, Copy)]
 pub struct FlowRequest {
     pub layer: NavLayer,
+    pub team: u8,
     /// Where the unit is, as `(x, z)`.
     pub from: (f32, f32),
     pub goal: (f32, f32),
 }
 
-/// Blocked cells around a padded nav grid. Wide enough for the radius-2 search in
-/// [`FlowField::direction`], so that no neighbor's coordinates need bounds checks.
-const PAD: usize = 2;
-
-/// Neighbors of a cell: first straight, then diagonal ones.
-const DIRS: [(isize, isize); 8] = [
-    (1, 0),
-    (-1, 0),
-    (0, 1),
-    (0, -1),
-    (1, 1),
-    (-1, 1),
-    (1, -1),
-    (-1, -1),
-];
-
-/// Movement costs of one layer on a padded nav grid.
-#[derive(Debug, Default)]
-struct NavCosts {
-    stride: usize,
-    /// Bit `i` is set if a unit can go from the cell to its neighbor in `DIRS[i]`.
-    moves: Vec<u8>,
-    /// Cost of a straight and of a diagonal step into each cell, if it can be entered.
-    step_costs: [Vec<u8>; 2],
+/// Where one team's units are dug in. Part of a checkpoint, since it is only updated now and then.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct DugIn {
+    map_width: u32,
+    /// Tiles by layer, sorted.
+    tiles: [Vec<u32>; 2],
 }
 
-impl NavCosts {
-    fn new(cell_costs: &[u16], nav_w: usize, nav_h: usize) -> Self {
-        let stride = nav_w + 2 * PAD;
-        let len = stride * (nav_h + 2 * PAD);
-        let mut open = vec![0u8; len];
-        let mut step_costs = [vec![0u8; len], vec![0u8; len]];
-        for (nz, row) in cell_costs.chunks_exact(nav_w).enumerate() {
-            let start = (nz + PAD) * stride + PAD;
-            for (i, &cost) in (start..).zip(row) {
-                if cost != u16::MAX {
-                    open[i] = 1;
-                    step_costs[0][i] = cost as u8;
-                    step_costs[1][i] = (cost as u32 * 14 / 10) as u8;
-                }
-            }
-        }
-
-        let mut moves = vec![0u8; len];
-        for nz in 0..nav_h {
-            let start = (nz + PAD) * stride + PAD;
-            let row = |oz: isize, ox: isize| {
-                let start = start.wrapping_add_signed(oz * stride as isize + ox);
-                &open[start..start + nav_w]
-            };
-            let out = &mut moves[start..start + nav_w];
-            let [east, west, south, north] = [row(0, 1), row(0, -1), row(1, 0), row(-1, 0)];
-            for nx in 0..nav_w {
-                out[nx] = east[nx] | west[nx] << 1 | south[nx] << 2 | north[nx] << 3;
-            }
-            // Diagonals must not cut corners of impassable walls/cliffs
-            for (i, (ox, oz)) in DIRS.into_iter().enumerate().skip(4) {
-                let (across, along, target) = (row(0, ox), row(oz, 0), row(oz, ox));
-                for nx in 0..nav_w {
-                    out[nx] |= (across[nx] & along[nx] & target[nx]) << i;
-                }
-            }
-        }
+impl DugIn {
+    pub fn new(map_width: u32) -> Self {
         Self {
-            stride,
-            moves,
-            step_costs,
+            map_width,
+            tiles: Default::default(),
+        }
+    }
+
+    /// Adds the tiles whose middle is within `radius` of `(x, z)`.
+    pub fn add(&mut self, layer: NavLayer, (x, z): (f32, f32), radius: f32) {
+        let first = |v: f32| (v - radius - 0.5).ceil().max(0.0) as u32;
+        let last = |v: f32| (v + radius - 0.5).floor().max(0.0) as u32;
+        for iz in first(z)..=last(z) {
+            for ix in first(x)..=last(x).min(self.map_width - 1) {
+                let (dx, dz) = (ix as f32 + 0.5 - x, iz as f32 + 0.5 - z);
+                if dx * dx + dz * dz <= radius * radius {
+                    self.tiles[layer as usize].push(iz * self.map_width + ix);
+                }
+            }
+        }
+    }
+
+    /// Call it after the last unit was added.
+    pub fn finish(&mut self) {
+        for tiles in &mut self.tiles {
+            tiles.sort_unstable();
+            tiles.dedup();
         }
     }
 }
 
-/// Slots of the circular bucket queue. The most that one step can cost is
-/// `(12 + 14) * 14 / 10 = 36 < 64`, so 64 slots are exact.
-const BUCKETS: usize = 64;
+/// Costs of entering the cells of a padded nav grid, 0 if a cell is blocked.
+#[derive(Debug, Default)]
+struct NavCosts {
+    stride: usize,
+    cost: Vec<u16>,
+    /// Whether somebody is dug in here. Empty if nobody is anywhere.
+    solid: Vec<bool>,
+    /// The solid cells, sorted.
+    solid_cells: Vec<u32>,
+}
 
-/// Distances to a goal over the coarse nav grid, from which units derive the way to go.
+impl NavCosts {
+    fn is_open(&self, cell: usize) -> bool {
+        self.cost[cell] != 0
+    }
+
+    fn is_free(&self, cell: usize) -> bool {
+        self.cost[cell] != 0 && !(!self.solid.is_empty() && self.solid[cell])
+    }
+
+    fn cell(&self, x: f32, z: f32) -> usize {
+        let max_x = self.stride - 2 * PAD - 1;
+        let max_z = self.cost.len() / self.stride - 2 * PAD - 1;
+        let ix = (x.max(0.0) as usize).min(max_x);
+        let iz = (z.max(0.0) as usize).min(max_z);
+        (iz + PAD) * self.stride + ix + PAD
+    }
+
+    /// The middle of `cell`.
+    fn center(&self, cell: usize) -> (f32, f32) {
+        (
+            (cell % self.stride) as f32 - PAD as f32 + 0.5,
+            (cell / self.stride) as f32 - PAD as f32 + 0.5,
+        )
+    }
+
+    fn is_line_free(&self, from: (f32, f32), to: (f32, f32)) -> bool {
+        let (dx, dz) = (to.0 - from.0, to.1 - from.1);
+        let steps = ((dx * dx + dz * dz).sqrt() * 2.0).ceil().max(1.0);
+        (1..=steps as u32).all(|k| {
+            let t = k as f32 / steps;
+            self.is_free(self.cell(from.0 + dx * t, from.1 + dz * t))
+        })
+    }
+
+    fn neighbors(&self, cell: usize) -> [usize; 4] {
+        [cell + 1, cell - 1, cell + self.stride, cell - self.stride]
+    }
+
+    /// The open cell nearest to `cell`, if there is one within 12 tiles.
+    fn nearest_open(&self, cell: usize) -> usize {
+        if self.is_open(cell) {
+            return cell;
+        }
+        let (cx, cz) = ((cell % self.stride) as i32, (cell / self.stride) as i32);
+        let (w, h) = (self.stride as i32, (self.cost.len() / self.stride) as i32);
+        for r in 1..=12_i32 {
+            let ring = (-r..=r).flat_map(|dz| (-r..=r).map(move |dx| (dx, dz)));
+            let nearest = ring
+                .filter(|(dx, dz)| dx.abs().max(dz.abs()) == r)
+                .map(|(dx, dz)| (dx * dx + dz * dz, cx + dx, cz + dz))
+                .filter(|&(_, x, z)| x >= 0 && z >= 0 && x < w && z < h)
+                .map(|(d, x, z)| (d, (z * w + x) as usize))
+                .filter(|&(_, c)| self.is_open(c))
+                .min();
+            if let Some((_, c)) = nearest {
+                return c;
+            }
+        }
+        cell
+    }
+
+    /// Whether units dug in around `goal` leave no way to it from `from`. Only notices small gaps
+    /// between them, of up to 64 tiles.
+    fn is_enclosed(&self, goal: usize, from: usize) -> bool {
+        let mut seen = vec![goal];
+        let mut next = 0;
+        while next < seen.len() {
+            if seen[next] == from || seen.len() > 64 {
+                return false;
+            }
+            for cell in self.neighbors(seen[next]) {
+                if self.is_free(cell) && !seen.contains(&cell) {
+                    seen.push(cell);
+                }
+            }
+            next += 1;
+        }
+        true
+    }
+
+    /// The cell that stands for all goals in the same bucket that can be reached from `goal`
+    /// without leaving the bucket: the one closest to the bucket's middle.
+    fn seed_for(&self, goal: usize) -> usize {
+        let goal = self.nearest_open(goal);
+        let (gx, gz) = (goal % self.stride - PAD, goal / self.stride - PAD);
+        let (x0, z0) = (gx - gx % GOAL_BUCKET, gz - gz % GOAL_BUCKET);
+        let mut seen = 1u64 << ((gz - z0) * GOAL_BUCKET + gx - x0);
+        let mut todo = vec![goal];
+        let mut best = (usize::MAX, goal);
+        while let Some(cell) = todo.pop() {
+            let (x, z) = (cell % self.stride - PAD - x0, cell / self.stride - PAD - z0);
+            let off =
+                (2 * x + 1).abs_diff(GOAL_BUCKET).pow(2) + (2 * z + 1).abs_diff(GOAL_BUCKET).pow(2);
+            best = best.min((off, cell));
+            for next in self.neighbors(cell) {
+                let nx = (next % self.stride).wrapping_sub(PAD + x0);
+                let nz = (next / self.stride).wrapping_sub(PAD + z0);
+                if nx < GOAL_BUCKET && nz < GOAL_BUCKET && self.is_open(next) {
+                    let bit = 1u64 << (nz * GOAL_BUCKET + nx);
+                    if seen & bit == 0 {
+                        seen |= bit;
+                        todo.push(next);
+                    }
+                }
+            }
+        }
+        best.1
+    }
+}
+
+/// Slots of the circular bucket queue: more than one step can cost.
+const BUCKETS: usize = 2304;
+
+/// Travel times to a goal, from which units derive the way to go.
 ///
-/// This is Dijkstra's algorithm with Dial's bucket queue, paused once it has reached every cell
-/// that a unit has asked about. It resumes when one asks from farther away.
+/// The search uses a bucket queue, and pauses once it has reached every cell that a unit has
+/// asked about. It resumes when one asks from farther away.
 #[derive(Debug, Clone, Default)]
 struct FlowField {
     costs: Arc<NavCosts>,
-    /// Lowest cost found so far per padded cell, `u32::MAX` if none. Final if below `level`.
+    /// Lowest time found so far per padded cell, `u32::MAX` if none. Final if below `level`.
     dist: Vec<u32>,
-    /// Cells to expand, by their distance modulo `BUCKETS`.
+    /// Cells to expand, by their time modulo `BUCKETS`.
     buckets: Vec<Vec<u32>>,
     /// Number of entries in `buckets`.
     queued: usize,
     /// All cells closer than this have been expanded.
     level: u32,
+    /// Of who was dug in that `costs` are based on, see `TeamCosts`.
+    version: u32,
     obstacle_version: u32,
     last_used_tick: u32,
 }
@@ -159,7 +243,7 @@ impl FlowField {
     /// Starts over with a new goal cell, reusing the allocations.
     fn restart(&mut self, costs: Arc<NavCosts>, goal: usize) {
         self.dist.clear();
-        self.dist.resize(costs.moves.len(), u32::MAX);
+        self.dist.resize(costs.cost.len(), u32::MAX);
         self.costs = costs;
         self.buckets.resize_with(BUCKETS, Vec::new);
         self.buckets.iter_mut().for_each(Vec::clear);
@@ -169,42 +253,29 @@ impl FlowField {
         self.level = 0;
     }
 
-    /// The lowest distance in the 3x3 cells around `cell` and the entry of `DIRS` that leads to
-    /// it, or `None` if `cell` itself has it.
-    #[inline]
-    fn best_neighbor(&self, cell: usize) -> (u32, Option<(isize, isize)>) {
-        let mut best = (self.dist[cell], None);
-        for (ox, oz) in DIRS {
-            let d = self.dist[cell.wrapping_add_signed(oz * self.costs.stride as isize + ox)];
-            if d < best.0 {
-                best = (d, Some((ox, oz)));
-            }
+    /// Goes on with other costs, which may only differ in who is dug in. Returns false if the
+    /// search has already depended on a difference, so that it has to start over.
+    fn adopt_costs(&mut self, costs: &Arc<NavCosts>) -> bool {
+        let (old, new) = (&self.costs.solid_cells, &costs.solid_cells);
+        // The search has only looked at the costs of cells that it found a way to.
+        let is_unseen = |cell: &u32| self.dist[*cell as usize] == u32::MAX;
+        let differs = |from: &[u32], cell: &u32| from.binary_search(cell).is_err();
+        let is_unaffected = old.iter().all(|c| is_unseen(c) || !differs(new, c))
+            && new.iter().all(|c| is_unseen(c) || !differs(old, c));
+        if is_unaffected {
+            self.costs = costs.clone();
         }
-        best
+        is_unaffected
     }
 
-    /// Whether [`Self::direction`] is known at `cell`. Any distance below `level` is final and
-    /// the others end up no lower than that, so the lowest one around is enough.
-    #[inline]
-    fn is_known(&self, cell: usize) -> bool {
-        self.queued == 0 || self.best_neighbor(cell).0 < self.level
-    }
-
-    /// Continues the search until the direction at `cell` is known.
-    fn search_to(&mut self, cell: usize) {
-        while !self.is_known(cell) {
-            // Checking after every level would take longer than the few levels it can save.
-            for _ in 0..8 {
-                self.expand_level();
-            }
-        }
+    fn is_final(&self, cell: usize) -> bool {
+        self.queued == 0 || self.dist[cell] < self.level
     }
 
     fn expand_level(&mut self) {
         let costs = &*self.costs;
-        // Lets the compiler drop bounds checks below.
-        let dist = &mut self.dist[..costs.moves.len()];
-        let offsets = DIRS.map(|(ox, oz)| oz * costs.stride as isize + ox);
+        let stride = costs.stride;
+        let cost = &costs.cost[..self.dist.len()];
         let level = self.level;
         self.level += 1;
         // Every step costs something, so this adds nothing to the bucket being expanded.
@@ -212,17 +283,32 @@ impl FlowField {
         self.queued -= bucket.len();
         for &cell in &bucket {
             let cell = cell as usize;
-            if dist[cell] != level {
+            if self.dist[cell] != level {
                 continue;
             }
-            let mut moves = costs.moves[cell];
-            while moves != 0 {
-                let direction = moves.trailing_zeros() as usize;
-                moves &= moves - 1;
-                let next = cell.wrapping_add_signed(offsets[direction]);
-                let d = level + costs.step_costs[direction / 4][next] as u32;
-                if d < dist[next] {
-                    dist[next] = d;
+            // Each neighbor, and the step to the two cells beside it.
+            for (next, side) in [
+                (cell + 1, stride),
+                (cell - 1, stride),
+                (cell + stride, 1),
+                (cell - stride, 1),
+            ] {
+                let c = u32::from(cost[next]);
+                if c == 0 || self.dist[next] <= level {
+                    continue;
+                }
+                // The wave front reaches `next` from `cell` and from the lower one of the two.
+                let b = self.dist[next + side].min(self.dist[next - side]);
+                let gap = b.abs_diff(level);
+                let d = if gap >= c {
+                    level + c
+                } else {
+                    let (sum, gap, c) = ((level + b) as f32, gap as f32, c as f32);
+                    ((sum + (2.0 * c * c - gap * gap).sqrt()) * 0.5) as u32
+                };
+                let d = d.max(level + 1);
+                if d < self.dist[next] {
+                    self.dist[next] = d;
                     self.buckets[d as usize % BUCKETS].push(next as u32);
                     self.queued += 1;
                 }
@@ -232,143 +318,337 @@ impl FlowField {
         self.buckets[level as usize % BUCKETS] = bucket;
     }
 
-    /// Which way to go from `cell`, as a unit vector rounded to multiples of 1/127.
-    /// Zero at the goal, and where there is no way to it.
-    ///
-    /// IMPORTANT: Even shoreline/edge cells with `dist == u32::MAX` (e.g., 1 land tile + 3 water
-    /// tiles) point toward their lowest-`dist` reachable land neighbor so units on a riverbank steer
-    /// cleanly along the bank onto the bridge instead of falling back to straight-line steering into
-    /// water!
-    fn direction(&self, cell: usize) -> (f32, f32) {
-        let (mut best_d, mut best) = self.best_neighbor(cell);
-        // If still unreachable (e.g. 2 cells deep on a diagonal shore), search radius 2
-        if best_d == u32::MAX {
-            for oz in -2..=2_isize {
-                for ox in -2..=2_isize {
-                    let d =
-                        self.dist[cell.wrapping_add_signed(oz * self.costs.stride as isize + ox)];
-                    if d < best_d {
-                        best_d = d;
-                        best = Some((ox, oz));
-                    }
-                }
+    /// The four cells whose middles surround `(x, z)`, and how much each one counts.
+    fn surrounding(&self, (x, z): (f32, f32)) -> [(usize, f32); 4] {
+        let (x, z) = ((x - 0.5).max(0.0), (z - 0.5).max(0.0));
+        let (fx, fz) = (x - x.floor(), z - z.floor());
+        let cell = self.costs.cell(x, z);
+        let stride = self.costs.stride;
+        [
+            (cell, (1.0 - fx) * (1.0 - fz)),
+            (cell + 1, fx * (1.0 - fz)),
+            (cell + stride, (1.0 - fx) * fz),
+            (cell + stride + 1, fx * fz),
+        ]
+    }
+
+    /// The closest cell up to two away for which `is_good` holds, or else the one at `from`.
+    fn closest_nearby(&self, from: (f32, f32), is_good: impl Fn(usize) -> bool) -> usize {
+        let cell = self.costs.cell(from.0, from.1);
+        let corner = cell - 2 * self.costs.stride - 2;
+        let mut best = (f32::MAX, cell);
+        for near in (0..5).flat_map(|z| (0..5).map(move |x| corner + z * self.costs.stride + x)) {
+            let (x, z) = self.costs.center(near);
+            let d_sq = (x - from.0) * (x - from.0) + (z - from.1) * (z - from.1);
+            if d_sq < best.0 && is_good(near) {
+                best = (d_sq, near);
             }
         }
-        let Some((ox, oz)) = best else {
-            return (0.0, 0.0);
+        best.1
+    }
+
+    /// Cells to go by at `from`: those around it that are free. If there are none, the unit
+    /// stands in a dug_in or was squeezed against something. Then it is the closest free cell.
+    fn guides(&self, from: (f32, f32)) -> ([(usize, f32); 4], bool) {
+        let mut cells = self.surrounding(from);
+        let is_free = |(cell, _): &(usize, f32)| self.costs.is_free(*cell);
+        if cells.iter().any(is_free) {
+            cells
+                .iter_mut()
+                .filter(|c| !is_free(c))
+                .for_each(|c| c.1 = 0.0);
+            return (cells, true);
+        }
+        let refuge = self.closest_nearby(from, |c| self.costs.is_free(c));
+        let own = self.closest_nearby(from, |c| self.costs.is_open(c));
+        ([(refuge, 0.0), (own, 0.0), (own, 0.0), (own, 0.0)], false)
+    }
+
+    /// Whether [`Self::direction`] is known at `from`.
+    fn is_known(&self, from: (f32, f32)) -> bool {
+        self.queued == 0 || {
+            let (cells, are_free) = self.guides(from);
+            let mut needed = cells
+                .iter()
+                .filter(|(_, weight)| !are_free || *weight > 0.0);
+            needed.all(|&(cell, _)| !self.costs.is_open(cell) || self.is_final(cell))
+        }
+    }
+
+    /// Continues the search until the direction at `from` is known.
+    fn search_to(&mut self, from: (f32, f32)) {
+        while !self.is_known(from) {
+            // Checking after every level would take longer than the few levels it can save.
+            for _ in 0..32 {
+                self.expand_level();
+            }
+        }
+    }
+
+    /// Downhill from the middle of `cell`.
+    fn slope(&self, cell: usize) -> (f32, f32) {
+        let here = self.dist[cell];
+        let along = |step: usize| {
+            let (up, down) = (self.dist[cell + step], self.dist[cell - step]);
+            let drop = here.saturating_sub(up.min(down)) as f32;
+            if up <= down {
+                drop
+            } else {
+                -drop
+            }
         };
-        let (x, z) = (ox as f32, oz as f32);
-        let len = (x * x + z * z).sqrt();
-        let quantize = |v: f32| ((v / len) * 127.0).round() * (1.0 / 127.0);
-        (quantize(x), quantize(z))
+        normalize(along(1), along(self.costs.stride))
+    }
+
+    /// Which way to go from `from`, as a unit vector. Zero at the goal, and where there is no way
+    /// to it.
+    fn direction(&self, from: (f32, f32)) -> (f32, f32) {
+        let (cells, are_free) = self.guides(from);
+        if !are_free {
+            let [(refuge, _), (own, _), ..] = cells;
+            return if self.dist[own] == u32::MAX && self.dist[refuge] == u32::MAX {
+                (0.0, 0.0)
+            } else if self.dist[refuge] <= self.dist[own] {
+                let to = self.costs.center(refuge);
+                normalize(to.0 - from.0, to.1 - from.1)
+            } else {
+                // Going on through the others is better than any way around it.
+                self.slope(own)
+            };
+        }
+        let (mut x, mut z) = (0.0, 0.0);
+        let mut nearest = (0.0, (0.0, 0.0));
+        for (cell, weight) in cells {
+            if weight == 0.0 || self.dist[cell] == u32::MAX {
+                continue;
+            }
+            let (sx, sz) = self.slope(cell);
+            x += sx * weight;
+            z += sz * weight;
+            if weight > nearest.0 {
+                nearest = (weight, (sx, sz));
+            }
+        }
+        // Where ways to both sides of an obstacle are equally long, the average is no use.
+        if x * x + z * z > 0.25 * nearest.0 {
+            normalize(x, z)
+        } else {
+            nearest.1
+        }
     }
 }
 
-/// LRU cache of multi-layer flow fields, automatically invalidated on obstacle changes.
+fn normalize(x: f32, z: f32) -> (f32, f32) {
+    let len = (x * x + z * z).sqrt();
+    if len > 1e-4 {
+        (x / len, z / len)
+    } else {
+        (0.0, 0.0)
+    }
+}
+
+/// What one team's fields are based on.
+#[derive(Debug, Clone, Default)]
+struct TeamCosts {
+    dug_in: DugIn,
+    /// By layer, once needed.
+    costs: [Option<Arc<NavCosts>>; 2],
+    /// Goes up when `dug_in` changes.
+    version: u32,
+}
+
+/// Flow fields that are in use, brought up to date when obstacles change or units dig in.
+///
+/// Each field learns who is dug in at a tick of its own, which only depends on where it leads.
+/// That spreads the work, and a match restored from a checkpoint goes on just like the original.
 #[derive(Debug, Clone)]
 pub struct FlowFieldCache {
-    nav_w: usize,
-    nav_h: usize,
+    width: usize,
+    height: usize,
     obstacle_version: u32,
-    /// Cached per-layer coarse nav cell cost grids (`[Infantry, Tank]`), rebuilt once per `obstacle_version`.
-    cost_grids: [Vec<u16>; 2],
-    /// The same, prepared for the search.
-    nav_costs: [Arc<NavCosts>; 2],
-    cost_grids_ready: [bool; 2],
+    /// Where each layer's units fit, regardless of buildings. Terrain doesn't change in a match.
+    terrain_costs: [Vec<u16>; 2],
+    /// By team: since the last update of who is dug in, and before it.
+    teams: Vec<[TeamCosts; 2]>,
+    /// Costs without units.
+    plain_costs: [Option<Arc<NavCosts>>; 2],
+    /// Where the field for a goal cell leads to, by layer.
+    seeds: HashMap<(u8, u32), u32>,
     entries: HashMap<FlowKey, FlowField>,
 }
 
 impl FlowFieldCache {
     pub fn new(map_width: u32, map_height: u32) -> Self {
-        let nav_w = ((map_width as usize) >> NAV_SHIFT).max(1);
-        let nav_h = ((map_height as usize) >> NAV_SHIFT).max(1);
         Self {
-            nav_w,
-            nav_h,
+            width: map_width.max(1) as usize,
+            height: map_height.max(1) as usize,
             obstacle_version: 0,
-            cost_grids: [Vec::new(), Vec::new()],
-            nav_costs: Default::default(),
-            cost_grids_ready: [false, false],
-            entries: HashMap::with_capacity(MAX_CACHED_FIELDS),
+            terrain_costs: Default::default(),
+            teams: vec![Default::default(); MAX_TEAMS],
+            plain_costs: Default::default(),
+            seeds: HashMap::new(),
+            entries: HashMap::new(),
         }
     }
 
-    #[inline]
-    pub fn to_nav_cell(&self, x: f32, z: f32) -> (u16, u16) {
-        let nx = ((x.max(0.0) as usize) >> NAV_SHIFT).min(self.nav_w - 1) as u16;
-        let nz = ((z.max(0.0) as usize) >> NAV_SHIFT).min(self.nav_h - 1) as u16;
-        (nx, nz)
+    /// Where all teams' units are dug in, now and before the last update.
+    pub fn dug_in(&self) -> Vec<[DugIn; 2]> {
+        let dug_in = |[now, before]: &[TeamCosts; 2]| [now.dug_in.clone(), before.dug_in.clone()];
+        self.teams.iter().map(dug_in).collect()
     }
 
-    #[inline]
-    fn to_goal_bucket(&self, x: f32, z: f32) -> (u16, u16) {
-        let (nx, nz) = self.to_nav_cell(x, z);
-        (nx >> GOAL_BUCKET_SHIFT, nz >> GOAL_BUCKET_SHIFT)
+    /// Continues from a checkpoint.
+    pub fn restore_dug_in(&mut self, dug_in: Vec<[DugIn; 2]>) {
+        let (now, before) = dug_in
+            .into_iter()
+            .map(|[now, before]| (now, before))
+            .unzip();
+        self.set_dug_in(before);
+        self.set_dug_in(now);
     }
 
-    /// Marks cost grids dirty whenever building occupancy changes, allowing cached fields
-    /// to refresh incrementally over subsequent ticks without a single-tick stutter spike.
-    pub fn sync_obstacles(&mut self, terrain: &TerrainGrid) {
-        if self.obstacle_version != terrain.obstacle_version {
-            self.cost_grids_ready = [false, false];
-            self.obstacle_version = terrain.obstacle_version;
+    /// Updates where all teams' units are dug in.
+    pub fn set_dug_in(&mut self, dug_in: Vec<DugIn>) {
+        for ([now, before], dug_in) in self.teams.iter_mut().zip(dug_in) {
+            before.clone_from(now);
+            if now.dug_in != dug_in {
+                *now = TeamCosts {
+                    dug_in,
+                    costs: Default::default(),
+                    version: now.version.wrapping_add(1),
+                };
+            }
         }
     }
 
-    /// Ensures the cached coarse nav cost grid for `layer` is built for the current `obstacle_version`.
-    fn ensure_cost_grid(&mut self, terrain: &TerrainGrid, layer: NavLayer) {
+    fn sync_obstacles(&mut self, terrain: &TerrainGrid) {
+        if self.obstacle_version == terrain.obstacle_version {
+            return;
+        }
+        self.obstacle_version = terrain.obstacle_version;
+        self.plain_costs = Default::default();
+        for team in self.teams.iter_mut().flatten() {
+            team.costs = Default::default();
+        }
+        self.seeds.clear();
+    }
+
+    /// The costs now, or with `age` 1, before the last update.
+    fn ensure_costs(
+        &mut self,
+        terrain: &TerrainGrid,
+        team: u8,
+        age: usize,
+        layer: NavLayer,
+    ) -> &Arc<NavCosts> {
         let li = layer as usize;
-        if !self.cost_grids_ready[li] {
-            build_cost_grid(
+        if self.plain_costs[li].is_none() {
+            if self.terrain_costs[li].is_empty() {
+                self.terrain_costs[li] = terrain_costs(terrain, layer);
+            }
+            let costs = plain_costs(
                 terrain,
-                self.nav_w,
-                self.nav_h,
                 layer,
-                &mut self.cost_grids[li],
+                &self.terrain_costs[li],
+                self.width,
+                self.height,
             );
-            self.nav_costs[li] =
-                Arc::new(NavCosts::new(&self.cost_grids[li], self.nav_w, self.nav_h));
-            self.cost_grids_ready[li] = true;
+            self.plain_costs[li] = Some(Arc::new(costs));
         }
+        let plain = self.plain_costs[li].as_ref().unwrap();
+        let TeamCosts { dug_in, costs, .. } = &mut self.teams[team as usize][age];
+        let dug_in = &dug_in.tiles[li];
+        costs[li].get_or_insert_with(|| {
+            if dug_in.is_empty() {
+                return plain.clone();
+            }
+            let mut cost = plain.cost.clone();
+            let mut solid = vec![false; cost.len()];
+            let mut solid_cells = Vec::with_capacity(dug_in.len());
+            for &tile in dug_in {
+                let (x, z) = (tile as usize % self.width, tile as usize / self.width);
+                let cell = (z + PAD) * plain.stride + x + PAD;
+                if z < self.height && cost[cell] != 0 {
+                    cost[cell] += DUG_IN_COST;
+                    solid[cell] = true;
+                    solid_cells.push(cell as u32);
+                }
+            }
+            Arc::new(NavCosts {
+                stride: plain.stride,
+                cost,
+                solid,
+                solid_cells,
+            })
+        })
     }
 
-    /// Index of the nav cell at world `(x, z)` in a padded grid.
+    fn costs(&self, team: u8, layer: NavLayer) -> Option<&Arc<NavCosts>> {
+        self.teams[team as usize][0].costs[layer as usize].as_ref()
+    }
+
+    /// Whether a unit fits in the tile at `(x, z)`, as far as is known.
     #[inline]
-    fn to_padded_cell(&self, x: f32, z: f32) -> usize {
-        let (nx, nz) = self.to_nav_cell(x, z);
-        (nz as usize + PAD) * (self.nav_w + 2 * PAD) + nx as usize + PAD
+    pub fn is_open(&self, team: u8, layer: NavLayer, x: f32, z: f32) -> bool {
+        self.costs(team, layer)
+            .is_none_or(|c| c.is_open(c.cell(x, z)))
+    }
+
+    /// Whether allies are dug in all around the goal, so that there is no way to it.
+    pub fn is_enclosed(&self, request: &FlowRequest) -> bool {
+        self.costs(request.team, request.layer)
+            .is_some_and(|costs| {
+                let (from, goal) = (request.from, request.goal);
+                !costs.is_line_free(from, goal)
+                    && costs.is_enclosed(
+                        costs.nearest_open(costs.cell(goal.0, goal.1)),
+                        costs.cell(from.0, from.1),
+                    )
+            })
     }
 
     /// Ensures that [`Self::sample_direction`] can answer a batch of requests.
-    /// Deduplicates by 8-tile goal bucket and searches any new fields in parallel via `rayon`.
     pub fn ensure_fields(&mut self, terrain: &TerrainGrid, requests: &[FlowRequest], tick: u32) {
         self.sync_obstacles(terrain);
-        if requests.is_empty() {
-            return;
+        if tick.is_multiple_of(50) {
+            self.entries
+                .retain(|_, f| tick.wrapping_sub(f.last_used_tick) < FIELD_LIFETIME_TICKS);
         }
 
-        let mut sightings: Vec<(FlowKey, u32)> = Vec::with_capacity(requests.len());
+        let mut sightings: Vec<(FlowKey, (f32, f32))> = Vec::with_capacity(requests.len());
         for request in requests {
-            let (bucket_x, bucket_z) = self.to_goal_bucket(request.goal.0, request.goal.1);
-            let key = FlowKey::new(request.layer, bucket_x, bucket_z);
-            let cell = self.to_padded_cell(request.from.0, request.from.1);
-            sightings.push((key, cell as u32));
+            let costs = self
+                .ensure_costs(terrain, request.team, 0, request.layer)
+                .clone();
+            if is_near(request.from, request.goal) && costs.is_line_free(request.from, request.goal)
+            {
+                continue;
+            }
+            let goal = costs.cell(request.goal.0, request.goal.1);
+            let seed = *self
+                .seeds
+                .entry((request.layer as u8, goal as u32))
+                .or_insert_with(|| costs.seed_for(goal) as u32);
+            let key = FlowKey {
+                layer: request.layer as u8,
+                team: request.team,
+                seed,
+            };
+            sightings.push((key, request.from));
         }
         self.refresh_entries(terrain, &sightings, tick);
 
         // Search on where a unit is outside the known part of its field.
-        sightings.retain(|(key, cell)| {
-            let field = self.entries.get(key);
-            field.is_some_and(|f| !f.is_known(*cell as usize))
-        });
+        sightings.retain(|(key, from)| self.entries.get(key).is_some_and(|f| !f.is_known(*from)));
         if sightings.is_empty() {
             return;
         }
-        sightings.sort_unstable();
+        // Keeps the order of units within a field, though it doesn't matter to the result.
+        sightings.sort_by_key(|(key, _)| *key);
         let search = |(key, field): (&FlowKey, &mut FlowField)| {
             let start = sightings.partition_point(|(k, _)| k < key);
-            for (_, cell) in sightings[start..].iter().take_while(|(k, _)| k == key) {
-                field.search_to(*cell as usize);
+            for (_, from) in sightings[start..].iter().take_while(|(k, _)| k == key) {
+                field.search_to(*from);
             }
         };
         #[cfg(feature = "parallel")]
@@ -379,482 +659,258 @@ impl FlowFieldCache {
         self.entries.iter_mut().for_each(search);
     }
 
-    /// Starts the fields that are missing, and starts over some of those from before the last
-    /// obstacle change.
-    fn refresh_entries(&mut self, terrain: &TerrainGrid, sightings: &[(FlowKey, u32)], tick: u32) {
-        let obs_ver = self.obstacle_version;
-        let mut missing: Vec<FlowKey> = Vec::new();
-        let mut stale: Vec<FlowKey> = Vec::new();
+    /// Starts the fields that are missing, and starts over some of those that are out of date.
+    fn refresh_entries(
+        &mut self,
+        terrain: &TerrainGrid,
+        sightings: &[(FlowKey, (f32, f32))],
+        tick: u32,
+    ) {
+        // Whether the field is based on who was dug in before the last update.
+        let age = |key: &FlowKey| {
+            let turn = (key.seed + u32::from(key.team) * 13 + u32::from(key.layer) * 7)
+                % DUG_IN_INTERVAL_TICKS;
+            usize::from(tick % DUG_IN_INTERVAL_TICKS < turn)
+        };
+        let mut due: Vec<FlowKey> = Vec::new();
+        let mut stale: Vec<(u32, FlowKey)> = Vec::new();
         for &(key, _) in sightings {
-            if let Some(entry) = self.entries.get_mut(&key) {
-                entry.last_used_tick = tick;
-                if entry.obstacle_version != obs_ver {
-                    stale.push(key);
+            let version = self.teams[key.team as usize][age(&key)].version;
+            match self.entries.get_mut(&key) {
+                Some(entry) if entry.version == version => {
+                    entry.last_used_tick = tick;
+                    if entry.obstacle_version != self.obstacle_version {
+                        // The one that has been wrong for longest goes first.
+                        stale.push((entry.obstacle_version, key));
+                    }
                 }
+                _ => due.push(key),
+            }
+        }
+        due.sort_unstable();
+        due.dedup();
+        stale.sort_unstable();
+        stale.dedup();
+        stale.truncate(MAX_STALE_REBUILDS_PER_TICK);
+        due.extend(stale.into_iter().map(|(_, key)| key));
+
+        for key in due {
+            let layer = if key.layer == NavLayer::Tank as u8 {
+                NavLayer::Tank
             } else {
-                missing.push(key);
-            }
-        }
-        if missing.is_empty() && stale.is_empty() {
-            return;
-        }
-
-        missing.sort_unstable();
-        missing.dedup();
-        if !stale.is_empty() {
-            stale.sort_unstable();
-            stale.dedup();
-            // Spread obstacle-invalidation refreshes smoothly across ticks (up to 8 per tick)
-            // so building destruction in 32-player 384x384 matches never causes a frame spike.
-            let stale_budget = MAX_STALE_REBUILDS_PER_TICK.saturating_sub(missing.len().min(4));
-            if stale.len() > stale_budget {
-                stale.truncate(stale_budget);
-            }
-            missing.extend(stale);
-        }
-        if missing.is_empty() {
-            return;
-        }
-
-        // Build cached cost grids once for any layer present in the rebuild batch
-        let mut need_layer = [false; 2];
-        for key in &missing {
-            need_layer[key.layer as usize] = true;
-        }
-        if need_layer[NavLayer::Infantry as usize] {
-            self.ensure_cost_grid(terrain, NavLayer::Infantry);
-        }
-        if need_layer[NavLayer::Tank as usize] {
-            self.ensure_cost_grid(terrain, NavLayer::Tank);
-        }
-
-        for key in missing {
-            let goal = self.goal_cell(key);
-            // A stale entry's allocations are reused.
+                NavLayer::Infantry
+            };
+            // An outdated entry's allocations are reused.
             let mut field = self.entries.remove(&key).unwrap_or_default();
-            field.restart(self.nav_costs[key.layer as usize].clone(), goal);
-            field.obstacle_version = obs_ver;
+            let is_current =
+                !field.dist.is_empty() && field.obstacle_version == self.obstacle_version;
+            let costs = self.ensure_costs(terrain, key.team, age(&key), layer);
+            if !(is_current && field.adopt_costs(costs)) {
+                field.restart(costs.clone(), key.seed as usize);
+            }
+            field.version = self.teams[key.team as usize][age(&key)].version;
+            field.obstacle_version = self.obstacle_version;
             field.last_used_tick = tick;
             if self.entries.len() >= MAX_CACHED_FIELDS {
-                if let Some((&evict_key, _)) =
-                    self.entries.iter().min_by_key(|(_, f)| f.last_used_tick)
-                {
-                    self.entries.remove(&evict_key);
+                let oldest = self
+                    .entries
+                    .iter()
+                    .map(|(k, f)| (f.last_used_tick, *k))
+                    .min();
+                if let Some((_, oldest)) = oldest {
+                    self.entries.remove(&oldest);
                 }
             }
             self.entries.insert(key, field);
         }
     }
 
-    /// Padded index of the cell that the field for `key` leads to.
-    fn goal_cell(&self, key: FlowKey) -> usize {
-        let cell_costs = &self.cost_grids[key.nav_layer() as usize];
-        let (nav_w, nav_h) = (self.nav_w, self.nav_h);
-        let half = (1usize << GOAL_BUCKET_SHIFT) / 2;
-        let mut gx = (((key.bucket_x as usize) << GOAL_BUCKET_SHIFT) + half).min(nav_w - 1);
-        let mut gz = (((key.bucket_z as usize) << GOAL_BUCKET_SHIFT) + half).min(nav_h - 1);
-
-        // If goal cell is blocked (e.g., building center or river), snap to nearest passable nav cell
-        if cell_costs[gz * nav_w + gx] == u16::MAX {
-            'search: for r in 1..=12_i32 {
-                for dz in -r..=r {
-                    for dx in -r..=r {
-                        let nx = gx as i32 + dx;
-                        let nz = gz as i32 + dz;
-                        if nx >= 0 && nz >= 0 && (nx as usize) < nav_w && (nz as usize) < nav_h {
-                            let ux = nx as usize;
-                            let uz = nz as usize;
-                            if cell_costs[uz * nav_w + ux] != u16::MAX {
-                                gx = ux;
-                                gz = uz;
-                                break 'search;
-                            }
-                        }
-                    }
-                }
+    /// Which way to go from `from` to `goal`, as a unit vector. Read-only, so that units can be
+    /// steered in parallel.
+    pub fn sample_direction(&self, request: &FlowRequest) -> (f32, f32) {
+        let FlowRequest {
+            layer,
+            team,
+            from,
+            goal,
+        } = *request;
+        let straight = normalize(goal.0 - from.0, goal.1 - from.1);
+        let Some(costs) = self.costs(team, layer) else {
+            return straight;
+        };
+        if is_near(from, goal) {
+            if costs.is_line_free(from, goal) {
+                return straight;
+            }
+            if let Some(direction) = local_direction(costs, from, goal) {
+                return direction;
             }
         }
-
-        (gz + PAD) * (nav_w + 2 * PAD) + gx + PAD
-    }
-
-    /// Read-only steering lookup safe for parallel `rayon` worker threads.
-    #[inline]
-    pub fn sample_direction(
-        &self,
-        layer: NavLayer,
-        from_x: f32,
-        from_z: f32,
-        goal_x: f32,
-        goal_z: f32,
-        terrain: &TerrainGrid,
-    ) -> (f32, f32) {
-        let (fbx, fbz) = self.to_goal_bucket(from_x, from_z);
-        let (gbx, gbz) = self.to_goal_bucket(goal_x, goal_z);
-
-        // If already inside the destination 8-tile bucket:
-        // 1. Steer directly when the straight line is footprint-clear.
-        // 2. Otherwise run an exact zero-allocation 17x17 local world-tile BFS around the obstacle
-        //    so units NEVER fall through to the coarse 8-tile bucket-center sink (which otherwise
-        //    points *away* from the personal goal and causes 2-tick ping-pong vibration across the
-        //    nav-cell boundary beside building walls, e.g. bug report `tick-3419`!).
-        let unit_kind = layer.sample_unit_kind();
-        if fbx == gbx && fbz == gbz {
-            let margin = unit_kind.footprint_clearance_margin();
-            let straight_clear = [0.33_f32, 0.50, 0.67].iter().all(|&t| {
-                terrain.is_unit_footprint_passable(
-                    unit_kind,
-                    from_x + (goal_x - from_x) * t,
-                    from_z + (goal_z - from_z) * t,
-                    margin,
-                )
-            });
-            if straight_clear {
-                let dx = goal_x - from_x;
-                let dz = goal_z - from_z;
-                let len = (dx * dx + dz * dz).sqrt();
-                return if len > 1e-4 {
-                    (dx / len, dz / len)
-                } else {
-                    (0.0, 0.0)
-                };
-            }
-            if let Some(dir) =
-                local_bucket_bfs_direction(from_x, from_z, goal_x, goal_z, unit_kind, terrain)
-            {
-                return dir;
-            }
-            // Fallback directly toward goal rather than bouncing back to the coarse bucket center
-            let dx = goal_x - from_x;
-            let dz = goal_z - from_z;
-            let len = (dx * dx + dz * dz).sqrt();
-            return if len > 1e-4 {
-                (dx / len, dz / len)
-            } else {
-                (0.0, 0.0)
-            };
-        }
-
-        let key = FlowKey::new(layer, gbx, gbz);
-        if let Some(ff) = self.entries.get(&key) {
-            let cell = self.to_padded_cell(from_x, from_z);
-            let (vx, vz) = if ff.is_known(cell) {
-                ff.direction(cell)
-            } else {
-                // Not announced to `ensure_fields`: correct, but slow.
-                let mut ff = ff.clone();
-                ff.search_to(cell);
-                ff.direction(cell)
-            };
-            if vx * vx + vz * vz > 1e-4 {
-                return (vx, vz);
-            }
-        }
-
-        // Direct vector fallback if unreachable or uncached
-        let dx = goal_x - from_x;
-        let dz = goal_z - from_z;
-        let len = (dx * dx + dz * dz).sqrt();
-        if len > 1e-4 {
-            (dx / len, dz / len)
-        } else {
-            (0.0, 0.0)
+        let cell = costs.cell(goal.0, goal.1) as u32;
+        let direction = self
+            .seeds
+            .get(&(layer as u8, cell))
+            .and_then(|&seed| {
+                self.entries.get(&FlowKey {
+                    layer: layer as u8,
+                    team,
+                    seed,
+                })
+            })
+            .filter(|field| field.is_known(from))
+            .map(|field| field.direction(from));
+        match direction {
+            Some((x, z)) if x != 0.0 || z != 0.0 => (x, z),
+            _ => straight,
         }
     }
 }
 
-/// Zero-allocation 17×17 local world-tile BFS used inside the destination 8-tile bucket whenever
-/// a building corner or obstacle grazes the straight line from `from` to `goal`.
-fn local_bucket_bfs_direction(
-    from_x: f32,
-    from_z: f32,
-    goal_x: f32,
-    goal_z: f32,
-    unit_kind: crate::types::UnitKind,
-    terrain: &TerrainGrid,
-) -> Option<(f32, f32)> {
-    const HALF: i32 = 8;
-    const DIM: usize = (HALF as usize) * 2 + 1; // 17
-    const CELLS: usize = DIM * DIM; // 289
+fn is_near(from: (f32, f32), goal: (f32, f32)) -> bool {
+    let (dx, dz) = (goal.0 - from.0, goal.1 - from.1);
+    dx * dx + dz * dz < NEAR_GOAL * NEAR_GOAL
+}
 
-    let fx = from_x.floor() as i32;
-    let fz = from_z.floor() as i32;
-    let gx = goal_x.floor() as i32;
-    let gz = goal_z.floor() as i32;
-
-    let orig_x = ((fx + gx) / 2) - HALF;
-    let orig_z = ((fz + gz) / 2) - HALF;
-
-    let flx = fx - orig_x;
-    let flz = fz - orig_z;
-    let mut glx = gx - orig_x;
-    let mut glz = gz - orig_z;
-    if flx < 0 || flz < 0 || flx >= DIM as i32 || flz >= DIM as i32 {
-        return None;
-    }
-    if glx < 0 || glz < 0 || glx >= DIM as i32 || glz >= DIM as i32 {
-        return None;
-    }
-
-    let margin = unit_kind.footprint_clearance_margin();
-    let max_wx = terrain.width as i32 - 2;
-    let max_wz = terrain.height as i32 - 2;
-
-    // Pass 0: full footprint passability; Pass 1 fallback: center passability for tight corners
-    for strict in [true, false] {
-        let mut pass = [false; CELLS];
-        for lz in 0..DIM {
-            let wz = orig_z + lz as i32;
-            if wz < 2 || wz >= max_wz {
-                continue;
-            }
-            for lx in 0..DIM {
-                let wx = orig_x + lx as i32;
-                if wx < 2 || wx >= max_wx {
-                    continue;
-                }
-                let cx = wx as f32 + 0.5;
-                let cz = wz as f32 + 0.5;
-                pass[lz * DIM + lx] = if strict {
-                    terrain.is_unit_footprint_passable(unit_kind, cx, cz, margin)
-                } else {
-                    terrain.is_passable(unit_kind, cx, cz)
-                };
-            }
-        }
-
-        // If goal tile is blocked, snap to nearest passable local tile around goal
-        if !pass[glz as usize * DIM + glx as usize] {
-            let mut found = None;
-            'snap: for r in 1..=4_i32 {
-                for dz in -r..=r {
-                    for dx in -r..=r {
-                        let nx = glx + dx;
-                        let nz = glz + dz;
-                        if nx >= 0
-                            && nz >= 0
-                            && nx < DIM as i32
-                            && nz < DIM as i32
-                            && pass[nz as usize * DIM + nx as usize]
-                        {
-                            found = Some((nx, nz));
-                            break 'snap;
-                        }
-                    }
-                }
-            }
-            if let Some((nx, nz)) = found {
-                glx = nx;
-                glz = nz;
-            } else {
-                continue;
-            }
-        }
-
-        let mut dist = [u16::MAX; CELLS];
-        let mut queue = [0u16; CELLS];
-        let mut head = 0usize;
-        let mut tail = 0usize;
-
-        let gidx = glz as usize * DIM + glx as usize;
-        let fidx = flz as usize * DIM + flx as usize;
-        dist[gidx] = 0;
-        queue[tail] = gidx as u16;
-        tail += 1;
-
-        const NBRS: [(i32, i32); 8] = [
-            (1, 0),
-            (-1, 0),
-            (0, 1),
-            (0, -1),
-            (1, 1),
-            (-1, 1),
-            (1, -1),
-            (-1, -1),
-        ];
-
-        while head < tail {
-            let cur = queue[head] as usize;
-            head += 1;
-            let cx = (cur % DIM) as i32;
-            let cz = (cur / DIM) as i32;
-            let next_d = dist[cur].saturating_add(1);
-            for &(ox, oz) in &NBRS {
-                let nx = cx + ox;
-                let nz = cz + oz;
-                if nx < 0 || nz < 0 || nx >= DIM as i32 || nz >= DIM as i32 {
-                    continue;
-                }
-                let nidx = nz as usize * DIM + nx as usize;
-                if dist[nidx] != u16::MAX {
-                    continue;
-                }
-                if !pass[nidx] && nidx != fidx {
-                    continue;
-                }
-                // Prevent diagonal corner-cutting across two blocked cardinal neighbors
-                if ox != 0
-                    && oz != 0
-                    && (!pass[cz as usize * DIM + nx as usize]
-                        || !pass[nz as usize * DIM + cx as usize])
-                {
-                    continue;
-                }
-                dist[nidx] = next_d;
-                queue[tail] = nidx as u16;
+/// The way around whatever is between a unit and its goal nearby.
+fn local_direction(costs: &NavCosts, from: (f32, f32), goal: (f32, f32)) -> Option<(f32, f32)> {
+    const DIM: usize = 32;
+    let start = costs.nearest_open(costs.cell(from.0, from.1));
+    let goal_cell = costs.nearest_open(costs.cell(goal.0, goal.1));
+    // The corner of a window with both in the middle.
+    let corner = |a: usize, b: usize, max: usize| {
+        ((a + b) / 2)
+            .saturating_sub(DIM / 2)
+            .clamp(PAD, (max - DIM).max(PAD))
+    };
+    let x0 = corner(
+        start % costs.stride,
+        goal_cell % costs.stride,
+        costs.stride - PAD,
+    );
+    let z0 = corner(
+        start / costs.stride,
+        goal_cell / costs.stride,
+        costs.cost.len() / costs.stride - PAD,
+    );
+    let local = |cell: usize| {
+        let x = (cell % costs.stride).wrapping_sub(x0);
+        let z = (cell / costs.stride).wrapping_sub(z0);
+        (x < DIM && z < DIM).then(|| z * DIM + x)
+    };
+    let start_at = local(start)?;
+    let mut steps = [u16::MAX; DIM * DIM];
+    let mut queue = [0u32; DIM * DIM];
+    let (mut head, mut tail) = (0, 1);
+    queue[0] = goal_cell as u32;
+    steps[local(goal_cell)?] = 0;
+    while head < tail && steps[start_at] == u16::MAX {
+        let cell = queue[head] as usize;
+        head += 1;
+        let next_step = steps[local(cell)?] + 1;
+        for next in costs.neighbors(cell) {
+            let Some(at) = local(next) else { continue };
+            if steps[at] == u16::MAX && (costs.is_free(next) || next == start) {
+                steps[at] = next_step;
+                queue[tail] = next as u32;
                 tail += 1;
             }
         }
-
-        // Pick the passable neighbor of `from` with minimum BFS distance (tie-break toward goal)
-        let mut best: Option<(u16, f32, f32, f32)> = None;
-        for &(ox, oz) in &NBRS {
-            let nx = flx + ox;
-            let nz = flz + oz;
-            if nx < 0 || nz < 0 || nx >= DIM as i32 || nz >= DIM as i32 {
-                continue;
-            }
-            let nidx = nz as usize * DIM + nx as usize;
-            let d = dist[nidx];
-            if d == u16::MAX || !pass[nidx] {
-                continue;
-            }
-            if ox != 0
-                && oz != 0
-                && (!pass[flz as usize * DIM + nx as usize]
-                    || !pass[nz as usize * DIM + flx as usize])
-            {
-                continue;
-            }
-            let wx = (orig_x + nx) as f32 + 0.5;
-            let wz = (orig_z + nz) as f32 + 0.5;
-            let g_sq = (wx - goal_x).powi(2) + (wz - goal_z).powi(2);
-            if best.is_none_or(|b| d < b.0 || (d == b.0 && g_sq < b.1)) {
-                best = Some((d, g_sq, wx, wz));
-            }
-        }
-        if let Some((_, _, wx, wz)) = best {
-            let vx = wx - from_x;
-            let vz = wz - from_z;
-            let len = (vx * vx + vz * vz).sqrt();
-            if len > 1e-4 {
-                return Some((vx / len, vz / len));
-            }
-        }
     }
-    None
+    if steps[start_at] == u16::MAX {
+        return None;
+    }
+    // Head for the farthest cell on the way that can be reached in a straight line.
+    let mut cell = start;
+    let mut target = costs.center(start);
+    while steps[local(cell)?] > 0 {
+        let steps_of = |c: usize| local(c).map_or(u16::MAX, |at| steps[at]);
+        // Alternates between the axes where possible, for a way that is close to straight.
+        let (gx, gz) = (goal_cell % costs.stride, goal_cell / costs.stride);
+        let off = |c: usize| {
+            (c % costs.stride)
+                .abs_diff(gx)
+                .max((c / costs.stride).abs_diff(gz))
+        };
+        cell = costs
+            .neighbors(cell)
+            .into_iter()
+            .min_by_key(|&c| (steps_of(c), off(c)))?;
+        // From among those who are dug in, no line is free, but the first cell is a way out.
+        let leaves_crowd = target == costs.center(start) && !costs.is_free(start);
+        if !leaves_crowd && !costs.is_line_free(from, costs.center(cell)) {
+            break;
+        }
+        target = costs.center(cell);
+    }
+    let direction = normalize(target.0 - from.0, target.1 - from.1);
+    (direction != (0.0, 0.0)).then_some(direction)
 }
 
-/// Builds the cached `nav_w * nav_h` coarse cost grid for `layer` once per `obstacle_version`.
-///
-/// Uses a single linear tile-passability scan followed by integer neighborhood footprint checks
-/// (3×3 for Tank `r≈1.30`, 5-point cardinal for Infantry `r≈0.58`), eliminating millions of
-/// redundant per-flow-field float footprint checks while preserving exact edge-clearance routing.
-fn build_cost_grid(
-    terrain: &TerrainGrid,
-    nav_w: usize,
-    nav_h: usize,
-    layer: NavLayer,
-    out: &mut Vec<u16>,
-) {
-    let w = terrain.width as usize;
-    let h = terrain.height as usize;
-    let unit_kind = layer.sample_unit_kind();
-    let is_tank = layer == NavLayer::Tank;
-    let edge_penalty: u16 = if is_tank { 14 } else { 6 };
-
-    // 1. Flat 1-byte-per-tile passability map (64 KB for 256×256, stays in L1/L2 cache)
-    let mut passable = vec![0u8; w * h];
-    for iz in 2..h.saturating_sub(2) {
-        let row = iz * w;
-        for ix in 2..w.saturating_sub(2) {
-            let idx = row + ix;
-            if terrain.building_occ[idx] == 0
-                && TerrainCell::from_u8(terrain.cells[idx]).is_passable(unit_kind)
-            {
-                passable[idx] = 1;
-            }
+/// What it costs to cross each tile, 0 where a unit doesn't fit because of the terrain.
+fn terrain_costs(terrain: &TerrainGrid, layer: NavLayer) -> Vec<u16> {
+    let kind = layer.sample_unit_kind();
+    let mut out = Vec::with_capacity(terrain.cells.len());
+    for z in 0..terrain.height {
+        for x in 0..terrain.width {
+            let (cx, cz) = (x as f32 + 0.5, z as f32 + 0.5);
+            let on_map = x >= 2 && z >= 2 && x + 2 < terrain.width && z + 2 < terrain.height;
+            let radius = kind.radius() + kind.footprint_clearance_margin();
+            out.push(
+                if on_map && terrain.is_footprint_terrain_passable(cx, cz, radius, layer) {
+                    match terrain.cell_at(x, z) {
+                        TerrainCell::Bridge => OPEN_COST * 6 / 10,
+                        TerrainCell::Road => OPEN_COST * 8 / 10,
+                        TerrainCell::Forest => OPEN_COST * 12 / 10,
+                        _ => OPEN_COST,
+                    }
+                } else {
+                    0
+                },
+            );
         }
     }
+    out
+}
 
-    // 2. Aggregate 2×2 sub-tiles into coarse nav cells with footprint clearance & edge penalties
-    let total = nav_w * nav_h;
-    out.resize(total, u16::MAX);
-
-    for nz in 0..nav_h {
-        let base_z = nz << NAV_SHIFT;
-        let out_row = nz * nav_w;
-        for nx in 0..nav_w {
-            let base_x = nx << NAV_SHIFT;
-            let mut passable_sub = 0u32;
-            let mut footprint_sub = 0u32;
-            let mut best_cost = 255u16;
-
-            for oz in 0..(1usize << NAV_SHIFT) {
-                let tz = (base_z + oz).min(h - 1);
-                let row = tz * w;
-                for ox in 0..(1usize << NAV_SHIFT) {
-                    let tx = (base_x + ox).min(w - 1);
-                    let idx = row + tx;
-                    if passable[idx] == 0 {
-                        continue;
-                    }
-                    passable_sub += 1;
-
-                    // Footprint clearance check in integer tile space:
-                    // - Tank (r=0.98 around tx+0.5): 3×3 neighborhood must be passable
-                    // - Infantry (r=0.43 around tx+0.5): center + 4 cardinal neighbors must be passable
-                    //   (conservative by a hair; keeps routes off terrain edges)
-                    let fp_ok = if tx >= 2 && tx + 2 < w && tz >= 2 && tz + 2 < h {
-                        if is_tank {
-                            passable[idx - w - 1] != 0
-                                && passable[idx - w] != 0
-                                && passable[idx - w + 1] != 0
-                                && passable[idx - 1] != 0
-                                && passable[idx + 1] != 0
-                                && passable[idx + w - 1] != 0
-                                && passable[idx + w] != 0
-                                && passable[idx + w + 1] != 0
-                        } else {
-                            passable[idx - w] != 0
-                                && passable[idx - 1] != 0
-                                && passable[idx + 1] != 0
-                                && passable[idx + w] != 0
-                        }
-                    } else {
-                        false
-                    };
-                    if fp_ok {
-                        footprint_sub += 1;
-                    }
-
-                    let c = match TerrainCell::from_u8(terrain.cells[idx]) {
-                        TerrainCell::Bridge => 6,
-                        TerrainCell::Road => 8,
-                        TerrainCell::Open | TerrainCell::Crops | TerrainCell::FlattenedCrops => 10,
-                        TerrainCell::Forest => 12,
-                        TerrainCell::Cliff | TerrainCell::Water => 255,
-                    };
-                    if c < best_cost {
-                        best_cost = c;
-                    }
-                }
-            }
-
-            let cost = if footprint_sub == 0 {
-                // Infantry (diameter 0.74) can still pass a full 2×2 open corridor; Tanks (hull + clearance ~1.96) are kept out
-                if !is_tank && passable_sub == 4 {
-                    best_cost.saturating_add(edge_penalty)
-                } else {
-                    u16::MAX
-                }
-            } else if passable_sub == 4 && footprint_sub == 4 {
-                best_cost
-            } else {
-                best_cost.saturating_add(edge_penalty)
-            };
-            out[out_row + nx] = cost;
+/// Adds buildings to [`terrain_costs`], and makes tiles next to anything solid cost more.
+fn plain_costs(
+    terrain: &TerrainGrid,
+    layer: NavLayer,
+    terrain_costs: &[u16],
+    width: usize,
+    height: usize,
+) -> NavCosts {
+    let stride = width + 2 * PAD;
+    let mut cost = vec![0u16; stride * (height + 2 * PAD)];
+    for (z, row) in terrain_costs.chunks_exact(width).enumerate() {
+        let start = (z + PAD) * stride + PAD;
+        cost[start..start + width].copy_from_slice(row);
+    }
+    // In the middle of a tile next to a building, a tank would touch it.
+    let reach = if layer == NavLayer::Tank { 1 } else { 0 };
+    for (tile, _) in terrain
+        .building_occ
+        .iter()
+        .enumerate()
+        .filter(|(_, &id)| id != 0)
+    {
+        let (x, z) = (tile % width + PAD, tile / width + PAD);
+        for z in z - reach..=z + reach {
+            cost[z * stride + x - reach..=z * stride + x + reach].fill(0);
         }
+    }
+    let open = cost.clone();
+    for cell in stride..cost.len() - stride {
+        let beside = [cell + 1, cell - 1, cell + stride, cell - stride];
+        if open[cell] != 0 && beside.iter().any(|&c| open[c] == 0) {
+            cost[cell] += OPEN_COST / 2;
+        }
+    }
+    NavCosts {
+        stride,
+        cost,
+        solid: Vec::new(),
+        solid_cells: Vec::new(),
     }
 }
 
@@ -862,20 +918,34 @@ fn build_cost_grid(
 mod tests {
     use super::*;
 
+    fn costs(width: usize, height: usize, cost: impl Fn(usize, usize) -> u16) -> Arc<NavCosts> {
+        let stride = width + 2 * PAD;
+        let mut grid = vec![0; stride * (height + 2 * PAD)];
+        for z in 0..height {
+            for x in 0..width {
+                grid[(z + PAD) * stride + x + PAD] = cost(x, z);
+            }
+        }
+        Arc::new(NavCosts {
+            stride,
+            cost: grid,
+            solid: Vec::new(),
+            solid_cells: Vec::new(),
+        })
+    }
+
     #[test]
     fn a_paused_search_gives_the_same_directions_as_a_complete_one() {
-        let (nav_w, nav_h) = (40, 30);
+        let (width, height) = (40, 30);
         let mut seed = 7u32;
-        let cell_costs: Vec<u16> = (0..nav_w * nav_h)
+        let random: Vec<u16> = (0..width * height)
             .map(|_| {
                 seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
-                [6, 8, 10, 12, 26, u16::MAX, u16::MAX][(seed >> 16) as usize % 7]
+                [24, 32, 40, 48, 60, 340, 0, 0][(seed >> 16) as usize % 8]
             })
             .collect();
-        let costs = Arc::new(NavCosts::new(&cell_costs, nav_w, nav_h));
-        let padded = |x: usize, z: usize| (z + PAD) * costs.stride + x + PAD;
-        let goal = padded(20, 15);
-
+        let costs = costs(width, height, |x, z| random[z * width + x]);
+        let goal = costs.nearest_open(costs.cell(20.5, 15.5));
         let mut complete = FlowField::default();
         complete.restart(costs.clone(), goal);
         while complete.queued > 0 {
@@ -883,16 +953,79 @@ mod tests {
         }
 
         let mut paused_early = 0;
-        for z in 0..nav_h {
-            for x in 0..nav_w {
-                let cell = padded(x, z);
+        for z in 0..height {
+            for x in 0..width {
+                let from = (x as f32 + 0.3, z as f32 + 0.6);
                 let mut field = FlowField::default();
                 field.restart(costs.clone(), goal);
-                field.search_to(cell);
-                paused_early += (field.queued > 0) as usize;
-                assert_eq!(field.direction(cell), complete.direction(cell), "{x},{z}");
+                field.search_to(from);
+                paused_early += usize::from(field.queued > 0);
+                assert_eq!(field.direction(from), complete.direction(from), "{x},{z}");
             }
         }
         assert!(paused_early > 0);
+    }
+
+    #[test]
+    fn a_search_goes_on_only_if_nothing_it_has_seen_changed() {
+        let plain = costs(60, 60, |_, _| OPEN_COST);
+        let dug_in = |x: f32, z: f32| {
+            let cell = plain.cell(x, z);
+            let mut cost = plain.cost.clone();
+            let mut solid = vec![false; cost.len()];
+            cost[cell] += DUG_IN_COST;
+            solid[cell] = true;
+            Arc::new(NavCosts {
+                stride: plain.stride,
+                cost,
+                solid,
+                solid_cells: vec![cell as u32],
+            })
+        };
+        let goal = plain.cell(10.5, 10.5);
+        let mut field = FlowField::default();
+        field.restart(plain.clone(), goal);
+        field.search_to((20.2, 12.7));
+        assert!(!field.adopt_costs(&dug_in(15.5, 11.5)));
+        let far = dug_in(40.5, 38.5);
+        assert!(field.adopt_costs(&far));
+
+        let mut fresh = FlowField::default();
+        fresh.restart(far, goal);
+        for from in [(20.2, 12.7), (44.3, 42.1), (55.0, 50.0)] {
+            field.search_to(from);
+            fresh.search_to(from);
+            assert_eq!(field.direction(from), fresh.direction(from));
+        }
+        // Now it has seen that cell, so it matters when it becomes free.
+        assert!(!field.adopt_costs(&plain));
+    }
+
+    #[test]
+    fn fields_lead_straight_to_the_goal_in_any_direction() {
+        let costs = costs(80, 80, |_, _| OPEN_COST);
+        let goal = costs.cell(40.5, 40.5);
+        let mut field = FlowField::default();
+        field.restart(costs, goal);
+        for degrees in (0..360).step_by(7) {
+            let angle = (degrees as f32).to_radians();
+            let from = (40.5 - angle.cos() * 30.0, 40.5 - angle.sin() * 30.0);
+            field.search_to(from);
+            let (x, z) = field.direction(from);
+            let off = (x * angle.cos() + z * angle.sin())
+                .clamp(-1.0, 1.0)
+                .acos()
+                .to_degrees();
+            assert!(off < 6.0, "{degrees}°: {off}° off");
+        }
+    }
+
+    #[test]
+    fn goals_on_both_sides_of_a_wall_have_separate_fields() {
+        let costs = costs(32, 32, |x, _| if x == 12 { 0 } else { OPEN_COST });
+        let seed = |x: f32| costs.center(costs.seed_for(costs.cell(x, 12.5))).0;
+        assert!(seed(9.5) < 12.0);
+        assert!(seed(14.5) > 13.0);
+        assert_eq!(seed(14.5), seed(15.5));
     }
 }

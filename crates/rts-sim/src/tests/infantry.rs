@@ -1463,7 +1463,7 @@ fn teams_learn_of_flattened_crops_only_by_seeing_them() {
     let mut w = crop_arena();
     let tank = w.spawn_match_unit(UnitKind::Tank, 0, 0, 105.0, 120.5, 0.0);
     let scout = w.spawn_match_unit(UnitKind::Engineer, 1, 1, 20.0, 20.0, 0.0);
-    move_unit(&mut w, tank, 115.0, 120.5, false);
+    move_unit(&mut w, tank, 118.0, 120.5, false);
     for _ in 0..200 {
         w.step();
     }

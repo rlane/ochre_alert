@@ -29,7 +29,6 @@ pub mod terrain;
 pub mod types;
 pub mod vars;
 pub mod view;
-pub mod wall_pathing;
 
 pub use abi::{
     CommandRingBuffer, CommandType, DoubleBufferedSnapshots, RenderSnapshotBuffer, SimCommand,

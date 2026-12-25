@@ -300,15 +300,7 @@ impl World {
             // 3. Mid-transit stutter ticks: active mover far from target dropping to near-zero speed
             let actively_fighting =
                 self.units.weapon_cd[i] > 0.0 || self.units.secondary_cd[i] > 0.0;
-            let yielding = self
-                .unit_step_scratch
-                .get(i)
-                .is_some_and(|o| o.yielding_to_ally);
-            if active_move
-                && !actively_fighting
-                && !yielding
-                && !immobile
-                && self.units.motion_arc_len[i] > 0.5
+            if active_move && !actively_fighting && !immobile && self.units.motion_arc_len[i] > 0.5
             {
                 let gx = self.units.target_x[i] - cur_x;
                 let gz = self.units.target_z[i] - cur_z;

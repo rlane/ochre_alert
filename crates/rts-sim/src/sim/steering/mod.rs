@@ -3,20 +3,23 @@
 //! [`step_single_match_unit`] works out one unit's next position from the state all units had at
 //! the start of the tick, so units can be stepped in parallel. It goes through these phases:
 //!
-//! 1. `arrival`: is the unit close enough to its goal to stop, and what does it do there?
+//! 1. `arrival`: is the unit close enough to its goal to stop?
 //! 2. `avoidance`: which way to go, given the flow field and the units nearby?
-//! 3. `escape`: is it wedged, and is there a way out?
-//! 4. `motion`: turn and drive that way, without entering obstacles or shoving allies.
+//! 3. `motion`: turn and drive that way, without entering obstacles.
+//!
+//! Units without orders make way for others instead (`yielding`). `contact` has the rules on who
+//! gives way to whom, for all of these and for `separation`.
 //!
 //! The order of the arithmetic matters: a different rounding gives a different match, and breaks
 //! replays. The golden tests in `crates/rts-sim/tests` notice.
 
 mod arrival;
 mod avoidance;
-mod escape;
+mod contact;
 mod motion;
 mod progress;
 mod separation;
+mod yielding;
 
 use crate::fow::FowSystem;
 use crate::pathfind::FlowFieldCache;
@@ -67,7 +70,6 @@ struct Ctx<'a> {
     front_order: Option<UnitOrder>,
     is_move_like: bool,
     is_formation_slot: bool,
-    formation_facing: Option<f32>,
     target_x: f32,
     target_z: f32,
     dx: f32,
@@ -76,14 +78,6 @@ struct Ctx<'a> {
     dist: f32,
     goal_dir_x: f32,
     goal_dir_z: f32,
-
-    // What the unit had committed to in the last tick.
-    prev_wall_side: i8,
-    prev_wall_ticks: u8,
-    prev_escape_heading: f32,
-    prev_escape_ticks: u8,
-    prev_osc_ticks: u8,
-    prev_settle_ticks: u8,
 }
 
 impl Ctx<'_> {
@@ -109,44 +103,6 @@ impl Ctx<'_> {
         }
     }
 
-    /// Whether a stationary or fortified ally stands at `(qx, qz)`.
-    fn is_static_ally_at(&self, qx: f32, qz: f32) -> bool {
-        let Ctx {
-            i,
-            units,
-            spatial,
-            kind,
-            my_team,
-            my_r,
-            ..
-        } = *self;
-        if kind.is_air() {
-            return false;
-        }
-        let mut hit = false;
-        spatial.for_each_ground_unit(qx, qz, my_r + 1.85, |oi| {
-            if hit || oi == i || units.team[oi] != my_team {
-                return;
-            }
-            let of = units.flags[oi];
-            if !is_on_field(of) {
-                return;
-            }
-            let is_static = is_dug_in(of) || (of & UNIT_FLAG_MOVING) == 0;
-            if !is_static {
-                return;
-            }
-            let ko = UnitKind::from_u8(units.kind[oi]).unwrap_or(UnitKind::Infantry);
-            let r_min = (my_r + ko.radius()) * 1.32;
-            let adx = units.pos_x[oi] - qx;
-            let adz = units.pos_z[oi] - qz;
-            if adx * adx + adz * adz < r_min * r_min {
-                hit = true;
-            }
-        });
-        hit
-    }
-
     fn suppressed_speed_mult(&self) -> f32 {
         if !matches!(self.kind, UnitKind::Infantry | UnitKind::Engineer) {
             return 1.0;
@@ -167,25 +123,17 @@ struct Steering<'a> {
     hull: f32,
     flags: u32,
     reached_goal: bool,
-    /// Standing still to let an ally pass, which doesn't count as being stuck.
-    yielding_to_ally: bool,
-
-    /// Direction along the flow field, before avoiding anything.
-    base_dir_x: f32,
-    base_dir_z: f32,
-    /// Direction to go in this tick.
+    /// Direction to go in this tick, as a unit vector, and the share of full speed to go at.
     steer_x: f32,
     steer_z: f32,
-    /// There is no way forward: stand still this tick.
-    must_wait: bool,
+    throttle: f32,
 
-    /// Going around a line of friendly units: +1 to its left, -1 to its right, 0 if not.
-    wall_side: i8,
-    wall_ticks: u8,
-    escape_heading: f32,
-    escape_ticks: u8,
-    /// Boxed in on all sides: ticks to stand still before looking again.
-    settle_ticks: u8,
+    // See `UnitStore`.
+    want_x: f32,
+    want_z: f32,
+    way_rank: u8,
+    calm_ticks: u8,
+    post: Option<(f32, f32)>,
 }
 
 #[inline]
@@ -220,12 +168,7 @@ pub(super) fn step_single_match_unit(
             turret_heading: units.turret_heading[i],
             flags: flags & !UNIT_FLAG_MOVING,
             reached_goal: false,
-            yielding_to_ally: false,
-            wall_bypass_side: 0,
-            wall_bypass_ticks: 0,
-            escape_heading: hull,
-            escape_ticks: 0,
-            osc_settle_ticks: 0,
+            ..UnitStepOut::default()
         };
     }
 
@@ -234,10 +177,6 @@ pub(super) fn step_single_match_unit(
     let dist_sq = dx * dx + dz * dz;
     let dist = dist_sq.sqrt();
     let front_order = units.order_queue[i].front().copied();
-    let formation_facing = match front_order {
-        Some(UnitOrder::FormationSlot { facing_rad, .. }) => Some(facing_rad),
-        _ => None,
-    };
     let ctx = Ctx {
         vars,
         stats: vars.unit(kind),
@@ -258,8 +197,7 @@ pub(super) fn step_single_match_unit(
         margin: kind.footprint_clearance_margin(),
         front_order,
         is_move_like: matches!(front_order, Some(UnitOrder::Move { .. })),
-        is_formation_slot: formation_facing.is_some(),
-        formation_facing,
+        is_formation_slot: matches!(front_order, Some(UnitOrder::FormationSlot { .. })),
         target_x,
         target_z,
         dx,
@@ -268,12 +206,6 @@ pub(super) fn step_single_match_unit(
         dist,
         goal_dir_x: dx / dist,
         goal_dir_z: dz / dist,
-        prev_wall_side: units.wall_bypass_side.get(i).copied().unwrap_or(0),
-        prev_wall_ticks: units.wall_bypass_ticks.get(i).copied().unwrap_or(0),
-        prev_escape_heading: units.escape_heading.get(i).copied().unwrap_or(hull),
-        prev_escape_ticks: units.escape_ticks.get(i).copied().unwrap_or(0),
-        prev_osc_ticks: units.osc_ticks.get(i).copied().unwrap_or(0),
-        prev_settle_ticks: units.osc_settle_ticks.get(i).copied().unwrap_or(0),
     };
     let mut steering = Steering {
         ctx,
@@ -284,17 +216,14 @@ pub(super) fn step_single_match_unit(
         hull,
         flags,
         reached_goal: false,
-        yielding_to_ally: false,
-        base_dir_x: 0.0,
-        base_dir_z: 0.0,
         steer_x: 0.0,
         steer_z: 0.0,
-        must_wait: false,
-        wall_side: 0,
-        wall_ticks: 0,
-        escape_heading: ctx.prev_escape_heading,
-        escape_ticks: 0,
-        settle_ticks: 0,
+        throttle: 1.0,
+        want_x: 0.0,
+        want_z: 0.0,
+        way_rank: 0,
+        calm_ticks: 0,
+        post: None,
     };
     // Units keep advancing while they fire at enemies in range, at a cost in accuracy (`combat`).
     if is_dug_in(flags) || units.landing[i] > 0.0 {
@@ -307,29 +236,25 @@ pub(super) fn step_single_match_unit(
 
 impl Steering<'_> {
     fn advance(&mut self) {
+        let is_idle = self.ctx.front_order.is_none();
         let stop_r = self.stop_radius();
         if self.is_at_goal(stop_r) {
-            self.hold_position(stop_r);
+            if self.make_way() {
+                self.drive();
+            } else if is_idle {
+                self.return_to_post();
+            } else {
+                self.hold_position();
+            }
             return;
         }
-        let crowd = self.crowd_at_goal();
-        if self.is_blocked_by_arrived(&crowd) {
+        if self.is_goal_taken() {
             self.reached_goal = true;
             self.flags &= !UNIT_FLAG_MOVING;
             return;
         }
-
-        let sidestepping_tank = self.choose_direction(&crowd);
-        self.escape_if_wedged();
-        if self.must_wait {
-            self.flags &= !UNIT_FLAG_MOVING;
-            self.yielding_to_ally = true;
-            if self.ctx.is_move_like && self.ctx.dist <= crowd.radius {
-                self.reached_goal = true;
-            }
-        } else {
-            self.drive(&crowd, sidestepping_tank);
-        }
+        self.choose_direction();
+        self.drive();
     }
 
     fn finish(self, tick: u32) -> UnitStepOut {
@@ -378,12 +303,11 @@ impl Steering<'_> {
             turret_heading: turret,
             flags,
             reached_goal: self.reached_goal,
-            yielding_to_ally: self.yielding_to_ally,
-            wall_bypass_side: self.wall_side,
-            wall_bypass_ticks: self.wall_ticks,
-            escape_heading: self.escape_heading,
-            escape_ticks: self.escape_ticks,
-            osc_settle_ticks: self.settle_ticks,
+            steer: (self.steer_x, self.steer_z),
+            want: (self.want_x, self.want_z),
+            way_rank: self.way_rank,
+            calm_ticks: self.calm_ticks,
+            post: self.post,
         }
     }
 }

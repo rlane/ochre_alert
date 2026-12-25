@@ -18,6 +18,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::fow::FowSystem;
 use crate::map_features::MapFeatures;
+use crate::pathfind::DugIn;
 use crate::sim::{FlattenedCrops, LastSeenCivState, World};
 use crate::soa::{BuildingStore, ProjectileStore, ScrapStore, UnitStore};
 use crate::terrain::{MapMetadata, TerrainGrid};
@@ -74,6 +75,9 @@ pub struct WorldCheckpoint {
     pub map_pings: Vec<ActiveMapPing>,
     #[serde(default)]
     pub noises: Vec<Noise>,
+    /// Where each team's units are dug in, as far as the flow fields know.
+    #[serde(default)]
+    pub dug_in: Vec<[DugIn; 2]>,
 }
 
 impl World {
@@ -107,6 +111,7 @@ impl World {
             smoke_clouds: self.smoke_clouds.clone(),
             map_pings: self.map_pings.clone(),
             noises: self.noises.clone(),
+            dug_in: self.flow_fields.dug_in(),
         };
 
         let raw = serde_json::to_vec(&cp)

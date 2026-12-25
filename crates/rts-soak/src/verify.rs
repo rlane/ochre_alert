@@ -3,7 +3,10 @@
 
 use std::collections::BTreeSet;
 
-use rts_proto::{dequantize_coord, ClientViewState, TeamSight, OMNISCIENT_TEAM};
+use rts_proto::{
+    dequantize_coord, dequantize_scatter_radius, ClientViewState, QuantizedUnit, TeamSight,
+    OMNISCIENT_TEAM,
+};
 use rts_server::{ReplayReader, ReplaySummary};
 use rts_sim::types::{
     BuildingKind, FowState, BLDG_FLAG_ALIVE, BLDG_FLAG_PRODUCING, BLDG_FLAG_RELOADING_HELI,
@@ -353,14 +356,17 @@ pub fn verify_reconnect_parity_against_replay(
     let mut expected_unit_ids = BTreeSet::new();
     for (&id, &u) in &auth.units {
         if sight.sees_unit(&u) {
-            expected_unit_ids.insert(id);
             let sanitized = sight.mask_unit(u);
-            let got = rec.restored_view.units.get(&id).ok_or_else(|| {
-                format!(
+            let Some(got) = rec.restored_view.units.get(&id) else {
+                if u.team != rec.team_id && is_in_smoke(replay, rec.baseline_tick, &u)? {
+                    continue;
+                }
+                return Err(format!(
                     "p={} reconnect parity mismatch at tick {}: missing visible unit {id}",
                     rec.player_id, rec.baseline_tick
-                )
-            })?;
+                ));
+            };
+            expected_unit_ids.insert(id);
             if *got != sanitized {
                 return Err(format!(
                     "p={} reconnect parity mismatch at tick {}: unit {id} diverged (got={got:?}, expected={sanitized:?})",
@@ -433,6 +439,27 @@ pub fn verify_reconnect_parity_against_replay(
     Ok(())
 }
 
+/// Whether smoke may hide `unit` at `tick` from enemies who aren't close to it.
+fn is_in_smoke(replay: &ReplayReader, tick: u32, unit: &QuantizedUnit) -> Result<bool, String> {
+    /// More than what positions and radii lose when they are quantized.
+    const MARGIN: f32 = 0.2;
+    // Keyframes have no smoke, so look at the tick before as well.
+    for t in [tick, tick.saturating_sub(1)] {
+        let view = replay
+            .scrub_to_tick(t)
+            .map_err(|e| format!("replay scrub to tick {t} failed: {e}"))?;
+        let is_inside = view.smoke_clouds.iter().any(|c| {
+            let dx = dequantize_coord(unit.pos_x) - dequantize_coord(c.pos_x);
+            let dz = dequantize_coord(unit.pos_z) - dequantize_coord(c.pos_z);
+            dx.hypot(dz) <= dequantize_scatter_radius(c.radius_q4) + MARGIN
+        });
+        if is_inside {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// Decodes and validates a Zstd `.oareplay` stream, verifying full tick integrity and
 /// keyframe random-access scrubbing across multiple points in the match.
 pub fn verify_replay_zstd(
@@ -477,4 +504,82 @@ pub fn verify_replay_zstd(
     scrubbed_count += 1;
 
     Ok((reader, summary, scrubbed_count))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rts_proto::{ClientDeltaEncoder, DEFAULT_TICK_HZ, PROTOCOL_VERSION};
+    use rts_server::sim_adapter::extract_tick_data;
+    use rts_server::{ReplayHeader, ReplayRecorder};
+    use rts_sim::types::{SmokeCloud, UnitKind};
+    use rts_sim::{MapId, MatchConfig};
+
+    /// Player 0 reconnects at a tick with or without a keyframe, while an enemy stands at the edge
+    /// of smoke: the middle of its tile is outside, so player 0 sees the tile, but not the enemy.
+    #[test]
+    fn smoke_may_hide_enemies_from_a_reconnecting_client() {
+        for keyframe_interval in [3, 100] {
+            let mut world = World::new_match(MatchConfig::skirmish_1v1(88));
+            let (x, z) = (world.units.pos_x[0], world.units.pos_z[0]);
+            let enemy = |w: &mut World, x| w.spawn_match_unit(UnitKind::Engineer, 1, 1, x, z, 0.0);
+            let edge = (x - 9.0).floor() + 0.1;
+            let hidden = enemy(&mut world, edge);
+            let seen = enemy(&mut world, x + 9.0);
+            world.smoke_clouds.push(SmokeCloud {
+                x: edge - 1.9,
+                z,
+                radius: 2.0,
+                remaining_sec: 20.0,
+                max_duration_sec: 20.0,
+            });
+            world.refresh_spatial_and_fow();
+
+            let mut recorder = ReplayRecorder::new(ReplayHeader {
+                protocol_version: PROTOCOL_VERSION,
+                map_seed: 88,
+                map_width: world.terrain.width as u16,
+                map_height: world.terrain.height as u16,
+                tick_hz: DEFAULT_TICK_HZ,
+                keyframe_interval,
+                roster: Vec::new(),
+                map: MapId::AlpineVillage,
+                layout: Vec::new(),
+            });
+            let mut data = extract_tick_data(&world, &[0, 1]);
+            recorder.record_tick(&data.omniscient);
+            for _ in 0..3 {
+                world.step();
+                data = extract_tick_data(&world, &[0, 1]);
+                recorder.record_tick(&data.omniscient);
+            }
+            let replay = ReplayReader::from_zstd_bytes(&recorder.encode_zstd().unwrap()).unwrap();
+            let mut restored_view = ClientViewState::default();
+            let baseline =
+                ClientDeltaEncoder::new(0, 0).build_baseline(&data.omniscient, &data.team_fow[&0]);
+            restored_view.apply_baseline(&baseline).unwrap();
+            let mut rec = ReconnectBaselineRecord {
+                player_id: 0,
+                team_id: 0,
+                drop_tick: 0,
+                baseline_tick: world.tick,
+                pre_drop_fow: Vec::new(),
+                restored_view,
+            };
+            assert!(!rec.restored_view.units.contains_key(&hidden));
+            let auth = replay.scrub_to_tick(world.tick).unwrap();
+            let view = &rec.restored_view;
+            let sight = TeamSight::new(0, &view.fow_grid, view.map_width, view.map_height);
+            assert!(sight.sees_unit(&auth.units[&hidden]), "the tile is dark");
+            assert!(rec.restored_view.units.contains_key(&seen));
+            assert_eq!(
+                verify_reconnect_parity_against_replay(&rec, &replay),
+                Ok(())
+            );
+
+            // An enemy that no smoke hides must not be missing.
+            rec.restored_view.units.remove(&seen);
+            assert!(verify_reconnect_parity_against_replay(&rec, &replay).is_err());
+        }
+    }
 }
