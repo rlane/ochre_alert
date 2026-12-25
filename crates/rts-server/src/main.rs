@@ -25,8 +25,8 @@ use rts_ai::{BotDifficulty, BotProfile};
 use rts_proto::{BugReportBundle, PROTOCOL_VERSION};
 use rts_server::{
     verify_bug_report_bundle, GameServer, ReplayReader, ReplayStorage, ServerConfig, TlsConfig,
-    DEFAULT_EMPTY_MATCH_GRACE_SECS, DEFAULT_MAX_MATCHES, DEFAULT_MAX_REPLAY_BYTES,
-    DEFAULT_MIN_FREE_DISK_PERCENT, GIT_COMMIT,
+    DEFAULT_EMPTY_MATCH_GRACE_SECS, DEFAULT_MAX_MATCHES, DEFAULT_MAX_REPLAYS_TOTAL_BYTES,
+    DEFAULT_MAX_REPLAY_BYTES, DEFAULT_MIN_FREE_DISK_BYTES, GIT_COMMIT,
 };
 use rts_sim::{World, DEFAULT_BATTLE_UNITS, SIM_TICK_HZ};
 
@@ -104,8 +104,9 @@ struct ServeArgs {
     #[arg(long, value_name = "PATH", requires = "no_tls", conflicts_with_all = ["bind", "port"])]
     listen_unix: Option<PathBuf>,
 
-    /// Save the replay of every match in this directory. When less than 20% of the disk is free,
-    /// the oldest `.oareplay` files in it are deleted
+    /// Save the replay of every match in this directory. When its replays exceed 1 GB, the oldest
+    /// `.oareplay` files are deleted. Matches that start with less than 1 GB of free disk space
+    /// are not recorded
     #[arg(long, value_name = "DIR", env = "OCHRE_REPLAY_DIR")]
     replay_dir: Option<PathBuf>,
 
@@ -281,7 +282,8 @@ async fn run_serve(args: ServeArgs) {
         replay_storage: args.replay_dir.clone().map(|dir| ReplayStorage {
             dir,
             max_file_bytes: args.max_replay_mb << 20,
-            min_free_percent: DEFAULT_MIN_FREE_DISK_PERCENT,
+            max_total_bytes: DEFAULT_MAX_REPLAYS_TOTAL_BYTES,
+            min_free_bytes: DEFAULT_MIN_FREE_DISK_BYTES,
         }),
         ..ServerConfig::default()
     };

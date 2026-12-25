@@ -3026,7 +3026,8 @@ fn replay_storage(name: &str) -> ReplayStorage {
     ReplayStorage {
         dir: std::env::temp_dir().join(dir),
         max_file_bytes: 10 << 20,
-        min_free_percent: 0,
+        max_total_bytes: u64::MAX,
+        min_free_bytes: 0,
     }
 }
 
@@ -3066,10 +3067,24 @@ async fn a_replay_at_its_maximum_size_ends_early_but_stays_readable() {
 }
 
 #[tokio::test]
-async fn replays_are_deleted_while_the_disk_is_too_full() {
-    // No disk is entirely free.
+async fn old_replays_are_deleted_when_all_together_get_too_large() {
+    let all = replays_of_three_matches(replay_storage("all")).await;
+    // Room for the short third one and one of the others.
+    let sizes: Vec<u64> = all.iter().map(|(_, bytes)| bytes.len() as u64).collect();
     let files = replays_of_three_matches(ReplayStorage {
-        min_free_percent: 100,
+        max_total_bytes: sizes[2] + sizes[1] * 3 / 2,
+        ..replay_storage("total")
+    })
+    .await;
+    let names: Vec<&str> = files.iter().map(|(name, _)| name.as_str()).collect();
+    assert_eq!(names.len(), 2, "{names:?}");
+    assert!(names[0].ends_with("-2.oareplay") && names[1].ends_with("-3.oareplay"));
+}
+
+#[tokio::test]
+async fn matches_are_not_recorded_while_the_disk_is_nearly_full() {
+    let files = replays_of_three_matches(ReplayStorage {
+        min_free_bytes: u64::MAX,
         ..replay_storage("full")
     })
     .await;

@@ -22,7 +22,8 @@ mod tls;
 
 pub use config::{
     MatchSettings, ReplayStorage, ServerConfig, TlsConfig, DEFAULT_EMPTY_MATCH_GRACE_SECS,
-    DEFAULT_MAX_MATCHES, DEFAULT_MAX_REPLAY_BYTES, DEFAULT_MIN_FREE_DISK_PERCENT,
+    DEFAULT_MAX_MATCHES, DEFAULT_MAX_REPLAYS_TOTAL_BYTES, DEFAULT_MAX_REPLAY_BYTES,
+    DEFAULT_MIN_FREE_DISK_BYTES,
 };
 pub use handle::{MatchWorld, ServerHandle, ServerShutdownReport};
 pub use metrics::ServerMetrics;

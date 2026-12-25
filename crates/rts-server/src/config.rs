@@ -19,8 +19,11 @@ pub const DEFAULT_DRAIN_LINGER: Duration = Duration::from_secs(10);
 /// Default maximum size of one saved replay. A match of 8 players makes about 7 MB in 10 minutes.
 pub const DEFAULT_MAX_REPLAY_BYTES: u64 = 64 << 20;
 
-/// Old replays are deleted when less than this much of the disk is free.
-pub const DEFAULT_MIN_FREE_DISK_PERCENT: u8 = 20;
+/// Default size of all saved replays together, above which old ones are deleted.
+pub const DEFAULT_MAX_REPLAYS_TOTAL_BYTES: u64 = 1 << 30;
+
+/// By default, no new replays begin while less than this is free on the disk.
+pub const DEFAULT_MIN_FREE_DISK_BYTES: u64 = 1 << 30;
 
 /// Where and how to save the replay of every match.
 #[derive(Debug, Clone)]
@@ -29,7 +32,10 @@ pub struct ReplayStorage {
     pub dir: PathBuf,
     /// A replay that would get larger ends early. The match goes on.
     pub max_file_bytes: u64,
-    pub min_free_percent: u8,
+    /// The oldest replays are deleted when all in `dir` together are larger.
+    pub max_total_bytes: u64,
+    /// A match that starts while less than this is free on the disk is not recorded.
+    pub min_free_bytes: u64,
 }
 
 /// TLS certificate chain and private key configuration for serving `wss://`.

@@ -1,4 +1,4 @@
-//! Saves the replay of every match to a directory, and deletes old ones when the disk fills up.
+//! Saves the replay of every match to a directory, and deletes old ones when they get too large.
 //!
 //! One thread compresses and writes all of them, so that a slow disk does not hold up the matches.
 //! A replay is called `*.oareplay.part` until it is complete. Several servers may share a directory.
@@ -17,7 +17,7 @@ use zstd::stream::write::Encoder;
 
 use crate::config::ReplayStorage;
 
-const CHECK_DISK_EVERY: Duration = Duration::from_secs(30);
+const EVICT_EVERY: Duration = Duration::from_secs(30);
 /// A running match writes every few seconds. A `.part` file this old is left over from a crash.
 const PART_IS_STALE_AFTER: Duration = Duration::from_secs(3600);
 /// More than this waiting to be written means that the disk cannot keep up.
@@ -51,6 +51,8 @@ pub(crate) struct ReplayStore {
 impl ReplayStore {
     pub fn start(storage: ReplayStorage) -> io::Result<Self> {
         fs::create_dir_all(&storage.dir)?;
+        // Fails here if this system cannot tell.
+        free_disk_space(&storage.dir)?;
         evict(&storage)?;
         let (events, rx) = mpsc::channel();
         let queued = Arc::new(AtomicUsize::new(0));
@@ -58,7 +60,6 @@ impl ReplayStore {
             storage,
             queued: Arc::clone(&queued),
             files: HashMap::new(),
-            is_disk_full: false,
         };
         let thread = std::thread::Builder::new()
             .name("replays".into())
@@ -133,23 +134,24 @@ struct Writer {
     storage: ReplayStorage,
     queued: Arc<AtomicUsize>,
     files: HashMap<u64, OpenFile>,
-    is_disk_full: bool,
 }
 
 impl Writer {
     fn run(mut self, events: &mpsc::Receiver<Event>) {
-        let mut last_check = Instant::now();
+        let mut last_evicted = Instant::now();
         loop {
-            let wait = CHECK_DISK_EVERY.saturating_sub(last_check.elapsed());
+            let wait = EVICT_EVERY.saturating_sub(last_evicted.elapsed());
             let mut finished = false;
             match events.recv_timeout(wait) {
                 Ok(event) => finished = self.handle(event),
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => return,
             }
-            if finished || last_check.elapsed() >= CHECK_DISK_EVERY {
-                self.check_disk();
-                last_check = Instant::now();
+            if finished || last_evicted.elapsed() >= EVICT_EVERY {
+                if let Err(err) = evict(&self.storage) {
+                    eprintln!("Replays: cannot delete old ones: {err}");
+                }
+                last_evicted = Instant::now();
             }
         }
     }
@@ -158,13 +160,13 @@ impl Writer {
     fn handle(&mut self, event: Event) -> bool {
         match event {
             Event::Open { id, name, stopped } => {
-                match OpenFile::create(&self.storage.dir, &name, Arc::clone(&stopped)) {
+                match self.open(&name, Arc::clone(&stopped)) {
                     Ok(file) => {
                         self.files.insert(id, file);
                     }
                     Err(err) => {
                         stopped.store(true, Ordering::Relaxed);
-                        eprintln!("Replays: cannot create {name}: {err}");
+                        eprintln!("Replays: not recording {name}: {err}");
                     }
                 }
                 false
@@ -190,6 +192,15 @@ impl Writer {
         }
     }
 
+    fn open(&self, name: &str, stopped: Arc<AtomicBool>) -> io::Result<OpenFile> {
+        let free = free_disk_space(&self.storage.dir)?;
+        if free < self.storage.min_free_bytes {
+            let message = format!("only {} MB of disk space are free", free >> 20);
+            return Err(io::Error::new(io::ErrorKind::StorageFull, message));
+        }
+        OpenFile::create(&self.storage.dir, name, stopped)
+    }
+
     fn finish(&mut self, id: u64) -> bool {
         let Some(file) = self.files.remove(&id) else {
             return false;
@@ -211,18 +222,6 @@ impl Writer {
             file.stopped.store(true, Ordering::Relaxed);
             let _ = fs::remove_file(&file.part);
             eprintln!("Replays: cannot write {}: {err}", file.part.display());
-        }
-    }
-
-    fn check_disk(&mut self) {
-        match evict(&self.storage) {
-            Ok(is_full) => {
-                if is_full && !self.is_disk_full {
-                    eprintln!("Replays: the disk is nearly full, but no old replays are left.");
-                }
-                self.is_disk_full = is_full;
-            }
-            Err(err) => eprintln!("Replays: cannot delete old ones: {err}"),
         }
     }
 }
@@ -283,22 +282,13 @@ impl Write for Counter {
     }
 }
 
-/// Deletes the oldest replays until enough of the disk is free. Returns whether that failed
-/// because none are left.
-fn evict(storage: &ReplayStorage) -> io::Result<bool> {
-    let (free, total) = disk_space(&storage.dir)?;
-    let wanted = (u128::from(total) * u128::from(storage.min_free_percent) / 100) as u64;
-    evict_bytes(&storage.dir, wanted.saturating_sub(free))
-}
-
-/// Goes by the sizes of the files, as the disk may take a moment to report the space as free.
-fn evict_bytes(dir: &Path, mut missing: u64) -> io::Result<bool> {
-    if missing == 0 {
-        return Ok(false);
-    }
+/// Deletes the oldest replays until all together are small enough. Those of running matches count,
+/// but stay.
+fn evict(storage: &ReplayStorage) -> io::Result<()> {
     let now = SystemTime::now();
-    let mut replays = Vec::new();
-    for entry in fs::read_dir(dir)? {
+    let mut total = 0;
+    let mut finished = Vec::new();
+    for entry in fs::read_dir(&storage.dir)? {
         let entry = entry?;
         let name = entry.file_name();
         let name = name.to_string_lossy();
@@ -310,14 +300,21 @@ fn evict_bytes(dir: &Path, mut missing: u64) -> io::Result<bool> {
         let Ok(metadata) = entry.metadata() else {
             continue;
         };
+        if !metadata.is_file() {
+            continue;
+        }
+        total += metadata.len();
         let modified = metadata.modified()?;
         let age = now.duration_since(modified).unwrap_or_default();
-        if metadata.is_file() && (!is_part || age > PART_IS_STALE_AFTER) {
-            replays.push((modified, entry.path(), metadata.len()));
+        if !is_part || age > PART_IS_STALE_AFTER {
+            finished.push((modified, entry.path(), metadata.len()));
         }
     }
-    replays.sort();
-    for (_, path, size) in replays {
+    finished.sort();
+    for (_, path, size) in finished {
+        if total <= storage.max_total_bytes {
+            break;
+        }
         match fs::remove_file(&path) {
             Ok(()) => println!("Replays: deleted {} to free space", path.display()),
             Err(err) if err.kind() == io::ErrorKind::NotFound => {}
@@ -326,23 +323,20 @@ fn evict_bytes(dir: &Path, mut missing: u64) -> io::Result<bool> {
                 continue;
             }
         }
-        missing = missing.saturating_sub(size);
-        if missing == 0 {
-            return Ok(false);
-        }
+        total -= size;
     }
-    Ok(true)
+    Ok(())
 }
 
-/// Bytes that are free for this user, and the size of the whole disk.
+/// Bytes that are free for this user.
 #[cfg(unix)]
-fn disk_space(dir: &Path) -> io::Result<(u64, u64)> {
+fn free_disk_space(dir: &Path) -> io::Result<u64> {
     let stat = rustix::fs::statvfs(dir)?;
-    Ok((stat.f_bavail * stat.f_frsize, stat.f_blocks * stat.f_frsize))
+    Ok(stat.f_bavail * stat.f_frsize)
 }
 
 #[cfg(not(unix))]
-fn disk_space(_: &Path) -> io::Result<(u64, u64)> {
+fn free_disk_space(_: &Path) -> io::Result<u64> {
     Err(io::Error::new(
         io::ErrorKind::Unsupported,
         "cannot tell how full the disk is on this system",
@@ -422,19 +416,26 @@ mod tests {
         dir.add("running.oareplay.part", 100, 60);
         dir.add("notes.txt", 100, 9999);
 
-        assert!(!evict_bytes(&dir.0, 0).unwrap());
-        assert_eq!(dir.names().len(), 6);
+        let evict_above = |max_total_bytes| {
+            evict(&ReplayStorage {
+                dir: dir.0.clone(),
+                max_file_bytes: 0,
+                max_total_bytes,
+                min_free_bytes: 0,
+            })
+            .unwrap();
+            dir.names()
+        };
+        assert_eq!(evict_above(500).len(), 6, "500 bytes of replays");
         // The crashed one and b.
-        assert!(!evict_bytes(&dir.0, 150).unwrap());
         let left = [
             "a.oareplay",
             "c.oareplay",
             "notes.txt",
             "running.oareplay.part",
         ];
-        assert_eq!(dir.names(), left);
-        assert!(evict_bytes(&dir.0, 1000).unwrap(), "not enough to delete");
-        assert_eq!(dir.names(), ["notes.txt", "running.oareplay.part"]);
+        assert_eq!(evict_above(350), left);
+        assert_eq!(evict_above(0), ["notes.txt", "running.oareplay.part"]);
     }
 
     #[test]
@@ -444,7 +445,8 @@ mod tests {
         let mut store = ReplayStore::start(ReplayStorage {
             dir: dir.0.clone(),
             max_file_bytes,
-            min_free_percent: 0,
+            max_total_bytes: u64::MAX,
+            min_free_bytes: 0,
         })
         .unwrap();
         // One that does not compress, and next to it a small one that does.

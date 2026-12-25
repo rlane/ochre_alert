@@ -11,7 +11,7 @@ The web client and the server must come from the same commit, but they cannot be
 - **Client:** connects to `/`. If that server has another version, it tries `/v/<its own commit>`, and otherwise looks again every 10 seconds. So it also works with a single server without a router.
 - **Agent** (`agent.py`, every 30 seconds): starts the server of the commit that the branch `live` is at, from the GitHub release `build-<commit>`, makes the version that the website's `version.json` names the default, and retires the others.
 - **Retired server:** after 15 minutes it gets `SIGUSR1`: it refuses new lobbies, and exits after its last match. After 4 more hours it is stopped. `SIGUSR2` takes the first signal back.
-- **Replays:** all versions save the replay of every match in `~/ochre/replays` (`.part` while the match runs). The oldest are deleted while less than 20% of the disk is free. A replay can only be read by a build with the same replay format and protocol version, such as the one named in its file name.
+- **Replays:** all versions save the replay of every match in `~/ochre/replays` (`.part` while the match runs). The oldest are deleted when all together exceed 1 GB. Matches that start while less than 1 GB of the disk is free are not recorded. A replay can only be read by a build with the same replay format and protocol version, such as the one named in its file name.
 - **Website** (`scripts/assemble-site.mjs`): has the newest build at the top, and all recent builds at `/v/<commit>/`. A player who reloads during a match is sent there to rejoin.
 - `server_info` is the only message that clients read from servers of other versions. Do not change its format.
 
