@@ -1,0 +1,197 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Infantry and engineer study</title>
+<meta name="claude:search" content="A gallery of low-poly 3D soldiers and engineers for a strategy game, each with its own walk cycle. A battlefield at the top shows the chosen pair in squads at the game's real zoom levels; below, each model walks in place and turns when dragged. The reader picks one infantry and one engineer model, adds notes and copies the choice. Dark game-style page, like a character select screen.">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@600;700&family=Barlow:wght@400;600&display=swap">
+<style>
+:root{color-scheme:dark;--bg:#1b2026;--panel:#262d35;--ink:#f4f1ea;--soft:#b3bcc5;--ochre:#f0a92e;--line:#3d4752;--side:max(16px,calc((100vw - 1360px)/2))}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 Barlow,"Segoe UI",sans-serif;overflow-x:clip}
+h1,h2,h3{font-family:"Barlow Condensed","Arial Narrow",sans-serif;font-weight:700;line-height:1.05;margin:0}
+h1{font-size:clamp(32px,5vw,46px)}h2{font-size:34px}h3{font-size:24px}
+p{margin:0;max-width:68ch}
+header,main,footer{padding-inline:var(--side)}
+header{padding-block:22px 16px;display:grid;gap:8px}
+header p,.soft{color:var(--soft)}
+canvas{display:block;width:100%;background:#39424c}
+#field{height:clamp(260px,46vh,460px)}
+.bar{display:flex;flex-wrap:wrap;gap:10px 18px;align-items:end;padding:12px var(--side)}
+#controls{position:sticky;top:0;z-index:2;background:var(--bg);border-bottom:1px solid var(--line);align-items:center}
+.set{display:flex;gap:0}
+button,select,input{font:600 16px/1 Barlow,"Segoe UI",sans-serif;min-height:44px;border:1px solid var(--line);border-radius:4px;background:var(--panel);color:var(--ink);padding:0 14px}
+button{cursor:pointer}
+.set button{border-radius:0;margin-left:-1px}.set button:first-child{border-radius:4px 0 0 4px;margin-left:0}.set button:last-child{border-radius:0 4px 4px 0}
+[aria-pressed=true]{background:var(--ochre);border-color:var(--ochre);color:#1b1405}
+.teams button{width:44px;padding:0;border:4px solid var(--bg);border-radius:8px;background:var(--c)}
+.teams button[aria-pressed=true]{border-color:var(--ink)}
+label{display:grid;gap:4px;color:var(--soft);font-size:14px}
+#copy{margin-left:auto;background:var(--ochre);border-color:var(--ochre);color:#1b1405}
+:focus-visible{outline:3px solid var(--ochre);outline-offset:2px}
+section{padding-top:36px}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,300px),1fr));gap:16px;margin-top:14px}
+article{background:var(--panel);border-radius:4px;overflow:hidden;display:flex;flex-direction:column;outline:3px solid transparent}
+article.on{outline-color:var(--ochre)}
+.pic{position:relative}
+.big{aspect-ratio:1;touch-action:pan-y;cursor:grab}
+.big:active{cursor:grabbing}
+.tiny{position:absolute;right:8px;bottom:8px;width:72px;height:60px;border:2px solid var(--bg)}
+.text{padding:12px 14px;display:grid;gap:6px;flex:1;align-content:start}
+.walk{font-size:15px;color:var(--ochre)}
+article button{border-width:1px 0 0;border-radius:0}
+article input{font-weight:400;border-width:1px 0 0;border-radius:0;background:var(--bg);width:100%}
+textarea{width:100%;height:150px;font:15px/1.4 monospace;background:var(--bg);color:var(--ink);border:1px solid var(--line);padding:10px;margin-top:10px}
+footer{padding-block:36px 48px}
+[hidden]{display:none!important}
+@media(max-width:620px){#copy{margin-left:0;flex:1}label{flex:1 1 140px}.bar .set{flex-wrap:nowrap}select{width:100%}#controls{position:static}}
+</style>
+<script type="importmap">{"imports":{"three":"./three.js"}}</script>
+</head>
+<body>
+<header>
+<h1>Infantry and engineer study</h1>
+<p>Pick one infantry and one engineer model. The field shows your pair in the game’s own light and at its real size. In each group, the old model comes first, then the one you chose, with your changes.</p>
+</header>
+<canvas id="field" role="img" aria-label="Squads of the chosen models crossing a field with tanks"></canvas>
+<div class="bar">
+<label>Infantry<select id="infantry"></select></label>
+<label>Engineer<select id="engineer"></select></label>
+<div class="set" id="zoom" role="group" aria-label="Zoom of the field"><button type="button" data-v="24.5">Game start zoom</button><button type="button" data-v="63.5">Closest zoom</button></div>
+</div>
+<div class="bar" id="controls">
+<button type="button" id="play">Pause</button>
+<div class="set" id="pace" role="group" aria-label="Movement"><button type="button" data-v="run">Walk</button><button type="button" data-v="slow">Slow motion</button><button type="button" data-v="stand">Stand</button></div>
+<div class="set teams" id="team" role="group" aria-label="Team colour"></div>
+<div class="set" id="ground" role="group" aria-label="Ground"><button type="button" data-v="grass">Grass</button><button type="button" data-v="snow">Snow</button><button type="button" data-v="sand">Sand</button></div>
+<button type="button" id="copy">Copy my choice</button>
+</div>
+<main>
+<p id="status" role="status" style="padding-top:14px">Loading the models…</p>
+<textarea id="text" aria-label="Your choice as text" readonly hidden></textarea>
+<section><h2>Infantry</h2><div class="grid" id="infantry-cards"></div></section>
+<section><h2>Engineers</h2><div class="grid" id="engineer-cards"></div></section>
+</main>
+<footer><p class="soft">Drag any model, or use the arrow keys, to turn them all. The small picture in each card is the size at which a match starts on a 1080p screen. Lines on the ground are map tiles, and the ground moves at the unit’s real speed.</p></footer>
+<script type="module">
+const $ = (id) => document.getElementById(id);
+const status = $('status');
+const KEY = 'people-study';
+const TEAMS = [['Blue', '#2488ff'], ['Red', '#e63946'], ['Gold', '#f4c430'], ['Green', '#12b886']];
+let saved = {};
+try { saved = JSON.parse(localStorage.getItem(KEY)) ?? {}; } catch {}
+const state = { infantry: 'rocketeer', engineer: 'foreman', zoom: '63.5', pace: 'run', team: '0', ground: 'grass', notes: {}, ...saved };
+const el = (tag, props = {}, ...kids) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids); return e; };
+
+try {
+  const { ENGINEERS, INFANTRY, Study } = await import('./study.js');
+  const study = new Study();
+  const today = (what) => ({ id: 'today', name: 'Old model', note: `The ${what} that was in the game before this study.`, walk: 'Slides without moving' });
+  const DESIGNS = { infantry: [today('soldier'), ...INFANTRY], engineer: [today('engineer'), ...ENGINEERS] };
+  for (const kind in DESIGNS) if (!DESIGNS[kind].some((d) => d.id === state[kind])) state[kind] = DESIGNS[kind][1].id;
+  let turn = 0;
+  let playing = !matchMedia('(prefers-reduced-motion: reduce)').matches;
+  let dirty = true;
+  const cards = [];
+  const shown = new Set();
+
+  function sync() {
+    try { localStorage.setItem(KEY, JSON.stringify(state)); } catch {}
+    for (const c of cards) {
+      const on = state[c.kind] === c.d.id;
+      c.node.classList.toggle('on', on);
+      c.pick.setAttribute('aria-pressed', on);
+      c.pick.textContent = on ? 'Chosen' : 'Choose';
+    }
+    for (const kind in DESIGNS) $(kind).value = state[kind];
+    for (const id of ['zoom', 'pace', 'team', 'ground']) for (const b of $(id).children) b.setAttribute('aria-pressed', b.dataset.v === state[id]);
+    $('play').textContent = playing ? 'Pause' : 'Play';
+    dirty = true;
+  }
+  const set = (key, value) => { state[key] = value; sync(); };
+
+  $('team').append(...TEAMS.map(([name, color], i) => { const b = el('button', { type: 'button', ariaLabel: name, title: name }); b.dataset.v = i; b.style.setProperty('--c', color); return b; }));
+  for (const id of ['zoom', 'pace', 'team', 'ground']) $(id).onclick = (e) => {
+    const b = e.target.closest('button');
+    if (!b) return;
+    if (id === 'pace') playing = true;
+    set(id, b.dataset.v);
+  };
+  $('play').onclick = () => { playing = !playing; sync(); };
+
+  const watch = new IntersectionObserver((entries) => { for (const e of entries) e.isIntersecting ? shown.add(e.target) : shown.delete(e.target); dirty = true; });
+  watch.observe($('field'));
+  for (const kind in DESIGNS) {
+    $(kind).append(...DESIGNS[kind].map((d) => el('option', { value: d.id, textContent: d.name })));
+    $(kind).onchange = () => set(kind, $(kind).value);
+    for (const d of DESIGNS[kind]) {
+      const big = el('canvas', { className: 'big', tabIndex: 0, ariaLabel: `${d.name}. Drag or use the arrow keys to turn it.` });
+      big.setAttribute('role', 'img');
+      let from = null;
+      big.onpointerdown = (e) => { from = { x: e.clientX, turn }; big.setPointerCapture(e.pointerId); };
+      big.onpointermove = (e) => { if (from) { turn = from.turn + (e.clientX - from.x) * 0.012; dirty = true; } };
+      big.onpointerup = big.onpointercancel = () => { from = null; };
+      big.onkeydown = (e) => { const step = { ArrowLeft: -Math.PI / 8, ArrowRight: Math.PI / 8 }[e.key]; if (step) { e.preventDefault(); turn += step; dirty = true; } };
+      const tiny = el('canvas', { className: 'tiny' });
+      tiny.setAttribute('aria-hidden', 'true');
+      const pick = el('button', { type: 'button', onclick: () => set(kind, d.id) });
+      const note = el('input', { id: `note-${kind}-${d.id}`, placeholder: 'What should change?', value: state.notes[`${kind}-${d.id}`] ?? '', oninput: () => { state.notes[`${kind}-${d.id}`] = note.value; sync(); } });
+      note.setAttribute('aria-label', `Note on ${d.name}`);
+      const node = el('article', {}, el('div', { className: 'pic' }, big, tiny), el('div', { className: 'text' }, el('h3', { textContent: d.name }), el('p', { textContent: d.note }), el('p', { className: 'walk', textContent: d.walk })), pick, note);
+      cards.push({ kind, d, node, big, tiny, pick });
+      $(`${kind}-cards`).append(node);
+      watch.observe(big);
+    }
+  }
+
+  const ratio = () => Math.min(devicePixelRatio || 1, 2);
+  function fit(canvas) {
+    const [w, h] = [Math.max(1, Math.round(canvas.clientWidth * ratio())), Math.max(1, Math.round(canvas.clientHeight * ratio()))];
+    if (canvas.width !== w || canvas.height !== h) [canvas.width, canvas.height] = [w, h];
+  }
+  addEventListener('resize', () => { dirty = true; });
+
+  let [seconds, walk, last] = [0, state.pace === 'stand' ? 0 : 1, performance.now()];
+  function draw() {
+    const moment = { seconds, walk, ground: state.ground, team: Number(state.team) };
+    if (shown.has($('field'))) {
+      fit($('field'));
+      study.field($('field'), state.infantry, state.engineer, moment, Number(state.zoom) * ratio());
+    }
+    for (const { kind, d, big, tiny } of cards) {
+      if (!shown.has(big)) continue;
+      fit(big); fit(tiny);
+      study.card(big, kind, d.id, moment, 1.75, turn);
+      study.card(tiny, kind, d.id, moment, tiny.clientWidth / 24.5, turn);
+    }
+  }
+  function frame(now) {
+    const dt = Math.min(0.1, (now - last) / 1000);
+    last = now;
+    if (playing) {
+      const goal = state.pace === 'stand' ? 0 : 1;
+      walk = goal > walk ? Math.min(goal, walk + dt * 5) : Math.max(goal, walk - dt * 5);
+      seconds += dt * (state.pace === 'slow' ? 0.2 : 1);
+    }
+    if (playing || dirty) { dirty = false; draw(); }
+    requestAnimationFrame(frame);
+  }
+  $('copy').onclick = async () => {
+    const lines = Object.keys(DESIGNS).map((kind) => `- ${kind}: ${DESIGNS[kind].find((d) => d.id === state[kind]).name} (${state[kind]})`);
+    const notes = cards.filter((c) => state.notes[`${c.kind}-${c.d.id}`]?.trim()).map((c) => `- ${c.d.name} (${c.kind} ${c.d.id}): ${state.notes[`${c.kind}-${c.d.id}`].trim()}`);
+    const text = ['My choice of models:', ...lines, ...(notes.length ? ['Notes:', ...notes] : [])].join('\n');
+    try { await navigator.clipboard.writeText(text); $('copy').textContent = 'Copied'; setTimeout(() => { $('copy').textContent = 'Copy my choice'; }, 1500); }
+    catch { $('text').hidden = false; $('text').value = text; $('text').focus(); $('text').select(); }
+  };
+  sync();
+  status.hidden = true;
+  requestAnimationFrame(frame);
+} catch (e) {
+  console.error(e);
+  status.hidden = false;
+  status.textContent = 'The models could not be drawn. This page needs WebGL, which is off or missing in this browser.';
+}
+</script>
+</body>
+</html>

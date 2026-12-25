@@ -13,11 +13,13 @@ import type { SimBridge } from '../../bridge/simBridge';
 import type { LowPolyGeometrySet } from '../geometries';
 import { InstancedPool } from '../instancing';
 import { getIconTeamColor, getTeamColor, getTeamPrimaryHex } from '../palette';
+import { FOREMAN, TANK_HUNTER } from '../people';
 import { placed, placedTilted } from '../transforms';
 import { BADGE_HOLD_FIRE, BADGE_LOF_BLOCKED, BADGE_SUPPRESSED } from '../vfx/badgeAtlas';
 import { BarStyle } from '../vfx/statusBars';
 import { MAX_ZOOM, tileIndex, type WorldContext } from './frame';
 import type { WorldMaterials } from './materials';
+import { PeoplePool } from './people';
 import { FORTIFIED_DEPTH, UNIT_ICON_Y, UNIT_LOOKS, unitIcon } from './unitLooks';
 
 const DIGGING_DUST = { from: 0.14, to: 0.42, seconds: 0.44, shade: 0.56 };
@@ -28,20 +30,22 @@ const PASSENGER_COLOR = 0x4dabf7;
 const BAR_HEIGHT = 0.24;
 /** Rings are at least this high, so that water doesn't cover them. */
 const MIN_RING_Y = 0.35;
+/** Of the engineer's model before scaling: forward, up and right. */
+const WRENCH_TIP = [0.65, 0.41, 0.31] as const;
 /** Radians per second. */
 const ROTOR_SPEED = 19;
 
 export class UnitRenderer {
   public readonly group = new THREE.Group();
-  private readonly engineers: InstancedPool;
-  private readonly infantry: InstancedPool;
+  private readonly engineers: PeoplePool;
+  private readonly infantry: PeoplePool;
   private readonly sandbags: InstancedPool;
   private readonly tankHulls: InstancedPool;
   private readonly tankTurrets: InstancedPool;
   private readonly heliBodies: InstancedPool;
   private readonly heliRotors: InstancedPool;
   private readonly heliTailRotors: InstancedPool;
-  private readonly pools: readonly InstancedPool[];
+  private readonly pools: readonly (InstancedPool | PeoplePool)[];
   private readonly recoil = new TankRecoil();
   private readonly unit = new UnitRecord();
   private readonly color = new THREE.Color();
@@ -51,17 +55,17 @@ export class UnitRenderer {
   constructor(
     private readonly context: WorldContext,
     geometries: LowPolyGeometrySet,
-    { team, neutral }: WorldMaterials,
+    materials: WorldMaterials,
     /** Called in every frame for each tank that the player sees, also outside of the view. */
     private readonly onTank: (x: number, z: number, heading: number) => void
   ) {
+    const { team, neutral } = materials;
     const colored = true;
     const castShadow = true;
     const receiveShadow = true;
-    const people = { colored, castShadow };
     const tanks = { colored, castShadow, receiveShadow };
-    this.engineers = new InstancedPool(geometries.engineer, team, 1024, people);
-    this.infantry = new InstancedPool(geometries.infantry, team, 2500, people);
+    this.engineers = new PeoplePool(geometries.engineer, FOREMAN, materials, 1024);
+    this.infantry = new PeoplePool(geometries.infantry, TANK_HUNTER, materials, 2500);
     this.sandbags = new InstancedPool(geometries.sandbagRing, neutral, 2500, {
       castShadow,
       receiveShadow,
@@ -87,6 +91,8 @@ export class UnitRenderer {
   /** Forgets animations in progress. */
   public clear(): void {
     this.recoil.clear();
+    this.engineers.clear();
+    this.infantry.clear();
   }
 
   public update(): void {
@@ -163,16 +169,17 @@ export class UnitRenderer {
   private drawEngineer(unit: UnitRecord, index: number): void {
     const { frame, vfx, sfx } = this.context;
     const { x, y, z, hullHeading } = unit;
-    this.engineers.add(placed(x, y, z, -hullHeading), this.color);
+    this.engineers.add(unit, placed(x, y, z, -hullHeading), this.color, frame);
     if (
       unit.has(UnitFlags.Working) &&
       !frame.isPaused &&
       frame.zoom < MAX_ZOOM.workEffects &&
       frame.isTurnOf(index, 4)
     ) {
-      const toolX = x + Math.cos(hullHeading) * 0.65 * UNIT_SIZE_SCALE;
-      const toolZ = z + Math.sin(hullHeading) * 0.65 * UNIT_SIZE_SCALE;
-      vfx.sparks.spawn(toolX, y + 0.56 * UNIT_SIZE_SCALE, toolZ);
+      const [forward, up, right] = WRENCH_TIP.map((v) => v * UNIT_SIZE_SCALE);
+      const toolX = x + Math.cos(hullHeading) * forward - Math.sin(hullHeading) * right;
+      const toolZ = z + Math.sin(hullHeading) * forward + Math.cos(hullHeading) * right;
+      vfx.sparks.spawn(toolX, y + up, toolZ);
       sfx.playWorld('weld', toolX, toolZ, 0.75);
     }
   }
@@ -202,7 +209,7 @@ export class UnitRenderer {
     } else if (isFortified) {
       bodyY = y - FORTIFIED_DEPTH;
     }
-    this.infantry.add(placed(x, bodyY, z, -unit.hullHeading), this.color);
+    this.infantry.add(unit, placed(x, bodyY, z, -unit.hullHeading), this.color, frame);
     if (progress > 0.02) {
       const width = 0.55 + 0.45 * progress;
       this.sandbags.add(placed(x, y, z, 0, width, Math.max(0.08, progress), width));

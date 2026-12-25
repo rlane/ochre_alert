@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { createWalkMaterials, type PersonDesign } from '../people';
 
 /** The materials of units and buildings. */
 export class WorldMaterials {
@@ -20,8 +21,17 @@ export class WorldMaterials {
     specular: new THREE.Color(0x3b4450),
   });
 
+  private readonly people: THREE.Material[] = [];
+
+  /** For the people of one design: like `team`, but they walk. `depth` is for their shadows. */
+  public createWalking({ rig, gait }: PersonDesign): { surface: THREE.Material; depth: THREE.Material } {
+    const materials = createWalkMaterials(this.team, rig, gait);
+    this.people.push(materials.surface);
+    return materials;
+  }
+
   public setOpacity(opacity: number): void {
-    for (const material of [this.team, this.neutral, this.civilian]) {
+    for (const material of [this.team, this.neutral, this.civilian, ...this.people]) {
       material.opacity = opacity;
       material.transparent = opacity < 0.995;
     }
