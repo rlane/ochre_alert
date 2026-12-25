@@ -1,0 +1,14 @@
+You are currently using your subscription to power your Claude Code usage
+
+Current session: 15% used · 1h 6m of 5h · resets Dec 25, 6:20pm (America/Los_Angeles)
+Current week (all models): 17% used · day 7 of 7 · resets Dec 26, 3am (America/Los_Angeles)
+
+What's contributing to your usage?
+Approximate · sessions on this machine only · shares overlap
+
+Last 24h · 117 requests · 8 sessions
+  32%  Start fresh when you switch tasks · run /clear
+
+Last 7d · 457 requests · 25 sessions
+  40%  Start fresh when you switch tasks · run /clear
+  10%  Turn off skills you don't use · 15k tokens per request
