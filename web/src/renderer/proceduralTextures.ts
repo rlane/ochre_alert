@@ -60,6 +60,36 @@ function tileValueNoise(u: number, v: number, period: number, seed: number): num
   return nx0 + (nx1 - nx0) * sy;
 }
 
+/**
+ * Tileable value noise with different periods along u and v, for streaks such as grass blades.
+ * `shear` slants the streaks: it is how many cells they move along u from one edge in v to the other.
+ */
+function tileStreakNoise(
+  u: number,
+  v: number,
+  periodU: number,
+  periodV: number,
+  shear: number,
+  seed: number
+): number {
+  const fx = u * periodU + v * shear;
+  const fy = v * periodV;
+  const x0 = Math.floor(fx);
+  const y0 = Math.floor(fy);
+  const tx = fx - x0;
+  const ty = fy - y0;
+  const sx = tx * tx * (3 - 2 * tx);
+  const sy = ty * ty * (3 - 2 * ty);
+  const cell = (ix: number, iy: number): number => {
+    const wraps = Math.floor(iy / periodV);
+    const wx = (((ix - wraps * shear) % periodU) + periodU) % periodU;
+    return tileHash(wx, iy - wraps * periodV, TEX_SIZE, seed);
+  };
+  const nx0 = cell(x0, y0) + (cell(x0 + 1, y0) - cell(x0, y0)) * sx;
+  const nx1 = cell(x0, y0 + 1) + (cell(x0 + 1, y0 + 1) - cell(x0, y0 + 1)) * sx;
+  return nx0 + (nx1 - nx0) * sy;
+}
+
 // Tileable multi-octave fBM in [0, 1]
 function tileFbm(u: number, v: number, basePeriod: number, octaves: number, seed: number): number {
   let sum = 0;
@@ -191,8 +221,8 @@ function createGroundTextures(palette: BiomePalette, maxAnisotropy: number): Gro
       const macro = tileFbm(u, v, 4, 4, 11);
       const med = tileFbm(u, v, 16, 3, 29);
       // Directional grass blade / tuft crispness
-      const bladesA = tileValueNoise(u, v * 0.45, 64, 47);
-      const bladesB = tileValueNoise(u * 0.6 + v * 0.35, v, 96, 73);
+      const bladesA = tileStreakNoise(u, v, 64, 29, 0, 47);
+      const bladesB = tileStreakNoise(u, v, 58, 96, 34, 73);
       const micro = tileHash(x, y, N, 91);
 
       // Natural clover / sunlit patch variation (rich RA2 temperate meadow range)
@@ -242,7 +272,8 @@ function createGroundTextures(palette: BiomePalette, maxAnisotropy: number): Gro
     for (let x = 0; x < N; x++) {
       const u = x / N;
       const idx = y * N + x;
-      const macro = tileFbm(u, v, 4, 4, 211);
+      // No larger blotches: they would show the tiling, as evenly spaced smudges along dirt roads
+      const macro = tileFbm(u, v, 16, 2, 211);
       const med = tileFbm(u, v, 20, 3, 239);
       const grain = tileHash(x, y, N, 263);
       const pebble = tileWorley(u, v, 28, 281);
