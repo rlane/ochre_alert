@@ -5,8 +5,6 @@
 
 crate::gene::genes! {
     pub struct Params {
-        /// Tanks in reserve before a wave may launch (team games: one fewer each).
-        launch_tanks: usize = 6, 3..=9;
         /// Combat power floor for a wave (Infantry = 1, Tank = 4.2).
         launch_power: f32 = 28.0, 16.0..=44.0;
         /// Launch margin demanded over the symmetric-economy estimate; fades by 0.3 in 3 minutes.
@@ -17,14 +15,20 @@ crate::gene::genes! {
         retreat_ratio: f32 = 1.2, 0.8..=2.0;
         /// Marching Tanks turn aside only for local enemy power of at least this much.
         divert_power: f32 = 6.0, 1.0..=20.0;
-        /// Own Infantry above which spare credits wait for Tanks instead.
-        infantry_cap: usize = 8, 3..=20;
         /// How far ahead of the home Tank line the two Infantry pickets dig in.
         picket_lead: f32 = 24.0, 12.0..=40.0;
         /// Charge unseen guns while they number at most this many per healthy Tank of ours.
         storm_odds: f32 = 1.5, 0.6..=3.0;
         /// While no enemy is near, home Tanks below this share of their health dock for repair.
         dock_hp: f32 = 0.75, 0.5..=0.9375;
+        /// Edge over the estimated enemy army that a winning team needs to press on.
+        press_margin: f32 = 1.6, 1.1..=2.4;
+        /// Second of the match from which teams attack at even strength, to leave time to finish.
+        team_parity_sec: f32 = 780.0, 600.0..=960.0;
+        /// Own Tanks from which on credits for an artillery barrage are held back.
+        chest_tanks: usize = 18, 4..=24;
+        /// Standing enemy Tanks in one cluster that are worth a barrage.
+        barrage_worth: f32 = 4.0, 2.0..=10.0;
     }
 }
 

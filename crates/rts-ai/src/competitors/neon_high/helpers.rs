@@ -138,16 +138,6 @@ pub fn push_repair_unit(out: &mut CmdVec, pid: u8, engineer_ids: Vec<u32>, unit_
 }
 
 #[inline]
-pub fn push_garrison(out: &mut CmdVec, pid: u8, unit_ids: Vec<u32>, building_id: u32) {
-    out.push((CommandPriority::TacticalMicro, PlayerCommand::Garrison { player_id: pid, unit_ids, building_id, shift_queue: false }));
-}
-
-#[inline]
-pub fn push_ungarrison(out: &mut CmdVec, p: CommandPriority, pid: u8, building_id: u32) {
-    out.push((p, PlayerCommand::Ungarrison { player_id: pid, building_id }));
-}
-
-#[inline]
 pub fn push_ping(out: &mut CmdVec, pid: u8, kind: MapPingKind, x: f32, z: f32) {
     out.push((CommandPriority::Housekeeping, PlayerCommand::MapPing { player_id: pid, kind, x, z }));
 }
@@ -159,5 +149,5 @@ pub fn push_build(out: &mut CmdVec, pid: u8, engineer_id: u32, kind: BuildingKin
 
 #[inline]
 pub fn push_scrap(out: &mut CmdVec, pid: u8, eng_id: u32, scrap_id: u32, x: f32, z: f32) {
-    out.push((CommandPriority::TacticalMicro, PlayerCommand::CollectScrap { player_id: pid, engineer_ids: vec![eng_id], scrap_id, x, z, radius: 12.0, shift_queue: false }));
+    out.push((CommandPriority::TacticalMicro, PlayerCommand::CollectScrap { player_id: pid, engineer_ids: vec![eng_id], scrap_id, x, z, radius: 15.0, shift_queue: false }));
 }

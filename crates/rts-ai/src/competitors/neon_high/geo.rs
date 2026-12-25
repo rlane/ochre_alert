@@ -3,7 +3,7 @@
 use rts_sim::types::{FowState, TerrainCell, UnitKind};
 
 use crate::observe::{BotObservation, ObservedUnit};
-use super::helpers::{civ_rad, clamp_pos, dist, dist_sq, in_r, in_r_le, min_score, team_units};
+use super::helpers::{civ_rad, clamp_pos, dist, dist_sq, in_r, in_r_le, min_score};
 use super::state::TacticalMemory;
 
 impl TacticalMemory {
@@ -57,44 +57,28 @@ impl TacticalMemory {
             let (rx, rz) = clamp_pos(obs, bx, bz, 14.0);
             obs.find_nearest_fair_passable(UnitKind::Infantry, rx, rz, 10)
         };
-        let (nf, nl) = ((map_min * 0.22).clamp(30.0, 76.0), (map_min * 0.20).clamp(28.0, 64.0));
-        let (bf, bl) = ((map_min * 0.08).clamp(12.0, 26.0), (map_min * 0.36).clamp(50.0, 114.0));
-        let (ef, el) = ((map_min * 0.14).clamp(20.0, 50.0), (map_min * 0.46).clamp(64.0, 136.0));
+        let (nf, nl) = ((map_min * 0.14).clamp(22.0, 52.0), (map_min * 0.24).clamp(32.0, 74.0));
+        let (ef, el) = ((map_min * 0.22).clamp(30.0, 72.0), (map_min * 0.44).clamp(60.0, 134.0));
         let (fb, fl) = ((map_min * 0.08).clamp(14.0, 30.0), (map_min * 0.38).clamp(54.0, 118.0));
+        // Sweep home-edge corners along the map boundary axis so back-corner Derricks are never missed by 2-3 tiles.
+        let ew_spawn = (hx - cx).abs() >= (hz - cz).abs();
+        let corner_pt = |sign: f32| {
+            let span = (map_min * 0.42).clamp(58.0, 132.0) * sign;
+            if ew_spawn {
+                mk(if hx > cx { obs.map_width as f32 - 20.0 } else { 20.0 }, hz + span)
+            } else {
+                mk(hx + span, if hz > cz { obs.map_height as f32 - 20.0 } else { 20.0 })
+            }
+        };
+        let cs = if ew_spawn { if perp_z * s1 >= 0.0 { 1.0 } else { -1.0 } } else if perp_x * s1 >= 0.0 { 1.0 } else { -1.0 };
         [
             mk(hx + fwd_x * nf + perp_x * s1 * nl, hz + fwd_z * nf + perp_z * s1 * nl),
+            corner_pt(cs),
             mk(hx + fwd_x * ef + perp_x * s1 * el, hz + fwd_z * ef + perp_z * s1 * el),
-            mk(hx - fwd_x * bf + perp_x * s1 * bl, hz - fwd_z * bf + perp_z * s1 * bl),
             wp1,
-            mk(hx - fwd_x * bf - perp_x * s1 * bl, hz - fwd_z * bf - perp_z * s1 * bl),
+            corner_pt(-cs),
             mk(cx - fwd_x * fb - perp_x * s1 * fl, cz - fwd_z * fb - perp_z * s1 * fl),
         ]
-    }
-
-    pub fn perimeter_watch_point(&self, obs: &BotObservation<'_>, lateral_offset: f32) -> (f32, f32) {
-        let ((hx, hz), (ox, oz)) = (self.home(obs), self.mirrored_enemy_corner(obs));
-        let (dx, dz) = (ox - hx, oz - hz);
-        let len = (dx * dx + dz * dz).sqrt().max(1.0);
-        let ((fx, fz), d) = ((dx / len, dz / len), (len - 29.0).max(20.0));
-        let (rx, rz) = clamp_pos(obs, hx + fx * d - fz * lateral_offset, hz + fz * d + fx * lateral_offset, 12.0);
-        let (bx, bz, w, h) = (rx.floor() as i32, rz.floor() as i32, obs.map_width as i32, obs.map_height as i32);
-
-        let mut best: Option<(f32, f32, f32)> = None;
-        for iz in (bz - 10).max(6)..=(bz + 10).min(h - 6) {
-            for ix in (bx - 10).max(6)..=(bx + 10).min(w - 6) {
-                let pen = match obs.terrain.cell_at(ix as u32, iz as u32) {
-                    TerrainCell::Forest => 0.0,
-                    TerrainCell::Crops => 6.0,
-                    _ => continue,
-                };
-                let (cx, cz) = (ix as f32 + 0.5, iz as f32 + 0.5);
-                let d_opp = dist(cx, cz, ox, oz);
-                if !(22.0..=38.0).contains(&d_opp) { continue; }
-                let score = dist(cx, cz, rx, rz) + (d_opp - 29.0).abs() * 0.45 + pen;
-                if best.is_none_or(|b| score < b.0) { best = Some((score, cx, cz)); }
-            }
-        }
-        best.map(|(_, x, z)| (x, z)).unwrap_or_else(|| obs.find_nearest_fair_passable(UnitKind::Infantry, rx, rz, 10))
     }
 
     pub fn mirrored_enemy_corner(&self, obs: &BotObservation<'_>) -> (f32, f32) {
@@ -194,8 +178,8 @@ pub fn pick_ground_combat_target(obs: &BotObservation<'_>, mem: &TacticalMemory,
     }
 
     if !is_attacker {
+        if let Some(p) = mem.ally_defend_ping { return p; }
         if obs.tick >= mem.regroup_until_tick {
-            if let Some(p) = mem.ally_defend_ping { return p; }
             if let Some((dx, dz)) = mem.intel.enemy_capturing_derrick {
                 let (ox, oz) = mem.mirrored_enemy_corner(obs);
                 let our_half = dist_sq(hx, hz, dx, dz) < dist_sq(ox, oz, dx, dz) && in_r(hx, hz, dx, dz, 85.0);
@@ -209,24 +193,27 @@ pub fn pick_ground_combat_target(obs: &BotObservation<'_>, mem: &TacticalMemory,
         return mem.staging_point(obs, 15.0);
     }
 
-    let tank_siege = |bx: f32, bz: f32| {
-        let spotted = team_units(obs).any(|u| {
-            (u.kind == UnitKind::Infantry && in_r(u.x, u.z, bx, bz, 26.0)) || (u.kind == UnitKind::Helicopter && in_r(u.x, u.z, bx, bz, 38.0))
-        });
-        siege_arc_point(obs, bx, bz, hx, hz, if spotted { 42.0 } else { 29.5 }, false)
-    };
-
     if prefer_buildings {
+        // Fight visible enemy Tanks first instead of marching past them (and return raw coords; flush_tank_movement applies standoff once).
+        let atk_tanks: Vec<ObservedUnit> = obs.my_units.iter().copied().filter(|u| u.kind == UnitKind::Tank && !u.is_docked() && mem.is_attacker(u.id)).collect();
+        let (ox, oz) = mem.mirrored_enemy_corner(obs);
+        let (ax, az) = vanguard_tank_centroid(&atk_tanks, ox, oz).unwrap_or((hx, hz));
+        if let Some(et) = min_score(obs.enemy_units.iter().filter(|e| e.kind == UnitKind::Tank), |e| dist(ax, az, e.x, e.z) + (e.hp / e.max_hp.max(1.0)) * 18.0) {
+            return (et.x, et.z);
+        }
+        if let Some((sx, sz, _)) = mem.recent_tank_shell_pos {
+            if in_r(ax, az, sx, sz, 95.0) { return (sx, sz); }
+        }
         if let Some((px, pz)) = mem.ally_attack_ping {
             if let Some(eb) = min_score(obs.enemy_buildings.iter().filter(|b| b.kind.is_production() && in_r(b.x, b.z, px, pz, 52.0)), |b| dist_sq(b.x, b.z, px, pz)) {
-                return tank_siege(eb.x, eb.z);
+                return (eb.x, eb.z);
             }
             if let Some(eu) = min_score(obs.enemy_units.iter().filter(|e| !e.kind.is_air() && in_r(e.x, e.z, px, pz, 52.0)), |e| dist_sq(e.x, e.z, px, pz)) {
                 return (eu.x, eu.z);
             }
         }
-        if let Some(eb) = min_score(obs.enemy_buildings.iter().filter(|b| b.kind.is_production()), |b| dist_sq(b.x, b.z, hx, hz)) {
-            return tank_siege(eb.x, eb.z);
+        if let Some(eb) = min_score(obs.enemy_buildings.iter().filter(|b| b.kind.is_production()), |b| dist_sq(b.x, b.z, ax, az)) {
+            return (eb.x, eb.z);
         }
     }
 

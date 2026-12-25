@@ -56,55 +56,37 @@ pub fn micro_helicopters(obs: &BotObservation<'_>, mem: &mut TacticalMemory, out
             }
         }
 
-        // 2. Emergency Anti-AA Evasion
-        let (mut aa_x, mut aa_z, mut aa_cnt) = (0.0_f32, 0.0_f32, 0usize);
-        for e in &obs.enemy_units {
-            if is_heli_aa_threat(e) && in_r(heli.x, heli.z, e.x, e.z, 28.8) { aa_x += e.x; aa_z += e.z; aa_cnt += 1; }
-        }
-        for c in &obs.civilian_buildings {
-            if c.team != obs.team_id && mem.contested_civ_buildings.contains_key(&c.id) && in_r(heli.x, heli.z, c.x, c.z, 28.8 + civ_rad(c)) {
-                aa_x += c.x; aa_z += c.z; aa_cnt += 1;
-            }
-        }
-        if aa_cnt > 0 {
+        // 2. Emergency Anti-AA Evasion & 3. Air-to-Air / Ground Strike / Recon
+        let aa: Vec<(f32, f32)> = obs.enemy_units.iter().filter(|e| is_heli_aa_threat(e) && in_r(heli.x, heli.z, e.x, e.z, 28.8)).map(|e| (e.x, e.z))
+            .chain(obs.civilian_buildings.iter().filter(|c| c.team != obs.team_id && mem.contested_civ_buildings.contains_key(&c.id) && in_r(heli.x, heli.z, c.x, c.z, 28.8 + civ_rad(c))).map(|c| (c.x, c.z)))
+            .collect();
+        if !aa.is_empty() {
             if since >= 10 {
-                let (ax, az) = (aa_x / aa_cnt as f32, aa_z / aa_cnt as f32);
+                let (ax, az) = (aa.iter().map(|p| p.0).sum::<f32>() / aa.len() as f32, aa.iter().map(|p| p.1).sum::<f32>() / aa.len() as f32);
                 let (ex, ez) = step_along(obs, ax, az, heli.x - ax, heli.z - az, 0.5, 32.5, 5.0);
                 push_move(out_cmds, CommandPriority::CriticalSurvival, obs.player_id, vec![heli.id], ex, ez);
             }
             continue;
         }
         if (heli.is_busy && since < 28) || since < 16 { continue; }
-
-        // 3. Air-to-Air Interception
         if heli.rocket_count > 0 {
             if let Some(eh) = min_score(obs.enemy_units.iter().filter(|e| e.kind == UnitKind::Helicopter), |e| dist(heli.x, heli.z, e.x, e.z) + e.hp * 0.15) {
                 if obs.enemy_units.iter().any(|e| is_heli_aa_threat(e) && in_r(e.x, e.z, eh.x, eh.z, 28.5)) {
                     let (sx, sz) = safe_heli_standoff(obs, eh.x, eh.z, hx, hz, 32.0);
                     push_move(out_cmds, CommandPriority::TacticalMicro, obs.player_id, vec![heli.id], sx, sz);
-                } else {
-                    intercept_batches.entry(eh.id).or_default().push(heli.id);
-                }
+                } else { intercept_batches.entry(eh.id).or_default().push(heli.id); }
                 continue;
             }
         }
-
-        // 4. Standoff Rocket Strike / 39t Tank Spotter
         let ground_tgt = min_score(
             obs.enemy_units.iter().filter(|e| matches!(e.kind, UnitKind::Tank | UnitKind::Engineer) || (e.kind == UnitKind::Infantry && e.is_moving()) || in_r(e.x, e.z, hx, hz, 52.0)),
             |e| dist(heli.x, heli.z, e.x, e.z) * match e.kind { UnitKind::Tank => 0.42, UnitKind::Engineer => 0.58, UnitKind::Infantry => 1.35, UnitKind::Helicopter => 99.0 } + hp_frac(e.hp, e.max_hp) * 12.0,
         ).map(|e| (e.x, e.z))
-            .or_else(|| min_score(obs.enemy_buildings.iter().filter(|b| b.kind.is_production()), |b| dist(heli.x, heli.z, b.x, b.z) + hp_frac(b.hp, b.max_hp) * 24.0).map(|b| (b.x, b.z)))
-            .or_else(|| (heli.rocket_count >= 3).then(|| min_score(
-                obs.civilian_buildings.iter().filter(|c| c.team != obs.team_id && mem.contested_civ_buildings.contains_key(&c.id) && in_r(heli.x, heli.z, c.x, c.z, 90.0)),
-                |c| dist_sq(heli.x, heli.z, c.x, c.z),
-            ).map(|c| (c.x, c.z)))?);
-
+            .or_else(|| min_score(obs.enemy_buildings.iter().filter(|b| b.kind.is_production()), |b| dist(heli.x, heli.z, b.x, b.z) + hp_frac(b.hp, b.max_hp) * 24.0).map(|b| (b.x, b.z)));
         if let Some((tx, tz)) = ground_tgt {
             let aa_guard = obs.enemy_units.iter().any(|e| is_heli_aa_threat(e) && in_r(e.x, e.z, tx, tz, 20.0));
             let standoff: f32 = if aa_guard { 32.5 } else if heli.rocket_count > 0 { 19.2 } else { 15.5 };
-            let d2 = dist_sq(heli.x, heli.z, tx, tz);
-            if !heli.is_moving() && d2 >= (standoff - 2.2).powi(2) && d2 <= (standoff + 2.2).powi(2) { continue; }
+            if !heli.is_moving() && ((standoff - 2.2).powi(2)..=(standoff + 2.2).powi(2)).contains(&dist_sq(heli.x, heli.z, tx, tz)) { continue; }
             let (sx, sz) = safe_heli_standoff(obs, tx, tz, hx, hz, standoff);
             if !mem.moved_near_recently(heli.id, sx, sz, 3.0) || !heli.is_busy {
                 strike_ids.push(heli.id);
@@ -112,8 +94,6 @@ pub fn micro_helicopters(obs: &BotObservation<'_>, mem: &mut TacticalMemory, out
             }
             continue;
         }
-
-        // 5. Fast Air Recon Sweep
         let (sx, sz) = pick_exploration_target(obs, hx, hz, &mem.remembered_enemy_buildings, mem.scout_phase.wrapping_add(heli.id), true);
         if !mem.moved_near_recently(heli.id, sx, sz, 6.0) || !heli.is_busy {
             push_move(out_cmds, CommandPriority::ArmyMovement, obs.player_id, vec![heli.id], sx, sz);

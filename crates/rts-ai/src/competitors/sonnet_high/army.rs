@@ -25,6 +25,8 @@ pub struct Army {
     pub(super) params: Params,
     pub(super) strike: BTreeSet<u32>,
     regroup_until: u32,
+    /// Every Tank sent on the current strike, the dead included.
+    committed: BTreeSet<u32>,
     /// Tanks sent to a Factory for repair.
     pub(super) healing: BTreeSet<u32>,
     pub(super) last_strike_call: u32,
@@ -76,6 +78,7 @@ impl Army {
             params,
             strike: BTreeSet::new(),
             regroup_until: 0,
+            committed: BTreeSet::new(),
             healing: BTreeSet::new(),
             last_strike_call: 0,
             last_ping: 0,
@@ -197,6 +200,9 @@ impl Army {
                 foot += 1;
             }
             self.strike.insert(u.id);
+            if u.kind == UnitKind::Tank {
+                self.committed.insert(u.id);
+            }
         }
     }
 
@@ -228,6 +234,7 @@ impl Army {
         }
 
         if strikers.is_empty() {
+            self.committed.clear();
             let tanks = reserve.iter().filter(|u| u.kind == UnitKind::Tank).count();
             let ready = power(&reserve);
             let needed = (intel.enemy_strength() * self.params.strike_power_ratio).clamp(15.0, 30.0);
@@ -263,17 +270,29 @@ impl Army {
         // Break off a losing fight instead of feeding it.
         let main = core(&strikers);
         let (cx, cz) = centroid(&main);
-        let local_own = power(&main);
+        // A teammate's units in the same fight count: both halves retreating alone lose it.
+        let allied: f32 = obs
+            .ally_units
+            .iter()
+            .filter(|u| dist(u.x, u.z, cx, cz) < 30.0)
+            .map(strength)
+            .sum();
+        let local_own = power(&main) + allied;
         let local_enemy = intel.enemy_strength_near(obs, cx, cz, 30.0);
         let (hx, hz) = intel.home();
-        if !near_cap
-            && local_enemy >= 6.0
-            && local_enemy > local_own * self.params.retreat_ratio
-            && dist(cx, cz, hx, hz) > 60.0
-        {
+        let outgunned =
+            !near_cap && local_enemy >= 6.0 && local_enemy > local_own * self.params.retreat_ratio;
+        // Guns out-range sight, so losses show a failed attack before the enemy does.
+        let lost = self
+            .committed
+            .iter()
+            .filter(|id| !obs.my_units.iter().any(|u| u.id == **id))
+            .count();
+        let bled = lost as f32 > self.committed.len() as f32 * self.params.abort_loss;
+        if (outgunned || bled) && dist(cx, cz, hx, hz) > 60.0 {
             self.strike.clear();
             self.regroup_until = obs.tick + REGROUP_TICKS;
-            let reason = "outgunned at the front";
+            let reason = if bled { "losing too many" } else { "outgunned at the front" };
             self.wave_call = WaveCall { reason, ours: local_own, against: Some(local_enemy) };
         } else if power(&strikers) < 5.0 {
             self.strike.clear();

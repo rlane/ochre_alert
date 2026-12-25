@@ -266,6 +266,10 @@ fn scrap_is_safe(obs: &BotObservation<'_>, mem: &TacticalMemory, s: &ObservedScr
     if production(&obs.enemy_buildings).any(|b| within(b, s, 18.0)) {
         return false;
     }
+    // Heard cannons shell the wrecks too: Engineers used to die there by the handful.
+    if mem.guns.iter().filter(|g| within(g.at, s, 56.0)).count() >= 2 {
+        return false;
+    }
     let held = power_sum(obs.my_units.iter().filter(|u| within(u, s, 15.0)));
     let contested = mem.enemy_power_near(obs.tick, s, 40.0);
     (held >= 4.0 && held > contested * 1.5)

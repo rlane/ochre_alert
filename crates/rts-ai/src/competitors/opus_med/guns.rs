@@ -1,13 +1,12 @@
 //! Answering cannons that shell us out of the fog. Tanks shoot 54 tiles but see 30, so an army that
 //! stands still under fire from unseen guns loses even with equal numbers.
 
-use rts_sim::types::{ProjectileKind, UnitKind};
+use rts_sim::types::{PlayerCommand, ProjectileKind, UnitKind};
 
 use super::geom::*;
 use super::memory::TacticalMemory;
 use super::orders::{formation, move_to};
 use crate::observe::{BotObservation, ObservedNoise, ObservedUnit};
-use rts_sim::PlayerCommand;
 
 /// A cannon fires at least every 3 seconds, so older reports are out of date.
 const FRESH_TICKS: u32 = 80;

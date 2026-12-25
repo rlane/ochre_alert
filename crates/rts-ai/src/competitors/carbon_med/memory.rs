@@ -18,7 +18,7 @@ pub struct TacticalMemory {
     pub home_pos: Option<(f32, f32)>, pub pending_build: Option<PendingBuild>, pub build_retry_count: u32, pub failed_build_sites: Vec<(f32, f32)>,
     pub rallied_buildings: BTreeSet<u32>, pub reloading_helis: BTreeSet<u32>, pub remembered_enemy_buildings: Vec<RememberedBuilding>, pub contested_civ_buildings: BTreeMap<u32, u32>,
     pub committed_sector: Option<(f32, f32, u32)>, pub committed_attackers: BTreeSet<u32>, pub wave_state_tick: u32, pub regroup_until_tick: u32, pub wave_peak_tanks: usize,
-    pub pending_noises: Vec<ObservedNoise>,
+    pub pending_noises: Vec<ObservedNoise>, pub recent_shell_shooters: Vec<(f32, f32, u32)>, pub retreat_enemy_tanks: usize, pub retreat_enemy_tick: u32, pub last_armor_clash_tick: u32,
     /// Numbers behind the latest attack or fall-back decision (for `thoughts.rs` only).
     pub wave_call: WaveCall,
     pub last_unit_order: BTreeMap<u32, IssuedOrder>, pub last_hold_fire_order: BTreeMap<u32, (bool, u32)>, pub last_eng_queued_tick: Option<u32>, pub admitted_cmd_ticks: VecDeque<u32>,
@@ -39,10 +39,8 @@ impl TacticalMemory {
 
     #[inline]
     pub fn enemy_has_active_air(&self, tick: u32) -> bool {
-        self.last_seen_enemy_air_tick.is_some_and(|t| tick.saturating_sub(t) <= 960)
-            || self.remembered_enemy_buildings.iter().any(|b| b.kind == BuildingKind::Helipad)
+        self.last_seen_enemy_air_tick.is_some_and(|t| tick.saturating_sub(t) <= 960) || self.remembered_enemy_buildings.iter().any(|b| b.kind == BuildingKind::Helipad)
     }
-
     pub fn home(&self, obs: &BotObservation<'_>) -> (f32, f32) { self.home_pos.unwrap_or((obs.map_width as f32 * 0.5, obs.map_height as f32 * 0.5)) }
     pub fn safe_rear_point(&self, obs: &BotObservation<'_>) -> (f32, f32) {
         let (hx, hz) = self.home(obs);
@@ -108,8 +106,7 @@ impl TacticalMemory {
         match commit {
             CommitAction::None => {}
             CommitAction::PendingBuild(mut pb) => {
-                pb.issued_tick = tick;
-                self.pending_build = Some(pb);
+                pb.issued_tick = tick; self.pending_build = Some(pb);
                 self.last_unit_order.insert(pb.engineer_id, IssuedOrder { tick, kind_tag: ORDER_WORK, target_id: 0, x: pb.x, z: pb.z });
             }
             CommitAction::QueuedEngineer(_) => self.last_eng_queued_tick = Some(tick),
@@ -129,88 +126,60 @@ impl TacticalMemory {
             CommitAction::UnitOrder { unit_ids, kind_tag, target_id, x, z } => for uid in unit_ids { self.last_unit_order.insert(uid, IssuedOrder { tick, kind_tag, target_id, x, z }); },
         }
     }
-
     /// Updates home anchor, pending build status, vehicle dock/reload sets, and Engineer death zones.
     fn refresh_own_state(&mut self, obs: &BotObservation<'_>) -> BTreeSet<u32> {
         if let Some(b) = obs.my_buildings.iter().find(|b| b.kind == BuildingKind::Barracks).or_else(|| obs.my_buildings.first()) {
             if self.home_pos.is_none() || obs.my_buildings.len() == 1 { self.home_pos = Some((b.x, b.z)); }
-        } else if let Some(eng) = obs.my_units.iter().find(|u| u.kind == UnitKind::Engineer) {
-            if obs.my_buildings.is_empty() || self.home_pos.is_none() { self.home_pos = Some((eng.x, eng.z)); }
-        } else if let Some(ally_b) = obs.ally_buildings.first() {
-            if self.home_pos.is_none() { self.home_pos = Some((ally_b.x, ally_b.z)); }
-        }
-
+        } else if let Some(eng) = obs.my_units.iter().find(|u| u.kind == UnitKind::Engineer).filter(|_| obs.my_buildings.is_empty() || self.home_pos.is_none()) {
+            self.home_pos = Some((eng.x, eng.z));
+        } else if let Some(ab) = obs.ally_buildings.first().filter(|_| self.home_pos.is_none()) { self.home_pos = Some((ab.x, ab.z)); }
         if let Some(pb) = self.pending_build {
-            let eng = obs.my_units.iter().find(|u| u.id == pb.engineer_id);
+            let (eng, dt) = (obs.my_units.iter().find(|u| u.id == pb.engineer_id), obs.tick.saturating_sub(pb.issued_tick));
             let spawned = obs.my_buildings.iter().any(|b| b.kind == pb.kind && dist_sq(b.x, b.z, pb.x, pb.z) < 9.0 * 9.0);
-            let dt = obs.tick.saturating_sub(pb.issued_tick);
-            let failed = (dt > 10 && eng.is_some_and(|e| !e.is_busy && !e.is_working()))
-                || dt > 680 || (dt > 110 && eng.is_some_and(|e| dist_sq(e.x, e.z, pb.x, pb.z) < 6.5 * 6.5))
-                || !is_valid_build_site_relaxed(obs, pb.kind, pb.x, pb.z);
-            if spawned {
-                (self.pending_build, self.build_retry_count) = (None, 0);
-                self.failed_build_sites.clear();
-            } else if eng.is_none() || failed {
-                if failed {
-                    if self.failed_build_sites.len() >= 32 { self.failed_build_sites.remove(0); }
-                    self.failed_build_sites.push((pb.x, pb.z));
-                }
-                self.pending_build = None;
-                self.build_retry_count = self.build_retry_count.wrapping_add(1);
+            let failed = (dt > 10 && eng.is_some_and(|e| !e.is_busy && !e.is_working())) || dt > 680 || (dt > 110 && eng.is_some_and(|e| dist_sq(e.x, e.z, pb.x, pb.z) < 6.5 * 6.5)) || !is_valid_build_site_relaxed(obs, pb.kind, pb.x, pb.z);
+            if spawned { (self.pending_build, self.build_retry_count) = (None, 0); self.failed_build_sites.clear(); }
+            else if eng.is_none() || failed {
+                if failed { if self.failed_build_sites.len() >= 32 { self.failed_build_sites.remove(0); } self.failed_build_sites.push((pb.x, pb.z)); }
+                (self.pending_build, self.build_retry_count) = (None, self.build_retry_count.wrapping_add(1));
             }
         }
-
-        self.reloading_helis.retain(|&hid| {
-            obs.my_units.iter().find(|u| u.id == hid).is_some_and(|u| u.is_docked() || u.rocket_count < defaults().helicopter.max_rockets || u.hp < u.max_hp * 0.96)
-        });
+        self.reloading_helis.retain(|&hid| obs.my_units.iter().find(|u| u.id == hid).is_some_and(|u| u.is_docked() || u.rocket_count < defaults().helicopter.max_rockets || u.hp < u.max_hp * 0.96));
         self.docking_vehicles.retain(|&uid, &mut (bid, issued_t)| {
             let bldg_ok = obs.my_buildings.iter().any(|b| b.id == bid && b.is_complete() && b.hp > b.max_hp * 0.42);
             obs.my_units.iter().find(|u| u.id == uid).is_some_and(|u| bldg_ok && (u.is_docked() || (u.hp < u.max_hp * 0.99 && obs.tick.saturating_sub(issued_t) < 340)))
         });
         if self.field_medic_id.is_some_and(|mid| !obs.my_units.iter().any(|u| u.id == mid && u.kind == UnitKind::Engineer)) { self.field_medic_id = None; }
         if self.last_artillery_strike.is_some_and(|(_, _, t)| obs.tick.saturating_sub(t) > 350) { self.last_artillery_strike = None; }
-
         let alive_ids: BTreeSet<u32> = obs.my_units.iter().map(|u| u.id).collect();
         for (&eid, &(ex, ez)) in &self.prev_own_eng_pos {
-            if !alive_ids.contains(&eid) {
-                if self.engineer_death_zones.len() >= 16 { self.engineer_death_zones.remove(0); }
-                self.engineer_death_zones.push((ex, ez, obs.tick));
-            }
+            if !alive_ids.contains(&eid) { if self.engineer_death_zones.len() >= 16 { self.engineer_death_zones.remove(0); } self.engineer_death_zones.push((ex, ez, obs.tick)); }
         }
         self.prev_own_eng_pos.clear();
         for u in &obs.my_units {
-            if u.kind == UnitKind::Tank { self.seen_own_tank_ids.insert(u.id); } else if u.kind == UnitKind::Engineer { self.prev_own_eng_pos.insert(u.id, (u.x, u.z)); }
-        }
-        self.engineer_death_zones.retain(|&(_, _, dt)| obs.tick.saturating_sub(dt) <= 1400);
-        if obs.tick.is_multiple_of(64) {
-            self.last_unit_order.retain(|id, _| alive_ids.contains(id)); self.last_hold_fire_order.retain(|id, _| alive_ids.contains(id));
-            self.wounded_tank_until.retain(|id, until| alive_ids.contains(id) && obs.tick < *until); self.lof_sidestep_until.retain(|id, until| alive_ids.contains(id) && obs.tick < *until);
-            self.prev_own_hp.retain(|id, _| alive_ids.contains(id)); self.last_hit_tick.retain(|id, _| alive_ids.contains(id));
-        }
-        for slot in [&mut self.spotter_id, &mut self.sweeper_2_id, &mut self.observer_id] {
-            if slot.is_some_and(|sid| !obs.my_units.iter().any(|u| u.id == sid && u.kind == UnitKind::Infantry && !u.is_garrisoned() && !u.is_fortified())) { *slot = None; }
-        }
-        if self.seen_enemy_t2_bldg || (obs.tick >= if obs.map_width.max(obs.map_height) >= 300 { 3300 } else { 2600 } && !self.enemy_rush_detected) || obs.tick >= 4100 { self.observer_id = None; }
-        alive_ids
+        if u.kind == UnitKind::Tank { self.seen_own_tank_ids.insert(u.id); } else if u.kind == UnitKind::Engineer { self.prev_own_eng_pos.insert(u.id, (u.x, u.z)); }
     }
-
-    /// Updates remembered enemy buildings, unit sighting decay counters, and pre-T2 rush intelligence.
-    fn refresh_enemy_intel(&mut self, obs: &BotObservation<'_>, hx: f32, hz: f32) -> (f32, f32, usize, bool) {
-        for eb in &obs.enemy_buildings {
-            if !eb.kind.is_production() { continue; }
-            let rec = RememberedBuilding { id: eb.id, kind: eb.kind, x: eb.x, z: eb.z, last_hp_ratio: (eb.hp / eb.max_hp.max(1.0)).clamp(0.0, 1.0), last_seen_tick: obs.tick };
-            if let Some(ex) = self.remembered_enemy_buildings.iter_mut().find(|r| r.id == eb.id || dist_sq(r.x, r.z, eb.x, eb.z) < 7.5 * 7.5) { *ex = rec; }
-            else { self.remembered_enemy_buildings.push(rec); }
-            if eb.kind == BuildingKind::Helipad {
-                self.last_seen_enemy_air_tick = Some(obs.tick);
-                self.peak_enemy_air_seen = self.peak_enemy_air_seen.max(1);
-            }
-        }
-        self.remembered_enemy_buildings.retain(|r| obs.fow_at(r.x, r.z) != FowState::Visible || obs.enemy_buildings.iter().any(|eb| eb.kind.is_production() && dist_sq(eb.x, eb.z, r.x, r.z) < 8.5 * 8.5));
-
-        let (ox, oz) = obs.enemy_buildings.iter().find(|b| b.kind.is_production()).map(|b| (b.x, b.z))
-            .or_else(|| self.remembered_enemy_buildings.first().map(|b| (b.x, b.z)))
-            .unwrap_or_else(|| opp_base(obs, hx, hz));
+    self.engineer_death_zones.retain(|&(_, _, dt)| obs.tick.saturating_sub(dt) <= 1400);
+    if obs.tick.is_multiple_of(64) {
+        self.last_unit_order.retain(|id, _| alive_ids.contains(id)); self.last_hold_fire_order.retain(|id, _| alive_ids.contains(id));
+        self.wounded_tank_until.retain(|id, until| alive_ids.contains(id) && obs.tick < *until); self.lof_sidestep_until.retain(|id, until| alive_ids.contains(id) && obs.tick < *until);
+        self.prev_own_hp.retain(|id, _| alive_ids.contains(id)); self.last_hit_tick.retain(|id, _| alive_ids.contains(id));
+    }
+    for slot in [&mut self.spotter_id, &mut self.sweeper_2_id, &mut self.observer_id] {
+        if slot.is_some_and(|sid| !obs.my_units.iter().any(|u| u.id == sid && u.kind == UnitKind::Infantry && !u.is_garrisoned() && !u.is_fortified())) { *slot = None; }
+    }
+    if self.seen_enemy_t2_bldg || (obs.tick >= if obs.map_width.max(obs.map_height) >= 300 { 3300 } else { 2600 } && !self.enemy_rush_detected) || obs.tick >= 4100 { self.observer_id = None; }
+    alive_ids
+}
+/// Updates remembered enemy buildings, unit sighting decay counters, and pre-T2 rush intelligence.
+fn refresh_enemy_intel(&mut self, obs: &BotObservation<'_>, hx: f32, hz: f32) -> (f32, f32, usize, bool) {
+    for eb in &obs.enemy_buildings {
+        if !eb.kind.is_production() { continue; }
+        let rec = RememberedBuilding { id: eb.id, kind: eb.kind, x: eb.x, z: eb.z, last_hp_ratio: (eb.hp / eb.max_hp.max(1.0)).clamp(0.0, 1.0), last_seen_tick: obs.tick };
+        if let Some(ex) = self.remembered_enemy_buildings.iter_mut().find(|r| r.id == eb.id || dist_sq(r.x, r.z, eb.x, eb.z) < 7.5 * 7.5) { *ex = rec; } else { self.remembered_enemy_buildings.push(rec); }
+        if eb.kind == BuildingKind::Helipad { self.last_seen_enemy_air_tick = Some(obs.tick); self.peak_enemy_air_seen = self.peak_enemy_air_seen.max(1); }
+    }
+    self.remembered_enemy_buildings.retain(|r| obs.fow_at(r.x, r.z) != FowState::Visible || obs.enemy_buildings.iter().any(|eb| eb.kind.is_production() && dist_sq(eb.x, eb.z, r.x, r.z) < 8.5 * 8.5));
+    let (ox, oz) = obs.enemy_buildings.iter().find(|b| b.kind.is_production()).map(|b| (b.x, b.z)).or_else(|| self.remembered_enemy_buildings.first().map(|b| (b.x, b.z))).unwrap_or_else(|| opp_base(obs, hx, hz));
         let close_rush_r2 = (dist_sq(hx, hz, ox, oz).sqrt().max(80.0) * 0.40).clamp(42.0, 72.0).powi(2);
         let (mut vis_inf, mut vis_tanks, mut vis_helis, mut close_rushers, mut crossed_mid_inf) = (0, 0, 0, 0, 0);
         for e in &obs.enemy_units {
@@ -224,15 +193,23 @@ impl TacticalMemory {
                 UnitKind::Tank => vis_tanks += 1, UnitKind::Helicopter => vis_helis += 1, UnitKind::Engineer => {}
             }
         }
-        let (mut unseen_cannons, mut unseen_mid_inf) = (0usize, 0usize);
+        let mut unseen_mid_inf = 0usize;
         for (idx, n) in self.pending_noises.iter().enumerate() {
             if self.pending_noises[..idx].iter().any(|p| p.kind == n.kind && dist_sq(p.x, p.z, n.x, n.z) < 7.0 * 7.0) { continue; }
-            if n.kind == ProjectileKind::TankShell { unseen_cannons += 1; }
-            else if matches!(n.kind, ProjectileKind::RifleTracer | ProjectileKind::Bazooka) && dist_sq(n.x, n.z, hx, hz) < dist_sq(n.x, n.z, ox, oz) * 0.78 { unseen_mid_inf += 1; }
+            if n.kind == ProjectileKind::TankShell {
+                let ht = obs.tick.saturating_sub(n.age_ticks as u32);
+                if let Some(ex) = self.recent_shell_shooters.iter_mut().find(|s| dist_sq(s.0, s.1, n.x, n.z) < 8.0 * 8.0) { *ex = (n.x, n.z, ex.2.max(ht)); }
+                else if self.recent_shell_shooters.len() < 36 { self.recent_shell_shooters.push((n.x, n.z, ht)); }
+            } else if matches!(n.kind, ProjectileKind::RifleTracer | ProjectileKind::Bazooka) && dist_sq(n.x, n.z, hx, hz) < dist_sq(n.x, n.z, ox, oz) * 0.78 { unseen_mid_inf += 1; }
             else if matches!(n.kind, ProjectileKind::HeliGunTracer | ProjectileKind::HeliRocket) { self.last_seen_enemy_air_tick = Some(obs.tick); self.peak_enemy_air_seen = self.peak_enemy_air_seen.max(1); }
         }
+        self.recent_shell_shooters.retain(|&(sx, sz, ht)| obs.tick.saturating_sub(ht) <= 96 && obs.fow_at(sx, sz) != FowState::Visible && !obs.enemy_units.iter().any(|e| e.kind == UnitKind::Tank && dist_sq(e.x, e.z, sx, sz) < 8.0 * 8.0));
+        let unseen_cannons = self.recent_shell_shooters.len();
         self.seen_enemy_inf_ticks.retain(|_, seen_t| obs.tick.saturating_sub(*seen_t) <= 560);
-        if obs.enemy_buildings.iter().any(|b| matches!(b.kind, BuildingKind::Factory | BuildingKind::Helipad)) || vis_tanks > 0 || unseen_cannons > 0 || vis_helis > 0 { self.seen_enemy_t2_bldg = true; }
+        let tm_n = if has_teammate(obs) { 2 } else { 1 };
+        let saw_t2_bldg = obs.enemy_buildings.iter().any(|b| matches!(b.kind, BuildingKind::Factory | BuildingKind::Helipad));
+        if saw_t2_bldg || vis_tanks > 0 || unseen_cannons > 0 || vis_helis > 0 { self.seen_enemy_t2_bldg = true; }
+        if saw_t2_bldg || vis_tanks + unseen_cannons >= 3 * tm_n { self.last_armor_clash_tick = obs.tick; }
         if vis_helis > 0 { self.last_seen_enemy_air_tick = Some(obs.tick); self.peak_enemy_air_seen = self.peak_enemy_air_seen.max(vis_helis); }
         if obs.tick.saturating_sub(self.last_intel_decay_tick) >= 160 {
             self.last_intel_decay_tick = obs.tick;
@@ -289,6 +266,7 @@ impl TacticalMemory {
             self.committed_sector = Some((nx, nz, obs.tick));
         }
         refresh_wave_controller(self, obs, params, &alive_ids, hx, hz, ox, oz, vis_tanks, has_t2);
+        self.pending_noises.clear();
     }
 
     /// Updates surplus 2nd-Factory flag, per-unit hit timestamps, and suspected enemy Civilian bunkers.

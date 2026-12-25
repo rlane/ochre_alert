@@ -310,7 +310,7 @@ impl TacticalMemory {
             }
         }
         if self.committed_sector.is_none() {
-            let (x, z) = pick_exploration_target(obs, self, self.scout_phase, false);
+            let (x, z) = pick_exploration_target(obs, self, self.scout_phase);
             self.committed_sector = Some((x, z, obs.tick));
         }
     }

@@ -79,6 +79,11 @@ impl TacticalMemory {
         self.enemy_power_est(obs.tick) * (1.15 + 0.1 * (self.retreats.min(2) as f32)) + 2.0
     }
 
+    /// From here on an even fight is better than running out of time.
+    fn parity_tick(&self, obs: &BotObservation<'_>) -> u32 {
+        if has_team(obs) { (self.params.team_parity_sec * 20.0) as u32 } else { 15600 }
+    }
+
     /// Team power a wave needs before it may leave.
     fn launch_need(&self, obs: &BotObservation<'_>) -> f32 {
         let prior = self.enemy_army_prior(obs);
@@ -89,8 +94,9 @@ impl TacticalMemory {
             prior * (self.params.prior_margin - 0.3 * (waited as f32 / 3600.0).min(1.0));
         // Late game the prior overstates a broken enemy (it ignores lost buildings and income):
         // bound it by sightings. An army merely unseen is not broken; accept parity near the end.
-        if obs.tick > 9600 {
-            let floor = prior * if obs.tick > 15600 { 0.9 } else { 1.2 };
+        let parity = self.parity_tick(obs);
+        if obs.tick > parity.min(9600) {
+            let floor = prior * if obs.tick > parity { 0.9 } else { 1.2 };
             prior_need = prior_need.min((self.enemy_power_est(obs.tick) * 1.6 + 8.0).max(floor));
         }
         let base_need = if has_complete(obs, BuildingKind::Factory) { self.params.launch_power } else { 12.0 };
@@ -153,21 +159,24 @@ impl TacticalMemory {
             return false;
         }
         let tanks = of_kind(&obs.my_units, UnitKind::Tank).filter(|u| !self.is_attacker(u.id)).count();
-        let launch_tanks = self.params.launch_tanks - has_team(obs) as usize;
+        // Tanks each player brings along at least.
+        let launch_tanks = if has_team(obs) { 5 } else { 6 };
         let near_cap = (obs.economy.unit_count as usize) * 4 >= (obs.economy.unit_cap as usize) * 3;
         let waited = obs.tick.saturating_sub(self.wave_state_tick);
+        let (joint_share, press_margin) =
+            if has_team(obs) { (0.95, self.params.press_margin) } else { (0.8, 1.3) };
         (tanks >= launch_tanks && total >= need)
-            || (ally_attacks(obs, 240) && tanks >= 2 && total >= need * 0.8)
+            || (ally_attacks(obs, 240) && tanks >= 2 && total >= need * joint_share)
             || (near_cap && total >= (self.enemy_power_est(obs.tick) * 1.1 + 3.0).max(need * 0.8))
             || (waited >= 2400
                 && obs.tick > 14400
-                && tanks + 1 >= launch_tanks.max(3)
+                && tanks + 1 >= launch_tanks
                 && total >= need * 0.85)
             // Clearly ahead on trades: press before the rival rebuilds.
             || (tanks >= 3
                 && self.enemy_killed_value > self.my_lost_value + self.ally_lost_value + 6.0
                 && total >= 15.0
-                && total >= self.seen_need(obs).max(self.enemy_army_prior(obs) * 1.3))
+                && total >= self.seen_need(obs).max(self.enemy_army_prior(obs) * press_margin))
     }
 }
 

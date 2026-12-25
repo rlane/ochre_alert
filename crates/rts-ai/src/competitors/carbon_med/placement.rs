@@ -53,17 +53,12 @@ pub fn desired_next_building(obs: &BotObservation<'_>, mem: &TacticalMemory, foc
     let mut bc = BuildingCounts::from_obs(obs, mem);
     if for_savings {
         if let Some(pb) = mem.pending_build.filter(|pb| !obs.my_buildings.iter().any(|b| b.kind == pb.kind && (b.x - pb.x).powi(2) + (b.z - pb.z).powi(2) < 9.0 * 9.0)) {
-            match pb.kind {
-                BuildingKind::Barracks => bc.barracks = bc.barracks.saturating_sub(1),
-                BuildingKind::Factory => bc.factories = bc.factories.saturating_sub(1),
-                BuildingKind::Helipad => bc.helipads = bc.helipads.saturating_sub(1),
-                _ => {}
-            }
+            match pb.kind { BuildingKind::Barracks => bc.barracks = bc.barracks.saturating_sub(1), BuildingKind::Factory => bc.factories = bc.factories.saturating_sub(1), BuildingKind::Helipad => bc.helipads = bc.helipads.saturating_sub(1), _ => {} }
         }
     }
 
     let (distinct_allies, team_slot) = team_role_info(obs);
-    let (is_big_team, is_2v2) = (distinct_allies >= 3, distinct_allies == 1 || distinct_allies == 2);
+    let is_2v2 = distinct_allies >= 1;
     let cost_of = |k: BuildingKind| Some((k, k.credit_cost() as f32));
 
     if bc.barracks == 0 { return cost_of(BuildingKind::Barracks); }
@@ -73,23 +68,13 @@ pub fn desired_next_building(obs: &BotObservation<'_>, mem: &TacticalMemory, foc
     let (my_tanks, enemy_air) = (obs.my_units.iter().filter(|u| u.kind == UnitKind::Tank).count(), mem.enemy_has_active_air(obs.tick));
     let want_helipad_now = if is_2v2 {
         (enemy_air && bc.ally_helipads == 0 && (team_slot == 1 || obs.ally_buildings.is_empty())) || (bc.factories >= 2 && my_tanks >= 6 && obs.economy.credits >= 1850.0)
-    } else if is_big_team {
-        (team_slot == 1 && my_tanks >= 3) || enemy_air || obs.economy.credits >= 1600.0
     } else {
         enemy_air || (bc.factories >= 2 && my_tanks >= 6 && obs.economy.credits >= 1650.0) || obs.economy.credits >= 2450.0
     };
-
-    match if !is_big_team { TechFocus::ArmorFirst } else { focus } {
-        TechFocus::ArmorFirst | TechFocus::Balanced => {
-            if bc.factories == 0 { return cost_of(BuildingKind::Factory); }
-            if bc.complete_factories == 0 { return None; }
-            if bc.helipads == 0 && want_helipad_now && enemy_air { return cost_of(BuildingKind::Helipad); }
-        }
-        TechFocus::AirFirst => {
-            if bc.helipads == 0 { return cost_of(BuildingKind::Helipad); }
-            if bc.factories == 0 && (my_tanks == 0 || want_helipad_now || obs.economy.credits >= 1200.0) { return cost_of(BuildingKind::Factory); }
-        }
-    }
+    let _ = focus;
+    if bc.factories == 0 { return cost_of(BuildingKind::Factory); }
+    if bc.complete_factories == 0 { return None; }
+    if bc.helipads == 0 && want_helipad_now && enemy_air { return cost_of(BuildingKind::Helipad); }
 
     if bc.factories < 2 && bc.complete_factories >= 1 && (mem.saving_second_factory || obs.economy.credits >= 2250.0) {
         return cost_of(BuildingKind::Factory);
@@ -200,14 +185,8 @@ pub fn find_build_site_with_fallback(obs: &BotObservation<'_>, kind: BuildingKin
     if let Some((ex, ez)) = builder_pos.filter(|&(ex, ez)| (ex - ax).powi(2) + (ez - az).powi(2) > 9.0 * 9.0) {
         if let Some(pt) = find_build_site(obs, kind, ex, ez, pid, off, failed) { return Some(pt); }
     }
-    for b in obs.my_buildings.iter().chain(obs.ally_buildings.iter()) {
-        if (b.x - ax).powi(2) + (b.z - az).powi(2) > 12.0 * 12.0 {
-            if let Some(pt) = find_build_site(obs, kind, b.x, b.z, pid, off, failed) { return Some(pt); }
-        }
+    for b in obs.my_buildings.iter().chain(obs.ally_buildings.iter()).filter(|b| (b.x - ax).powi(2) + (b.z - az).powi(2) > 12.0 * 12.0) {
+        if let Some(pt) = find_build_site(obs, kind, b.x, b.z, pid, off, failed) { return Some(pt); }
     }
-    if !failed.is_empty() {
-        if let Some(pt) = find_build_site(obs, kind, ax, az, pid, off, &[]) { return Some(pt); }
-        if let Some((ex, ez)) = builder_pos { return find_build_site(obs, kind, ex, ez, pid, off, &[]); }
-    }
-    None
+    (!failed.is_empty()).then(|| find_build_site(obs, kind, ax, az, pid, off, &[]).or_else(|| builder_pos.and_then(|(ex, ez)| find_build_site(obs, kind, ex, ez, pid, off, &[])))).flatten()
 }

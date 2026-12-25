@@ -5,9 +5,9 @@
 
 crate::gene::genes! {
     pub struct Params {
-        /// Tanks (plus enough power) before a strike. One fewer if no armor was seen; two more
+        /// Tanks (plus enough power) massed before a strike. One fewer if no armor was seen; two more
         /// strike regardless of power.
-        strike_min_tanks: usize = 6, 3..=14;
+        strike_min_tanks: usize = 20, 3..=26;
         /// Strike power wanted per unit of known enemy strength.
         strike_power_ratio: f32 = 1.2, 0.8..=2.0;
         /// Break off when local enemy strength exceeds ours by this factor.
@@ -24,8 +24,8 @@ crate::gene::genes! {
         hedge_infantry: usize = 4, 2..=6;
         /// Reserve strength that is sent after an ongoing strike.
         reinforce_power: f32 = 9.0, 3.0..=20.0;
-        /// Bank that buys a second Factory once four Tanks are out.
-        second_factory_bank: f32 = 1600.0, 1000.0..=2500.0;
+        /// Break off once this share of the Tanks sent forward has been destroyed.
+        abort_loss: f32 = 0.3, 0.1..=0.8;
         /// Tanks fewer than usual that still join a teammate's strike.
         join_discount: usize = 2, 0..=4;
         /// How far a Tank steps sideways when a friend blocks its shot.

@@ -28,24 +28,12 @@ pub fn desired_next_building(obs: &BotObservation<'_>, mem: &TacticalMemory, foc
 
     let my_tanks = count_kind(&obs.my_units, UnitKind::Tank) + mem.queued_count(UnitKind::Tank);
     let my_helis = count_kind(&obs.my_units, UnitKind::Helicopter) + mem.queued_count(UnitKind::Helicopter);
-    let is_2v2 = mem.is_2v2();
     let eff_focus = if mem.is_large_team() { focus } else { TechFocus::ArmorFirst };
-    let large_map = obs.map_width.max(obs.map_height) >= 300;
-    let rich = mem.intel.owned_derricks >= 2;
     let cr = obs.economy.credits;
 
-    let want_fac2 = factories == 1
-        && ((mem.intel.owned_derricks >= 3 && my_tanks >= 5 && cr >= 1250.0)
-            || (rich && my_tanks >= 5 && cr >= 1500.0)
-            || (my_tanks >= 6 && cr >= 1750.0));
-    let allow_t2_2 = if mem.saving_helipad_latch || (mem.intel.enemy_has_air && my_tanks >= 2) {
-        true
-    } else if is_2v2 && !mem.is_lead_2v2_slot(obs) {
-        factories >= 2 && rich && my_tanks >= 6 && cr >= 1750.0
-    } else {
-        (factories >= 2 && large_map && mem.intel.owned_derricks >= 3 && my_tanks >= 7 && cr >= 1650.0)
-            || (factories >= 2 && rich && my_tanks >= 8 && cr >= 1950.0)
-    };
+    // Never reserve for a 2nd Factory until we have genuine surplus above full 1-Factory Tank upkeep.
+    let want_fac2 = factories == 1 && my_tanks >= 6 && cr >= 2350.0;
+    let allow_t2_2 = mem.saving_helipad_latch || (mem.intel.enemy_has_air && my_tanks >= 2);
 
     match eff_focus {
         TechFocus::ArmorFirst | TechFocus::Balanced => {

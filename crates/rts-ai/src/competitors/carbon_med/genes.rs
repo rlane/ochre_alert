@@ -10,13 +10,13 @@ crate::gene::genes! {
         /// Extra army power margin over estimated enemy force required to launch a wave.
         wave_power_lead: usize = 5, 0..=14;
         /// Local enemy-to-friendly power ratio that triggers a tactical regroup pullback.
-        retreat_power_ratio: f32 = 1.04, 0.75..=1.35;
+        retreat_power_ratio: f32 = 1.08, 0.90..=1.30;
         /// Cooldown ticks spent consolidating with reinforcements after breaking off a push.
-        regroup_ticks: u32 = 160, 45..=280;
+        regroup_ticks: u32 = 260, 160..=380;
         /// HP fraction below which an out-of-combat Tank docks at a nearby free Factory.
         combat_dock_hp: f32 = 0.46, 0.28..=0.62;
         /// Post-T2 combined-arms Infantry screen cap in ground armor wars.
-        infantry_screen_cap: usize = 8, 4..=15;
+        infantry_screen_cap: usize = 7, 5..=10;
         /// HP fraction below which an unfocused Tank steps behind healthier allied Tanks.
         wounded_kite_hp: f32 = 0.48, 0.28..=0.65;
         /// Target post-T2 Engineer count when unclaimed Derricks, scrap, or 2+ Factories exist.

@@ -1,39 +1,37 @@
 ## Module Map
-- `mod.rs` — Bot entrypoint, gunfire `hear()` hook & tick scheduler (`Competitor`, `EvolvableBot`, `CompetitorBot::think_observation`).
+- `mod.rs` — Bot entrypoint, multi-tick gunfire `hear()` accumulator & tick scheduler (`Competitor`, `EvolvableBot`, `CompetitorBot::think_observation`).
 - `genes.rs` — 8 evolved strategic parameters (`Params`, `GENES`).
 - `genome.json` — Shipped evolved genome values (written only by `rts-arena evolve`).
 - `orders.rs` — Command builders, post-admission commits & 80-APM budgeter (`PrioritizedCmd`, `CommitAction`, `admit_and_commit_prioritized`).
-- `memory.rs` — FoW state, order dedup, `ObservedNoise` tracking, rush/air intel & 2nd-Factory/bunker tracking (`TacticalMemory::refresh`).
-- `wave.rs` — Lanchester wave release, 2v2 team-scaled gating, `MapPing` retreat sync & `65t` threat regroup (`refresh_wave_controller`, `check_wave_regroup`).
+- `memory.rs` — FoW state, `96t` shroud cannon tracker (`recent_shell_shooters`), `last_armor_clash_tick` & 2nd-Factory/bunker tracking (`TacticalMemory::refresh`).
+- `wave.rs` — 2v2 team-synced wave gating, Derrick-scaled FoW boom/rebuild estimator & early `25%`-loss regroup (`refresh_wave_controller`, `check_wave_regroup`).
 - `placement.rs` — Build-order choice & threat-away 4-pass site resolver (`TechFocus`, `desired_next_building`, `find_build_site_with_fallback`).
-- `planner.rs` — Unit queue scheduler, early Factory pre-queue, anti-rush scaling & tech/ability reserves (`plan_production`, `queue_heavy_vehicles`).
-- `recon.rs` — FoW geometry, high-ground `cannon_range_at`, own-half Derrick frontier & objective targeting (`pick_exploration_target`, `pick_ground_combat_target`).
-- `engineers.rs` — Base/field Engineer survival, pre-staged build, midline Derrick/scrap eco & Field Tank Medic (`micro_engineers`, `try_assign_scrap_or_derrick`).
-- `infantry.rs` — Forest/Crops `HoldFire` spotters, rush scout recall, Fortify/Garrison & AA screen (`micro_infantry`, `micro_line_infantry_unit`).
-- `tanks.rs` — Full-pack regroup pullback, high-ground `54..64.3t` focus fire, Factory dock & LOF sidestep (`micro_tanks`, `try_tank_fire_or_siege`).
-- `march.rs` — Multi-bridge Tank flanking, Spotter pacing leash, 2v2 wing offsets & `FormationMove` (`march_attack_tanks`, `march_staging_tanks`).
+- `planner.rs` — Unit queue scheduler, compact 2v2 Infantry screen, Tank reserve priority & anti-mass-bazooka rifle scaling (`plan_production`, `queue_heavy_vehicles`).
+- `recon.rs` — FoW geometry, shroud cannon response, own-half Derrick frontier & team closeout targeting (`pick_exploration_target`, `pick_ground_combat_target`).
+- `engineers.rs` — Survival retreat, 1-per-Derrick pre-T2 fanout, uninterrupted Derrick captures, scrap eco & Field Tank Medic (`micro_engineers`, `try_assign_scrap_or_derrick`).
+- `infantry.rs` — Forest/Crops `HoldFire` spotters, expected-Derrick scout hold, Fortify/Garrison & AA screen (`micro_infantry`, `micro_line_infantry_unit`).
+- `tanks.rs` — Rear-armor-safe `<42.5t` front hold, shroud-aware dock/kite, closeout Factory sniping & LOF sidestep (`micro_tanks`, `try_tank_fire_or_siege`).
+- `march.rs` — Contested-only bridge flanking, vanguard/ally cohesion pacing, `40.5..46.5t` standoff concaves & direct pullback (`march_attack_tanks`, `march_staging_tanks`).
 - `air.rs` — Helipad dock/reload, 16-angle AA-safe standoff hover & AWACS spotting (`micro_helicopters`, `pick_safe_heli_hover`).
-- `support.rs` — Off-map `ArtilleryCall` (`8t` splash), retreat `SmokeCall` & 2v2 `MapPing` sync (`micro_support_abilities`, `try_call_artillery`, `try_call_smoke`).
+- `support.rs` — Off-map `ArtilleryCall` (`8t` splash), retreat-only `SmokeCall` & `TacticalMicro` 2v2 `MapPing` sync (`micro_support_abilities`, `try_call_smoke`).
 - `thoughts.rs` — In-character strategy narration (`Mind::reflect`, `LINES`; reads state only).
 
-## Round 13 Changes & New-Sim Adaptations (`ARENA_ROUND=13`, 80 APM, 0 drops)
-1. **Early Infantry & First-Factory Protection (`memory.rs`, `placement.rs`, `engineers.rs`, `planner.rs`, `infantry.rs`, `recon.rs`):**
-   - Wired `CompetitorBot::hear` (`TankShell` / `RifleTracer` / `Bazooka` / `Heli*`) into `TacticalMemory` for unseen shooter threat & T2/air detection.
-   - Added `18.5t` enemy combat clearance and threat-away rear angle to `find_build_site`, `18.2t` unscreened rifle retreat for home Engineers, immediate scout recall on close pre-T2 rush, near-home-first Derrick FoW sweep, and `78%+` Factory early Tank pre-queueing.
-   - Scaled `pre_t2_inf_goal` proportionally (`5..10`, removing a broken `.max(19)` cap that delayed Factory when skirmishing 5–8 Infantry).
-2. **Coordinated 1v1/2v2 Tank Disengage & Team-Scaled Wave Gating (`tanks.rs`, `wave.rs`, `support.rs`, `genes.rs`):**
-   - Fixed a fatal retreat split (`active_regroup_retreat && !live_cannon_on_us`) that stranded front-row Tanks inside `54t` during pullbacks; all non-base-defending Tanks (>30% HP or >=39t) now disengage together under `SmokeCall` cover.
-   - Expanded `check_wave_regroup` threat radius from `46t` to full `65t` + high-ground `cannon_range_at` (`+5%/tile` height, up to `64.3t`) + unseen `TankShell` noises.
-   - Fixed 2v2 blind `t=640s` bridge dives by scaling unseen T2 armor estimates by team size (`tm_n = 2`), unifying 2v2 exploration sector hashing on `team_id`, syncing teammate pullbacks via `MapPingKind::Repair`, and unlocking neutral midline Derricks (`1.18x`) + `104..148t` midfield scrap.
-   - Fixed `planner.rs` `want_smoke_charge`/`want_arty_charge` upper-credit cutoffs (`<780`/`<1030`) that zeroed `support_reserve` right as abilities became affordable; widened `regroup_ticks` gene range to `45..=280` (`R12` hit lower bound `70`).
+## Round 14 Changes (`ARENA_ROUND=14`, 80 APM, 0 drops)
+1. **Compact 2v2 Infantry Screen, Uninterrupted Tank Queue & Pre-T2 Derrick Fanout (`genes.rs`, `planner.rs`, `engineers.rs`, `infantry.rs`):**
+   - Reset `infantry_screen_cap` default `8 -> 7` (`5..=10`, overriding evolved `14`) with a 2v2 `-1` team discount (`12` team Infantry vs `28` in R13), kept `340 cr` Tank reserve once `4-5` spotters exist, and added dynamic rifle scaling (`<= 15`) only against mass enemy Infantry (`>= 14`).
+   - Spread pre-T2 Engineers `1`-per-Derrick across own-half frontiers without aborting active captures for early Factory recall, and held cross-map `observer_id` until expected own-half Derricks are found.
+2. **Stopping 2v2 t=600-900s Collapses & 1v1 Scrap-Trap Dives (`wave.rs`, `memory.rs`, `march.rs`, `tanks.rs`, `support.rs`, `orders.rs`, `recon.rs`):**
+   - Tracked unseen shroud `TankShell` shooters across `4.8s` (`96` ticks) in `recent_shell_shooters` so `check_wave_regroup`, Tank docking/kiting, and `pick_ground_combat_target` account for hidden `30..64t` enemy cannons.
+   - Synchronized 2v2 wave launches on combined team power, added Derrick-scaled FoW boom/lull rebuild floors (`last_armor_clash_tick`) to avoid premature `18`-Tank dives into `opus_med`'s base scrap trap, and promoted `MapPing` to `TacticalMicro`.
+   - Stopped rear-armor (`1.65x`) retreat/kite slaughters: disabled uncontested bridge splitting, paced vanguard/ally column cohesion, held `40.5..46.5t` firing concaves, blocked `<42.5t` wounded spin-kiting and winning-fight `bloodied_turn` retreats, and restricted `SmokeCall` strictly to active retreats and critical building defense (fixing mid-attack self-blinding that dropped 1v1 `UrbanDesert` from `17.8%` to `44.0%`).
 
-## Round 13 Benchmarks (`--suite mini`, 64g each, 0 APM drops)
-- **1v1 vs `bot:sonnet_high` (baseline):** `86.8%` (`54-7-3`, `+326.5` Elo); R12 post-mortem loss (`AlpineVillage` 256 `seed=11347`) flipped to `791s` elimination win.
-- **1v1 vs `hof:prev1` (`hof_r12_carbon`):** **`54.3%`** (`17-17-30`, Timeout Edge **`24-4`**, `+30.1` Elo; Scrap `1,816` vs `1,584`, End Army `5,284` vs `3,541`).
-- **2v2 vs `hof:prev1` (`hof_r12_carbon`):** **`67.4%`** (`17-4-43`, `81.0%` Decisive WR, Edge **`37-4`**, `+126.0` Elo; Scrap `2,900` vs `2,144`, Lost `95.0` vs `121.0`).
-- **2v2 vs `bot:opus_med`:** Improved from **`38.6%`** (`7-19-38`, Scrap `2,059` vs `3,575`) to **`47.3%`** (`0-6-58`, Edge **`31-14`**, Scrap **`2,830` vs `2,548`**, `Alpine 54.4%`, `Farmland 52.3%`).
+## Round 14 Benchmarks (`--suite mini` 64g & `check` 64g, 0 APM drops)
+- **2v2 vs `hof:prev2` (`hof_r12_carbon`):** **`40.6%`** (`4-20-40`, `-65.8` Elo, Tanks `56.6` vs `61.2`, Scrap `2,003` vs `2,928`) -> **`59.2%`** (`18-10-36`, `64.3%` Decisive WR, Edge **`24-9`**, **`+64.3` Elo / `+130.1` gain**; Tanks **`67.6` vs `62.3`**, Scrap **`3,450` vs `2,456`**, End Army **`8,077` vs `4,859`**; `Alpine 67.0%`, `Farmland 57.7%`, `Urban 52.6%`).
+- **2v2 vs `hof:prev1` (`hof_r13_opus`):** **`53.1%`** (`2-5-57`, Edge **`34-14`**, **`+21.5` Elo**; Tanks `73.8` vs `69.1`, Scrap **`4,281` vs `3,244`**, End Army **`8,486` vs `5,439`**).
+- **1v1 vs `hof:prev1` (`hof_r13_opus`, `mini`):** **`33.1%`** (`9-30-25`, `-122.4` Elo, Scrap `1,828` vs `3,091`) -> **`46.4%`** (`10-17-37`, Edge **`18-13`**, `-25.1` Elo / **`+97.3` gain**; Tanks **`42.1` vs `40.0`**, Scrap **`2,678` vs `2,578`**; `Farmland 21.9% -> 49.1%`).
+- **1v1 `check` (`hof:prev1` + `bot:opus_med`, 2x32g):** **`54.1%`** (`6-6-20`, Edge **`12-6`**, **`+28.6` Elo**; Scrap **`3,219` vs `2,150`**).
 
-## Hypotheses for Round 14
-1. **Mid-Late 2v2 AWACS Helipad Timing (`placement.rs`, `planner.rs`):** `opus_med` gets a `~758s` Helipad (`39t` air vision) in 2v2 on `UrbanDesert` (`35.7%`), out-spotting `30t`-vision Tanks on hills; banking 1 Helipad + 1 AWACS Helicopter once `team_tanks >= 24` should close the `UrbanDesert` 2v2 vision gap.
-2. **Formation Concave Defensive Hold (`march.rs`):** Use wide `FormationMove` concaves facing the threat axis for `staging_tanks` when `enemy_units` are spotted within `75t`, eliminating `Move` blob LOF-blocking on home defense.
-3. **Helicopter Transport Derrick Drops (`air.rs`, `engineers.rs`):** Test `LoadTransport` to airlift 1 Engineer to isolated corner Derricks on `320x320` maps post-Helipad.
+## Hypotheses for Round 15
+1. **2v2 Timeout Breaker via Coordinated `ArtilleryCall` + 2nd Factory (`support.rs`, `planner.rs`):** 57/64 2v2 games vs `hof:prev1` timed out despite a `34-14` edge and `8,486 vs 5,439` End Army; banking synchronized double-Artillery + 2nd Factory once `team_tanks >= 32` should convert 2v2 army leads into base eliminations.
+2. **Mid-Late AWACS Helicopter Spotter (`placement.rs`, `air.rs`):** Adding 1 `39t`-vision Helicopter hovering at `34t` AA-safe standoff once `tank_count >= 18` should let `54t` Tank cannons fire first on `UrbanDesert` hills without losing ground spotters.
+3. **Aggressive Midline Scrap Denial Escorts (`engineers.rs`, `tanks.rs`):** Pairing 2 dedicated field Engineers `18t` behind the post-battle Tank line should push 1v1 scrap recovery past `3,500 cr`.

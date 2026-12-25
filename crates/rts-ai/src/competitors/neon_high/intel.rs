@@ -229,8 +229,8 @@ impl TacticalMemory {
                     }
                     let in_ebase = obs.enemy_buildings.iter().any(|b| b.kind.is_production() && in_r(b.x, b.z, cx, cz, 58.0));
                     if in_ebase && en_heavy > 0 { en_pwr += 1.8; }
-                    let thresh = if in_ebase { (params.wave_retreat_ratio - 0.12).max(0.75) } else { params.wave_retreat_ratio };
-                    let stranded = at <= 2 && ah == 0 && en_heavy >= 2 && en_pwr > my_pwr * 0.90 && fwd_d2 > 48.0 * 48.0;
+                    let thresh = if in_ebase { (params.wave_retreat_ratio - 0.10).max(0.72) } else { params.wave_retreat_ratio };
+                    let stranded = at <= 3 && ah == 0 && en_heavy >= 2 && (en_heavy >= at + 2 || en_pwr > my_pwr * 0.90) && fwd_d2 > 44.0 * 44.0;
                     if (en_heavy > 0 && en_pwr > my_pwr * thresh) || stranded {
                         self.committed_attackers.clear();
                         self.regroup_until_tick = obs.tick + params.regroup_ticks;
@@ -242,17 +242,20 @@ impl TacticalMemory {
             }
         }
 
-        // 2. Reserve wave accumulation & coordinated release
-        let (mut res_ids, mut res_pwr, mut res_tanks, mut res_helis, mut res_inf) = (Vec::new(), 0usize, 0usize, 0usize, 0usize);
+        // 2. Reserve wave accumulation & coordinated release (healthy Tanks only; never commit ally-defense squads!)
+        let (mut res_ids, mut res_pwr, mut res_tanks, mut healthy_tanks, mut res_helis, mut res_inf) = (Vec::new(), 0usize, 0usize, 0usize, 0usize, 0usize);
         for u in &obs.my_units {
             if self.committed_attackers.contains(&u.id) || u.is_garrisoned() || u.is_docked() || self.docking_units.contains(&u.id)
-                || self.scout_unit_id == Some(u.id) || self.scout_unit_id_2 == Some(u.id) || self.perimeter_obs_1 == Some(u.id)
+                || self.scout_unit_id == Some(u.id) || self.scout_unit_id_2 == Some(u.id)
             {
                 continue;
             }
             match u.kind {
                 UnitKind::Infantry => { res_ids.push(u.id); res_pwr += 1; res_inf += 1; }
-                UnitKind::Tank => { res_ids.push(u.id); res_pwr += 3; res_tanks += 1; }
+                UnitKind::Tank => {
+                    res_ids.push(u.id); res_pwr += 3; res_tanks += 1;
+                    if u.hp >= u.max_hp * 0.65 { healthy_tanks += 1; }
+                }
                 UnitKind::Helicopter if u.rocket_count > 0 => { res_ids.push(u.id); res_pwr += 3; res_helis += 1; }
                 _ => {}
             }
@@ -261,41 +264,40 @@ impl TacticalMemory {
         let has_t2 = has_complete(obs, BuildingKind::Factory) || has_complete(obs, BuildingKind::Helipad);
         let committed_tanks = obs.my_units.iter().filter(|u| u.kind == UnitKind::Tank && self.committed_attackers.contains(&u.id)).count();
         let near_cap = (obs.economy.unit_count as usize) * 4 >= (obs.economy.unit_cap as usize) * 3;
-        let waited_long = obs.tick.saturating_sub(self.wave_state_tick) >= 540;
-        let ally_def = (self.intel.ally_under_attack || self.ally_defend_ping.is_some()) && !self.intel.own_under_attack
-            && if has_t2 { res_tanks >= 4 || (res_tanks >= 3 && res_inf >= 4) } else { res_pwr >= 5 };
+        let waited_long = obs.tick.saturating_sub(self.wave_state_tick) >= 600;
         let ally_push = self.is_2v2() && (self.ally_attack_ping.is_some()
             || obs.ally_units.iter().filter(|u| u.kind == UnitKind::Tank && !u.is_docked() && !in_r_le(u.x, u.z, hx, hz, 55.0)).count() >= 6);
 
         let release = if !has_t2 {
             self.wave_state_tick = obs.tick;
-            ally_def || (near_cap && res_pwr >= 5)
-        } else if obs.tick < self.regroup_until_tick && !ally_def && !near_cap {
+            near_cap && res_pwr >= 5
+        } else if obs.tick < self.regroup_until_tick && !near_cap {
             false
         } else {
             let safe = self.intel.enemy_tanks_near_base == 0 && self.intel.enemy_inf_near_base < 4;
             let air_only = self.intel.enemy_has_air && !self.intel.enemy_has_armor;
-            let min_tanks = (params.strike_min_tanks + usize::from(obs.map_width.max(obs.map_height) >= 300)).saturating_sub(usize::from(self.is_2v2())).max(5);
-            let late_close = obs.tick >= 14000 && res_tanks >= min_tanks.saturating_sub(2).max(6) && res_inf >= 3;
-            let sync_2v2 = ally_push && ((res_tanks >= min_tanks.saturating_sub(2).max(5) && res_inf >= 3) || res_helis >= 2);
+            let base_min = (params.strike_min_tanks + usize::from(obs.map_width.max(obs.map_height) >= 300)).saturating_sub(usize::from(self.is_2v2())).max(5);
+            let known_en = if self.is_2v2() { self.enemy_tank_pack_est.div_ceil(2) } else { self.enemy_tank_pack_est };
+            let req_tanks = base_min.max(known_en.min(base_min + 4));
+            let late_close = obs.tick >= 14500 && healthy_tanks >= base_min.saturating_sub(1).max(7) && res_inf >= 3;
+            let sync_2v2 = ally_push && ((healthy_tanks >= base_min.saturating_sub(1).max(6) && res_inf >= 3) || res_helis >= 2);
             let ready = if air_only {
                 (res_inf >= 7 && res_tanks >= 1) || (res_inf >= 6 && res_tanks >= 2) || res_inf >= 10 || (res_helis >= 2 && res_inf >= 4)
             } else {
                 sync_2v2
                     || late_close
-                    || (res_tanks >= min_tanks && (res_inf >= 4 || res_helis >= 1))
-                    || (res_tanks >= min_tanks + 2 && res_inf >= 2)
-                    || (self.intel.enemy_inf_rush && !self.intel.enemy_has_armor && obs.tick < 6000 && res_tanks >= 3 && res_inf >= 8)
+                    || (healthy_tanks >= req_tanks && (res_inf >= 4 || res_helis >= 1))
+                    || (healthy_tanks >= req_tanks + 2 && res_inf >= 2)
+                    || (self.intel.enemy_inf_rush && !self.intel.enemy_has_armor && obs.tick < 6000 && healthy_tanks >= 3 && res_inf >= 8)
             };
-            ally_def
-                || (safe && ready)
-                || (safe && committed_tanks >= 5 && (res_tanks >= 3 || res_inf >= 4 || res_helis >= 2))
-                || (near_cap && res_pwr >= 4)
-                || (safe && waited_long && (res_tanks >= min_tanks && (res_inf >= 3 || res_helis >= 1) || res_helis >= 2))
+            (safe && ready)
+                || (safe && committed_tanks >= 6 && (healthy_tanks >= 4 || res_inf >= 4 || res_helis >= 2))
+                || (near_cap && res_pwr >= 6)
+                || (safe && waited_long && ((healthy_tanks >= base_min && (res_inf >= 3 || res_helis >= 1)) || res_helis >= 2))
         };
 
         if release && !res_ids.is_empty() {
-            let reason = if ally_def { "ally needs help" } else if ally_push { "joining ally push" } else if near_cap { "near supply cap" } else { "wave ready" };
+            let reason = if ally_push { "joining ally push" } else if near_cap { "near supply cap" } else { "wave ready" };
             self.wave_call = WaveCall { reason, ours: res_pwr as f32, against: None };
             self.committed_attackers.extend(res_ids);
             self.wave_state_tick = obs.tick;

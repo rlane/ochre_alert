@@ -15,24 +15,21 @@
 - `support.rs` — Tank dock repair and artillery; `docking`, `artillery`
 - `thoughts.rs` — what the bot says about its strategy (reads state only, playbook 2c); `Mind::reflect`, `LINES`
 
-## Round 13 (8/8 evals; `mini` 64 games vs hof:prev1 = R12 carbon, new sim)
-- Opening: `hedge_infantry` default 4, range 2..=6 (8 shipped before); the +3 against a crowd now
-  needs 6 enemy Infantry (10 in 2v2); the third Engineer ignores Factory savings.
-  1v1 13.2% -> 18.7%, Factory 207s -> 195s (rival 201s).
-- `infantry_cap` and surplus Infantry buying removed (as the brief suggested); new gene
-  `strike_infantry` (Infantry escorting a strike, default 4). Both together: 18.7% -> 19.1% (noise),
-  so neither is shown to help. The cap gene itself was never tested alone.
-- 2v2: 12.3% with all of the above. NOT measured before the changes this round.
-- Tried: strike only at `strike_min_tanks + 6` Tanks: 16.2% (rejected).
-  Third Engineer blocked by savings in 2v2 only: 8.3% vs 12.3% (rejected).
+## Round 14 (8/8 evals; `mini` 64 games)
+- Diagnosis: `retreat_ratio` 0.7 retreats EARLY (enemy >= 0.7 x ours), not late. Armies died because
+  we marched 14-16 Tanks into an equal force, and long guns killed them before "outgunned" fired.
+- `strike_min_tanks` default 14 (evolved) -> 20, max 26: 2v2 vs hof:prev2 13.0% -> 32.7%. Main win.
+- New gene `abort_loss` (0.3): break off once that share of the committed Tanks is dead. 32.7% ->
+  33.4%; timeouts with our edge 17 -> 29. 1v1 vs hof:prev1 5.5% -> 10.1% (tested with 20 Tanks).
+- Retreat now counts teammate units within 30 (15.1% -> 13.0%, noise; kept as it is more correct).
+- `second_factory_bank` gene removed (dead), now a const.
+- 2v2 vs hof:prev1: 27.5%, 30 of 64 timed out (24 with our edge, 0 with theirs).
 
 ## Next Hypotheses
-- Still far behind: we lose 60 units to 38 (1v1) and 135 to 66 (2v2), training far more Infantry
-  (36 vs 25, 78 vs 47). Cut the rush screen/hedge (`rush_screen` 7..14, 16 before the Factory) first.
-- 2v2 Factory averages 197s vs 192s. One Farmland trace was ~60s behind: the rival took a second
-  Derrick at t=85s and we did not contest it.
-- The rival uses field repair and FormationMove heavily; we never field-repair.
-- `check`/`mini` is one matchup only; no eval vs opus_med or neon_high was run this round.
+- FINISH games: we survive and lead on the edge but time out. Push again when clearly ahead late.
+- 1v1 vs opus is the big gap (10%): they keep 8 Infantry and charge our shelling Tanks; we lose 58
+  units to 37. Try a larger screen with the strike, or defend and counter their charge.
+- Rivals use field repair, HoldFire and FormationMove heavily; we use none of them.
 
 ## Older findings (R6-R11)
 - Rush hedge (Infantry before Factory) beat mass-Infantry openers; cutting it lost (60% -> 36%).

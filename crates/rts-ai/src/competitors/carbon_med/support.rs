@@ -6,7 +6,7 @@ use crate::observe::{BotObservation, ObservedUnit};
 use super::memory::TacticalMemory;
 use super::orders::PrioritizedCmd;
 use super::placement::team_role_info;
-use super::recon::{clamp_map, dist_sq, has_complete_t2, has_teammate, opp_base, point_to_segment_dist_sq, step_clamped, unit_group_centroid, vanguard_tank_centroid};
+use super::recon::{clamp_map, dist_sq, has_complete_t2, has_teammate, step_clamped, unit_group_centroid};
 
 /// Scores and calls off-map Artillery strikes on enemy production buildings or static unit clusters.
 #[allow(clippy::too_many_arguments)]
@@ -78,54 +78,34 @@ fn try_call_artillery(obs: &BotObservation<'_>, mem: &TacticalMemory, home_x: f3
 /// Deploys tactical Smoke to screen retreating wounded Tanks, blind enemy flanks, or protect sieged buildings.
 #[allow(clippy::too_many_arguments)]
 fn try_call_smoke(obs: &BotObservation<'_>, mem: &TacticalMemory, home_x: f32, home_z: f32, has_t2: bool, my_active_tanks: usize, banking_major_tech: bool, distinct_allies: usize, team_slot: usize, avail_credits: f32, out_cmds: &mut Vec<PrioritizedCmd>) {
-    let my_window = distinct_allies == 0 || (((obs.tick / 160) as usize) + team_slot).is_multiple_of(2) || obs.tick < mem.regroup_until_tick;
+    let active_tanks: Vec<ObservedUnit> = obs.my_units.iter().copied().filter(|u| u.kind == UnitKind::Tank && !u.is_docked()).collect();
+    let cannon_near = |tx: f32, tz: f32| obs.enemy_units.iter().any(|e| e.kind == UnitKind::Tank && dist_sq(e.x, e.z, tx, tz) < 55.0 * 55.0)
+        || mem.recent_shell_shooters.iter().any(|&(sx, sz, _)| dist_sq(sx, sz, tx, tz) < 57.0 * 57.0);
+    let retreating_under_fire: Vec<ObservedUnit> = if obs.tick < mem.regroup_until_tick {
+        active_tanks.iter().copied().filter(|t| cannon_near(t.x, t.z)).collect()
+    } else { Vec::new() };
+    let urgent_retreat_smoke = !retreating_under_fire.is_empty();
     let crit_bldg = obs.my_buildings.iter().any(|b| b.kind.is_production() && b.is_complete() && b.hp < b.max_hp * 0.58);
-    let fac_busy = obs.my_buildings.iter().any(|b| b.kind == BuildingKind::Factory && b.is_complete() && b.queue_len >= 1);
-    let min_smoke_cr = if crit_bldg || obs.tick < mem.regroup_until_tick || (my_active_tanks >= 4 && fac_busy) || my_active_tanks >= 6 { 500.0 } else { 780.0 };
     if !has_t2 || mem.pending_build.is_some() || obs.economy.smoke_cooldown_sec > 0.0
-        || avail_credits < min_smoke_cr || (banking_major_tech && !crit_bldg && avail_credits < 2500.0)
-        || (!my_window && !crit_bldg) || !mem.last_smoke_strike.is_none_or(|(_, _, t)| obs.tick.saturating_sub(t) > 100)
+        || avail_credits < 500.0 || (!urgent_retreat_smoke && !crit_bldg)
+        || (banking_major_tech && !crit_bldg && avail_credits < 2500.0)
+        || !mem.last_smoke_strike.is_none_or(|(_, _, t)| obs.tick.saturating_sub(t) > 100)
     { return; }
+    let _ = (distinct_allies, team_slot, my_active_tanks);
 
     let already_smoked = |x: f32, z: f32| obs.smoke_clouds.iter().any(|s| s.remaining_sec > 4.0 && dist_sq(s.x, s.z, x, z) < 9.5 * 9.5);
     let mut smoke_pt: Option<(f32, f32)> = None;
-    let active_tanks: Vec<ObservedUnit> = obs.my_units.iter().copied().filter(|u| u.kind == UnitKind::Tank && !u.is_docked()).collect();
-
-    let wounded: Vec<ObservedUnit> = active_tanks.iter().copied().filter(|t| (t.hp < t.max_hp * 0.50 || obs.tick < mem.regroup_until_tick) && obs.enemy_units.iter().any(|e| e.kind == UnitKind::Tank && dist_sq(e.x, e.z, t.x, t.z) < 53.5 * 53.5)).collect();
-    let multi_shooters = wounded.first().is_some_and(|w| obs.enemy_units.iter().filter(|e| e.kind == UnitKind::Tank && dist_sq(e.x, e.z, w.x, w.z) < 54.0 * 54.0).count() >= 2);
-    if wounded.len() >= 2 || (wounded.len() == 1 && (obs.tick < mem.regroup_until_tick || multi_shooters)) {
-        let w_ids: Vec<u32> = wounded.iter().map(|t| t.id).collect();
-        let (wx, wz) = unit_group_centroid(&wounded, &w_ids, home_x, home_z);
-        if let Some(et) = obs.enemy_units.iter().filter(|e| e.kind == UnitKind::Tank).min_by(|a, b| dist_sq(wx, wz, a.x, a.z).total_cmp(&dist_sq(wx, wz, b.x, b.z))).filter(|et| dist_sq(et.x, et.z, wx, wz).sqrt().max(1.0) > 16.0) {
-            let (sx, sz) = step_clamped(obs, wx, wz, et.x - wx, et.z - wz, 1.0, 10.5, 6.0);
+    if !retreating_under_fire.is_empty() {
+        let w_ids: Vec<u32> = retreating_under_fire.iter().map(|t| t.id).collect();
+        let (wx, wz) = unit_group_centroid(&retreating_under_fire, &w_ids, home_x, home_z);
+        let shooter_pt = obs.enemy_units.iter().filter(|e| e.kind == UnitKind::Tank).map(|e| (e.x, e.z))
+            .chain(mem.recent_shell_shooters.iter().map(|&(sx, sz, _)| (sx, sz)))
+            .min_by(|a, b| dist_sq(wx, wz, a.0, a.1).total_cmp(&dist_sq(wx, wz, b.0, b.1)))
+            .filter(|&(ex, ez)| dist_sq(ex, ez, wx, wz).sqrt().max(1.0) > 15.0);
+        if let Some((ex, ez)) = shooter_pt {
+            let (sx, sz) = step_clamped(obs, wx, wz, ex - wx, ez - wz, 1.0, 12.5, 6.0);
             if obs.fow_at(sx, sz) != FowState::Unexplored && !already_smoked(sx, sz) { smoke_pt = Some((sx, sz)); }
         }
-    }
-
-    if smoke_pt.is_none() && active_tanks.len() >= 2 {
-        let ((opp_x, opp_z), t_ids) = (opp_base(obs, home_x, home_z), active_tanks.iter().map(|t| t.id).collect::<Vec<_>>());
-        let (tcx, tcz) = vanguard_tank_centroid(&active_tanks, &t_ids, opp_x, opp_z, home_x, home_z);
-        let front_focus = obs.enemy_units.iter().filter(|e| e.kind == UnitKind::Tank && dist_sq(tcx, tcz, e.x, e.z) < 54.5 * 54.5)
-            .min_by(|a, b| ((a.hp / a.max_hp.max(1.0)) * 38.0 + dist_sq(tcx, tcz, a.x, a.z).sqrt() * 0.42).total_cmp(&((b.hp / b.max_hp.max(1.0)) * 38.0 + dist_sq(tcx, tcz, b.x, b.z).sqrt() * 0.42)));
-        let avoid_bldg = obs.enemy_buildings.iter().filter(|b| b.kind.is_production() && dist_sq(tcx, tcz, b.x, b.z) < 58.0 * 58.0).min_by(|a, b| dist_sq(tcx, tcz, a.x, a.z).total_cmp(&dist_sq(tcx, tcz, b.x, b.z)));
-        let blocks_los = |sx: f32, sz: f32, tx: f32, tz: f32| dist_sq(tcx, tcz, sx, sz).sqrt() < dist_sq(tcx, tcz, tx, tz).sqrt() + 7.2 && point_to_segment_dist_sq(sx, sz, tcx, tcz, tx, tz) < 7.6 * 7.6;
-
-        let mut best_blind: Option<(f32, f32, f32)> = None;
-        for cand in &obs.enemy_units {
-            if cand.kind.is_air() || obs.fow_at(cand.x, cand.z) == FowState::Unexplored || !(18.0 * 18.0..=60.0 * 60.0).contains(&dist_sq(cand.x, cand.z, tcx, tcz)) || already_smoked(cand.x, cand.z)
-                || front_focus.is_some_and(|f| dist_sq(cand.x, cand.z, f.x, f.z) < 8.2 * 8.2) || avoid_bldg.is_some_and(|b| dist_sq(cand.x, cand.z, b.x, b.z) < 9.5 * 9.5)
-                || active_tanks.iter().any(|t| dist_sq(t.x, t.z, cand.x, cand.z) < 12.0 * 12.0)
-            { continue; }
-            let blind_val: f32 = obs.enemy_units.iter().filter(|o| dist_sq(cand.x, cand.z, o.x, o.z) <= 7.2 * 7.2)
-                .map(|o| match o.kind { UnitKind::Tank => 28.0, UnitKind::Infantry if o.is_fortified() || !o.is_moving() => 15.0, _ => 0.0 }).sum();
-            if blind_val >= 28.0 && best_blind.is_none_or(|b| blind_val > b.0) {
-                let (sx, sz) = step_clamped(obs, cand.x, cand.z, tcx - cand.x, tcz - cand.z, 1.0, 2.5, 6.0);
-                if !front_focus.is_some_and(|f| blocks_los(sx, sz, f.x, f.z)) && !avoid_bldg.is_some_and(|b| blocks_los(sx, sz, b.x, b.z)) && obs.fow_at(sx, sz) != FowState::Unexplored && !already_smoked(sx, sz) {
-                    best_blind = Some((blind_val, sx, sz));
-                }
-            }
-        }
-        if let Some((_, sx, sz)) = best_blind { smoke_pt = Some((sx, sz)); }
     }
 
     if smoke_pt.is_none() {

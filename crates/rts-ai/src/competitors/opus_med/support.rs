@@ -2,8 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use rts_sim::types::{BuildingKind, UnitKind};
-use rts_sim::PlayerCommand;
+use rts_sim::types::{BuildingKind, PlayerCommand, UnitKind};
 
 use super::geom::*;
 use super::memory::TacticalMemory;

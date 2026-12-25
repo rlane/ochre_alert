@@ -16,7 +16,6 @@ pub fn pick_exploration_target(
     obs: &BotObservation<'_>,
     mem: &TacticalMemory,
     scout_phase: u32,
-    for_air: bool,
 ) -> (f32, f32) {
     let sites = &mem.remembered_enemy_buildings;
     if !sites.is_empty() {
@@ -31,7 +30,7 @@ pub fn pick_exploration_target(
         for gx in 0..grid {
             let cx = ((gx as f32 + 0.5) / (grid as f32)) * (w - 28.0) + 14.0;
             let cz = ((gz as f32 + 0.5) / (grid as f32)) * (h - 28.0) + 14.0;
-            if !for_air && !obs.terrain.is_terrain_passable(UnitKind::Tank, cx, cz) {
+            if !obs.terrain.is_terrain_passable(UnitKind::Tank, cx, cz) {
                 continue;
             }
             // The hash spreads teammates across distant sectors.
@@ -139,7 +138,7 @@ pub fn pick_ground_combat_target(
     }
     match mem.committed_sector {
         Some((x, z, _)) => (x, z),
-        None => pick_exploration_target(obs, mem, mem.scout_phase, false),
+        None => pick_exploration_target(obs, mem, mem.scout_phase),
     }
 }
 

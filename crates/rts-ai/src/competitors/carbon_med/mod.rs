@@ -59,8 +59,13 @@ impl CompetitorBot for Competitor {
     fn player_id(&self) -> u8 { self.player_id }
     fn team_id(&self) -> u8 { self.team_id }
     fn hear(&mut self, noises: &[ObservedNoise]) {
-        self.memory.pending_noises.clear();
-        self.memory.pending_noises.extend_from_slice(noises);
+        for &n in noises {
+            if self.memory.pending_noises.len() < 48
+                && !self.memory.pending_noises.iter().any(|p| p.kind == n.kind && (p.x - n.x).powi(2) + (p.z - n.z).powi(2) < 16.0)
+            {
+                self.memory.pending_noises.push(n);
+            }
+        }
     }
 
     fn think_observation(&mut self, obs: &BotObservation<'_>) -> Vec<PlayerCommand> {

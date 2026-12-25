@@ -55,7 +55,6 @@ pub struct TacticalMemory {
     pub last_artillery_tick: u32,
     pub last_smoke_tick: u32,
     pub last_ping_tick: u32,
-    pub perimeter_obs_dispatches: u8,
     pub ally_defend_ping: Option<(f32, f32)>,
     pub ally_attack_ping: Option<(f32, f32)>,
     pub seen_ally_players: BTreeSet<u8>,
@@ -74,7 +73,6 @@ pub struct TacticalMemory {
     /// Numbers behind the latest attack or fall-back decision (for `thoughts.rs` only).
     pub wave_call: WaveCall,
     pub wounded_retreat_until: BTreeMap<u32, u32>,
-    pub obs_kite_until: BTreeMap<u32, u32>,
     pub last_order_tick: BTreeMap<u32, u32>,
     pub last_move_target: BTreeMap<u32, (f32, f32)>,
     pub scout_unit_id: Option<u32>,
@@ -83,7 +81,6 @@ pub struct TacticalMemory {
     pub scout_unit_id_2: Option<u32>,
     pub scout_waypoint_idx_2: usize,
     pub early_scout_2_sent: bool,
-    pub perimeter_obs_1: Option<u32>,
     pub recent_enemy_inf_seen: BTreeMap<u32, u32>,
     pub recent_enemy_eng_seen: BTreeMap<u32, u32>,
     pub seen_own_tank_ids: BTreeSet<u32>,
@@ -92,6 +89,9 @@ pub struct TacticalMemory {
     pub home_forest_spots: Vec<(f32, f32)>,
     pub forest_cache_anchor: Option<(f32, f32)>,
     pub heard_noises: Vec<ObservedNoise>,
+    pub recent_tank_shell_pos: Option<(f32, f32, u32)>,
+    pub enemy_tank_pack_est: usize,
+    pub enemy_tank_pack_tick: u32,
     pub intel: EnemyIntel,
 }
 
@@ -126,12 +126,13 @@ impl TacticalMemory {
             let eng = obs.my_units.iter().find(|u| u.id == pb.engineer_id);
             let spawned = obs.my_buildings.iter().any(|b| b.kind == pb.kind && in_r(b.x, b.z, pb.x, pb.z, 9.5));
             let elapsed = obs.tick.saturating_sub(pb.issued_tick);
-            let moving = eng.is_some_and(|e| e.is_busy || e.is_moving() || e.is_working());
+            let moving = eng.is_some_and(|e| e.is_moving() || (e.is_working() && in_r(e.x, e.z, pb.x, pb.z, 12.0)));
+            let stuck_elsewhere = eng.is_some_and(|e| e.is_working() && !in_r(e.x, e.z, pb.x, pb.z, 12.0) && elapsed >= 6);
             if spawned {
                 self.pending_build = None;
                 self.prestaged_site = None;
                 self.build_retry_count = 0;
-            } else if eng.is_none() || (elapsed >= 12 && !moving) || elapsed > if moving { 480 } else { 180 } {
+            } else if eng.is_none() || stuck_elsewhere || (elapsed >= 12 && !moving) || elapsed > if moving { 360 } else { 120 } {
                 self.pending_build = None;
                 self.prestaged_site = None;
                 self.build_retry_count = self.build_retry_count.wrapping_add(1);
@@ -169,7 +170,7 @@ impl TacticalMemory {
         self.ally_defend_ping = latest_ping(MapPingKind::Defend, 240);
         self.ally_attack_ping = latest_ping(MapPingKind::Attack, 220);
 
-        for slot in [&mut self.scout_unit_id, &mut self.scout_unit_id_2, &mut self.perimeter_obs_1] {
+        for slot in [&mut self.scout_unit_id, &mut self.scout_unit_id_2] {
             if slot.is_some_and(|id| !alive_ids.contains(&id)) { *slot = None; }
         }
         for u in obs.my_units.iter().filter(|u| u.kind == UnitKind::Tank) {
@@ -180,7 +181,6 @@ impl TacticalMemory {
             self.last_move_target.retain(|id, _| alive_ids.contains(id));
             self.last_attack_target.retain(|id, _| alive_ids.contains(id));
             self.wounded_retreat_until.retain(|id, u| alive_ids.contains(id) && *u > obs.tick);
-            self.obs_kite_until.retain(|id, u| alive_ids.contains(id) && *u > obs.tick);
         }
 
         for eb in &obs.enemy_buildings {
@@ -196,7 +196,7 @@ impl TacticalMemory {
             self.remembered_scrap.insert(s.id, (s.x, s.z, s.credit_value as u32, obs.tick));
         }
         self.remembered_scrap.retain(|&sid, &mut (sx, sz, _, seen)| {
-            obs.tick.saturating_sub(seen) <= 700 && (obs.fow_at(sx, sz) != FowState::Visible || obs.visible_scrap.iter().any(|s| s.id == sid))
+            obs.tick.saturating_sub(seen) <= 1600 && (obs.fow_at(sx, sz) != FowState::Visible || obs.visible_scrap.iter().any(|s| s.id == sid))
         });
         for e in obs.enemy_units.iter().filter(|e| e.kind != UnitKind::Engineer) {
             let key = ((e.x / 12.0) as i16, (e.z / 12.0) as i16);
@@ -206,8 +206,12 @@ impl TacticalMemory {
             match n.kind {
                 ProjectileKind::TankShell => {
                     self.intel.enemy_has_armor = true;
+                    let t_seen = obs.tick.saturating_sub(n.age_ticks);
                     let key = ((n.x / 12.0) as i16, (n.z / 12.0) as i16);
-                    self.recent_enemy_combat.insert(key, (n.x, n.z, obs.tick.saturating_sub(n.age_ticks)));
+                    self.recent_enemy_combat.insert(key, (n.x, n.z, t_seen));
+                    if self.recent_tank_shell_pos.is_none_or(|(_, _, prev)| t_seen >= prev) {
+                        self.recent_tank_shell_pos = Some((n.x, n.z, t_seen));
+                    }
                 }
                 ProjectileKind::HeliRocket | ProjectileKind::HeliGunTracer => { self.intel.enemy_has_air = true; }
                 ProjectileKind::Bazooka | ProjectileKind::RifleTracer => {
@@ -221,6 +225,19 @@ impl TacticalMemory {
             obs.tick.saturating_sub(seen) <= 360
                 && (obs.fow_at(rx, rz) != FowState::Visible || obs.enemy_units.iter().any(|e| e.kind != UnitKind::Engineer && in_r(e.x, e.z, rx, rz, 16.0)))
         });
+        if self.recent_tank_shell_pos.is_some_and(|(_, _, t)| obs.tick.saturating_sub(t) > 100) {
+            self.recent_tank_shell_pos = None;
+        }
+        let vis_tank_cluster = obs.enemy_units.iter().filter(|e| e.kind == UnitKind::Tank)
+            .map(|e| obs.enemy_units.iter().filter(|o| o.kind == UnitKind::Tank && in_r(e.x, e.z, o.x, o.z, 75.0)).count())
+            .max().unwrap_or(0);
+        if vis_tank_cluster >= self.enemy_tank_pack_est && vis_tank_cluster > 0 {
+            self.enemy_tank_pack_est = vis_tank_cluster;
+            self.enemy_tank_pack_tick = obs.tick;
+        } else if self.enemy_tank_pack_est > 0 && obs.tick.saturating_sub(self.enemy_tank_pack_tick) >= 400 {
+            self.enemy_tank_pack_est = self.enemy_tank_pack_est.saturating_sub(1);
+            self.enemy_tank_pack_tick = obs.tick;
+        }
     }
 
     /// Update committed FoW exploration sector and the Helipad credit-saving latch.
@@ -243,20 +260,11 @@ impl TacticalMemory {
 
         let has_helipad = obs.my_buildings.iter().any(|b| b.kind == BuildingKind::Helipad);
         let fac_cnt = obs.my_buildings.iter().filter(|b| b.kind == BuildingKind::Factory && b.is_complete()).count();
-        let (alive_tanks, alive_inf) = (count_kind(&obs.my_units, UnitKind::Tank), count_kind(&obs.my_units, UnitKind::Infantry));
-        if has_helipad || self.intel.own_under_attack || self.intel.own_bldg_taking_heavy_dmg
-            || (!self.intel.enemy_has_air && (fac_cnt < 2 || alive_tanks < 5 || alive_inf < 3))
-        {
+        let alive_tanks = count_kind(&obs.my_units, UnitKind::Tank);
+        if has_helipad || !self.intel.enemy_has_air || self.intel.own_under_attack || self.intel.own_bldg_taking_heavy_dmg {
             self.saving_helipad_latch = false;
-        } else if fac_cnt >= 1 {
-            let lg = obs.map_width.max(obs.map_height) >= 300;
-            let cr = obs.economy.credits;
-            if (self.intel.enemy_has_air && alive_tanks >= 2 && cr >= 1000.0)
-                || (fac_cnt >= 2 && lg && self.intel.owned_derricks >= 3 && alive_tanks >= 7 && alive_inf >= 4 && cr >= 1500.0)
-                || (fac_cnt >= 2 && self.intel.owned_derricks >= 2 && alive_tanks >= 8 && alive_inf >= 4 && cr >= 1750.0)
-            {
-                self.saving_helipad_latch = true;
-            }
+        } else if fac_cnt >= 1 && alive_tanks >= 2 && obs.economy.credits >= 1000.0 {
+            self.saving_helipad_latch = true;
         }
     }
 

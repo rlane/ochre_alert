@@ -50,7 +50,7 @@ impl PrioritizedCmd {
     pub fn eject_docked(player_id: u8, building_id: u32) -> Self { Self::new(CommandPriority::CriticalSurvival, PlayerCommand::EjectDocked { player_id, building_id }) }
     pub fn artillery(player_id: u8, x: f32, z: f32) -> Self { Self::with_commit(CommandPriority::TacticalMicro, PlayerCommand::ArtilleryCall { player_id, x, z }, CommitAction::ArtilleryStrike { x, z }) }
     pub fn smoke(player_id: u8, x: f32, z: f32) -> Self { Self::with_commit(CommandPriority::TacticalMicro, PlayerCommand::SmokeCall { player_id, x, z }, CommitAction::SmokeStrike { x, z }) }
-    pub fn ping(player_id: u8, kind: MapPingKind, x: f32, z: f32) -> Self { Self::with_commit(CommandPriority::Housekeeping, PlayerCommand::MapPing { player_id, kind, x, z }, CommitAction::MapPingSent) }
+    pub fn ping(player_id: u8, kind: MapPingKind, x: f32, z: f32) -> Self { Self::with_commit(CommandPriority::TacticalMicro, PlayerCommand::MapPing { player_id, kind, x, z }, CommitAction::MapPingSent) }
 
     pub fn move_units(prio: CommandPriority, player_id: u8, unit_ids: Vec<u32>, x: f32, z: f32) -> Self {
         Self::with_commit(prio, PlayerCommand::Move { player_id, unit_ids: unit_ids.clone(), x, z, shift_queue: false }, CommitAction::UnitOrder { unit_ids, kind_tag: ORDER_MOVE, target_id: 0, x, z })
@@ -113,8 +113,7 @@ pub fn admit_and_commit_prioritized(apm: &mut ApmLimiter, mem: &mut TacticalMemo
         if apm.available_budget(tick) == 0 { break; }
         let window_rem = (MAX_APM as usize).saturating_sub(mem.admitted_cmd_ticks.len());
         if pc.priority == CommandPriority::Housekeeping {
-            let (is_ping, is_rally) = (matches!(pc.cmd, PlayerCommand::MapPing { .. }), matches!(pc.cmd, PlayerCommand::SetRally { .. }));
-            if (is_ping && window_rem <= 16) || (!is_rally && window_rem <= 8) { continue; }
+            if !matches!(pc.cmd, PlayerCommand::SetRally { .. }) && window_rem <= 8 { continue; }
         } else if pc.priority == CommandPriority::ArmyMovement && window_rem <= 3 { continue; }
         if apm.try_consume(tick) {
             mem.admitted_cmd_ticks.push_back(tick);

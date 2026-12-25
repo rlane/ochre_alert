@@ -9,6 +9,9 @@ use super::genes::Params;
 use super::intel::{strength, Intel};
 use super::orders::{dist, Orders};
 
+/// Bank that buys a second Factory once four Tanks are out.
+const SECOND_FACTORY_BANK: f32 = 2500.0;
+
 #[derive(Clone, Copy)]
 pub(super) struct Job {
     pub(super) kind: BuildingKind,
@@ -76,7 +79,7 @@ impl Economy {
         let factories = count(obs, BuildingKind::Factory);
         let second = factories == 1
             && (obs.economy.credits >= 2500.0
-                || (obs.economy.credits >= self.params.second_factory_bank && units(obs, UnitKind::Tank) >= 4));
+                || (obs.economy.credits >= SECOND_FACTORY_BANK && units(obs, UnitKind::Tank) >= 4));
         if factories == 0 || second {
             return Some(BuildingKind::Factory);
         }

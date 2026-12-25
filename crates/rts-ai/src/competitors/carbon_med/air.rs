@@ -145,9 +145,8 @@ fn pick_safe_heli_hover(obs: &BotObservation<'_>, mem: &TacticalMemory, heli: &O
                 if e.is_fortified() && de < 30.2 { score -= (30.5 - de) * 46.0; }
                 else if !e.is_moving() && !e.is_fortifying() && de < 29.5 { score -= (29.8 - de) * 32.0; }
                 else if (e.is_moving() || e.is_fortifying()) && de < 13.5 { score -= (14.0 - de) * 8.0; }
-            } else if e.kind == UnitKind::Helicopter && e.rocket_count > 0 {
-                let de = dist_sq(cx, cz, e.x, e.z).sqrt();
-                if de < 22.5 { score -= (23.0 - de) * 30.0; }
+            } else if e.kind == UnitKind::Helicopter && e.rocket_count > 0 && dist_sq(cx, cz, e.x, e.z) < 22.5 * 22.5 {
+                score -= (23.0 - dist_sq(cx, cz, e.x, e.z).sqrt()) * 30.0;
             }
         }
         for &cid in mem.contested_civ_buildings.keys() {
@@ -156,10 +155,7 @@ fn pick_safe_heli_hover(obs: &BotObservation<'_>, mem: &TacticalMemory, heli: &O
                 if de < lim { score -= (lim + 0.3 - de) * 46.0; }
             }
         }
-        for &(ox, oz) in claimed {
-            let dc = dist_sq(cx, cz, ox, oz).sqrt();
-            if dc < 4.5 { score -= (4.5 - dc) * 14.0; }
-        }
+        for &(ox, oz) in claimed { let dc = dist_sq(cx, cz, ox, oz).sqrt(); if dc < 4.5 { score -= (4.5 - dc) * 14.0; } }
         if score > best_score { (best_score, best_pt) = (score, (cx, cz)); }
     }
     best_pt
