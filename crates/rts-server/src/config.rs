@@ -12,6 +12,10 @@ pub const DEFAULT_MAX_MATCHES: u32 = 8;
 /// connected human disconnects so players can rejoin seamlessly (`5 minutes`).
 pub const DEFAULT_EMPTY_MATCH_GRACE_SECS: u64 = 300;
 
+/// Default time a draining server goes on after its last match, so that the final messages arrive
+/// and players of the match can still open a new lobby list.
+pub const DEFAULT_DRAIN_LINGER: Duration = Duration::from_secs(10);
+
 /// TLS certificate chain and private key configuration for serving `wss://`.
 #[derive(Debug, Clone)]
 pub struct TlsConfig {
@@ -26,6 +30,8 @@ pub struct TlsConfig {
 pub struct ServerConfig {
     /// TCP bind address (`127.0.0.1:0` binds an ephemeral OS port for tests/soak).
     pub bind_addr: SocketAddr,
+    /// Listens on this unix socket instead of `bind_addr`. A stale socket file is replaced.
+    pub unix_socket: Option<PathBuf>,
     /// Optional TLS configuration (`Some` serves encrypted `wss://`, `None` serves plain `ws://`).
     pub tls: Option<TlsConfig>,
     /// Fixed simulation tick interval (default: 50 ms = 20 Hz; tunable for fast soak tests).
@@ -35,6 +41,8 @@ pub struct ServerConfig {
     /// Grace window to keep an active in-progress match alive with 0 connected humans
     /// before destroying it and reclaiming its `--max-matches` slot (default: `300s`).
     pub empty_match_grace: Duration,
+    /// How long a draining server must have been without matches before it counts as drained.
+    pub drain_linger: Duration,
     /// Let clients play that were built from another commit.
     pub allow_any_version: bool,
     /// Unit cap of matches created by players (`0` = scale with team size).
@@ -56,10 +64,12 @@ impl Default for ServerConfig {
     fn default() -> Self {
         Self {
             bind_addr: "127.0.0.1:8080".parse().expect("valid default bind addr"),
+            unix_socket: None,
             tls: None,
             tick_interval: Duration::from_millis(50),
             max_matches: DEFAULT_MAX_MATCHES,
             empty_match_grace: Duration::from_secs(DEFAULT_EMPTY_MATCH_GRACE_SECS),
+            drain_linger: DEFAULT_DRAIN_LINGER,
             allow_any_version: false,
             unit_cap_per_player: defaults().economy.unit_cap,
             max_spectators: 16,

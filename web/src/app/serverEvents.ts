@@ -17,6 +17,7 @@ function lobbyEvents(game: Game): NetClientCallbacks {
       if (wasInMatch && !game.lobby.visible) game.lobby.open('join');
       game.lobby.showLobbyError(message);
     },
+    onOtherVersionIsDefault: () => void game.offerUpdate(),
     onLobbyList: (list) => game.lobby.updateLobbyList(list),
     onLobbyDetail: (detail) => game.lobby.updateLobbyDetail(detail),
     onLobbyLeft: (left) => game.lobby.handleLobbyLeft(left),
@@ -30,6 +31,7 @@ function lobbyEvents(game: Game): NetClientCallbacks {
         teamId: session.team_id,
         commanderName: game.lobby.getCommanderName(),
         isSpectator: session.is_spectator,
+        build: game.sim.getGitCommit() ?? undefined,
         savedAt: Date.now(),
       };
       saveMpSession(saved);
@@ -38,6 +40,7 @@ function lobbyEvents(game: Game): NetClientCallbacks {
     onLobbyError: (err) => {
       if (err.code !== 'rejoin_failed') {
         game.lobby.showLobbyError(err.message);
+        if (err.code === 'draining') void game.offerUpdate();
         return;
       }
       const message = err.message || 'Unable to rejoin match.';

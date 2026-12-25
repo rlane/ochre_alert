@@ -1,29 +1,81 @@
-name: Deploy to GitHub Pages
+# Releases a version of the game: a server and a web client that only work with each other.
+#
+# 1. `release` builds both and attaches them to the GitHub release `build-<commit>`.
+# 2. The agent on the game server (deploy/host/agent.py) sees the release and starts that server
+#    next to the ones already running.
+# 3. `publish` waits for that, and then puts the web client online. The agent sees that too, makes
+#    the new server the default, and lets the old one finish its matches.
+#
+# To roll back, run this workflow by hand with the commit of an earlier release.
+name: Release
 
 on:
   push:
     branches: ['master', 'main']
   workflow_dispatch:
+    inputs:
+      rollback_to:
+        description: 'Commit of an earlier release to publish again (empty = release this branch)'
+        default: ''
 
 permissions:
   contents: read
-  pages: write
-  id-token: write
 
 concurrency:
   group: pages
   cancel-in-progress: false
 
+env:
+  GAME_SERVER: wss://ochre-alert.snowfinch-hue.ts.net:8443
+  BASE_PATH: /ochre_alert/
+  GH_TOKEN: ${{ github.token }}
+  GH_REPO: ${{ github.repository }}
+
 jobs:
+  # Runs on every push, whether or not it leads to a release.
   test:
+    if: ${{ !inputs.rollback_to }}
     uses: ./.github/workflows/ci.yml
 
-  build:
-    needs: test
+  changes:
+    if: ${{ !inputs.rollback_to }}
     runs-on: ubuntu-latest
+    outputs:
+      release: ${{ steps.compare.outputs.release }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Look for changes to the game since the last release
+        id: compare
+        run: |
+          release=true
+          last=$(gh release view --json tagName --jq .tagName 2>/dev/null || true)
+          if [ "$GITHUB_EVENT_NAME" = push ] && [[ $last == build-* ]] &&
+            git diff --quiet "$last" HEAD -- . ':!*.md' ':!.agents' ':!.github' ':!ai_arena' ':!deploy' ':!docs' ':!tools'
+          then
+            release=false
+          fi
+          echo "last release: ${last:-none}, release now: $release"
+          echo "release=$release" >> "$GITHUB_OUTPUT"
+
+  release:
+    needs: [test, changes]
+    if: ${{ needs.changes.outputs.release == 'true' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      # The server and the client compare this, so both builds must get the same.
+      - name: Name the version
+        run: |
+          echo "OA_GIT_COMMIT=${GITHUB_SHA::12}" >> "$GITHUB_ENV"
+          echo "VITE_BASE_PATH=${BASE_PATH}v/${GITHUB_SHA::12}/" >> "$GITHUB_ENV"
 
       - name: Setup Rust stable toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -50,6 +102,14 @@ jobs:
       - name: Build WASM (multi-threaded + single-threaded fallback)
         run: ./scripts/build-wasm.sh --both
 
+      # Static, so that it does not depend on the C library of the game server's host.
+      - name: Build server
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y musl-tools
+          rustup target add x86_64-unknown-linux-musl
+          cargo build --release -p rts-server --target x86_64-unknown-linux-musl
+
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
@@ -57,32 +117,88 @@ jobs:
           cache: 'npm'
           cache-dependency-path: web/package-lock.json
 
-      - name: Install frontend dependencies
+      - name: Build web client
         working-directory: web
-        run: npm ci
+        run: |
+          npm ci
+          npm run build
 
-      - name: Typecheck
-        working-directory: web
-        run: npm run typecheck
+      - name: Create release
+        run: |
+          mkdir release
+          cp target/x86_64-unknown-linux-musl/release/rts-server release/
+          ./release/rts-server benchmark --ticks 5 --units 50
+          tar -czf release/web.tar.gz -C web/dist .
+          sum=$(sha256sum release/rts-server | cut -d ' ' -f 1)
+          echo "{\"commit\": \"$OA_GIT_COMMIT\", \"server_sha256\": \"$sum\"}" > release/release.json
+          # When the job runs again, the game server may already use the first build.
+          gh release view "build-$OA_GIT_COMMIT" >/dev/null 2>&1 ||
+            gh release create "build-$OA_GIT_COMMIT" release/* --latest --target "$GITHUB_SHA" \
+              --title "Build $OA_GIT_COMMIT" --notes "Built automatically. The game server and website use it."
 
-      - name: Build production bundle
-        working-directory: web
-        env:
-          VITE_BASE_PATH: /ochre_alert/
-        run: npm run build
+      - name: Delete old releases
+        run: |
+          gh release list --limit 200 --json tagName,createdAt \
+            --jq '[.[] | select(.tagName | startswith("build-"))] | sort_by(.createdAt) | reverse | .[30:][].tagName' |
+            while read -r tag; do gh release delete "$tag" --cleanup-tag --yes; done
 
-      - name: Upload Pages artifact
-        uses: actions/upload-pages-artifact@v3
-        with:
-          path: web/dist
-
-  deploy:
-    needs: build
+  publish:
+    needs: release
+    # `release` is skipped for a rollback.
+    if: ${{ !cancelled() && (needs.release.result == 'success' || inputs.rollback_to) }}
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Choose version
+        env:
+          ROLLBACK_TO: ${{ inputs.rollback_to }}
+        run: |
+          version=${ROLLBACK_TO:-$GITHUB_SHA}
+          version=${version::12}
+          [[ $version =~ ^[0-9a-f]{12}$ ]] || { echo "need at least 12 digits of a commit: $version"; exit 1; }
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+
+      # Players may still be in matches of the builds that were replaced in the last day: all builds
+      # of that day except the newest, and the one before them.
+      - name: Download builds
+        run: |
+          gh release list --limit 100 --json tagName,createdAt --jq '
+            [.[] | select(.tagName | startswith("build-"))] | sort_by(.createdAt) | reverse
+            | (map(select((.createdAt | fromdate) > now - 86400)) | length) as $recent
+            | .[:([$recent + 1, 30] | min)][].tagName | ltrimstr("build-")' > versions
+          echo "$VERSION" >> versions
+          sort -u -o versions versions
+          while read -r version; do
+            mkdir -p "builds/$version"
+            gh release download "build-$version" --pattern web.tar.gz --output "$version.tar.gz"
+            tar -xzf "$version.tar.gz" -C "builds/$version"
+          done < versions
+          node scripts/assemble-site.mjs builds "$VERSION" "$BASE_PATH" site
+
+      # For a rollback the agent only starts the server once the website offers it.
+      - name: Wait for the game server
+        if: ${{ !inputs.rollback_to }}
+        run: node scripts/wait-for-server.mjs "$GAME_SERVER" "$VERSION" 900
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+
       - name: Deploy to GitHub Pages
         id: deployment
         uses: actions/deploy-pages@v4

@@ -1,0 +1,15 @@
+[Unit]
+Description=Ochre Alert game server, version %i
+
+[Service]
+RuntimeDirectory=ochre
+# Other versions have their sockets here too.
+RuntimeDirectoryPreserve=yes
+ExecStart=%h/ochre/versions/%i/rts-server serve --no-tls --listen-unix %t/ochre/%i.sock
+# It shuts down cleanly on SIGINT. SIGUSR1 lets it finish its matches first.
+KillSignal=SIGINT
+TimeoutStopSec=15
+# Not after a clean exit, which means that an old version has finished its last match.
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=yes

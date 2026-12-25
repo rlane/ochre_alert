@@ -45,6 +45,13 @@ jobs:
       - run: rustup show active-toolchain || rustup toolchain install
       - run: ${{ matrix.run }}
 
+  deploy-scripts:
+    name: Deploy scripts
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 -m unittest discover -s deploy/host
+
   web:
     name: Web
     runs-on: ubuntu-latest

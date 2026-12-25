@@ -5,7 +5,7 @@ use std::net::SocketAddr;
 use std::sync::{Arc, Mutex, MutexGuard, RwLock};
 
 use rts_sim::World;
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot, Notify};
 
 use crate::config::MatchSettings;
 use crate::metrics::ServerMetrics;
@@ -24,6 +24,8 @@ pub(crate) struct Shared {
     /// Worlds of all open lobbies and running matches, by match ID.
     pub worlds: RwLock<BTreeMap<u32, SharedWorld>>,
     pub metrics: Mutex<ServerMetrics>,
+    /// Told when a draining server has no matches left.
+    pub drained: Notify,
 }
 
 impl Shared {
@@ -40,6 +42,7 @@ pub(crate) enum ControlEvent {
         reply: oneshot::Sender<Option<u32>>,
     },
     SnapshotReplay(oneshot::Sender<Option<Vec<u8>>>),
+    SetDraining(bool),
     Shutdown,
 }
 
@@ -135,6 +138,17 @@ impl ServerHandle {
             reply,
         });
         rx.await.ok().flatten()
+    }
+
+    /// Starts or stops refusing new matches. Open lobbies can still start, and players can still
+    /// rejoin running matches.
+    pub fn set_draining(&self, draining: bool) {
+        let _ = self.control_tx.send(ControlEvent::SetDraining(draining));
+    }
+
+    /// Waits until the server drains and its last match is over. It goes on running.
+    pub async fn drained(&self) {
+        self.shared.drained.notified().await;
     }
 
     /// Cleanly shuts down the server and returns final metrics + optional Zstd replay bytes.

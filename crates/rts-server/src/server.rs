@@ -3,13 +3,19 @@
 //! One task, [`ServerCore`], owns all lobbies and matches. Each socket has tasks of its own that
 //! exchange messages with it, so that a slow client cannot hold up the others.
 
+use std::io;
+use std::net::SocketAddr;
 use std::sync::Arc;
 
-use tokio::net::TcpListener;
+use tokio::io::{AsyncRead, AsyncWrite};
+use tokio::net::{TcpListener, TcpStream};
+#[cfg(unix)]
+use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::{mpsc, oneshot};
+use tokio_rustls::TlsAcceptor;
 
 use crate::config::ServerConfig;
-use crate::connection::handle_ws_connection;
+use crate::connection::{handle_ws_connection, InboundEvent};
 use crate::core::ServerCore;
 use crate::handle::{ServerHandle, Shared};
 use crate::tls::load_tls_acceptor;
@@ -26,8 +32,7 @@ impl GameServer {
         };
         let tls_enabled = tls_acceptor.is_some();
 
-        let listener = TcpListener::bind(config.bind_addr).await?;
-        let addr = listener.local_addr()?;
+        let (listener, addr) = Listener::bind(&config).await?;
 
         let shared = Arc::new(Shared::default());
 
@@ -42,30 +47,20 @@ impl GameServer {
                 tokio::select! {
                     _ = &mut accept_shutdown_rx => break,
                     res = listener.accept() => {
-                        match res {
-                            Ok((stream, _peer)) => {
-                                let conn_id = next_conn_id;
-                                next_conn_id = next_conn_id.wrapping_add(1).max(1);
-                                let tx = accept_tx.clone();
-                                let acceptor = tls_acceptor.clone();
-                                tokio::spawn(async move {
-                                    let _ = stream.set_nodelay(true);
-                                    match acceptor {
-                                        Some(tls) => match tls.accept(stream).await {
-                                            Ok(tls_stream) => {
-                                                handle_ws_connection(conn_id, tls_stream, tx).await;
-                                            }
-                                            Err(_) => {
-                                                // TLS handshake failed (e.g., plain ws:// probe); drop quietly.
-                                            }
-                                        },
-                                        None => {
-                                            handle_ws_connection(conn_id, stream, tx).await;
-                                        }
-                                    }
-                                });
+                        let Ok(stream) = res else { break };
+                        let conn_id = next_conn_id;
+                        next_conn_id = next_conn_id.wrapping_add(1).max(1);
+                        let tx = accept_tx.clone();
+                        let tls = tls_acceptor.clone();
+                        match stream {
+                            Stream::Tcp(stream) => {
+                                let _ = stream.set_nodelay(true);
+                                tokio::spawn(serve_connection(conn_id, stream, tls, tx));
                             }
-                            Err(_) => break,
+                            #[cfg(unix)]
+                            Stream::Unix(stream) => {
+                                tokio::spawn(serve_connection(conn_id, stream, tls, tx));
+                            }
                         }
                     }
                 }
@@ -88,5 +83,69 @@ impl GameServer {
             control_tx,
             join_handle,
         })
+    }
+}
+
+enum Stream {
+    Tcp(TcpStream),
+    #[cfg(unix)]
+    Unix(UnixStream),
+}
+
+enum Listener {
+    Tcp(TcpListener),
+    #[cfg(unix)]
+    Unix(UnixListener),
+}
+
+impl Listener {
+    /// Also returns the address, which means nothing for a unix socket.
+    async fn bind(config: &ServerConfig) -> io::Result<(Self, SocketAddr)> {
+        let Some(path) = &config.unix_socket else {
+            let listener = TcpListener::bind(config.bind_addr).await?;
+            let addr = listener.local_addr()?;
+            return Ok((Self::Tcp(listener), addr));
+        };
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::FileTypeExt;
+            // A server that crashed leaves its socket file behind, and binding would fail.
+            if std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_socket()) {
+                std::fs::remove_file(path)?;
+            }
+            Ok((Self::Unix(UnixListener::bind(path)?), config.bind_addr))
+        }
+        #[cfg(not(unix))]
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            format!("no unix sockets here: {}", path.display()),
+        ))
+    }
+
+    async fn accept(&self) -> io::Result<Stream> {
+        match self {
+            Self::Tcp(listener) => Ok(Stream::Tcp(listener.accept().await?.0)),
+            #[cfg(unix)]
+            Self::Unix(listener) => Ok(Stream::Unix(listener.accept().await?.0)),
+        }
+    }
+}
+
+async fn serve_connection<S>(
+    conn_id: u64,
+    stream: S,
+    tls: Option<TlsAcceptor>,
+    inbound_tx: mpsc::UnboundedSender<InboundEvent>,
+) where
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
+    match tls {
+        // A failed handshake is dropped quietly (e.g., a plain ws:// probe).
+        Some(tls) => {
+            if let Ok(stream) = tls.accept(stream).await {
+                handle_ws_connection(conn_id, stream, inbound_tx).await;
+            }
+        }
+        None => handle_ws_connection(conn_id, stream, inbound_tx).await,
     }
 }

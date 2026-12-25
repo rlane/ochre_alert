@@ -1,5 +1,5 @@
 import { DEFAULT_GAME_SERVER_HOST, resolveGameServerUrl } from './serverUrl';
-import { hasUncommittedChanges, versionProblem } from './serverVersion';
+import { commitOf, hasUncommittedChanges, versionedServerUrl, versionProblem } from './serverVersion';
 import {
   ABI_VERSION,
   BUILDING_FOOTPRINTS,
@@ -97,11 +97,18 @@ export type ConnectionPhase =
 
 export type LobbyServerStatus = 'connecting' | 'connected' | 'offline' | 'incompatible';
 
+/** How often the lobby looks again for a server of its version. */
+const VERSION_RETRY_MS = 10_000;
+/** After this many attempts, a second apart, a match counts as lost. */
+const MAX_VERSION_SEARCHES_IN_MATCH = 10;
+
 export interface NetClientCallbacks {
   onPhaseChange?: (phase: ConnectionPhase, detail?: string) => void;
   onServerStatus?: (status: LobbyServerStatus) => void;
-  /** The server runs another version of the game, so the client has disconnected. */
+  /** No server of this version was found. The lobby keeps looking, but a match is lost. */
   onIncompatibleServer?: (message: string, wasInMatch: boolean) => void;
+  /** Connected to a server of this version, but the host runs another one by default. */
+  onOtherVersionIsDefault?: () => void;
   onLobbyList?: (list: LobbyListMessage) => void;
   onLobbyDetail?: (detail: LobbyDetailMessage) => void;
   onLobbyLeft?: (left: LobbyLeftMessage) => void;
@@ -288,6 +295,14 @@ export class NetClient implements CommandSink {
   private ws: WebSocket | null = null;
   /** The server on the open connection runs the same version as this client. */
   private isServerChecked = false;
+  /**
+   * Whether to connect to the address of this version. A host that runs several versions side by
+   * side has its default one at the plain address.
+   */
+  private useVersionedUrl = false;
+  /** Why the server at the plain address is unsuitable, until a suitable one is found. */
+  private versionMismatch: string | null = null;
+  private failedVersionSearches = 0;
   private readonly callbacks: NetClientCallbacks;
   private reconnectAttempts = 0;
   private reconnectTimer: number | null = null;
@@ -366,6 +381,7 @@ export class NetClient implements CommandSink {
     }
 
     this.serverUrl = url;
+    this.forgetServerVersion();
     this.openLobbySocket(url, false);
   }
 
@@ -377,7 +393,9 @@ export class NetClient implements CommandSink {
     }
 
     try {
-      const ws = new WebSocket(url);
+      const commit = commitOf(this.getClientBuild());
+      const isVersioned = this.useVersionedUrl && commit !== null;
+      const ws = new WebSocket(isVersioned ? versionedServerUrl(url, commit) : url);
       ws.binaryType = 'arraybuffer';
       this.ws = ws;
 
@@ -407,6 +425,13 @@ export class NetClient implements CommandSink {
           this.ws = null;
         }
         this.stopPingLoop();
+        if (this.useVersionedUrl && !this.isServerChecked) {
+          this.useVersionedUrl = false;
+          if (this.versionMismatch !== null) {
+            this.handleMissingVersion(this.versionMismatch);
+            return;
+          }
+        }
         this.setServerStatus('offline');
         if (this.intentionalDisconnect) {
           this.setPhase('DISCONNECTED');
@@ -479,6 +504,7 @@ export class NetClient implements CommandSink {
       return;
     }
 
+    if (this.serverUrl !== url) this.forgetServerVersion();
     this.serverUrl = url;
     this.pendingRejoin = { matchId, reconnectToken, commanderName };
     if (this.ws && this.ws.readyState === WebSocket.CONNECTING) {
@@ -492,13 +518,19 @@ export class NetClient implements CommandSink {
     const clientBuild = this.getClientBuild();
     const problem = versionProblem(info, clientBuild);
     if (problem) {
-      const wasInMatch = this.phase === 'IN_MATCH' || this.phase === 'RECONNECTING';
-      // Trying again is useless until one of the two is updated.
-      this.disconnect(true);
-      this.setServerStatus('incompatible');
-      this.callbacks.onIncompatibleServer?.(problem, wasInMatch);
+      this.closeSocketOnly();
+      if (this.useVersionedUrl || commitOf(clientBuild) === null) {
+        this.useVersionedUrl = false;
+        this.handleMissingVersion(problem);
+      } else {
+        this.versionMismatch = problem;
+        this.useVersionedUrl = true;
+        this.openLobbySocket(this.serverUrl, true);
+      }
       return;
     }
+    this.versionMismatch = null;
+    this.failedVersionSearches = 0;
     if (hasUncommittedChanges(info?.git_commit) || hasUncommittedChanges(clientBuild)) {
       console.warn(
         `The server or this client has uncommitted changes, so they may differ (server ${info?.git_commit}, client ${clientBuild}).`
@@ -507,6 +539,7 @@ export class NetClient implements CommandSink {
     this.isServerChecked = true;
     this.setServerStatus('connected');
     this.startPingLoop();
+    if (this.useVersionedUrl) this.callbacks.onOtherVersionIsDefault?.();
     if (this.pendingRejoin) {
       const req = this.pendingRejoin;
       this.pendingRejoin = null;
@@ -533,7 +566,33 @@ export class NetClient implements CommandSink {
     this.sendLobbyJson({ type: 'list_lobbies' });
   }
 
-  private scheduleLobbyRetry(): void {
+  private forgetServerVersion(): void {
+    this.useVersionedUrl = false;
+    this.versionMismatch = null;
+    this.failedVersionSearches = 0;
+  }
+
+  /** The host has no server of this version, at least not now. */
+  private handleMissingVersion(problem: string): void {
+    this.versionMismatch = null;
+    this.failedVersionSearches++;
+    const wasInMatch = this.phase === 'IN_MATCH' || this.phase === 'RECONNECTING';
+    if (wasInMatch && this.failedVersionSearches < MAX_VERSION_SEARCHES_IN_MATCH) {
+      this.scheduleReconnect(); // Its server may just be restarting.
+      return;
+    }
+    if (wasInMatch || !this.lobbyAutoRetry) {
+      this.disconnect(true);
+    } else {
+      if (this.serverStatus !== 'incompatible') this.setServerStatus('offline');
+      this.setPhase('DISCONNECTED', 'Different version · retrying');
+      this.scheduleLobbyRetry(VERSION_RETRY_MS);
+    }
+    this.setServerStatus('incompatible');
+    this.callbacks.onIncompatibleServer?.(problem, wasInMatch);
+  }
+
+  private scheduleLobbyRetry(delayMs = 1000): void {
     this.clearLobbyRetryTimer();
     this.lobbyRetryTimer = window.setTimeout(() => {
       this.lobbyRetryTimer = null;
@@ -542,7 +601,7 @@ export class NetClient implements CommandSink {
         return;
       }
       this.openLobbySocket(this.serverUrl, true);
-    }, 1000);
+    }, delayMs);
   }
 
   private clearLobbyRetryTimer(): void {

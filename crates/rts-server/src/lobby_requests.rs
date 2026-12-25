@@ -124,6 +124,12 @@ impl ServerCore {
     }
 
     fn create_match(&mut self, conn_id: u64, new: NewLobby) -> LobbyResult {
+        if self.is_draining {
+            return Err(LobbyError::new(
+                "draining",
+                "A new version of the game is out. Update to host a match.",
+            ));
+        }
         self.leave_for_another_lobby(conn_id)?;
         let spectators = self.config.max_spectators;
         let Some(match_id) = self.add_lobby(|id| Lobby::hosted(id, conn_id, new, spectators))

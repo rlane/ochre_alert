@@ -5,6 +5,8 @@ import { InputController } from '../input/inputController';
 import { loadSavedMpSession } from '../net/mpSessionStorage';
 import { NetClient } from '../net/netClient';
 import { ReplayPlayer } from '../net/replayPlayer';
+import { commitOf } from '../net/serverVersion';
+import { pageOfBuild, publishedCommit } from '../net/webBuilds';
 import { SceneRenderer } from '../renderer/sceneRenderer';
 import { GameConsole } from '../ui/console';
 import { HudOverlay } from '../ui/hud';
@@ -16,6 +18,9 @@ import { PauseControl } from './pause';
 import { PerfStats } from './perfStats';
 import { serverEventHandlers } from './serverEvents';
 import { hudHandlers, inputHandlers, lobbyHandlers } from './uiEvents';
+
+/** Longer than the game server keeps an old version running for its last matches. */
+const MAX_OLD_MATCH_AGE_MS = 6 * 3600 * 1000;
 
 export interface GameDom {
   canvas: HTMLCanvasElement;
@@ -88,12 +93,35 @@ export class Game {
     this.hud.botThoughts.add(thought);
   }
 
+  /** Tells the player if the website has a newer build than this one. */
+  public async offerUpdate(): Promise<void> {
+    const newest = await publishedCommit();
+    if (newest !== null && newest !== commitOf(this.sim.getGitCommit())) this.lobby.offerUpdate();
+  }
+
+  private offerRejoin(): void {
+    const saved = loadSavedMpSession();
+    if (!saved) return;
+    const build = commitOf(saved.build);
+    if (build === null || build === commitOf(this.sim.getGitCommit())) {
+      this.lobby.setSavedSession(saved);
+      return;
+    }
+    // The match started before an update, and only the build of that time can go back to it.
+    if (Date.now() - saved.savedAt > MAX_OLD_MATCH_AGE_MS) {
+      this.session.forgetSavedSession();
+      return;
+    }
+    void pageOfBuild(build).then((page) => {
+      if (page !== null) this.lobby.offerRejoinInOtherBuild(saved.matchName, page);
+    });
+  }
+
   /** Opens the lobby. The match behind it stays paused until the user starts one. */
   public async start(): Promise<void> {
     this.session.lookAtHomeBase();
     this.lobby.setAiCatalog(this.sim.getAiCatalog());
-    const savedSession = loadSavedMpSession();
-    if (savedSession) this.lobby.setSavedSession(savedSession);
+    this.offerRejoin();
     await this.pause.set(true);
     this.lobby.openStartup();
     this.frames.start();

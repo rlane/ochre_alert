@@ -19,6 +19,7 @@ ai_arena/claude_sessions/
 .env.*.local
 .DS_Store
 *.swp
+__pycache__/
 *.swo
 *~
 

@@ -30,7 +30,7 @@ cd web && npm install && npm run build
 cargo build --release -p rts-server
 ```
 
-The web client only connects to a server that was built from the same git commit, so deploy both together. Build from a git checkout, or set `OA_GIT_COMMIT` for both builds. `rts-server --allow-any-version` turns the check off, for example while developing.
+The web client only connects to a server that was built from the same git commit. Build from a git checkout, or set `OA_GIT_COMMIT` for both builds. `rts-server --allow-any-version` turns the check off, for example while developing.
 
 ## Test
 
@@ -102,6 +102,10 @@ rts-server bugreport export match.oareplay --tick 200 --out report.oabug.json
 # Headless simulation benchmark
 rts-server benchmark --ticks 40 --units 2000
 ```
+
+## Deployment
+
+Every push to `master` that changes the game releases it. Several versions of the server run side by side, so an update neither locks players out nor ends their matches. See [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md).
 
 ## Design Documentation
 

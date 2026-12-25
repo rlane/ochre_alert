@@ -56,6 +56,10 @@ pub(crate) struct ServerCore {
     layout_rx: mpsc::UnboundedReceiver<FinishedLayout>,
     next_match_id: u32,
     last_finished_replay: Option<ReplayRecorder>,
+    /// No new matches, because a newer version of the server takes over.
+    pub(crate) is_draining: bool,
+    /// Since when a draining server has been without matches.
+    drained_since: Option<Instant>,
 }
 
 impl ServerCore {
@@ -70,6 +74,8 @@ impl ServerCore {
             layout_rx,
             next_match_id: 1,
             last_finished_replay: None,
+            is_draining: false,
+            drained_since: None,
         }
     }
 
@@ -94,6 +100,10 @@ impl ServerCore {
                     Some(ControlEvent::SnapshotReplay(reply)) => {
                         let _ = reply.send(self.encode_replay());
                     }
+                    Some(ControlEvent::SetDraining(draining)) => {
+                        self.is_draining = draining;
+                        self.drained_since = None;
+                    }
                     Some(ControlEvent::Shutdown) | None => break,
                 },
 
@@ -112,6 +122,7 @@ impl ServerCore {
                         self.handle_inbound(more);
                     }
                     self.step_matches();
+                    self.check_drained();
                 }
             }
         }
@@ -365,6 +376,17 @@ impl ServerCore {
             self.remove_match(match_id);
         }
         !abandoned.is_empty()
+    }
+
+    fn check_drained(&mut self) {
+        if !self.is_draining || !self.matches.is_empty() {
+            self.drained_since = None;
+            return;
+        }
+        let since = *self.drained_since.get_or_insert_with(Instant::now);
+        if since.elapsed() >= self.config.drain_linger {
+            self.shared.drained.notify_one();
+        }
     }
 
     fn step_matches(&mut self) {

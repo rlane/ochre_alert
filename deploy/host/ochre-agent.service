@@ -1,0 +1,9 @@
+[Unit]
+Description=Start and stop versions of the Ochre Alert game server
+
+[Service]
+Type=oneshot
+RuntimeDirectory=ochre
+RuntimeDirectoryPreserve=yes
+ExecStart=/usr/bin/python3 %h/ochre/agent.py
+TimeoutStartSec=5min

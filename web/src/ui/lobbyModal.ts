@@ -12,6 +12,7 @@ import {
 import type { SavedMultiplayerSession } from '../net/mpSessionStorage';
 import { DEFAULT_GAME_SERVER_HOST, normalizeServerHost } from '../net/serverUrl';
 import type { LobbyServerStatus } from '../net/netClient';
+import { openNewestBuild } from '../net/webBuilds';
 import {
   SUPPORTED_MAP_SIZES,
   defaultMapSizeForPlayers,
@@ -149,6 +150,8 @@ export class LobbyModal {
   /** The next click on "Leave Match" leaves; the first one only asks. */
   private isLeaveMatchArmed = false;
   private rejoinBannerEl!: HTMLElement;
+  /** The page to rejoin a match on that another build of the game played. */
+  private otherBuildMatch: { name: string; page: string } | null = null;
   private rejoinTextEl!: HTMLElement;
   private rejoinBtn!: HTMLButtonElement;
   private rejoinDismissBtn!: HTMLButtonElement;
@@ -275,6 +278,16 @@ export class LobbyModal {
           <div class="lobby-rejoin-actions">
             <button class="cmd-btn cmd-primary" id="lobby-rejoin-btn">Rejoin</button>
             <button class="cmd-btn lobby-rejoin-dismiss" id="lobby-rejoin-dismiss">Dismiss</button>
+          </div>
+        </div>
+
+        <div id="lobby-update-banner" class="lobby-rejoin-banner hidden">
+          <div class="lobby-rejoin-info">
+            <span class="lobby-rejoin-dot"></span>
+            <span class="lobby-rejoin-text">A new version of the game is out.</span>
+          </div>
+          <div class="lobby-rejoin-actions">
+            <button class="cmd-btn cmd-primary" id="lobby-update-btn">Update</button>
           </div>
         </div>
 
@@ -695,7 +708,22 @@ export class LobbyModal {
       ) ?? null;
   }
 
+  public offerUpdate(): void {
+    this.root.querySelector('#lobby-update-banner')!.classList.remove('hidden');
+  }
+
+  public offerRejoinInOtherBuild(name: string, page: string): void {
+    this.otherBuildMatch = { name, page };
+    this.renderRejoinBanner();
+  }
+
   private renderRejoinBanner(): void {
+    if (this.otherBuildMatch && !this.savedSession && this.currentLobby === null) {
+      this.rejoinTextEl.textContent = 'Match in progress · older version';
+      this.rejoinBtn.textContent = `Rejoin "${this.otherBuildMatch.name}"`;
+      this.rejoinBannerEl.classList.remove('hidden');
+      return;
+    }
     if (!this.savedSession || !this.liveRejoinEntry || this.currentLobby !== null) {
       this.rejoinBannerEl.classList.add('hidden');
       return;
@@ -1120,7 +1148,14 @@ export class LobbyModal {
     this.commanderNameInput.addEventListener('change', () => persistName(true));
 
     // Rejoin Banner actions
+    this.root
+      .querySelector('#lobby-update-btn')!
+      .addEventListener('click', () => void openNewestBuild());
     this.rejoinBtn.addEventListener('click', () => {
+      if (this.otherBuildMatch && !this.savedSession) {
+        window.location.assign(this.otherBuildMatch.page);
+        return;
+      }
       if (!this.savedSession) return;
       this.clearAllErrors();
       this.commanderName = saveCommanderName(this.commanderNameInput.value);
@@ -1128,6 +1163,7 @@ export class LobbyModal {
       this.callbacks.onRejoinMatch(this.savedSession);
     });
     this.rejoinDismissBtn.addEventListener('click', () => {
+      this.otherBuildMatch = null;
       this.savedSession = null;
       this.liveRejoinEntry = null;
       this.renderRejoinBanner();
@@ -1444,7 +1480,7 @@ export class LobbyModal {
         : this.serverStatus === 'connecting'
           ? 'Connecting…'
           : this.serverStatus === 'incompatible'
-            ? 'Different version'
+            ? 'Different version · retrying'
             : 'Offline · retrying';
     const cls =
       this.serverStatus === 'connected'
@@ -1485,7 +1521,7 @@ export class LobbyModal {
         this.serverStatus === 'connecting'
           ? 'Connecting to game server…'
           : this.serverStatus === 'incompatible'
-            ? 'This server runs a different version of the game.'
+            ? 'This server runs a different version of the game. Looking again every 10s…'
             : 'Game server offline — retrying every 1s…';
       this.joinLobbyListEl.innerHTML = `<div class="mp-empty-state">${copy}</div>`;
       return;

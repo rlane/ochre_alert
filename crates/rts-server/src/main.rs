@@ -99,6 +99,10 @@ struct ServeArgs {
     #[arg(long, conflicts_with_all = ["tls_cert", "tls_key"])]
     no_tls: bool,
 
+    /// Listen on a unix socket instead of a TCP port, behind a reverse proxy
+    #[arg(long, value_name = "PATH", requires = "no_tls", conflicts_with_all = ["bind", "port"])]
+    listen_unix: Option<PathBuf>,
+
     /// Let clients play that were built from another commit. They may show a wrong match
     #[arg(long)]
     allow_any_version: bool,
@@ -232,6 +236,9 @@ async fn main() {
 }
 
 async fn run_serve(args: ServeArgs) {
+    // First of all, because an unhandled signal would end the process.
+    let mut drain_signals = DrainSignals::new();
+
     let bind_addr = match resolve_bind_addr(&args.bind, args.port) {
         Ok(addr) => addr,
         Err(err) => {
@@ -250,6 +257,7 @@ async fn run_serve(args: ServeArgs) {
 
     let cfg = ServerConfig {
         bind_addr,
+        unix_socket: args.listen_unix.clone(),
         tls,
         max_matches: args.max_matches,
         empty_match_grace: Duration::from_secs(args.empty_match_grace_secs),
@@ -261,14 +269,21 @@ async fn run_serve(args: ServeArgs) {
     let handle = match GameServer::spawn(cfg).await {
         Ok(h) => h,
         Err(err) => {
-            eprintln!("Failed to start Ochre Alert server on {bind_addr}: {err}");
+            let place = match &args.listen_unix {
+                Some(path) => path.display().to_string(),
+                None => bind_addr.to_string(),
+            };
+            eprintln!("Failed to start Ochre Alert server on {place}: {err}");
             std::process::exit(1);
         }
     };
 
     println!(
         "Ochre Alert authoritative server listening on {} | commit={} | proto=v{} | tls={} | tick={}Hz | max_matches={} | empty_grace={}s | parallel={}",
-        handle.ws_url(),
+        match &args.listen_unix {
+            Some(path) => format!("unix:{}", path.display()),
+            None => handle.ws_url(),
+        },
         GIT_COMMIT,
         PROTOCOL_VERSION,
         handle.is_tls(),
@@ -292,7 +307,22 @@ async fn run_serve(args: ServeArgs) {
         );
     }
 
-    let _ = tokio::signal::ctrl_c().await;
+    loop {
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => break,
+            _ = handle.drained() => {
+                println!("Drained: no matches left.");
+                break;
+            }
+            draining = drain_signals.next() => {
+                println!("{}", if draining { "Draining: no new matches." } else { "Accepting new matches." });
+                handle.set_draining(draining);
+            }
+        }
+    }
+    if let Some(path) = &args.listen_unix {
+        let _ = std::fs::remove_file(path);
+    }
     println!("Shutting down Ochre Alert server...");
     let report = handle.shutdown().await;
     println!(
@@ -304,6 +334,47 @@ async fn run_serve(args: ServeArgs) {
         report.metrics.bytes_sent_total,
         report.metrics.reconnects_completed,
     );
+}
+
+/// `SIGUSR1` makes the server drain: it takes no new matches and exits after the last one.
+/// `SIGUSR2` takes that back.
+#[cfg(unix)]
+struct DrainSignals {
+    drain: tokio::signal::unix::Signal,
+    resume: tokio::signal::unix::Signal,
+}
+
+#[cfg(unix)]
+impl DrainSignals {
+    fn new() -> Self {
+        use tokio::signal::unix::{signal, SignalKind};
+        Self {
+            drain: signal(SignalKind::user_defined1()).expect("handle SIGUSR1"),
+            resume: signal(SignalKind::user_defined2()).expect("handle SIGUSR2"),
+        }
+    }
+
+    /// Waits for a signal and returns whether to drain.
+    async fn next(&mut self) -> bool {
+        tokio::select! {
+            _ = self.drain.recv() => true,
+            _ = self.resume.recv() => false,
+        }
+    }
+}
+
+#[cfg(not(unix))]
+struct DrainSignals;
+
+#[cfg(not(unix))]
+impl DrainSignals {
+    fn new() -> Self {
+        Self
+    }
+
+    async fn next(&mut self) -> bool {
+        std::future::pending().await
+    }
 }
 
 fn run_replay(action: ReplayAction) {

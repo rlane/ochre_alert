@@ -18,6 +18,8 @@ export interface SavedMultiplayerSession {
   teamId: number;
   commanderName: string;
   isSpectator?: boolean;
+  /** The build that played the match. No other build can go back to it. */
+  build?: string;
   savedAt: number;
 }
 
@@ -53,6 +55,7 @@ export function loadSavedMpSession(): SavedMultiplayerSession | null {
           ? parsed.commanderName.trim()
           : 'Commander',
       isSpectator: Boolean(parsed.isSpectator),
+      ...(typeof parsed.build === 'string' ? { build: parsed.build } : {}),
       savedAt: typeof parsed.savedAt === 'number' ? parsed.savedAt : Date.now(),
     };
   } catch {
@@ -71,6 +74,7 @@ export function saveMpSession(session: SavedMultiplayerSession): void {
       teamId: session.teamId,
       commanderName: session.commanderName.trim() || 'Commander',
       isSpectator: Boolean(session.isSpectator),
+      ...(session.build ? { build: session.build } : {}),
       savedAt: session.savedAt || Date.now(),
     };
     window.localStorage.setItem(MP_SESSION_STORAGE_KEY, JSON.stringify(clean));

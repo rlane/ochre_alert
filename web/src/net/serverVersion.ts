@@ -4,7 +4,7 @@ import type { ServerInfoMessage } from './netProtocol';
 const DIRTY = '-dirty';
 
 /** The commit without the suffix, or null if the build doesn't know its commit. */
-function commitOf(build: string | null | undefined): string | null {
+export function commitOf(build: string | null | undefined): string | null {
   const commit = (build ?? '').trim().replace(DIRTY, '').toLowerCase();
   return /^[0-9a-f]{7,40}$/.test(commit) ? commit : null;
 }
@@ -27,9 +27,14 @@ export function versionProblem(
   const name = (commit: string | null) => commit?.slice(0, 7) ?? 'unknown';
   return (
     `This server runs a different version of the game (server ${name(serverCommit)}, ` +
-    `you ${name(clientCommit)}). Reload the page to get the latest version. ` +
-    'If that does not help, the server needs an update.'
+    `you ${name(clientCommit)}). It may be in the middle of an update. ` +
+    'Reload the page to get the latest version.'
   );
+}
+
+/** Where a host that runs several versions of the server side by side has the one for `commit`. */
+export function versionedServerUrl(url: string, commit: string): string {
+  return `${url.replace(/\/+$/, '')}/v/${commit}`;
 }
 
 /** Whether a build that passed `versionProblem` might still differ from the other one. */

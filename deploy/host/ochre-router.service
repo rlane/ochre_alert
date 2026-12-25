@@ -1,0 +1,12 @@
+[Unit]
+Description=Ochre Alert router to the game server of each version
+
+[Service]
+RuntimeDirectory=ochre
+RuntimeDirectoryPreserve=yes
+ExecStart=/usr/sbin/nginx -e stderr -c %h/ochre/nginx.conf -g "daemon off;"
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=default.target
