@@ -2,8 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use rts_sim::types::UnitKind;
-use rts_sim::PlayerCommand;
+use rts_sim::types::{PlayerCommand, UnitKind};
 
 use crate::apm::CommandPriority;
 use crate::observe::BotObservation;
@@ -132,6 +131,7 @@ pub fn command_unit_ids(c: &PlayerCommand) -> Vec<u32> {
 pub fn command_priority(obs: &BotObservation<'_>, c: &PlayerCommand) -> CommandPriority {
     match c {
         PlayerCommand::RepairAtBuilding { .. }
+        | PlayerCommand::ArtilleryCall { .. }
         | PlayerCommand::Fortify { .. } => CommandPriority::CriticalSurvival,
         PlayerCommand::BuildOrder { .. } | PlayerCommand::QueueUnit { .. } => CommandPriority::MacroProduction,
         PlayerCommand::Move { unit_ids, .. } if unit_ids.len() == 1 => {

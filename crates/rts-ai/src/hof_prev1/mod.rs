@@ -1,10 +1,11 @@
-//! Frozen Hall-of-Fame anchor `hof:prev1` (`hof_r13_opus`): Round 13 #1 `opus_med` @ `c501ce1`.
+//! Frozen Hall-of-Fame anchor `hof:prev1` (`hof_r14_opus`): Round 14 #1 `opus_med` @ `8b91eff`.
 //!
 //! Most recent winner: arena Elo is anchored on it at `1900.0`.
-//! This is the exact Round 13 tournament version (including its evolved genome, if any).
+//! This is the exact Round 14 tournament version (including its evolved genome, if any).
 //! It is frozen, so `rts-arena evolve` never tunes it. Do not edit.
 //! Gated behind the `hof_anchors` Cargo feature so routine worker builds stay fast.
 
+pub mod barrage;
 pub mod derricks;
 pub mod engineers;
 pub mod genes;
@@ -77,9 +78,7 @@ impl Competitor {
             apm: ApmLimiter::default(),
         }
     }
-}
 
-impl Competitor {
     /// Restores the bookkeeping of a command the APM cap dropped, except for units in `kept`.
     fn roll_back(&mut self, c: &PlayerCommand, kept: &BTreeSet<u32>, snap: &TacticalMemory) {
         let mem = &mut self.memory;
@@ -117,11 +116,11 @@ impl EvolvableBot for Competitor {
 
 impl CompetitorBot for Competitor {
     fn id(&self) -> &'static str {
-        "hof_r13_opus"
+        "hof_r14_opus"
     }
 
     fn display_name(&self) -> &'static str {
-        "HoF Prev1 (R13 #1 opus_med)"
+        "HoF Prev1 (R14 #1 opus_med)"
     }
 
     fn player_id(&self) -> u8 {
@@ -157,7 +156,8 @@ impl CompetitorBot for Competitor {
 
         let mut cmds = Vec::new();
         let full_tech = self.difficulty != BotDifficulty::Easy;
-        let credits = obs.economy.credits.max(0.0);
+        let mut credits = obs.economy.credits.max(0.0);
+        credits -= barrage::call_barrage(obs, mem, &mut cmds);
         planner::plan_production(obs, mem, credits, full_tech, &mut cmds);
         engineers::micro_engineers(obs, mem, credits, full_tech, &mut cmds);
         scout::scout_home_half(obs, mem, &mut cmds);

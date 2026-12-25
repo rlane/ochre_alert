@@ -3,6 +3,7 @@
 use rts_sim::types::{BuildingKind, PlayerCommand, UnitKind};
 use rts_sim::vars::DefaultStats;
 
+use super::barrage::war_chest;
 use super::derricks::open_derricks;
 use super::geom::*;
 use super::memory::TacticalMemory;
@@ -13,6 +14,8 @@ use crate::planner::is_valid_build_site;
 /// Share of the unit cap (in supply) that each kind may fill.
 const TANK_CAP_RATIO: f32 = 0.52;
 const INF_CAP_RATIO: f32 = 0.42;
+/// Own Infantry above which spare credits wait for Tanks instead.
+const INF_SCREEN: usize = 8;
 /// Enemies this close to one of our buildings count as attackers.
 const UNDER_ATTACK_R: f32 = 38.0;
 
@@ -151,7 +154,8 @@ pub fn plan_production(
     let mut c = Census::take(obs, mem, unit_cap - used);
     let saving = tech_savings(obs, &c, credits, full_tech);
     let avail = if c.serious_attack { credits } else { (credits - saving).max(0.0) };
-    let mut purse = Purse { budget: credits, avail };
+    let chest = war_chest(obs, mem, c.tanks);
+    let mut purse = Purse { budget: (credits - chest).max(0.0), avail: (avail - chest).max(0.0) };
     let reserve = queue_heavy(obs, &mut c, &mut purse, saving, full_tech, out);
 
     // Behind a basic screen, Infantry leave the money for an idle heavy line.
@@ -171,7 +175,7 @@ pub fn plan_production(
 
 /// Points each new production building's rally toward the enemy, once.
 fn set_rally_points(obs: &BotObservation<'_>, mem: &mut TacticalMemory, out: &mut Vec<PlayerCommand>) {
-    let rally = pick_exploration_target(obs, mem, mem.scout_phase, false);
+    let rally = pick_exploration_target(obs, mem, mem.scout_phase);
     for b in production(&obs.my_buildings).filter(|b| b.is_complete()) {
         if !mem.rallied_buildings.contains(&b.id) {
             mem.rallied_buildings.push(b.id);
@@ -277,7 +281,7 @@ fn max_infantry(
     // With a Factory up, Infantry past the screen only soak up Tank money (Bazooka crews against
     // air excepted); a real float may still be spent on them.
     if c.has_factory && !c.serious_attack && credits < 900.0 {
-        max_inf.min(mem.params.infantry_cap + c.enemy_helis * 2)
+        max_inf.min(INF_SCREEN + c.enemy_helis * 2)
     } else {
         max_inf
     }
