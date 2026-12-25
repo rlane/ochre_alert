@@ -292,14 +292,14 @@ flowchart TB
 - **Multi-Match Hosting & Reconnect:** Supports multiple concurrent lobbies/matches on a single server (`--max-matches`), preserves active matches for `--empty-match-grace-secs 300` if all humans disconnect, and restores returning clients via `match_session` → `MatchStart` → `FullBaselineSnapshot` without AI takeover.
 
 ### FoW-Honest AI Roster (`rts-ai` & `rts-arena`)
-All bots observe strictly their own team's Fog of War (`BotObservation`), issue identical validated `PlayerCommand` payloads, and obey a human-fair **`80 APM`** rolling rate limiter (`<= 6` commands/sec burst). Players can choose among four bots, offline and in the slots of a multiplayer lobby. The order comes from the newest self-play tournament ([Round 13](ai_arena/tournaments/round_13.md)), over both `1v1` and `2v2` games:
+All bots observe strictly their own team's Fog of War (`BotObservation`), issue identical validated `PlayerCommand` payloads, and obey a human-fair **`80 APM`** rolling rate limiter (`<= 6` commands/sec burst). Players can choose among four bots, offline and in the slots of a multiplayer lobby. The order comes from the newest self-play tournament ([Round 14](ai_arena/tournaments/round_14.md)), over both `1v1` and `2v2` games:
 
 | Profile ID | Display Name | Elo | Playstyle |
 | :--- | :--- | :---: | :--- |
-| `opus_med` | **Opus Med** (default) | 1964 | Best in 1v1; fast Factory and massed Tanks |
-| `carbon_med` | **Carbon Med** | 1905 | Better in 2v2; fast Factory, massed Infantry |
-| `sonnet_high` | **Sonnet High** | 1709 | Better in 1v1; Tank-heavy, light Infantry |
-| `neon_high` | **Neon High** | 1668 | Easiest opponent; slow oil, late Factory |
+| `opus_med` | **Opus Med** (default) | 1900 | Best overall; fast Factory and massed Tanks |
+| `carbon_med` | **Carbon Med** | 1864 | Better in 2v2; top oil income, massed Tanks |
+| `neon_high` | **Neon High** | 1695 | Better in 1v1; slow oil, late Factory |
+| `sonnet_high` | **Sonnet High** | 1640 | Easiest opponent; Tank-heavy, late Factory |
 
 The descriptions are in `BotProfile` (`crates/rts-ai/src/lib.rs`), from which the client's copy is generated. A test fails when `ai_arena/tournaments` has a newer round than they are based on. Two more competitors, `helium_high` and `hydrogen_high`, are no longer developed and only play in `rts-arena`.
 
