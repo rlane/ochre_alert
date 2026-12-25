@@ -4,7 +4,7 @@ Follow these operational rules to maximize AI strength per wall-minute and per t
 
 ## 1. Ownership & Fair Play
 - Edit **ONLY** inside your assigned folder: `crates/rts-ai/src/competitors/<bot_id>/`.
-- You may split your code into clean submodules inside your folder (e.g., `economy.rs`, `combat.rs`, `scouting.rs`) and maintain your own `<bot_id>/NOTES.md` (`<= 60` lines) as your persistent cross-round memory.
+- You may split your code into clean submodules inside your folder (e.g., `economy.rs`, `combat.rs`, `scouting.rs`) and maintain your own `<bot_id>/NOTES.md` (`<= 100` lines) as your persistent cross-round memory.
 - Never touch `crates/rts-sim`, `crates/rts-arena`, shared `crates/rts-ai/src/*.rs`, or other competitors' folders.
 - **Original work only:** Write your own strategy & code. Neutral round reports focus strictly on observable match behavior and replay telemetry (not competitor internals) so distinct architectures continue to diverge.
 - **No map-generator overfitting:** Official tournaments rotate to **unseen seeds (`--suite round:<N>`)** every round (plus periodic `--suite val` checks). **From Round 9, official tournaments score BOTH `1v1` and `2v2`**. Do NOT hardcode spawn/Derrick coordinates or overfit to `mini` seeds `101, 105, 109, 114`.
@@ -72,7 +72,7 @@ Your bot narrates its strategy. Players see the lines live, **enemies included**
   1. Your own `crates/rts-ai/src/competitors/<bot_id>/NOTES.md` (your distilled history & architecture notes).
   2. [docs/SIM_MECHANICS.md](SIM_MECHANICS.md) (authoritative unit, building, combat, high-ground, and Oil Derrick mechanics).
   3. The latest tournament report (`ai_arena/tournaments/round_<N-1>.md`) and the current round brief (`ai_arena/reports/round_<N>_brief.md`).
-- **Update your `NOTES.md` (`<= 60` lines) before committing:** Keep a short **module/symbol map** (10–15 lines, format `- \`file.rs\` — purpose; key fns`, no line counts) so next round's fresh session jumps straight to the right code, plus what you tried this round (with numbers) and 2–3 hypotheses for next round.
+- **Update your `NOTES.md` (`<= 100` lines) before committing:** Keep a short **module/symbol map** (10–15 lines, format `- \`file.rs\` — purpose; key fns`, no line counts) so next round's fresh session jumps straight to the right code, plus what you tried this round (with numbers) and 2–3 hypotheses for next round.
 - **Context, modularity & turn discipline (target `<= 25–30` turns):** Every turn re-sends the entire conversation history, so giant reads and chatty edits dominate token cost:
   - Keep your folder modular (**`< 3,000` lines total, `< 600` lines per file**; prune dead branches and legacy workarounds instead of piling patches into a monolith).
   - Locate symbols with `rg -n` first and read only targeted ~100-line slices — **never** page through an entire multi-thousand-line file.

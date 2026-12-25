@@ -7,7 +7,7 @@ Read first, from your worktree root:
 
 **Your priority this round:** {{PRIORITY}}
 
-**Rules:** edit ONLY `crates/rts-ai/src/competitors/{{BOT}}/` (never hand-edit `genome.json`; `NOTES.md` <= 60 lines starting with `## Module Map`). Original work, strict FoW, **80 APM**. After you finish, `scripts/evolve-round.sh {{N}}` tunes your declared genes, then BOTH 1v1 and 2v2 official tournaments run on `--suite round:{{NP1}}`, anchored at `hof:prev1 = 1900.0`.
+**Rules:** edit ONLY `crates/rts-ai/src/competitors/{{BOT}}/` (never hand-edit `genome.json`; `NOTES.md` <= 100 lines starting with `## Module Map`). Original work, strict FoW, **80 APM**. After you finish, `scripts/evolve-round.sh {{N}}` tunes your declared genes, then BOTH 1v1 and 2v2 official tournaments run on `--suite round:{{NP1}}`, anchored at `hof:prev1 = 1900.0`.
 Use `ARENA_ROUND={{N}}` with `scripts/arena-worker.sh {{BOT}} <trace|test|check|check2v2|eval>` from your worktree root. `trace` and `test` are FREE; the rest are capped at **<= 8 evals**. Finish in **<= 25 min**; no polling or `sleep`.
 
 **Efficiency (<= 25-30 turns):** `rg -n` + ~100-line slices; SMALL edits (patch only changed lines with `Edits` hunks, each `edit_file` call < ~8 KB, never re-emit whole functions/files); compact at ~200k tokens of context; `trace --interval 120`. Keep the folder < 3,000 lines, < 600 lines/file, no function over ~120 lines.

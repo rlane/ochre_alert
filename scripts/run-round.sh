@@ -196,8 +196,8 @@ assert d.get("round", 0) == 0 and d.get("genes") == {}, f"Unexpected initial gen
   if git cat-file -e "${rev}:${npath}" 2>/dev/null; then
     nlines="$(git show "${rev}:${npath}" | wc -l)"
     echo "  NOTES.md: ${nlines} lines"
-    if [ "$nlines" -gt 60 ]; then
-      echo "  WARNING: ${bot}/NOTES.md exceeds 60 lines (${nlines})" >&2
+    if [ "$nlines" -gt 100 ]; then
+      echo "  WARNING: ${bot}/NOTES.md exceeds 100 lines (${nlines})" >&2
     fi
   fi
   git diff --stat "$PREP_HEAD".."$rev"
@@ -246,11 +246,12 @@ phase_tournament() {
 echo "=== [tournament] Building rts-arena & Running Official Round ${ROUND} 1v1 + 2v2 (${SUITE}) ==="
 cargo build -p rts-arena --profile arena --no-default-features --features "$FEATURES"
 
-"${CARGO_TARGET_DIR:-target}/arena/rts-arena" tournament --round "$ROUND" --mode 1v1 --suite "$SUITE" \
+MAX_MINS="${MAX_MINS:-25}"
+"${CARGO_TARGET_DIR:-target}/arena/rts-arena" tournament --round "$ROUND" --mode 1v1 --suite "$SUITE" --max-mins "$MAX_MINS" \
   --md-out "ai_arena/tournaments/round_${ROUND}_1v1.md" \
   --json-out "ai_arena/tournaments/round_${ROUND}_1v1.json"
 
-"${CARGO_TARGET_DIR:-target}/arena/rts-arena" tournament --round "$ROUND" --mode 2v2 --suite "$SUITE" \
+"${CARGO_TARGET_DIR:-target}/arena/rts-arena" tournament --round "$ROUND" --mode 2v2 --suite "$SUITE" --max-mins "$MAX_MINS" \
   --md-out "ai_arena/tournaments/round_${ROUND}_2v2.md" \
   --json-out "ai_arena/tournaments/round_${ROUND}_2v2.json"
 

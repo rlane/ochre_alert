@@ -3,8 +3,11 @@
 
     scripts/rotate-hof.py <N> <winner_bot> <commit>
 
-hof_prev1 (Round N-2 winner) -> hof_prev2; the Round N-1 winner `<winner_bot>` as of `<commit>` becomes
-hof_prev1. Also updates crates/rts-arena/src/policy.rs and docs/WORKER_PLAYBOOK.md. Does not commit.
+The Round N-1 winner `<winner_bot>` as of `<commit>` becomes hof_prev1.
+If `<winner_bot>` is a different bot line than the previous hof_prev1, hof_prev1 moves to hof_prev2.
+If `<winner_bot>` is the same bot line (repeat winner), existing hof_prev2 is kept so both HoF
+slots are never occupied by the same bot line.
+Also updates crates/rts-arena/src/policy.rs and docs/WORKER_PLAYBOOK.md. Does not commit.
 """
 import json, os, re, shutil, subprocess, sys
 
@@ -50,16 +53,20 @@ def main():
     assert old1["id"] != new_id, f"{new_id} is already hof_prev1; refusing to rotate twice"
     full = sh("git", "rev-parse", "--short", commit).strip()
 
-    # 1. hof_prev1 -> hof_prev2
-    shutil.rmtree(p2)
-    shutil.move(p1, p2)
-    set_header(f"{p2}/mod.rs",
-        f"//! Frozen Hall-of-Fame anchor `hof:prev2` (`{old1['id']}`): Round {old1['k']} #1 `{old1['bot']}` @ `{old1['commit']}`.\n//!\n"
-        "//! Winner of the round before `hof:prev1`; its Elo floats.\n"
-        "//! It is frozen, so `rts-arena evolve` never tunes it. Do not edit.\n"
-        "//! Gated behind the `hof_anchors` Cargo feature so routine worker builds stay fast.")
-    s = open(f"{p2}/mod.rs").read().replace("HoF Prev1 (", "HoF Prev2 (")
-    open(f"{p2}/mod.rs", "w").write(s)
+    # 1. Keep both HoF slots on distinct bot lines: on a repeat winner, keep existing hof_prev2
+    keep_prev2 = old1["bot"] == bot
+    if keep_prev2:
+        shutil.rmtree(p1)
+    else:
+        shutil.rmtree(p2)
+        shutil.move(p1, p2)
+        set_header(f"{p2}/mod.rs",
+            f"//! Frozen Hall-of-Fame anchor `hof:prev2` (`{old1['id']}`): Round {old1['k']} #1 `{old1['bot']}` @ `{old1['commit']}`.\n//!\n"
+            "//! Winner of the round before `hof:prev1`; its Elo floats.\n"
+            "//! It is frozen, so `rts-arena evolve` never tunes it. Do not edit.\n"
+            "//! Gated behind the `hof_anchors` Cargo feature so routine worker builds stay fast.")
+        s = open(f"{p2}/mod.rs").read().replace("HoF Prev1 (", "HoF Prev2 (")
+        open(f"{p2}/mod.rs", "w").write(s)
 
     # 2. snapshot the winner as hof_prev1
     os.makedirs(p1)
@@ -94,25 +101,31 @@ def main():
     for f in os.popen(f"grep -rln 'competitors::{bot}' {p1}").read().split():
         sys.exit(f"ERROR: {f} still references crate::competitors::{bot}")
 
-    # 3. policy.rs: old1 -> new, old2 -> old1
+    # 3. policy.rs: old1 -> new (and old2 -> old1 unless keeping old2 for distinct bot lines)
     pol = "crates/rts-arena/src/policy.rs"
     s = open(pol).read()
     def swap(s, old, new):
         return (s.replace(f"hof:r{old['k']}_{old['short']}", f"hof:r{new[0]}_{new[1]}")
                  .replace(old["id"], f"hof_r{new[0]}_{new[1]}"))
     s = swap(s, old1, (k, short))
-    s = swap(s, old2, (old1["k"], old1["short"]))
+    if not keep_prev2:
+        s = swap(s, old2, (old1["k"], old1["short"]))
     open(pol, "w").write(s)
 
     # 4. WORKER_PLAYBOOK.md wording
     pb = "docs/WORKER_PLAYBOOK.md"
     s = open(pb).read()
-    for old, new in [(f"(`{old1['id']}`, Round {old1['k']} #1 `{old1['bot']}`)", f"(`{new_id}`, Round {k} #1 `{bot}`)"),
-                     (f"(`{old2['id']}`, Round {old2['k']} #1 `{old2['bot']}`", f"(`{old1['id']}`, Round {old1['k']} #1 `{old1['bot']}`")]:
+    repls = [(f"(`{old1['id']}`, Round {old1['k']} #1 `{old1['bot']}`)", f"(`{new_id}`, Round {k} #1 `{bot}`)")]
+    if not keep_prev2:
+        repls.append((f"(`{old2['id']}`, Round {old2['k']} #1 `{old2['bot']}`", f"(`{old1['id']}`, Round {old1['k']} #1 `{old1['bot']}`"))
+    for old, new in repls:
         if old not in s:
             print(f"WARN: playbook text not found: {old}")
         s = s.replace(old, new, 1)
     open(pb, "w").write(s)
-    print(f"Rotated: hof_prev1={new_id}@{full}, hof_prev2={old1['id']}")
+    if keep_prev2:
+        print(f"Rotated (kept hof_prev2 for distinct bot lines): hof_prev1={new_id}@{full}, hof_prev2={old2['id']}")
+    else:
+        print(f"Rotated: hof_prev1={new_id}@{full}, hof_prev2={old1['id']}")
 
 main()

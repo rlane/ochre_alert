@@ -61,8 +61,8 @@ Delegate Phase 2 to headless **Claude Opus** (`--model opus --effort medium`) us
 
 1. **Rotate the Dual Hall of Fame (`hof_prev1` & `hof_prev2`):**
    - `hof_prev1` = **Round `N-1` Overall Winner** (frozen at **`1900.0` Elo** in `crates/rts-arena/src/elo.rs`).
-   - `hof_prev2` = **Round `N-2` Overall Winner** (previous `hof_prev1`, Elo floats).
-   - Move `crates/rts-ai/src/hof_prev1/` -> `crates/rts-ai/src/hof_prev2/`, then snapshot Round `N-1`'s winning competitor folder into `crates/rts-ai/src/hof_prev1/`.
+   - `hof_prev2` = **Previous distinct-line winner** (if Round `N-1`'s winner is a *different* bot line than the previous `hof_prev1`, move `hof_prev1` -> `hof_prev2`; if it is the **same** bot line / repeat winner, keep the existing `hof_prev2` so both HoF slots are never occupied by the same bot line). Elo floats.
+   - Then snapshot Round `N-1`'s winning competitor folder into `crates/rts-ai/src/hof_prev1/`.
    - Update `id()` / `display_name()` in both `mod.rs` files (e.g., `hof_r10_sonnet` and `hof_r9_neon`), update `BotSpec` labels/aliases in `crates/rts-arena/src/policy.rs`, and ensure `hof_prev1`/`hof_prev2` compile cleanly with any `genes.rs`/`genome.json` intact and zero references to `crate::competitors::*`.
    - `champion_v3` and `baseline_v0` stay retired from official tournaments.
 2. **Verify zero warnings & passing tests:**
@@ -76,7 +76,7 @@ Delegate Phase 2 to headless **Claude Opus** (`--model opus --effort medium`) us
 3. **Write `ai_arena/reports/round_<N>_brief.md`** (strictly behavioral/telemetry — **never** read or spoil competitor `.rs` strategy internals, including the `why` reasons in bot thoughts; the public thought lines and shift counts are fine):
    - **Part 1:** Merged `master` gameplay/sim/AI bugfixes (if any), current `MAX_APM` cap, dual-HoF anchors (`hof:prev1` = `1900.0`, `hof:prev2`), and reminder to declare 6–8 tunable constants in `<bot>/genes.rs` (see `docs/WORKER_PLAYBOOK.md` Section 2b).
    - **Part 2:** Round `N-1` Combined + 1v1 + 2v2 standings, H2H cross-tables, Round `N-1` genetic evolution summaries (`ai_arena/evolution/round_<N-1>/<bot>.txt` when present, highlighting any `"At range limit"` flags), and per-bot behavioral post-mortems.
-   - **Part 3:** Round `N` rules (`ARENA_ROUND=<N>`, max 8 evals; `trace`/`test` FREE; `check`/`check2v2` benchmark vs `hof:prev1` + leader; edit only inside `crates/rts-ai/src/competitors/<bot>/`; never hand-edit `genome.json`; update `NOTES.md` `<= 60` lines; **must `git commit`** in worktree).
+   - **Part 3:** Round `N` rules (`ARENA_ROUND=<N>`, max 8 evals; `trace`/`test` FREE; `check`/`check2v2` benchmark vs `hof:prev1` + leader; edit only inside `crates/rts-ai/src/competitors/<bot>/`; never hand-edit `genome.json`; update `NOTES.md` `<= 100` lines; **must `git commit`** in worktree).
 4. **Update `ai_arena/current_leaders.env`** (`CURRENT_ROUND=<N>`, `TOP1=bot:<r(N-1)_#1>`, `TOP2=bot:<r(N-1)_#2>`, `MAX_EVALS=8`).
 5. **Write Claude launch prompts** (`r<N>_opus_prompt.md`, `r<N>_sonnet_prompt.md`) to a scratch folder (never pass markdown containing backticks inline in double-quoted bash).
 
@@ -190,11 +190,11 @@ Run genetic evolution **after** integrating the 4 submissions and **before** the
    ```
 2. Run BOTH unseen-seed tournaments on `--suite round:<N+1>` (always pass distinct `--md-out` and `--json-out` paths!):
    ```bash
-   target/arena/rts-arena tournament --round <N> --mode 1v1 --suite round:<N+1> \
+   target/arena/rts-arena tournament --round <N> --mode 1v1 --suite round:<N+1> --max-mins 25 \
      --md-out ai_arena/tournaments/round_<N>_1v1.md \
      --json-out ai_arena/tournaments/round_<N>_1v1.json
 
-   target/arena/rts-arena tournament --round <N> --mode 2v2 --suite round:<N+1> \
+   target/arena/rts-arena tournament --round <N> --mode 2v2 --suite round:<N+1> --max-mins 25 \
      --md-out ai_arena/tournaments/round_<N>_2v2.md \
      --json-out ai_arena/tournaments/round_<N>_2v2.json
    ```
