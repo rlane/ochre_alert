@@ -366,6 +366,8 @@ pub enum TerrainCell {
     Bridge = 5,
     /// Tall grain or corn: open ground for vehicles, light cover for Infantry.
     Crops = 6,
+    /// Crops that a Tank drove over. Like [`Self::Crops`], but without cover.
+    FlattenedCrops = 7,
 }
 
 impl TerrainCell {
@@ -379,6 +381,7 @@ impl TerrainCell {
             4 => Self::Water,
             5 => Self::Bridge,
             6 => Self::Crops,
+            7 => Self::FlattenedCrops,
             _ => Self::Open,
         }
     }
@@ -388,11 +391,19 @@ impl TerrainCell {
     pub const fn is_passable(self, unit_kind: UnitKind) -> bool {
         match unit_kind {
             UnitKind::Helicopter => true,
-            UnitKind::Tank => matches!(self, Self::Open | Self::Road | Self::Bridge | Self::Crops),
+            UnitKind::Tank => matches!(
+                self,
+                Self::Open | Self::Road | Self::Bridge | Self::Crops | Self::FlattenedCrops
+            ),
             UnitKind::Engineer | UnitKind::Infantry => {
                 matches!(
                     self,
-                    Self::Open | Self::Road | Self::Forest | Self::Bridge | Self::Crops
+                    Self::Open
+                        | Self::Road
+                        | Self::Forest
+                        | Self::Bridge
+                        | Self::Crops
+                        | Self::FlattenedCrops
                 )
             }
         }
@@ -401,7 +412,7 @@ impl TerrainCell {
     /// Whether buildings may stand here.
     #[inline]
     pub const fn is_buildable(self) -> bool {
-        matches!(self, Self::Open | Self::Crops)
+        matches!(self, Self::Open | Self::Crops | Self::FlattenedCrops)
     }
 
     /// Cover flags this terrain gives a unit standing on it.

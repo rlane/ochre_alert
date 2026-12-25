@@ -186,6 +186,7 @@ A match's map comes from `(map, seed, size, team_count)` as a `MapLayout`, from 
 | **Open Ground** | Normal | Normal | Normal | Buildable (subject to the keep-out rules) |
 | **Road / Bridge** | Faster | Fastest | Normal | **Non-buildable** |
 | **Crops** | Normal | Normal | Normal | Light cover for Infantry; buildable; does not block sight or shots |
+| **Flattened Crops** | Normal | Normal | Normal | What Tanks leave behind where they drive over Crops, for the rest of the match. Like Crops, but **no cover** |
 | **Forest** | Slower | **Impassable** | Normal | Cover + stealth for Infantry |
 | **Cliffs / Steep Slopes** | **Impassable** | **Impassable** | Normal | Walkable plateaus via sloped access ramps; block low-ground LOS; ground units on them see and shoot further |
 | **Water** | **Impassable** | **Impassable** | Normal | Crossed via bridges |
@@ -194,6 +195,7 @@ A match's map comes from `(map, seed, size, team_count)` as a `MapLayout`, from 
 ### Fog of War & Stealth
 - **Two-Layer Visibility:** `Unexplored`, `Shroud` (terrain, elevation, forests, last-seen buildings & sticky garrison state), and `Visible` (live enemy units, scrap piles, live HP/construction/production updates).
 - **Stealth Reveal Rules:** Infantry in forests or civilian buildings remain hidden even inside enemy live vision until they fire or an enemy comes close. In crops, "close" is much further.
+- **Tracks:** A team sees that crops were flattened only once the place is in its live vision, so tracks don't give away tanks in the Fog of War.
 - **Noise:** Ground units hear enemy gunfire from further away than they can see, louder weapons the furthest. A short pulse shows the team the shooter's exact position and kind of weapon. Units can't aim at it, but it says where to scout, shell or run from.
 
 ---

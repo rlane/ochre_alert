@@ -16,7 +16,7 @@ All multi-byte integers and floats are **little-endian** (matching x86_64, ARM64
     - `0x81 ..= 0xFF`: Server → Client (`ServerMessage`)
   - Bytes `1 .. N`: Opcode-specific payload.
 - **Constants:**
-  - `PROTOCOL_VERSION: u16 = 5`
+  - `PROTOCOL_VERSION: u16 = 6`
   - `DEFAULT_TICK_HZ: u16 = 20` (`50 ms` per tick)
   - `MAX_PLAYERS: u8 = 32`
   - `OMNISCIENT_TEAM: u8 = 255`
@@ -216,6 +216,7 @@ Sent once on match start, on mid-match reconnect, on spectator view switch, or i
 | `units` | `Vec<QuantizedUnit>` | `u16` count of all currently visible units |
 | `buildings` | `Vec<QuantizedBuilding>` | `u16` count of visible + explored-shroud buildings |
 | `scrap` | `Vec<QuantizedScrap>` | `u16` count of all currently visible scrap piles |
+| `flattened_crops` | `Vec<TileRun>` | `u16` count of runs of `Crops` tiles that tanks flattened, as far as the viewer's team has seen. Replaces all that the client knew. |
 
 ### `0x84 DeltaSnapshot`
 Sent every tick (or per interest tier) containing only FoW-culled creations, dirty-masked field updates, destructions, changed FoW runs, updated economy/queues, and fire-and-forget ballistic FX.
@@ -238,6 +239,7 @@ Sent every tick (or per interest tier) containing only FoW-culled creations, dir
 | `shot_fx` | `Vec<ShotFxEvent>` | `u16` count of one-shot small-arms tracers (FoW culled) |
 | `ballistics` | `Vec<FireBallisticEvent>` | `u16` count of ordnance spawn events (FoW culled). A shell or rocket that comes into a team's sight later is sent to that team then, with its position and velocity at that moment |
 | `impacts` | `Vec<ImpactEvent>` | `u16` count of impact/explosion events (FoW culled) |
+| `flattened_crops` | `Vec<TileRun>` | `u16` count of runs of flattened `Crops` tiles that the viewer's team sees for the first time |
 | `credit_popups` | `Vec<CreditPopupFxEvent>` *(optional trailing)* | `u16` count of floating credit award FX (`FX_KIND_CREDIT_POPUP = 5`, masked to owning player/team). Omitted together with subsequent trailing fields when all trailing sections are empty (0 B overhead on routine ticks, backwards-compatible with legacy readers). |
 | `tactical_alerts` | `Vec<TacticalAlertFxEvent>` *(optional trailing)* | `u16` count of Space-jump tactical alert FX (`FX_KIND_TACTICAL_ALERT = 6`, masked to owning player/team). |
 | `artillery_flares` | `Vec<ArtilleryFlareFxEvent>` *(optional trailing)* | `u16` count of Artillery / Smoke warning flare FX (`FX_KIND_ARTILLERY_FLARE = 7`, routed to calling team unconditionally AND any other team with `FowState::Visible` on the target tile). |
@@ -386,6 +388,7 @@ What a bot thinks, in plain words. Goes to every player and spectator, enemies o
 - **`ShotFxEvent` (14 bytes):** `kind: u8` (`0=RifleTracer, 1=HeliGunTracer`), `team: u8`, `origin_x: u16`, `origin_y: i16`, `origin_z: u16`, `end_x: u16`, `end_y: i16`, `end_z: u16`.
 - **`FireBallisticEvent` (14 bytes):** `kind: u8` (`2=TankShell, 3=Bazooka, 4=HeliRocket, 5=ArtilleryShell, 6=SmokeShell`), `team: u8`, `origin_x: u16`, `origin_y: i16`, `origin_z: u16`, `vel_x: i16`, `vel_y: i16`, `vel_z: i16`.
 - **`ImpactEvent` (10 bytes):** `kind: u8` (`ProjectileKind` `2..=6` where `5=ArtilleryShell`, `6=SmokeShell`, `7=BuildingCollapse`, or `8=UnitDeath`), `pos_x: u16`, `pos_y: i16`, `pos_z: u16`, `radius_q8: u8` (`radius * 16.0`), `flags: u8` (`1 | footprint_x << 1` for a collapse, the `UnitKind` for a unit death, else `0`).
+- **`TileRun` (6 bytes):** `start_idx: u32` (`z * map_width + x`), `len: u16`. Consecutive tiles.
 - **`CreditPopupFxEvent` (11 bytes, optional trailing in `DeltaSnapshot`):** `source: u8` (`0=ScrapSalvage`, `1=DerrickBounty`), `team: u8`, `player_id: u8`, `pos_x: u16`, `pos_y: i16`, `pos_z: u16`, `amount: u16` (rounded credit award). Strictly filtered to owning player / team (`viewer_team == OMNISCIENT_TEAM` or matching `team` and `player_id`).
 - **`TacticalAlertFxEvent` (9 bytes, optional trailing in `DeltaSnapshot`):** `alert_kind: u8` (`0=DerrickCaptured`, `1=EngineerRespawned`, `2=BuildingUnderAttack`, `3=UnitUnderAttack`), `team: u8`, `player_id: u8` (`0..=31` or `255` team-wide), `pos_x: u16`, `pos_y: i16`, `pos_z: u16`. Strictly filtered to owning player / team.
 - **`ArtilleryFlareFxEvent` (10 bytes, optional trailing in `DeltaSnapshot`):** `team: u8`, `player_id: u8`, `pos_x: u16`, `pos_y: i16`, `pos_z: u16`, `scatter_radius_q4: u8` (`round(clamp(radius, 0, 63.75) * 4.0)`, decoded as `q / 4.0`), `is_visible: u8` packed flags byte (`bit 0`: `1` = target tile in `Visible`, `0` = `Shroud`; `bit 1`: `1` = Smoke Barrage `strikeKind=1`, `0` = Artillery Call `strikeKind=0`). Routed to the calling team unconditionally AND any other team with `FowState::Visible (2)` on `(pos_x, pos_z)`.

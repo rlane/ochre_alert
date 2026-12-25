@@ -248,7 +248,12 @@ export class SceneRenderer {
     }
     terrainVisuals.updateWaterTime(frame.seconds);
     terrainVisuals.setFoliageVisible(frame.showWorld);
-    terrainVisuals.syncTreeFow(fowGrid, this.omniscientView, fowOverlay.enabled);
+    terrainVisuals.syncTreeFow(
+      fowGrid,
+      this.sim.views.terrainTypes,
+      this.omniscientView,
+      fowOverlay.enabled
+    );
     terrainVisuals.decor.update(frame);
     fowOverlay.sync(fowGrid, this.omniscientView);
 

@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::fow::FowSystem;
 use crate::map_features::MapFeatures;
-use crate::sim::{LastSeenCivState, World};
+use crate::sim::{FlattenedCrops, LastSeenCivState, World};
 use crate::soa::{BuildingStore, ProjectileStore, ScrapStore, UnitStore};
 use crate::terrain::{MapMetadata, TerrainGrid};
 use crate::types::{
@@ -54,6 +54,8 @@ pub struct WorldCheckpoint {
     #[serde(default)]
     pub map_features: MapFeatures,
     pub terrain: TerrainGrid,
+    #[serde(default, skip_serializing_if = "FlattenedCrops::is_empty")]
+    pub flattened_crops: FlattenedCrops,
     pub fow: FowSystem,
     pub players: Vec<PlayerState>,
     pub units: UnitStore,
@@ -91,6 +93,7 @@ impl World {
             map_metadata: self.map_metadata.clone(),
             map_features: self.map_features.clone(),
             terrain: self.terrain.clone(),
+            flattened_crops: self.flattened_crops.clone(),
             fow: self.fow.clone(),
             players: self.players.clone(),
             units: self.units.clone(),

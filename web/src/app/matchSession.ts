@@ -294,6 +294,9 @@ export class MatchSession {
       hud.showToast('This map differs from the server’s map. Reload the page to update.', 'error');
     }
 
+    // The first snapshot may have arrived before the terrain.
+    netClient.showFlattenedCrops();
+
     sim.multiplayerTeams = start.players.filter((p) => !p.isSpectator).map((p) => p.teamId);
     sim.attachExternalMode(
       start.isSpectator ? 'SPECTATOR' : 'MULTIPLAYER',

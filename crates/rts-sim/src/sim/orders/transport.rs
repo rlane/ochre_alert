@@ -144,7 +144,10 @@ impl World {
         let tank = UnitKind::Tank;
         matches!(
             self.terrain.cell_at_world(x, z),
-            TerrainCell::Open | TerrainCell::Crops | TerrainCell::Road
+            TerrainCell::Open
+                | TerrainCell::Crops
+                | TerrainCell::FlattenedCrops
+                | TerrainCell::Road
         ) && is_unit_footprint_fully_clear(
             &self.terrain,
             &self.buildings,

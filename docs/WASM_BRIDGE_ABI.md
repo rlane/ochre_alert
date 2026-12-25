@@ -53,7 +53,7 @@ All multi-byte values are **little-endian**. Every record consists exclusively o
 `0x0001=ALIVE`, `0x0002=UNDER_CONSTRUCTION`, `0x0004=PRODUCING`, `0x0008=RELOADING_HELI`, `0x0010=RUINED`, `0x0020=SELECTED`, `0x0040=CAPTURING` (OilDerrick active capture progress), `0x0080=REPAIRING_UNIT` (Factory or Helipad actively repairing a docked vehicle inside).
 
 ### Terrain Cell Type (`u8`)
-`0=Open`, `1=Road`, `2=Forest`, `3=Cliff`, `4=Water`, `5=Bridge`, `6=Crops`.
+`0=Open`, `1=Road`, `2=Forest`, `3=Cliff`, `4=Water`, `5=Bridge`, `6=Crops`, `7=FlattenedCrops`.
 
 ### Projectile / Tracer Kind (`u8`)
 `0=RifleTracer`, `1=HeliGunTracer`, `2=TankShell`, `3=Bazooka`, `4=HeliRocket`, `5=ArtilleryShell`, `6=SmokeShell`.
@@ -155,7 +155,7 @@ Pointer: `sim.smoke_clouds_ptr()`. Dense array of `hud[19]` (`smoke_cloud_count`
 ### 3.8 Terrain, River SDF & Fog of War Arrays
 Row-major (`z * map_width + x`):
 - `terrain_heights` (`Float32Array`, `sim.terrain_heights_ptr()`)
-- `terrain_types` (`Uint8Array`, `sim.terrain_types_ptr()`)
+- `terrain_types` (`Uint8Array`, `sim.terrain_types_ptr()`). Changes during a match where tanks flatten crops, once the viewer's team sees it. Double-buffered like the snapshots, so the pointer changes with each tick.
 - `river_sdf` (`Float32Array`, `sim.river_sdf_ptr()`, length `sim.river_sdf_len()`; `< 0` inside river, `0` shoreline, `> 0` on land)
 - `fow_grid` (`Uint8Array`, `sim.fow_grid_ptr()`)
 

@@ -1,5 +1,11 @@
 import { expect, test, vi } from 'vitest';
-import { UNIT_STRIDE_WORDS, UnitFlags, UnitWord } from '../bridge/abi';
+import {
+  createLocalSnapshotViews,
+  TerrainKind,
+  UNIT_STRIDE_WORDS,
+  UnitFlags,
+  UnitWord,
+} from '../bridge/abi';
 import { ReplayPlayer } from './replayPlayer';
 
 const keyframe = (tick: number) => ({
@@ -69,4 +75,19 @@ test('keeps what the viewer selected, not what the player had selected', async (
   unitsU32[UNIT_STRIDE_WORDS + UnitWord.Flags] |= UnitFlags.Selected;
   replay.scrubTo(1);
   expect([isSelected(0), isSelected(1)]).toEqual([false, true]);
+});
+
+test('crops stand again when rewinding to before they were flattened', () => {
+  const live = createLocalSnapshotViews(true);
+  live.terrainTypes.fill(TerrainKind.Crops, 0, 10);
+  const replay = new ReplayPlayer();
+  replay.captureKeyframe(live);
+  live.terrainTypes[3] = TerrainKind.FlattenedCrops;
+  replay.captureKeyframe(live);
+  replay.captureKeyframe(live);
+  replay.scrubTo(2);
+  expect(replay.views.terrainTypes[3]).toBe(TerrainKind.FlattenedCrops);
+  replay.scrubTo(0);
+  expect(replay.views.terrainTypes[3]).toBe(TerrainKind.Crops);
+  expect(replay.keyframes[2].flattenedCrops).toBe(replay.keyframes[1].flattenedCrops);
 });

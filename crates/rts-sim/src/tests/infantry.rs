@@ -2,7 +2,8 @@
 
 use super::support::*;
 use crate::types::{
-    UNIT_FLAG_FORTIFIED, UNIT_FLAG_GARRISONED, UNIT_FLAG_MOVING, UNIT_FLAG_STEALTH,
+    UNIT_COVER_FLAGS, UNIT_FLAG_FORTIFIED, UNIT_FLAG_GARRISONED, UNIT_FLAG_MOVING,
+    UNIT_FLAG_STEALTH,
 };
 use crate::*;
 
@@ -1389,4 +1390,99 @@ fn crops_hide_infantry_until_an_enemy_is_near_or_they_fire() {
         seen |= w.is_unit_visible_to_team(i, 1);
     }
     assert!(seen, "Infantry that open fire from crops are revealed");
+}
+
+#[test]
+fn tanks_flatten_crops_and_take_away_the_cover() {
+    assert_eq!(TerrainCell::from_u8(7), TerrainCell::FlattenedCrops);
+    for kind in [UnitKind::Tank, UnitKind::Infantry, UnitKind::Engineer] {
+        assert!(TerrainCell::FlattenedCrops.is_passable(kind));
+        assert_eq!(TerrainCell::FlattenedCrops.speed_multiplier(kind), 1.0);
+        assert_eq!(TerrainCell::FlattenedCrops.cover_flags(kind), 0);
+    }
+
+    let mut w = crop_arena();
+    let heights = w.terrain.heights.clone();
+    let walker = w.spawn_match_unit(UnitKind::Engineer, 0, 0, 105.0, 135.5, 0.0);
+    let tank = w.spawn_match_unit(UnitKind::Tank, 0, 0, 105.0, 115.5, 0.0);
+    move_unit(&mut w, walker, 135.0, 135.5, false);
+    move_unit(&mut w, tank, 135.0, 115.5, false);
+    let place = |w: &World, id: u32| {
+        let i = w.units.index_of(id).unwrap();
+        (w.units.pos_x[i], w.units.pos_z[i])
+    };
+    let mut path = vec![place(&w, tank)];
+    for _ in 0..400 {
+        w.step();
+        path.push(place(&w, tank));
+    }
+    assert!(path.last().unwrap().0 > 130.0 && place(&w, walker).0 > 130.0);
+    for z in 100..=140 {
+        for x in 100..=140 {
+            let (cx, cz) = (x as f32 + 0.5, z as f32 + 0.5);
+            let distance = path
+                .iter()
+                .map(|&(px, pz)| (px - cx).hypot(pz - cz))
+                .fold(f32::MAX, f32::min);
+            // The Engineer leaves everything standing.
+            let expected = if distance <= UnitKind::Tank.radius() {
+                TerrainCell::FlattenedCrops
+            } else {
+                TerrainCell::Crops
+            };
+            assert_eq!(w.terrain.cell_at(x, z), expected, "at {x}, {z}");
+        }
+    }
+    assert_eq!(w.terrain.heights, heights);
+    assert!(w
+        .terrain
+        .can_place_building(BuildingKind::Factory, path[60].0, path[60].1));
+
+    // Infantry are hidden beside the tracks, but not on them.
+    let (x, z) = path[60];
+    for (dz, expected) in [(4.0, UNIT_COVER_FLAGS), (0.0, 0)] {
+        let id = w.spawn_match_unit(UnitKind::Infantry, 0, 0, x, z + dz, 0.0);
+        w.step();
+        let flags = w.units.flags[w.units.index_of(id).unwrap()];
+        assert_eq!(flags & UNIT_COVER_FLAGS, expected);
+    }
+}
+
+#[test]
+fn teams_learn_of_flattened_crops_only_by_seeing_them() {
+    let known = |w: &World, team: u8| {
+        let mut cells = Vec::new();
+        w.write_known_cells(team, &mut cells);
+        let flat = |&i: &usize| cells[i] == TerrainCell::FlattenedCrops as u8;
+        let tiles: Vec<u32> = (0..cells.len()).filter(flat).map(|i| i as u32).collect();
+        let mut listed = w.flattened_crops.known_to(team).to_vec();
+        listed.sort_unstable();
+        assert_eq!(tiles, listed, "both ways to ask agree");
+        tiles
+    };
+    let mut w = crop_arena();
+    let tank = w.spawn_match_unit(UnitKind::Tank, 0, 0, 105.0, 120.5, 0.0);
+    let scout = w.spawn_match_unit(UnitKind::Engineer, 1, 1, 20.0, 20.0, 0.0);
+    move_unit(&mut w, tank, 115.0, 120.5, false);
+    for _ in 0..200 {
+        w.step();
+    }
+    let all = known(&w, NEUTRAL_ID);
+    assert!(all.len() > 10);
+    assert_eq!(known(&w, 0), all);
+    assert!(known(&w, 1).is_empty());
+
+    let mut w = World::from_checkpoint_bytes(&w.to_checkpoint_bytes().unwrap()).unwrap();
+    assert!(known(&w, 1).is_empty(), "checkpoints keep the secret");
+    let i = w.units.index_of(scout).unwrap();
+    (w.units.pos_x[i], w.units.pos_z[i]) = (110.0, 125.0);
+    (w.units.target_x[i], w.units.target_z[i]) = (110.0, 125.0);
+    w.step();
+    assert_eq!(known(&w, 1), all);
+
+    // It remembers them after it left.
+    (w.units.pos_x[i], w.units.pos_z[i]) = (20.0, 20.0);
+    (w.units.target_x[i], w.units.target_z[i]) = (20.0, 20.0);
+    w.step();
+    assert_eq!(known(&w, 1), all);
 }

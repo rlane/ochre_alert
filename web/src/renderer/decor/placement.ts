@@ -1,3 +1,4 @@
+import { showFlattenedCrops } from '../../bridge/flattenedCrops';
 import { TerrainKind } from '../../bridge/abi';
 import type { MapFeatures } from '../../bridge/mapFeatures';
 import type { DecorDesign } from './designs';
@@ -67,8 +68,11 @@ const DIRECTIONS = Array.from({ length: 16 }, (_, i) => [Math.cos((i * Math.PI) 
 /**
  * Chooses where decorations stand. The same map with the same buildings always gets the same ones.
  * They stay off roads, water, slopes, buildings, each other, and what stands there already.
+ * Flattened crops count as standing, so that nothing moves when a player rejoins.
  */
-export function placeDecor(all: readonly DecorDesign[], map: DecorMap, buildings: readonly Footprint[]): DecorItem[] {
+export function placeDecor(all: readonly DecorDesign[], current: DecorMap, buildings: readonly Footprint[]): DecorItem[] {
+  const map = { ...current, types: current.types.slice() };
+  showFlattenedCrops(map.types, []);
   const { width, height, types, heightAt } = map;
   const roads = new RoadMap(map);
   const kindAt = (x: number, z: number): TerrainKind =>

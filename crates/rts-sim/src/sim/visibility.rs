@@ -33,6 +33,7 @@ impl World {
             &self.smoke_clouds,
         );
         self.update_last_seen_civilian_buildings();
+        self.discover_flattened_crops();
         self.fow
             .sync_tile_grid(self.local_team_id, &mut self.terrain);
     }
@@ -283,6 +284,7 @@ impl World {
             &self.smoke_clouds,
         );
         self.update_last_seen_civilian_buildings();
+        self.discover_flattened_crops();
         self.fow
             .sync_tile_grid(self.local_team_id, &mut self.terrain);
     }

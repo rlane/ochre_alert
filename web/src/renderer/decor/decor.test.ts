@@ -83,6 +83,13 @@ describe('placement of decorations', () => {
     expect(placeDecor(DECOR[look], map, HOUSES)).toEqual(items);
   });
 
+  it.each(LOOKS)('%s: stays the same after tanks flattened the crops', (look, biome) => {
+    const map = makeMap(biome);
+    const items = placeDecor(DECOR[look], map, HOUSES);
+    const types = map.types.map((kind) => ((kind as TerrainKind) === TerrainKind.Crops ? TerrainKind.FlattenedCrops : kind));
+    expect(placeDecor(DECOR[look], { ...map, types }, HOUSES)).toEqual(items);
+  });
+
   it.each(LOOKS)('%s: keeps clear of everything else', (look, biome) => {
     const map = makeMap(biome);
     const items = placeDecor(DECOR[look], map, HOUSES);

@@ -32,8 +32,10 @@ import {
   packU16x2,
   packU8x4,
   type SnapshotViews,
+  TerrainKind,
 } from '../bridge/abi';
 import type { BotThought } from '../bridge/aiCatalog';
+import { showFlattenedCrops } from '../bridge/flattenedCrops';
 import type { CommandSink, GameCommand } from '../bridge/gameCommand';
 import type { ProductionQueueItem } from '../bridge/production';
 import type { PlayerHudTelemetry } from '../bridge/simBridge';
@@ -64,6 +66,7 @@ import {
   readQuantizedBuilding,
   readQuantizedScrap,
   readQuantizedUnit,
+  readTileRuns,
   NET_IMPACT_BUILDING_COLLAPSE,
   type ClientLobbyJsonMessage,
   type LobbyDetailMessage,
@@ -278,6 +281,8 @@ interface ActiveBallistic {
  */
 export class NetClient implements CommandSink {
   public views: SnapshotViews;
+  /** Tiles of flattened crops that the server told of. */
+  private flattenedCrops: number[] = [];
   public phase: ConnectionPhase = 'DISCONNECTED';
   public serverUrl = resolveGameServerUrl(DEFAULT_GAME_SERVER_HOST);
   public serverStatus: LobbyServerStatus = 'offline';
@@ -1291,6 +1296,9 @@ export class NetClient implements CommandSink {
       this.scrap.set(s.entityId, s);
     }
 
+    this.flattenedCrops = readTileRuns(r);
+    this.showFlattenedCrops();
+
     this.lastAckedTick = tick;
     this.baselineCount++;
     this.callbacks.onBaseline?.();
@@ -1298,6 +1306,11 @@ export class NetClient implements CommandSink {
     this.views.headerU32[HeaderWord.Tick] = tick;
     this.views.headerF32[HeaderWord.SimTimeSec] = tick * SIM_TICK_DT;
     this.sendSnapshotAck(tick);
+  }
+
+  /** Writes the flattened crops that the server told of to the terrain. */
+  public showFlattenedCrops(): void {
+    showFlattenedCrops(this.views.terrainTypes, this.flattenedCrops);
   }
 
   private decodeDeltaSnapshot(r: BinaryReader): void {
@@ -1630,6 +1643,11 @@ export class NetClient implements CommandSink {
         }
       }
       this.callbacks.onImpact?.(imp);
+    }
+
+    for (const tile of readTileRuns(r)) {
+      this.flattenedCrops.push(tile);
+      this.views.terrainTypes[tile] = TerrainKind.FlattenedCrops;
     }
 
     // 8. Optional trailing CreditPopup & TacticalAlert FX (backwards-compatible)
