@@ -208,9 +208,9 @@ function addPavement(
   // Asphalt has one texture from side to side. Bricks keep their size.
   const u = (side: 1 | 0 | -1) =>
     isBrick ? side * halfWidth * BRICK_TEXTURE_SCALE : (1 - side) / 2;
-  // For snow, alpha tells how far from the sides a place on brick is
+  // For snow, alpha tells how far from the sides a place on brick is. On asphalt, it shows wheel tracks.
   const corner = (cut: RoadCut, side: 1 | -1) =>
-    vertex(cut.at(side * halfWidth), side > 0 ? cut.leftY : cut.rightY, u(side), cut.v, 0);
+    vertex(cut.at(side * halfWidth), side > 0 ? cut.leftY : cut.rightY, u(side), cut.v, isBrick ? 0 : 1);
   const center = (cut: RoadCut) => vertex(cut.center, cut.centerY, u(0), cut.v);
   const tint = surfaceTint(road.kind, paving);
   surface.quad(corner(from, 1), center(from), center(to), corner(to, 1), tint);

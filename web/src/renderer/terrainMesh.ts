@@ -12,6 +12,11 @@ import { RoadSurface } from './roads/roadSurface';
 
 const WATER_LEVEL_Y = 0.28;
 const RIVERBED_MIN_Y = -0.62;
+// Zoom (the camera's vertical half-extent) at which the grass texture starts and stops giving way to
+// its average colour and noise that doesn't repeat. Zoomed out further, its tiling would show.
+const GRASS_FADE_START = 24;
+const GRASS_FADE_END = 90;
+const GRASS_FADE_MAX = 0.85;
 const SDF_ENCODE_RANGE = 10.0; // maps [-10..+10] -> [0..1] in splatMap.R
 
 export interface TerrainVisuals {
@@ -249,7 +254,8 @@ attribute vec3 aTerrainNoise;
 varying vec2 vTerrainXZ;
 varying float vTerrainY;
 varying vec3 vWorldNorm;
-varying vec3 vTerrainNoise;`
+varying vec3 vTerrainNoise;
+varying float vGrassFade;`
       )
       .replace(
         '#include <begin_vertex>',
@@ -257,7 +263,10 @@ varying vec3 vTerrainNoise;`
 vTerrainXZ = position.xz;
 vTerrainY = position.y;
 vWorldNorm = normalize(normal);
-vTerrainNoise = aTerrainNoise;`
+vTerrainNoise = aTerrainNoise;
+// The camera is orthographic, so this is its vertical half-extent. It doesn't depend on the resolution.
+float tZoom = 1.0 / projectionMatrix[1][1];
+vGrassFade = ${GRASS_FADE_MAX.toFixed(2)} * smoothstep(${GRASS_FADE_START.toFixed(1)}, ${GRASS_FADE_END.toFixed(1)}, tZoom);`
       );
 
     shader.fragmentShader = shader.fragmentShader
@@ -278,6 +287,7 @@ varying vec2 vTerrainXZ;
 varying float vTerrainY;
 varying vec3 vWorldNorm;
 varying vec3 vTerrainNoise;
+varying float vGrassFade;
 
 // Sin-free value noise (only evaluated in the narrow rural riverbank shoreline band!)
 float tHash(vec2 p) {
@@ -317,7 +327,7 @@ vec3 tTriW = vec3(0.0);
   float forestW = splat.g;
   tDirtMask = splat.b;
 
-  // Dual-octave anti-tiling world-space UVs (rotated second octave kills any tile repetition!)
+  // Dual-octave world-space UVs: the rotated second octave hides the tiling when zoomed in
   vec2 uvNear = vTerrainXZ * 0.088;
   vec2 uvRot = vec2(
     vTerrainXZ.x * 0.80 - vTerrainXZ.y * 0.60,
@@ -330,12 +340,16 @@ vec3 tTriW = vec3(0.0);
   vec3 gNear = texture2D(uGrassTex, uvNear).rgb;
   vec3 gFar = texture2D(uGrassTex, uvRot).rgb;
   vec3 grassCol = mix(gNear, gFar, 0.34);
+  // Zoomed out, fade to the average colour (the 1x1 mip level)
+  vec3 grassMean = textureLod(uGrassTex, uvNear, ${Math.log2(textures.grassAlbedo.image.width).toFixed(1)}).rgb;
+  grassCol = mix(grassCol, grassMean, vGrassFade);
 
   // Painterly large-scale tinting (temperate: warm-sunlit vs cool-emerald RA2 meadow!)
   vec3 warmTint = ${glslVec3(palette.groundTintHigh)};
   vec3 lushTint = ${glslVec3(palette.groundTintLow)};
   grassCol *= mix(lushTint, warmTint, smoothstep(0.30, 0.74, macroPatch));
-  grassCol *= 0.90 + medPatch * 0.22;
+  // Stronger when zoomed out, in place of the faded texture
+  grassCol *= mix(0.90 + medPatch * 0.22, 0.80 + medPatch * 0.42, vGrassFade);
 
   // 2. Woodland Forest Floor (rich mossy shaded earth under tree canopies)
   vec3 forestCol = grassCol * ${glslVec3(palette.forestFloorTint)};
@@ -396,7 +410,7 @@ vec3 tTriW = vec3(0.0);
         '#include <normal_fragment_maps>',
         `#include <normal_fragment_maps>
 {
-  vec3 tNorm = (texture2D(uGrassNorm, vTerrainXZ * 0.088).xyz * 2.0 - 1.0) * 0.42;
+  vec3 tNorm = (texture2D(uGrassNorm, vTerrainXZ * 0.088).xyz * 2.0 - 1.0) * 0.42 * (1.0 - vGrassFade);
 
   if (tDirtMask > 0.005) {
     vec3 nDirt = texture2D(uDirtNorm, vTerrainXZ * 0.105).xyz * 2.0 - 1.0;
@@ -428,7 +442,7 @@ vec3 tTriW = vec3(0.0);
 }`
       );
   };
-  terrainMat.customProgramCacheKey = () => `ochre-ra2-splat-terrain-v6-${palette.name}`;
+  terrainMat.customProgramCacheKey = () => `ochre-ra2-splat-terrain-v7-${palette.name}`;
   ownedMats.push(terrainMat);
 
   const terrainMesh = new THREE.Mesh(terrainGeo, terrainMat);
