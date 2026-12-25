@@ -236,6 +236,11 @@ soa_store! {
         pub progress_anchor_z: f32 = spec.pos_z, missing_from = pos_z;
         #[serde(default)]
         pub stuck_ticks: u16 = 0, missing = 0;
+        /// Closest the unit has been to its goal, and how long ago, see `detect_circling`.
+        #[serde(default)]
+        pub closest_to_goal: f32 = f32::MAX, missing = f32::MAX;
+        #[serde(default)]
+        pub circling_ticks: u16 = 0, missing = 0;
         /// Ticks since this unit last acquired/engaged a combat target (Tanks center turret at >= 100 ticks / 5.0 s).
         #[serde(default)]
         pub no_target_ticks: u16 = 100, missing = 100;
@@ -259,29 +264,30 @@ soa_store! {
         pub bridge_entry_x: f32 = spec.pos_x, missing_from = pos_x;
         #[serde(skip)]
         pub bridge_entry_z: f32 = spec.pos_z, missing_from = pos_z;
-        /// Persistent lateral flank commitment (`+1` left, `-1` right, `0` none) when bypassing a friendly wall.
+        /// The way that steering chose last, as a unit vector. Units don't change it lightly.
         #[serde(default)]
-        pub wall_bypass_side: i8 = 0, missing = 0;
-        /// Remaining ticks to hold `wall_bypass_side` while rounding the corner of a friendly wall.
+        pub steer_x: f32 = 0.0, missing = 0.0;
         #[serde(default)]
-        pub wall_bypass_ticks: u8 = 0, missing = 0;
-        /// Actual post-separation displacement X/Z from the previous tick (anti-vibration reversal detector).
+        pub steer_z: f32 = 0.0, missing = 0.0;
+        /// The velocity that the unit would like to have if nobody was in the way. Idle allies
+        /// step aside for it.
         #[serde(default)]
-        pub prev_disp_x: f32 = 0.0, missing = 0.0;
+        pub want_x: f32 = 0.0, missing = 0.0;
         #[serde(default)]
-        pub prev_disp_z: f32 = 0.0, missing = 0.0;
-        /// Accumulated tick-to-tick oscillation / pinch-cancellation counter (`0..=30`).
+        pub want_z: f32 = 0.0, missing = 0.0;
+        /// 0 for a unit under orders. One that makes way has one more than whom it does that for.
         #[serde(default)]
-        pub osc_ticks: u8 = 0, missing = 0;
-        /// Committed pinch-escape heading in radians when peeling cleanly out of a multi-contact corner.
+        pub way_rank: u8 = 0, missing = 0;
+        /// Ticks since an idle unit last had to make way.
         #[serde(default)]
-        pub escape_heading: f32 = spec.heading, missing = 0.0;
-        /// Remaining ticks to hold `escape_heading` before re-evaluating direct pathing.
+        pub calm_ticks: u8 = 0, missing = 0;
+        /// Where an idle unit belongs, and returns to after it has made way.
         #[serde(default)]
-        pub escape_ticks: u8 = 0, missing = 0;
-        /// Cooldown ticks to hold cleanly settled (`vel = 0`) when completely boxed in with 0 open escape paths.
+        pub post_x: f32 = spec.pos_x, missing_from = pos_x;
         #[serde(default)]
-        pub osc_settle_ticks: u8 = 0, missing = 0;
+        pub post_z: f32 = spec.pos_z, missing_from = pos_z;
+        #[serde(default)]
+        pub post_heading: f32 = spec.heading, missing_from = hull_heading;
     }
 
     pub fn spawn(vars: &GameVars, spec: UnitSpawn) {

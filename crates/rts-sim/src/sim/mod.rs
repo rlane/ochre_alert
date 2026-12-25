@@ -53,12 +53,12 @@ struct UnitStepOut {
     turret_heading: f32,
     flags: u32,
     reached_goal: bool,
-    yielding_to_ally: bool,
-    wall_bypass_side: i8,
-    wall_bypass_ticks: u8,
-    escape_heading: f32,
-    escape_ticks: u8,
-    osc_settle_ticks: u8,
+    steer: (f32, f32),
+    want: (f32, f32),
+    way_rank: u8,
+    calm_ticks: u8,
+    /// New post, if it changes.
+    post: Option<(f32, f32)>,
 }
 
 /// Complete authoritative/client simulation world state.
@@ -115,6 +115,7 @@ pub struct World {
     prev_pos_scratch: Vec<(f32, f32)>,
     sep_push_x: Vec<f32>,
     sep_push_z: Vec<f32>,
+    sep_contacts: Vec<u8>,
 
     // Per-player tactical under-attack alert & map-ping throttle timestamps
     last_bldg_alert_tick: [u32; MAX_PLAYERS],
@@ -208,6 +209,7 @@ impl World {
             prev_pos_scratch: Vec::with_capacity(unit_capacity),
             sep_push_x: Vec::with_capacity(unit_capacity),
             sep_push_z: Vec::with_capacity(unit_capacity),
+            sep_contacts: Vec::new(),
             last_bldg_alert_tick: [0; MAX_PLAYERS],
             last_unit_alert_tick: [0; MAX_PLAYERS],
             last_map_ping_tick: [None; MAX_PLAYERS],
@@ -456,7 +458,11 @@ impl World {
             map_metadata: cp.map_metadata,
             map_features: cp.map_features,
             spatial: SpatialHash::new(w, h),
-            flow_fields: FlowFieldCache::new(w, h),
+            flow_fields: {
+                let mut fields = FlowFieldCache::new(w, h);
+                fields.restore_dug_in(cp.dug_in);
+                fields
+            },
             fow: cp.fow,
             terrain: cp.terrain,
             players: cp.players,
@@ -485,6 +491,7 @@ impl World {
             prev_pos_scratch: Vec::with_capacity(cap),
             sep_push_x: Vec::with_capacity(cap),
             sep_push_z: Vec::with_capacity(cap),
+            sep_contacts: Vec::new(),
             last_bldg_alert_tick: [0; MAX_PLAYERS],
             last_unit_alert_tick: [0; MAX_PLAYERS],
             last_map_ping_tick,
@@ -563,9 +570,9 @@ impl World {
         self.move_units(dt);
         self.resolve_iterative_separation(4);
         self.resolve_footprint_clearance();
+        self.measure_velocities(dt);
         self.update_stationary_timers(dt);
         self.record_motion_telemetry();
-        self.detect_oscillation(dt);
         if self.tick.is_multiple_of(5) {
             self.detect_stuck_units();
         }

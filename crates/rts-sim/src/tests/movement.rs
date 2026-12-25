@@ -696,9 +696,6 @@ fn bugreport_tick4683_pinched_engineers_escape_barracks_and_fortified_cluster() 
         z: 228.5,
         shift_queue: false,
     });
-    let ia = w.units.index_of(eng_a).unwrap();
-    w.units.wall_bypass_side[ia] = 1;
-    w.units.wall_bypass_ticks[ia] = 8;
 
     w.apply_player_command(PlayerCommand::Move {
         player_id: 0,
@@ -866,7 +863,7 @@ fn anti_vibration_completely_boxed_in_unit_settles_with_zero_jitter_and_resumes_
 fn bugreport_tick33462_tank_paths_through_sparse_friendly_fortified_line() {
     // Exact tick-33462 geometry: sparse diagonal line of fortified friendly Infantry (~5.8-tile
     // spacing, plenty of room for a Tank to drive straight through!) + flanking friendly Tanks,
-    // and Blue Tank #807 starting wedged with stale wall_bypass state ordered Move to (242.53, 32.38).
+    // and Blue Tank #807 starting wedged, ordered Move to (242.53, 32.38).
     let mut w = new_open_arena();
     let fort_line = [
         (215.53_f32, 68.44_f32),
@@ -898,8 +895,6 @@ fn bugreport_tick33462_tank_paths_through_sparse_friendly_fortified_line() {
     });
     // Inject exact stale wall-bypass & stuck state captured at tick-33462
     let ti = w.units.index_of(tank).unwrap();
-    w.units.wall_bypass_side[ti] = -1;
-    w.units.wall_bypass_ticks[ti] = 32;
     w.units.stuck_ticks[ti] = 35;
 
     for _ in 0..220 {

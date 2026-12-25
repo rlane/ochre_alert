@@ -272,7 +272,11 @@ flowchart TB
 - **Structure-of-Arrays (SoA) Storage** with generational IDs and parallel `rayon` tick stages at **20 Hz** (`50 ms` tick budget):
   1. Command ingestion & validation
   2. Uniform 2D spatial hash rebuild (ground, air, buildings, scrap)
-  3. Flow-field pathfinding (`Infantry` and `Tank` nav layers, LRU-cached with obstacle-version invalidation) & parallel local separation
+  3. Movement (`pathfind.rs` and `sim/steering`):
+     - **Flow fields** at tile resolution, by goal, team and unit size (`Infantry` and `Tank`). They lead around allies who are dug in, unless crossing them is shorter by far. The search stops once it reaches the units that need it. When a field is refreshed depends only on state that checkpoints hold, so that a restored match goes on exactly like the original.
+     - **Steering** picks the heading that avoids others best. Idle units step aside for allies who want to pass, ask those behind them to do the same, and go back to their post afterwards.
+     - **Separation** pushes apart whoever still overlaps, by averaging the corrections of all contacts. `steering/contact.rs` has the rules for both on who gives way: nobody on foot can push a tank.
+     - `cargo test -p rts-sim crowd_benchmark -- --nocapture` measures jams, jitter and shoving. `cargo run --profile arena -p rts-ai --example bot_match` measures them in matches between bots.
   4. Per-team FoW visibility bitgrids, stealth proximity/fire reveal, and sticky explored-shroud garrison memory
   5. Parallel read-only target acquisition & LOF safety checks → deterministic batched swept-ray / ballistic ordnance execution
   6. Multi-tick projectile stepping, directional armor, tank crush, suppression buildup/decay, 50% scrap spawn/obliteration, and building collapse ejection

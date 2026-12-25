@@ -1,8 +1,9 @@
 //! Moving all units by one tick, and noticing those that don't get anywhere.
 
-use super::{step_single_match_unit, UnitStepOut};
+use super::contact::{kind_of, TOUCHING};
+use super::{is_dug_in, is_on_field, step_single_match_unit, UnitStepOut};
 use crate::fow::FowSystem;
-use crate::pathfind::FlowFieldCache;
+use crate::pathfind::{DugIn, FlowFieldCache, NavLayer, DUG_IN_INTERVAL_TICKS};
 use crate::sim::World;
 use crate::soa::{BuildingStore, UnitStore};
 use crate::spatial::SpatialHash;
@@ -67,11 +68,19 @@ impl World {
         self.units.hull_heading[i] = out.hull_heading;
         self.units.turret_heading[i] = out.turret_heading;
         self.units.flags[i] = out.flags;
-        self.units.wall_bypass_side[i] = out.wall_bypass_side;
-        self.units.wall_bypass_ticks[i] = out.wall_bypass_ticks;
-        self.units.escape_heading[i] = out.escape_heading;
-        self.units.escape_ticks[i] = out.escape_ticks;
-        self.units.osc_settle_ticks[i] = out.osc_settle_ticks;
+        (self.units.steer_x[i], self.units.steer_z[i]) = out.steer;
+        (self.units.want_x[i], self.units.want_z[i]) = out.want;
+        self.units.way_rank[i] = out.way_rank;
+        self.units.calm_ticks[i] = out.calm_ticks;
+        if let Some((x, z)) = out.post {
+            self.units.post_x[i] = x;
+            self.units.post_z[i] = z;
+        }
+        if !self.units.order_queue[i].is_empty() {
+            self.units.post_x[i] = out.pos_x;
+            self.units.post_z[i] = out.pos_z;
+            self.units.post_heading[i] = out.hull_heading;
+        }
         self.units.weapon_cd[i] = (self.units.weapon_cd[i] - dt).max(0.0);
         self.units.secondary_cd[i] = (self.units.secondary_cd[i] - dt).max(0.0);
     }
@@ -95,14 +104,20 @@ impl World {
     fn finish_move_order(&mut self, i: usize) {
         let was_formation = match self.units.order_queue[i].front() {
             Some(UnitOrder::Move { .. }) => false,
-            Some(UnitOrder::FormationSlot { .. }) => true,
+            Some(&UnitOrder::FormationSlot {
+                x, z, facing_rad, ..
+            }) => {
+                self.units.post_x[i] = x;
+                self.units.post_z[i] = z;
+                self.units.post_heading[i] = facing_rad;
+                true
+            }
             _ => return,
         };
         self.units.order_queue[i].pop_front();
         self.units.stuck_ticks[i] = 0;
-        self.units.osc_ticks[i] = 0;
-        self.units.escape_ticks[i] = 0;
-        self.units.osc_settle_ticks[i] = 0;
+        self.units.circling_ticks[i] = 0;
+        self.units.closest_to_goal[i] = f32::MAX;
         self.units.heli_retreat_mode[i] = 0;
         if was_formation {
             self.units.formation_arrived[i] = 1;
@@ -126,91 +141,60 @@ impl World {
         }
     }
 
-    /// Counts how often steering, separation and footprint clearance undo each other's movement.
-    /// Steering looks for an escape, or lets the unit settle, once that happens too often.
-    pub(in crate::sim) fn detect_oscillation(&mut self, dt: f32) {
+    /// Sets the velocity of ground units to how far they really got. Units judge from it whether
+    /// others are about to clear the way, and gunners how far to lead a target.
+    pub(in crate::sim) fn measure_velocities(&mut self, dt: f32) {
         for i in 0..self.units.len() {
-            let fi = self.units.flags[i];
-            if (fi & UNIT_FLAG_ALIVE) == 0
-                || (fi
-                    & (UNIT_FLAG_GARRISONED
-                        | UNIT_FLAG_DOCKED
-                        | UNIT_FLAG_FORTIFIED
-                        | UNIT_FLAG_FORTIFYING))
-                    != 0
-            {
-                self.units.osc_ticks[i] = 0;
-                self.units.prev_disp_x[i] = 0.0;
-                self.units.prev_disp_z[i] = 0.0;
+            let intended = self.units.vel_x[i].hypot(self.units.vel_z[i]);
+            if intended == 0.0 || self.units.is_airborne(i) {
                 continue;
             }
-            let kind = UnitKind::from_u8(self.units.kind[i]).unwrap_or(UnitKind::Infantry);
-            if kind.is_air() {
+            let (from_x, from_z) = self.prev_pos_scratch[i];
+            let vx = (self.units.pos_x[i] - from_x) / dt;
+            let vz = (self.units.pos_z[i] - from_z) / dt;
+            // Being pushed doesn't count as going faster.
+            let scale = (intended / vx.hypot(vz).max(1e-3)).min(1.0);
+            self.units.vel_x[i] = vx * scale;
+            self.units.vel_z[i] = vz * scale;
+        }
+    }
+
+    /// Tells the flow fields where units are dug in, so that their allies go around them.
+    pub(in crate::sim) fn update_dug_in(&mut self) {
+        if !self.tick.is_multiple_of(DUG_IN_INTERVAL_TICKS) {
+            return;
+        }
+        let units = &self.units;
+        let mut dug_in = vec![DugIn::new(self.terrain.width); MAX_TEAMS];
+        for i in 0..units.len() {
+            let flags = units.flags[i];
+            let packs_up = (flags & UNIT_FLAG_FORTIFYING) != 0 && units.fortify_target[i] == 0;
+            if !is_dug_in(flags) || packs_up || !is_on_field(flags) {
                 continue;
             }
-            let front_ord = self.units.order_queue[i].front().copied();
-            let active_move = matches!(
-                front_ord,
-                Some(
-                    UnitOrder::Move { .. }
-                        | UnitOrder::FormationSlot { .. }
-                        | UnitOrder::AttackEntity { .. }
-                        | UnitOrder::Build { .. }
-                        | UnitOrder::RepairOrAssist { .. }
-                        | UnitOrder::CollectScrap { .. }
-                        | UnitOrder::Garrison { .. }
-                        | UnitOrder::RepairUnit { .. }
-                        | UnitOrder::RepairAtBuilding { .. }
-                )
-            );
-            let yielding = self
-                .unit_step_scratch
-                .get(i)
-                .is_some_and(|o| o.yielding_to_ally);
-            if !active_move || yielding || (fi & UNIT_FLAG_WORKING) != 0 {
-                self.units.osc_ticks[i] = self.units.osc_ticks[i].saturating_sub(1);
-                if !active_move {
-                    self.units.prev_disp_x[i] = 0.0;
-                    self.units.prev_disp_z[i] = 0.0;
+            for passer in [UnitKind::Infantry, UnitKind::Tank] {
+                if let Some(layer) = NavLayer::for_unit(passer) {
+                    let reach = (kind_of(units, i).radius() + passer.radius()) * (TOUCHING + 0.14);
+                    let at = (units.pos_x[i], units.pos_z[i]);
+                    dug_in[units.team[i] as usize].add(layer, at, reach);
                 }
-                continue;
             }
+        }
+        dug_in.iter_mut().for_each(DugIn::finish);
+        self.flow_fields.set_dug_in(dug_in);
+    }
 
-            let (px0, pz0) = self
-                .prev_pos_scratch
-                .get(i)
-                .copied()
-                .unwrap_or((self.units.pos_x[i], self.units.pos_z[i]));
-            let adx = self.units.pos_x[i] - px0;
-            let adz = self.units.pos_z[i] - pz0;
-            let act_len = (adx * adx + adz * adz).sqrt();
-            let pdx = self.units.prev_disp_x[i];
-            let pdz = self.units.prev_disp_z[i];
-            let prev_len = (pdx * pdx + pdz * pdz).sqrt();
-            let cmd_vx = self.units.vel_x[i];
-            let cmd_vz = self.units.vel_z[i];
-            let cmd_step = (cmd_vx * cmd_vx + cmd_vz * cmd_vz).sqrt() * dt;
-
-            let reversed = act_len > 0.015
-                && prev_len > 0.015
-                && (adx * pdx + adz * pdz) < -0.35 * act_len * prev_len;
-            let pinched_back = cmd_step > 0.05
-                && (act_len < cmd_step * 0.25 || (adx * cmd_vx + adz * cmd_vz) < -0.005);
-
-            if reversed {
-                self.units.osc_ticks[i] = self.units.osc_ticks[i].saturating_add(3).min(30);
-            } else if pinched_back {
-                self.units.osc_ticks[i] = self.units.osc_ticks[i].saturating_add(2).min(30);
-            } else if act_len > 0.03
-                && (prev_len <= 0.015 || (adx * pdx + adz * pdz) > 0.40 * act_len * prev_len)
-            {
-                self.units.osc_ticks[i] = self.units.osc_ticks[i].saturating_sub(1);
-            }
-
-            if act_len > 0.01 {
-                self.units.prev_disp_x[i] = adx;
-                self.units.prev_disp_z[i] = adz;
-            }
+    /// Counts how long unit `i` has been close to its goal without getting any closer, e.g.
+    /// because others are in the way on all sides.
+    fn detect_circling(&mut self, i: usize) {
+        let units = &mut self.units;
+        let to_go = (units.target_x[i] - units.pos_x[i]).hypot(units.target_z[i] - units.pos_z[i]);
+        let is_moving = matches!(units.order_queue[i].front(), Some(UnitOrder::Move { .. }));
+        if !is_moving || to_go > 8.0 || to_go < units.closest_to_goal[i] - 0.3 {
+            units.circling_ticks[i] = 0;
+            units.closest_to_goal[i] = to_go;
+        } else {
+            units.circling_ticks[i] = units.circling_ticks[i].saturating_add(5);
         }
     }
 
@@ -218,6 +202,7 @@ impl World {
     pub(in crate::sim) fn detect_stuck_units(&mut self) {
         for i in 0..self.units.len() {
             let front_ord = self.units.order_queue[i].front().copied();
+            self.detect_circling(i);
             let active_move = matches!(
                 front_ord,
                 Some(
@@ -291,14 +276,9 @@ impl World {
             let actively_fighting = matches!(front_ord, Some(UnitOrder::AttackEntity { .. }))
                 && (self.units.weapon_cd[i] > 0.0 || self.units.secondary_cd[i] > 0.0);
             let actively_working = (self.units.flags[i] & UNIT_FLAG_WORKING) != 0;
-            let yielding = self
-                .unit_step_scratch
-                .get(i)
-                .is_some_and(|o| o.yielding_to_ally);
             if active_move
                 && !actively_fighting
                 && !actively_working
-                && !yielding
                 && (self.units.flags[i] & (UNIT_FLAG_FORTIFIED | UNIT_FLAG_FORTIFYING)) == 0
             {
                 let dx = self.units.pos_x[i] - self.units.progress_anchor_x[i];

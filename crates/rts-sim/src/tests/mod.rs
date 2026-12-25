@@ -2,6 +2,7 @@
 
 mod combat;
 mod console;
+mod crowds;
 mod economy;
 mod engineers;
 mod fog;
@@ -18,4 +19,5 @@ mod snapshots;
 mod support;
 mod support_calls;
 mod transport;
+mod walls;
 mod world;

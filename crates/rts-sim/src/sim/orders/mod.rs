@@ -64,9 +64,8 @@ impl World {
         }
         self.units.order_queue[ui].push_back(order);
         self.units.stuck_ticks[ui] = 0;
-        self.units.osc_ticks[ui] = 0;
-        self.units.escape_ticks[ui] = 0;
-        self.units.osc_settle_ticks[ui] = 0;
+        self.units.circling_ticks[ui] = 0;
+        self.units.closest_to_goal[ui] = f32::MAX;
         self.units.progress_anchor_x[ui] = self.units.pos_x[ui];
         self.units.progress_anchor_z[ui] = self.units.pos_z[ui];
         if !shift_queue {
@@ -166,6 +165,7 @@ impl World {
                 if let Some(layer) = NavLayer::for_unit(kind) {
                     ff_requests.push(FlowRequest {
                         layer,
+                        team: self.units.team[i],
                         from: (self.units.pos_x[i], self.units.pos_z[i]),
                         goal: (gx, gz),
                     });
@@ -173,6 +173,7 @@ impl World {
             }
         }
 
+        self.update_dug_in();
         self.flow_fields
             .ensure_fields(&self.terrain, &ff_requests, self.tick);
     }
