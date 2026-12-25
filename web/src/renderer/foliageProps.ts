@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { FowState, TerrainKind } from '../bridge/abi';
 import type { CropField, CropKind, MapFeatures } from '../bridge/mapFeatures';
 import type { BiomePalette } from './biomes';
+import type { DecorMap, Footprint } from './decor/placement';
 import { coverUpperFaces, createConifer } from './geometries';
 import { distanceToSegment } from './roads/geom2d';
 import { placeVillageDecor, type DecorKind } from './villageDecor';
@@ -299,15 +300,15 @@ interface InstancedPropLayer {
   hidden?: Uint8Array;
 }
 
-export interface Footprint {
-  x: number;
-  z: number;
-  halfX: number;
-  halfZ: number;
-}
+/** Free ground between buildings and the decorations of a village. */
+const DECOR_MARGIN = 0.8;
+
+export type { Footprint } from './decor/placement';
 
 export interface FoliagePropsVisuals {
   group: THREE.Group;
+  /** What stands on open ground, or reaches over it. */
+  occupied: DecorMap['occupied'];
   setCanopyVisible: (visible: boolean) => void;
   syncFow: (fowGrid: Uint8Array, omniscient: boolean, fowEnabled: boolean) => void;
   /** Hides crops and decorations under the given building footprints; applied by the next `syncFow`. */
@@ -735,7 +736,7 @@ export function buildFoliagePropsVisuals(
       if (!layer) continue;
       layer.hidden = new Uint8Array(layer.count);
       layers.push(layer);
-      clearableLayers.push({ layer, margin: 0.8 });
+      clearableLayers.push({ layer, margin: DECOR_MARGIN });
       items.forEach(({ scale }, index) => {
         const cell = layer.cellIndices[index];
         const entry = { layer, index, kind, radius: kind === 'tree' ? 0.3 : scale * 0.6 };
@@ -865,8 +866,19 @@ export function buildFoliagePropsVisuals(
     if (shrubLayer) shrubLayer.mesh.visible = visible;
   };
 
+  const occupied = layers
+    .filter((layer) => !clearableLayers.some((c) => c.layer === layer && c.margin !== DECOR_MARGIN))
+    .flatMap(({ count, baseMatrices }) =>
+      Array.from({ length: count }, (_, i) => {
+        const at = i * 16;
+        const scale = Math.hypot(baseMatrices[at], baseMatrices[at + 2]);
+        return { x: baseMatrices[at + 12], z: baseMatrices[at + 14], radius: scale * 0.7 };
+      })
+    );
+
   return {
     group,
+    occupied,
     setCanopyVisible,
     syncFow,
     clearUnder,

@@ -25,6 +25,11 @@ export function designIndexOf(look: number): number {
   return (look & ~LOOK_END_ON) - 1;
 }
 
+/** The name of a civilian design, such as `alpine-chapel`. */
+export function designNameOf(look: number): string | undefined {
+  return CIVILIAN_DESIGNS[designIndexOf(look)]?.[0];
+}
+
 export function isEndOn(look: number): boolean {
   return (look & LOOK_END_ON) !== 0;
 }

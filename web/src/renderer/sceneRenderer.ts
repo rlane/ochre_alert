@@ -1,5 +1,7 @@
 import * as THREE from 'three';
 import type { SfxEngine } from '../audio/sfxEngine';
+import { BuildingKind } from '../bridge/abi';
+import { designNameOf } from '../bridge/looks';
 import type { SimBridge } from '../bridge/simBridge';
 import { biomePalette, type BiomePalette } from './biomes';
 import { StrategicIsoCamera } from './camera';
@@ -167,6 +169,11 @@ export class SceneRenderer {
     return this.frame.seconds;
   }
 
+  /** What stands on the open ground for its looks. */
+  public get decorations(): TerrainVisuals['decor']['items'] {
+    return this.terrainVisuals.decor.items;
+  }
+
   /** Call when the simulation has another map. */
   public rebuildTerrain(): void {
     this.scene.remove(this.terrainVisuals.group, this.fowOverlay.mesh);
@@ -242,6 +249,7 @@ export class SceneRenderer {
     terrainVisuals.updateWaterTime(frame.seconds);
     terrainVisuals.setFoliageVisible(frame.showWorld);
     terrainVisuals.syncTreeFow(fowGrid, this.omniscientView, fowOverlay.enabled);
+    terrainVisuals.decor.update(frame);
     fowOverlay.sync(fowGrid, this.omniscientView);
 
     this.updateWorld();
@@ -306,11 +314,12 @@ export class SceneRenderer {
     if (this.groundClearedFor === watch.version) return;
     this.groundClearedFor = watch.version;
     this.terrainVisuals.clearUnder(
-      Array.from(watch.standing, ({ x, z, sizeX, sizeZ }) => ({
+      Array.from(watch.standing, ({ kind, look, x, z, sizeX, sizeZ }) => ({
         x,
         z,
         halfX: sizeX / 2,
         halfZ: sizeZ / 2,
+        design: kind === BuildingKind.OilDerrick ? 'oil-derrick' : designNameOf(look),
       }))
     );
   }
