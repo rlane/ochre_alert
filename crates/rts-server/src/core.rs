@@ -18,6 +18,7 @@ use crate::handle::{ControlEvent, ServerShutdownReport, Shared};
 use crate::layouts::FinishedLayout;
 use crate::lobby::Lobby;
 use crate::replay::ReplayRecorder;
+use crate::replay_store::ReplayStore;
 use crate::running_match::RunningMatch;
 use crate::session::Viewer;
 
@@ -56,6 +57,7 @@ pub(crate) struct ServerCore {
     layout_rx: mpsc::UnboundedReceiver<FinishedLayout>,
     next_match_id: u32,
     last_finished_replay: Option<ReplayRecorder>,
+    pub(crate) replay_store: Option<ReplayStore>,
     /// No new matches, because a newer version of the server takes over.
     pub(crate) is_draining: bool,
     /// Since when a draining server has been without matches.
@@ -63,7 +65,17 @@ pub(crate) struct ServerCore {
 }
 
 impl ServerCore {
-    pub fn new(config: ServerConfig, shared: Arc<Shared>) -> Self {
+    pub fn new(mut config: ServerConfig, shared: Arc<Shared>) -> Self {
+        // Playing matters more than recording, so this does not stop the server.
+        let replay_store = config.replay_storage.clone().and_then(|storage| {
+            let dir = storage.dir.display().to_string();
+            ReplayStore::start(storage)
+                .inspect_err(|err| eprintln!("Not saving replays in {dir}: {err}"))
+                .ok()
+        });
+        if replay_store.is_none() {
+            config.replay_storage = None;
+        }
         let (layout_tx, layout_rx) = mpsc::unbounded_channel();
         Self {
             config,
@@ -74,6 +86,7 @@ impl ServerCore {
             layout_rx,
             next_match_id: 1,
             last_finished_replay: None,
+            replay_store,
             is_draining: false,
             drained_since: None,
         }
@@ -127,16 +140,22 @@ impl ServerCore {
             }
         }
 
-        ServerShutdownReport {
+        let report = ServerShutdownReport {
             metrics: self.shared.metrics().clone(),
             replay_bytes: self.encode_replay(),
+        };
+        if let Some(store) = self.replay_store.take() {
+            // Completes the replays of matches that are still running.
+            self.matches.clear();
+            let _ = tokio::task::spawn_blocking(|| store.close()).await;
         }
+        report
     }
 
     /// The recording of the first running match that has one, else of the last match to finish.
     fn encode_replay(&self) -> Option<Vec<u8>> {
         let running = self.matches.values().find_map(|m| match m {
-            Match::Running(running) => running.replay.as_ref(),
+            Match::Running(running) => running.replay_in_memory(),
             Match::Lobby(_) => None,
         });
         let replay = running.or(self.last_finished_replay.as_ref())?;
@@ -350,7 +369,8 @@ impl ServerCore {
             }
         }
         if let Match::Running(running) = removed {
-            self.last_finished_replay = running.replay.or(self.last_finished_replay.take());
+            let replay = running.into_replay_in_memory();
+            self.last_finished_replay = replay.or(self.last_finished_replay.take());
         }
         let mut worlds = self.shared.worlds.write().expect("worlds rwlock");
         worlds.remove(&match_id);

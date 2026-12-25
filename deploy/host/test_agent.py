@@ -19,7 +19,7 @@ class Host:
     def __init__(self, root):
         self.home, self.run = root / "home", root / "run"
         self.run.mkdir()
-        self.offered = self.newest = None
+        self.offered = self.live = None
         self.online = True
         self.bad_checksum = False
         self.up = {}  # commit -> signals received
@@ -30,8 +30,8 @@ class Host:
             raise urllib.error.URLError("offline")
         if url.endswith("version.json"):
             commit = self.offered
-        elif "/latest/" in url:
-            commit = self.newest
+        elif "/info/refs" in url:
+            return self.branches()
         else:
             commit = url.split("build-")[1].split("/")[0]
         if commit is None:
@@ -42,6 +42,16 @@ class Host:
         return json.dumps(
             {"commit": commit, "server_sha256": hashlib.sha256(binary).hexdigest()}
         ).encode()
+
+    def branches(self):
+        """As GitHub sends it. Other branches have names that are almost the same."""
+        refs = [("e", "HEAD"), ("e", "refs/heads/alive"), ("e", "refs/heads/live-2")]
+        lines = [f"{c * 40} {name}" for c, name in refs]
+        if self.live:
+            lines.append(f"{self.live.ljust(40, '0')} refs/heads/live")
+        lines.append(f"{'e' * 40} refs/tags/live")
+        lines = [f"{len(line) + 5:04x}{line}\n" for line in lines]
+        return ("001e# service=git-upload-pack\n0000" + "".join(lines) + "0000").encode()
 
     def systemctl(self, verb, *args):
         if verb == "list-units":
@@ -77,14 +87,14 @@ class AgentTest(unittest.TestCase):
         agent.log = lambda message: None
 
     def publish(self, commit):
-        self.host.newest = commit
+        self.host.live = commit
         self.host.tick()
         self.host.offered = commit
         self.host.tick()
 
     def test_a_release_runs_before_the_website_offers_it(self):
         self.publish(A)
-        self.host.newest = B
+        self.host.live = B
         self.host.tick()
         self.assertEqual(set(self.host.up), {A, B})
         self.assertEqual(self.host.default(), A)
@@ -104,10 +114,14 @@ class AgentTest(unittest.TestCase):
         self.assertEqual(set(self.host.up), {B})
         self.assertEqual(self.host.up[B], [])
 
-    def test_publishing_an_old_build_again_rolls_back(self):
+    def test_moving_the_live_branch_back_rolls_back(self):
         self.publish(A)
         self.publish(B)
         self.host.tick(agent.GRACE_SECS)
+        self.host.live = A
+        self.host.tick()
+        self.assertEqual(self.host.up[A], ["USR1", "USR2"])
+        self.assertEqual(self.host.default(), B)
         self.host.offered = A
         self.host.tick()
         self.assertEqual(self.host.default(), A)
@@ -115,6 +129,12 @@ class AgentTest(unittest.TestCase):
         del self.host.up[A]  # A crash that systemd gave up on, or an exit just before SIGUSR2.
         self.host.tick()
         self.assertIn(A, self.host.up)
+
+    def test_without_a_live_branch_only_the_offered_version_runs(self):
+        self.host.offered = A
+        self.host.tick()
+        self.assertEqual(set(self.host.up), {A})
+        self.assertEqual(self.host.default(), A)
 
     def test_nothing_changes_while_the_website_is_away(self):
         self.publish(A)
@@ -138,14 +158,14 @@ class AgentTest(unittest.TestCase):
         self.publish(A)
         self.assertEqual(self.host.up, {})
         self.host.bad_checksum = False
-        self.host.newest = self.host.offered = "../../evil"
+        self.host.live = self.host.offered = "../../evil"
         self.host.tick()
         self.assertEqual(set(self.host.up), {A})
 
     def test_limits_the_number_of_versions_but_not_for_the_offered_one(self):
         for commit in (A, B, C):
             self.publish(commit)
-        self.host.newest = D
+        self.host.live = D
         self.host.tick()
         self.assertNotIn(D, self.host.up)
         self.host.offered = D

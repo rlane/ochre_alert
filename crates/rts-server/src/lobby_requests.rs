@@ -192,6 +192,9 @@ impl ServerCore {
                 return Err(err);
             }
         };
+        if let Some(store) = &mut self.replay_store {
+            running.save_replay(store.open(match_id));
+        }
         let everyone: Vec<usize> = (0..running.sessions.len()).collect();
         let welcome = running.welcome(&everyone);
         {

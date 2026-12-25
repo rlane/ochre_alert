@@ -18,6 +18,7 @@ use crate::config::ServerConfig;
 use crate::layouts::make_layout;
 use crate::lobby::{Lobby, LobbyError, MatchInfo, Occupant};
 use crate::replay::{ReplayHeader, ReplayRecorder};
+use crate::replay_store::ReplayFile;
 use crate::session::{ClientSession, TeamFow, Viewer};
 use crate::sim_adapter::{
     apply_net_command, check_match_end, create_match_world, extract_tick_data,
@@ -61,7 +62,9 @@ pub(crate) struct RunningMatch {
     pub sessions: Vec<ClientSession>,
     /// When the last connected human left. A match abandoned for too long is removed.
     pub empty_since: Option<Instant>,
-    pub replay: Option<ReplayRecorder>,
+    replay: Option<ReplayRecorder>,
+    /// Where the replay goes. `None` keeps it in memory.
+    replay_file: Option<ReplayFile>,
     replay_checkpoint_interval: u32,
     tick_limit: Option<u32>,
     world: SharedWorld,
@@ -135,6 +138,7 @@ impl RunningMatch {
             sessions,
             empty_since: None,
             replay: None,
+            replay_file: None,
             replay_checkpoint_interval: config
                 .replay_checkpoint_interval
                 .unwrap_or(keyframe_interval),
@@ -144,7 +148,7 @@ impl RunningMatch {
             commands: Vec::new(),
             fow: TeamFow::default(),
         };
-        if config.record_replay {
+        if config.record_replay || config.replay_storage.is_some() {
             let mut replay = ReplayRecorder::new(ReplayHeader {
                 protocol_version: PROTOCOL_VERSION,
                 map_seed: running.info.settings.map_seed,
@@ -162,6 +166,30 @@ impl RunningMatch {
         }
         *running.world.write().expect("world rwlock") = Some(new_world);
         Ok(running)
+    }
+
+    /// Saves the replay to `file` from now on, including what is recorded already.
+    pub fn save_replay(&mut self, file: ReplayFile) {
+        self.replay_file = Some(file);
+        self.write_replay();
+    }
+
+    fn write_replay(&mut self) {
+        if let (Some(replay), Some(file)) = (&mut self.replay, &self.replay_file) {
+            if !file.write(replay.take_raw()) {
+                self.replay = None;
+                self.replay_file = None;
+            }
+        }
+    }
+
+    /// The replay so far, unless it is saved to a file.
+    pub fn replay_in_memory(&self) -> Option<&ReplayRecorder> {
+        self.replay.as_ref().filter(|_| self.replay_file.is_none())
+    }
+
+    pub fn into_replay_in_memory(self) -> Option<ReplayRecorder> {
+        self.replay.filter(|_| self.replay_file.is_none())
     }
 
     /// `(player_id, team_id, profile_id)` of every bot.
@@ -358,11 +386,13 @@ impl RunningMatch {
             .filter(|(_, session)| session.conn_id.is_some())
             .map(|(i, session)| (i, session.encode_tick(&tick, &self.fow).encode()))
             .collect();
+        let end = end.map(|(team, reason, stats)| self.finish(tick.tick, team, reason, stats));
+        self.write_replay();
         TickOutput {
             snapshots,
             bot_pings,
             bot_thoughts,
-            end: end.map(|(team, reason, stats)| self.finish(tick.tick, team, reason, stats)),
+            end,
         }
     }
 

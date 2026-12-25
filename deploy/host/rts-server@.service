@@ -5,6 +5,8 @@ Description=Ochre Alert game server, version %i
 RuntimeDirectory=ochre
 # Other versions have their sockets here too.
 RuntimeDirectoryPreserve=yes
+# A variable, because older versions do not know the option.
+Environment=OCHRE_REPLAY_DIR=%h/ochre/replays
 ExecStart=%h/ochre/versions/%i/rts-server serve --no-tls --listen-unix %t/ochre/%i.sock
 # It shuts down cleanly on SIGINT. SIGUSR1 lets it finish its matches first.
 KillSignal=SIGINT

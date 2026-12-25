@@ -1,28 +1,28 @@
 # Releases a version of the game: a server and a web client that only work with each other.
 #
+# A push to `master` only runs the tests. To release a commit, move the branch `live` to it:
+#
 # 1. `release` builds both and attaches them to the GitHub release `build-<commit>`.
-# 2. The agent on the game server (deploy/host/agent.py) sees the release and starts that server
-#    next to the ones already running.
+# 2. The agent on the game server (deploy/host/agent.py) sees that `live` moved, and starts the
+#    server of that release next to the ones already running.
 # 3. `publish` waits for that, and then puts the web client online. The agent sees that too, makes
 #    the new server the default, and lets the old one finish its matches.
 #
-# To roll back, run this workflow by hand with the commit of an earlier release.
+# To roll back, move `live` back. A commit that has a release already is not built again. If the
+# commit is so old that its own copy of this file does not know `live`, then also run this workflow
+# by hand from `master`: it publishes the existing release of the commit that `live` is at.
 name: Release
 
 on:
   push:
-    branches: ['master', 'main']
+    branches: ['master', 'main', 'live']
   workflow_dispatch:
-    inputs:
-      rollback_to:
-        description: 'Commit of an earlier release to publish again (empty = release this branch)'
-        default: ''
 
 permissions:
   contents: read
 
 concurrency:
-  group: pages
+  group: release-${{ github.ref }}-${{ github.event_name }}
   cancel-in-progress: false
 
 env:
@@ -32,38 +32,42 @@ env:
   GH_REPO: ${{ github.repository }}
 
 jobs:
-  # Runs on every push, whether or not it leads to a release.
-  test:
-    if: ${{ !inputs.rollback_to }}
-    uses: ./.github/workflows/ci.yml
-
-  changes:
-    if: ${{ !inputs.rollback_to }}
+  version:
     runs-on: ubuntu-latest
     outputs:
-      release: ${{ steps.compare.outputs.release }}
+      version: ${{ steps.choose.outputs.version }}
+      build: ${{ steps.choose.outputs.build }}
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-
-      - name: Look for changes to the game since the last release
-        id: compare
+      - name: Choose what to release
+        id: choose
         run: |
-          release=true
-          last=$(gh release view --json tagName --jq .tagName 2>/dev/null || true)
-          if [ "$GITHUB_EVENT_NAME" = push ] && [[ $last == build-* ]] &&
-            git diff --quiet "$last" HEAD -- . ':!*.md' ':!.agents' ':!.github' ':!ai_arena' ':!deploy' ':!docs' ':!tools'
-          then
-            release=false
+          version=
+          build=false
+          if [ "$GITHUB_REF" = refs/heads/live ]; then
+            version=${GITHUB_SHA::12}
+          elif [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
+            version=$(gh api "repos/$GH_REPO/branches/live" --jq '.commit.sha[:12]')
           fi
-          echo "last release: ${last:-none}, release now: $release"
-          echo "release=$release" >> "$GITHUB_OUTPUT"
+          if [ -n "$version" ] && ! gh release view "build-$version" >/dev/null; then
+            build=true
+            if [ "$GITHUB_REF" != refs/heads/live ]; then
+              echo "There is no release of $version. Run this workflow from the branch live to build it."
+              exit 1
+            fi
+          fi
+          echo "version: ${version:-none}, build: $build"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "build=$build" >> "$GITHUB_OUTPUT"
+
+  # Runs on every push, except when `live` moves to a commit that was released before.
+  test:
+    needs: version
+    if: ${{ !needs.version.outputs.version || needs.version.outputs.build == 'true' }}
+    uses: ./.github/workflows/ci.yml
 
   release:
-    needs: [test, changes]
-    if: ${{ needs.changes.outputs.release == 'true' }}
+    needs: [version, test]
+    if: ${{ needs.version.outputs.build == 'true' }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -138,15 +142,22 @@ jobs:
 
       - name: Delete old releases
         run: |
-          gh release list --limit 200 --json tagName,createdAt \
-            --jq '[.[] | select(.tagName | startswith("build-"))] | sort_by(.createdAt) | reverse | .[30:][].tagName' |
+          gh release list --limit 200 --json tagName,publishedAt \
+            --jq '[.[] | select(.tagName | startswith("build-"))] | sort_by(.publishedAt) | reverse | .[30:][].tagName' |
             while read -r tag; do gh release delete "$tag" --cleanup-tag --yes; done
 
   publish:
-    needs: release
-    # `release` is skipped for a rollback.
-    if: ${{ !cancelled() && (needs.release.result == 'success' || inputs.rollback_to) }}
+    needs: [version, release]
+    # `release` is skipped if there is one already, but also if the tests failed.
+    if: >-
+      ${{ !cancelled() && needs.version.outputs.version
+      && (needs.release.result == 'success' || needs.version.outputs.build == 'false') }}
     runs-on: ubuntu-latest
+    concurrency:
+      group: pages
+      cancel-in-progress: false
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
     permissions:
       contents: read
       pages: write
@@ -163,22 +174,13 @@ jobs:
         with:
           node-version: '22'
 
-      - name: Choose version
-        env:
-          ROLLBACK_TO: ${{ inputs.rollback_to }}
-        run: |
-          version=${ROLLBACK_TO:-$GITHUB_SHA}
-          version=${version::12}
-          [[ $version =~ ^[0-9a-f]{12}$ ]] || { echo "need at least 12 digits of a commit: $version"; exit 1; }
-          echo "VERSION=$version" >> "$GITHUB_ENV"
-
       # Players may still be in matches of the builds that were replaced in the last day: all builds
       # of that day except the newest, and the one before them.
       - name: Download builds
         run: |
-          gh release list --limit 100 --json tagName,createdAt --jq '
-            [.[] | select(.tagName | startswith("build-"))] | sort_by(.createdAt) | reverse
-            | (map(select((.createdAt | fromdate) > now - 86400)) | length) as $recent
+          gh release list --limit 100 --json tagName,publishedAt --jq '
+            [.[] | select(.tagName | startswith("build-"))] | sort_by(.publishedAt) | reverse
+            | (map(select((.publishedAt | fromdate) > now - 86400)) | length) as $recent
             | .[:([$recent + 1, 30] | min)][].tagName | ltrimstr("build-")' > versions
           echo "$VERSION" >> versions
           sort -u -o versions versions
@@ -189,9 +191,7 @@ jobs:
           done < versions
           node scripts/assemble-site.mjs builds "$VERSION" "$BASE_PATH" site
 
-      # For a rollback the agent only starts the server once the website offers it.
       - name: Wait for the game server
-        if: ${{ !inputs.rollback_to }}
         run: node scripts/wait-for-server.mjs "$GAME_SERVER" "$VERSION" 900
 
       - name: Upload Pages artifact

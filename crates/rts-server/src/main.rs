@@ -24,8 +24,9 @@ use clap::{Args, Parser, Subcommand};
 use rts_ai::{BotDifficulty, BotProfile};
 use rts_proto::{BugReportBundle, PROTOCOL_VERSION};
 use rts_server::{
-    verify_bug_report_bundle, GameServer, ReplayReader, ServerConfig, TlsConfig,
-    DEFAULT_EMPTY_MATCH_GRACE_SECS, DEFAULT_MAX_MATCHES, GIT_COMMIT,
+    verify_bug_report_bundle, GameServer, ReplayReader, ReplayStorage, ServerConfig, TlsConfig,
+    DEFAULT_EMPTY_MATCH_GRACE_SECS, DEFAULT_MAX_MATCHES, DEFAULT_MAX_REPLAYS_TOTAL_BYTES,
+    DEFAULT_MAX_REPLAY_BYTES, DEFAULT_MIN_FREE_DISK_BYTES, GIT_COMMIT,
 };
 use rts_sim::{World, DEFAULT_BATTLE_UNITS, SIM_TICK_HZ};
 
@@ -102,6 +103,21 @@ struct ServeArgs {
     /// Listen on a unix socket instead of a TCP port, behind a reverse proxy
     #[arg(long, value_name = "PATH", requires = "no_tls", conflicts_with_all = ["bind", "port"])]
     listen_unix: Option<PathBuf>,
+
+    /// Save the replay of every match in this directory. When its replays exceed 1 GB, the oldest
+    /// `.oareplay` files are deleted. Matches that start with less than 1 GB of free disk space
+    /// are not recorded
+    #[arg(long, value_name = "DIR", env = "OCHRE_REPLAY_DIR")]
+    replay_dir: Option<PathBuf>,
+
+    /// Maximum size of one saved replay. A longer match goes on, but its replay ends there
+    #[arg(
+        long,
+        value_name = "MB",
+        default_value_t = DEFAULT_MAX_REPLAY_BYTES >> 20,
+        value_parser = clap::value_parser!(u64).range(1..=1024)
+    )]
+    max_replay_mb: u64,
 
     /// Let clients play that were built from another commit. They may show a wrong match
     #[arg(long)]
@@ -263,6 +279,12 @@ async fn run_serve(args: ServeArgs) {
         empty_match_grace: Duration::from_secs(args.empty_match_grace_secs),
         allow_any_version: args.allow_any_version,
         record_replay: false,
+        replay_storage: args.replay_dir.clone().map(|dir| ReplayStorage {
+            dir,
+            max_file_bytes: args.max_replay_mb << 20,
+            max_total_bytes: DEFAULT_MAX_REPLAYS_TOTAL_BYTES,
+            min_free_bytes: DEFAULT_MIN_FREE_DISK_BYTES,
+        }),
         ..ServerConfig::default()
     };
 

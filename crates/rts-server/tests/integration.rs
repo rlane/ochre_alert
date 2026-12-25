@@ -10,7 +10,8 @@ use rts_proto::{
     SUPPORTED_MAP_TYPES,
 };
 use rts_server::{
-    GameServer, ReplayReader, ServerConfig, TlsConfig, DEFAULT_EMPTY_MATCH_GRACE_SECS,
+    GameServer, ReplayReader, ReplayStorage, ServerConfig, TlsConfig,
+    DEFAULT_EMPTY_MATCH_GRACE_SECS,
 };
 use rts_sim::map_layout::MapLayout;
 use rts_sim::types::MAP_TEAM_COUNTS;
@@ -2969,4 +2970,123 @@ async fn multiplayer_bidirectional_map_pings_between_humans_and_allied_bots() {
     );
 
     let _ = server.shutdown().await;
+}
+
+/// Plays two matches of 100 ticks, shuts the server down during a third, and returns the names
+/// and contents of the files that are left.
+async fn replays_of_three_matches(storage: ReplayStorage) -> Vec<(String, Vec<u8>)> {
+    let dir = storage.dir.clone();
+    let server = GameServer::spawn(ServerConfig {
+        bind_addr: "127.0.0.1:0".parse().unwrap(),
+        tick_interval: Duration::from_millis(5),
+        record_replay: false,
+        replay_keyframe_interval: 20,
+        tick_limit: Some(100),
+        replay_storage: Some(storage),
+        ..ServerConfig::default()
+    })
+    .await
+    .expect("spawn server");
+    let (mut ws, _) = connect_async(server.ws_url()).await.expect("connect");
+    for i in 0..3 {
+        host_match(&mut ws, 2, 2, 1337).await;
+        send_lobby_json(&mut ws, &ClientLobbyMsg::StartMatch).await;
+        recv_until_match_start_and_baseline(&mut ws).await;
+        if i == 2 {
+            break;
+        }
+        let ended = loop {
+            if let ServerMessage::MatchEnded { tick, .. } = recv_msg(&mut ws).await {
+                break tick;
+            }
+        };
+        assert_eq!(ended, 100, "the match itself is complete");
+    }
+    for _ in 0..5 {
+        recv_msg(&mut ws).await;
+    }
+    let report = server.shutdown().await;
+    assert!(report.replay_bytes.is_none(), "nothing is kept in memory");
+
+    let mut files: Vec<_> = std::fs::read_dir(&dir)
+        .expect("the server made the directory")
+        .map(|e| e.unwrap().path())
+        .map(|path| {
+            let name = path.file_name().unwrap().to_string_lossy().into_owned();
+            (name, std::fs::read(&path).unwrap())
+        })
+        .collect();
+    files.sort();
+    std::fs::remove_dir_all(dir.parent().unwrap()).unwrap();
+    files
+}
+
+fn replay_storage(name: &str) -> ReplayStorage {
+    let dir = format!("oa-integration-{name}-{}/replays", std::process::id());
+    ReplayStorage {
+        dir: std::env::temp_dir().join(dir),
+        max_file_bytes: 10 << 20,
+        max_total_bytes: u64::MAX,
+        min_free_bytes: 0,
+    }
+}
+
+#[tokio::test]
+async fn every_match_leaves_a_replay_even_one_cut_short() {
+    let files = replays_of_three_matches(replay_storage("saved")).await;
+    assert_eq!(files.len(), 3);
+    for (i, (name, bytes)) in files.iter().enumerate() {
+        assert!(name.ends_with(&format!("-{}.oareplay", i + 1)), "{name}");
+        let reader = ReplayReader::from_zstd_bytes(bytes).expect("readable");
+        let summary = reader.verify_integrity().expect("intact");
+        assert_eq!(summary.first_tick, 0);
+        assert_eq!(summary.match_ended, i < 2);
+        if i < 2 {
+            assert_eq!(summary.last_tick, 100);
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_replay_at_its_maximum_size_ends_early_but_stays_readable() {
+    let whole = replays_of_three_matches(replay_storage("whole")).await;
+    let max_file_bytes = whole[0].1.len() as u64 * 3 / 4;
+    let files = replays_of_three_matches(ReplayStorage {
+        max_file_bytes,
+        ..replay_storage("limited")
+    })
+    .await;
+    assert_eq!(files.len(), 3);
+    for (_, bytes) in &files[..2] {
+        assert!(bytes.len() as u64 <= max_file_bytes);
+        let reader = ReplayReader::from_zstd_bytes(bytes).expect("readable");
+        let summary = reader.verify_integrity().expect("intact");
+        assert!((1..100).contains(&summary.last_tick), "{summary:?}");
+        assert!(!summary.match_ended);
+    }
+}
+
+#[tokio::test]
+async fn old_replays_are_deleted_when_all_together_get_too_large() {
+    let all = replays_of_three_matches(replay_storage("all")).await;
+    // Room for the short third one and one of the others.
+    let sizes: Vec<u64> = all.iter().map(|(_, bytes)| bytes.len() as u64).collect();
+    let files = replays_of_three_matches(ReplayStorage {
+        max_total_bytes: sizes[2] + sizes[1] * 3 / 2,
+        ..replay_storage("total")
+    })
+    .await;
+    let names: Vec<&str> = files.iter().map(|(name, _)| name.as_str()).collect();
+    assert_eq!(names.len(), 2, "{names:?}");
+    assert!(names[0].ends_with("-2.oareplay") && names[1].ends_with("-3.oareplay"));
+}
+
+#[tokio::test]
+async fn matches_are_not_recorded_while_the_disk_is_nearly_full() {
+    let files = replays_of_three_matches(ReplayStorage {
+        min_free_bytes: u64::MAX,
+        ..replay_storage("full")
+    })
+    .await;
+    assert!(files.is_empty(), "{:?}", files.first().map(|f| &f.0));
 }

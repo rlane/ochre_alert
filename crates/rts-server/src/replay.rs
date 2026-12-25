@@ -295,6 +295,12 @@ impl ReplayRecorder {
         Ok(compressed)
     }
 
+    /// Takes out what was recorded since the last call, uncompressed. All parts together are the
+    /// content of a replay file, and `encode_zstd` no longer works.
+    pub fn take_raw(&mut self) -> Vec<u8> {
+        std::mem::replace(&mut self.raw_stream, WireWriter::with_capacity(4096)).into_bytes()
+    }
+
     fn write_record(&mut self, rec_type: u8, payload: &[u8]) {
         self.raw_stream.write_u8(rec_type);
         self.raw_stream.write_u32(payload.len() as u32);
