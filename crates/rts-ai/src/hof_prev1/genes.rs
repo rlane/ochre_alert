@@ -1,23 +1,33 @@
-//! Frozen gene table of `hof_r12_carbon`; `genome.json` holds the values evolved for Round 12.
+//! Frozen gene table of `hof_r13_opus`; `genome.json` holds the values evolved for Round 13.
 //! Do not edit: changing a default would change how the anchor plays.
 
 crate::gene::genes! {
     pub struct Params {
-        /// Minimum Tanks required before launching a main ground offensive wave.
-        wave_min_tanks: usize = 6, 3..=11;
-        /// Extra army power margin over estimated enemy force required to launch a wave.
-        wave_power_lead: usize = 5, 0..=14;
-        /// Local enemy-to-friendly power ratio that triggers a tactical regroup pullback.
-        retreat_power_ratio: f32 = 1.04, 0.78..=1.35;
-        /// Cooldown ticks spent consolidating with reinforcements after breaking off a push.
-        regroup_ticks: u32 = 160, 70..=280;
-        /// HP fraction below which an out-of-combat Tank docks at a nearby free Factory.
-        combat_dock_hp: f32 = 0.46, 0.28..=0.62;
-        /// Post-T2 combined-arms Infantry screen cap in ground armor wars.
-        infantry_screen_cap: usize = 8, 4..=15;
-        /// HP fraction below which an unfocused Tank steps behind healthier allied Tanks.
-        wounded_kite_hp: f32 = 0.48, 0.28..=0.65;
-        /// Target post-T2 Engineer count when unclaimed Derricks, scrap, or 2+ Factories exist.
-        max_field_engineers: usize = 4, 3..=6;
+        /// Tanks in reserve before a wave may launch (team games: one fewer each).
+        launch_tanks: usize = 6, 3..=9;
+        /// Combat power floor for a wave (Infantry = 1, Tank = 4.2).
+        launch_power: f32 = 28.0, 16.0..=44.0;
+        /// Launch margin demanded over the symmetric-economy estimate; fades by 0.3 in 3 minutes.
+        prior_margin: f32 = 1.65, 1.1..=2.4;
+        /// Multiplier on the launch power floor in team games.
+        team_power_scale: f32 = 1.2, 0.8..=2.0;
+        /// Break off when local enemy power exceeds ours by this factor.
+        retreat_ratio: f32 = 1.2, 0.8..=2.0;
+        /// Marching Tanks turn aside only for local enemy power of at least this much.
+        divert_power: f32 = 6.0, 1.0..=20.0;
+        /// Own Infantry above which spare credits wait for Tanks instead.
+        infantry_cap: usize = 8, 3..=20;
+        /// How far ahead of the home Tank line the two Infantry pickets dig in.
+        picket_lead: f32 = 24.0, 12.0..=40.0;
+        /// Charge unseen guns while they number at most this many per healthy Tank of ours.
+        storm_odds: f32 = 1.5, 0.6..=3.0;
+        /// While no enemy is near, home Tanks below this share of their health dock for repair.
+        dock_hp: f32 = 0.75, 0.5..=0.9375;
+    }
+}
+
+impl Default for Params {
+    fn default() -> Self {
+        Self::decode(&crate::gene::default_genome(GENES))
     }
 }

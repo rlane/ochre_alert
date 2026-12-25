@@ -1,37 +1,45 @@
 {
-  "round": 11,
+  "round": 13,
   "genes": {
-    "combat_dock_hp": {
-      "default": 0.46,
-      "value": 0.4932
-    },
-    "infantry_screen_cap": {
-      "default": 10.0,
-      "value": 10.0
-    },
-    "max_field_engineers": {
-      "default": 4.0,
-      "value": 4.0
-    },
-    "regroup_ticks": {
-      "default": 160.0,
-      "value": 191.0
-    },
-    "retreat_power_ratio": {
-      "default": 1.04,
-      "value": 0.9686
-    },
-    "second_factory_tanks": {
-      "default": 5.0,
-      "value": 4.0
-    },
-    "wave_min_tanks": {
+    "divert_power": {
       "default": 6.0,
+      "value": 13.2465
+    },
+    "dock_hp": {
+      "default": 0.75,
+      "value": 0.7296
+    },
+    "infantry_cap": {
+      "default": 8.0,
       "value": 8.0
     },
-    "wave_power_lead": {
-      "default": 5.0,
-      "value": 9.0
+    "launch_power": {
+      "default": 28.0,
+      "value": 16.0
+    },
+    "launch_tanks": {
+      "default": 6.0,
+      "value": 6.0
+    },
+    "picket_lead": {
+      "default": 24.0,
+      "value": 16.9599
+    },
+    "prior_margin": {
+      "default": 1.65,
+      "value": 1.9419
+    },
+    "retreat_ratio": {
+      "default": 1.2,
+      "value": 1.3631
+    },
+    "storm_odds": {
+      "default": 1.5,
+      "value": 1.0617
+    },
+    "team_power_scale": {
+      "default": 1.2,
+      "value": 1.6516
     }
   }
 }
