@@ -3,13 +3,13 @@
 
 Called every 30 seconds by ochre-agent.timer. Each time it compares what runs with what should:
 
-- The newest release, so that it is ready before the website offers it. The release workflow waits
-  for that. It is reachable at /v/<commit> only.
+- The release of the commit that the branch `live` is at, so that it is ready before the website
+  offers it. The release workflow waits for that. It is reachable at /v/<commit> only.
 - The version that the website offers, according to its version.json. This one is also at /.
 - Older versions until their matches are over. After a grace period, for players whose browser
   still has the old page, they take no new matches and exit after the last one.
 
-Publishing an older build again therefore rolls the server back as well.
+Moving `live` back to an older commit therefore rolls the server back as well.
 """
 
 import hashlib
@@ -26,7 +26,10 @@ import urllib.request
 from pathlib import Path
 
 SITE = "https://rlane.github.io/ochre_alert"
-RELEASES = "https://github.com/rlane/ochre_alert/releases"
+REPO = "https://github.com/rlane/ochre_alert"
+RELEASES = f"{REPO}/releases"
+# What `git ls-remote` asks for. Unlike the API, it allows a request every 30 seconds.
+BRANCHES = f"{REPO}/info/refs?service=git-upload-pack"
 
 COMMIT = re.compile(r"[0-9a-f]{12}")
 UNIT = re.compile(r"rts-server@([0-9a-f]{12})\.service")
@@ -48,6 +51,17 @@ def fetch(url):
     if len(data) > MAX_DOWNLOAD_BYTES:
         raise ValueError(f"{url} is too large")
     return data
+
+
+def site_version(data):
+    return json.loads(data)["commit"]
+
+
+def live_branch(data):
+    found = re.search(rb"([0-9a-f]{40}) refs/heads/live[\n\0]", data)
+    if not found:
+        raise ValueError("there is no branch `live`")
+    return found[1][:12].decode()
 
 
 def systemctl(*args):
@@ -96,26 +110,26 @@ class Agent:
     def tick(self):
         # Without an answer, everything stays as it was. After a reboot that starts the version
         # that players had last.
-        offered = self.look_up("offered", f"{SITE}/version.json")
-        newest = self.look_up("newest", f"{RELEASES}/latest/download/release.json")
+        offered = self.look_up("offered", f"{SITE}/version.json", site_version)
+        live = self.look_up("live", BRANCHES, live_branch)
         if offered:
             self.ensure_running(offered, must=True)
             self.make_default(offered)
-        if newest and newest != offered:
-            self.ensure_running(newest, must=False)
+        if live and live != offered:
+            self.ensure_running(live, must=False)
         default = self.default()
         for commit in self.running():
-            if commit in (offered, newest, default):
+            if commit in (offered, live, default):
                 self.keep(commit)
             else:
                 self.retire(commit)
-        self.delete_old_versions({offered, newest, default})
+        self.delete_old_versions({offered, live, default})
 
-    def look_up(self, name, url):
-        """The commit named by the JSON file at `url`, or the last known one."""
+    def look_up(self, name, url, parse):
+        """The commit that `parse` finds in the answer from `url`, or the last known one."""
         known = self.state / name
         try:
-            commit = json.loads(self.fetch(url))["commit"]
+            commit = parse(self.fetch(url))
             if not COMMIT.fullmatch(commit):
                 raise ValueError(f"bad commit {commit!r}")
         except urllib.error.HTTPError as err:

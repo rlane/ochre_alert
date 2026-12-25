@@ -107,7 +107,7 @@ rts-server benchmark --ticks 40 --units 2000
 
 ## Deployment
 
-Every push to `master` that changes the game releases it. Several versions of the server run side by side, so an update neither locks players out nor ends their matches. See [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md).
+To release a commit, move the branch `live` to it: `git push origin master:live`. Several versions of the server run side by side, so an update neither locks players out nor ends their matches. See [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md).
 
 ## Design Documentation
 
