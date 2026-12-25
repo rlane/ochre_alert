@@ -62,6 +62,7 @@ pub(super) struct Target {
     pub is_air: bool,
     /// A tank, a helicopter on the ground, or a building.
     pub is_armored: bool,
+    is_building: bool,
     is_helicopter: bool,
     /// The unit was ordered to attack this.
     pub is_ordered: bool,
@@ -201,10 +202,10 @@ impl<'a> Shooter<'a> {
         match self.kind {
             UnitKind::Infantry if !(target.is_air || target.is_armored) => Some(weapons.rifle()),
             UnitKind::Infantry if self.can_use_bazooka => Some(weapons.bazooka()),
-            // Bullets do for a helicopter that they can reach.
-            UnitKind::Infantry => {
-                (target.is_helicopter && !target.is_air).then_some(weapons.rifle())
-            }
+            // Until the bazooka is ready, bullets do for buildings, and for a helicopter that they
+            // can reach.
+            UnitKind::Infantry => (target.is_building || (target.is_helicopter && !target.is_air))
+                .then_some(weapons.rifle()),
             UnitKind::Tank => (!target.is_air).then_some(weapons.tank_cannon()),
             // Rockets are too scarce to spend on infantry and engineers unasked.
             UnitKind::Helicopter
@@ -313,6 +314,7 @@ impl<'a> Shooter<'a> {
             vz: units.vel_z[ti],
             is_air: units.is_airborne(ti),
             is_armored: kind == UnitKind::Tank || (kind.is_air() && !units.is_airborne(ti)),
+            is_building: false,
             is_helicopter: kind.is_air(),
             is_ordered,
         }
@@ -327,6 +329,7 @@ impl<'a> Shooter<'a> {
             vz: 0.0,
             is_air: false,
             is_armored: true,
+            is_building: true,
             is_helicopter: false,
             is_ordered,
         }
@@ -390,9 +393,6 @@ impl<'a> Search<'_, 'a> {
 
     fn add_buildings(&mut self) {
         let s = self.shooter;
-        if s.kind == UnitKind::Infantry && !s.can_use_bazooka {
-            return;
-        }
         let scan_range = if s.in_smoke {
             s.max_range().min(s.vars.smoke.vision + 3.0)
         } else {

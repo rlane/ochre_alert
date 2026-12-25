@@ -134,7 +134,7 @@ graph LR
   - Can garrison Civilian Buildings, which it repairs slowly and for free from inside while nobody shoots at them.
   - Supports **Auto-Repair (`Q`)** and **Area-Scrap Collect (`G`)** automation toggles.
 - **Infantry:**
-  - **Rifle:** Engages ground Infantry and Engineers only (never Helicopters).
+  - **Rifle:** Engages ground Infantry and Engineers, never Helicopters in the air. Until the Bazooka is ready, also buildings, even on the move.
   - **Bazooka:** Exclusive anti-armor, anti-building, and **anti-air** weapon, with a proximity fuze against Helicopters. Fires immediately when **fortified or garrisoned**, or after standing still for a while on open ground.
   - **Fortify (`F` / Unfortify `U`):** Takes time to dig in and pack up, and **cannot shoot while doing either.** While fortified: immobile, takes far less damage, immune to Tank crushing, and instant Bazooka readiness.
   - **Cover:** Forests and Civilian Buildings reduce damage and grant stealth, broken by firing or by an enemy coming close. Crops are light cover: less protection, and enemies see through it from further away. Fortify and cover stack down to a floor.
