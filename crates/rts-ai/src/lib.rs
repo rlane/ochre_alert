@@ -535,14 +535,17 @@ mod tests {
     #[test]
     fn bot_with_three_times_the_income_wins_a_1v1() {
         // Equal bots can hold each other off for much longer than a test should take.
+        // Pin CarbonMed rather than BotProfile::default(): OpusMed's symmetric-economy
+        // enemy_army_prior (with Round 13's prior_margin of 1.94) keeps raising its launch
+        // threshold as its own army grows, so it stalls past 12000 ticks even at 3x income.
         let mut world = World::new_match(MatchConfig::skirmish_1v1(104));
         for (player, income) in world.players.iter_mut().zip([45.0, 15.0]) {
             player.passive_income_per_sec = income;
             player.base_passive_income_per_sec = income;
         }
         let mut bots = vec![
-            default_bot(0, 0, BotDifficulty::Hard),
-            default_bot(1, 1, BotDifficulty::Hard),
+            BotProfile::CarbonMed.instantiate(0, 0, BotDifficulty::Hard),
+            BotProfile::CarbonMed.instantiate(1, 1, BotDifficulty::Hard),
         ];
 
         for _ in 0..12000 {
@@ -833,7 +836,9 @@ mod tests {
         world.spawn_match_unit(UnitKind::Engineer, 0, 0, dx - 5.0, dz + 2.0, 0.0);
         let base_income = world.player_state(0).unwrap().passive_income_per_sec;
 
-        let mut bot0 = default_bot(0, 0, BotDifficulty::Hard);
+        // Pin CarbonMed rather than BotProfile::default(): OpusMed's pick_derrick skips a Derrick
+        // on the enemy's half unless nearby combat power >= 4.0.
+        let mut bot0 = BotProfile::CarbonMed.instantiate(0, 0, BotDifficulty::Hard);
         for _ in 0..1000 {
             for cmd in bot0.think_player_commands(&world) {
                 world.apply_player_command(cmd);

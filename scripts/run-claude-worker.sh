@@ -4,7 +4,7 @@
 # Session management:
 #   - `fresh` (or `start`): Starts a BRAND-NEW session for a new round so prompt cache &
 #     context never bloat across rounds (each bot reads its own `<bot>/NOTES.md` instead).
-#     Saves the new `session_id` to `ai_arena/claude_sessions/<bot_id>.session_id`.
+#     Saves the new `session_id` to `ai_arena/claude_sessions/<bot_id>.session_id` before starting.
 #   - `resume`: Continues the current round's session via `--resume <session_id>` for
 #     mid-round follow-ups or fixes (per https://code.claude.com/docs/en/headless#continue-conversations).
 #
@@ -82,6 +82,7 @@ CLAUDE_ARGS=(
   --model "$DEFAULT_MODEL"
   --effort "$DEFAULT_EFFORT"
   --output-format json
+  --thinking-display summarized   # keep readable thoughts in the transcript (scripts/watch-workers.py prints them)
   --permission-mode acceptEdits
   --allowedTools "Read,Edit,Write,Glob,Grep,Bash"
   --add-dir "$MAIN_REPO"
@@ -105,6 +106,10 @@ case "$MODE" in
     if [ -f "$SESSION_FILE" ]; then
       cp -f "$SESSION_FILE" "${SESSION_DIR}/${BOT_ID}.prev_session_id"
     fi
+    # Choose the id ourselves so the transcript can be followed while the worker runs
+    NEW_SID="$(cat /proc/sys/kernel/random/uuid)"
+    echo "$NEW_SID" > "$SESSION_FILE"
+    CLAUDE_ARGS+=(--session-id "$NEW_SID")
     ;;
   *)
     echo "Error: mode must be 'fresh', 'start', or 'resume', got '$MODE'" >&2
