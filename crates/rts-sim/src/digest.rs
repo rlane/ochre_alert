@@ -78,6 +78,9 @@ impl World {
             ),
             ("telemetry", digest_of(&self.compute_pathing_telemetry())),
         ];
+        if !self.flattened_crops.is_empty() {
+            digest.push(("flattened_crops", digest_of(&self.flattened_crops)));
+        }
         if &self.vars != defaults() {
             digest.push(("vars", digest_of(&self.vars)));
         }

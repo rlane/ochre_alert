@@ -9,6 +9,7 @@
 mod barrages;
 mod combat_step;
 mod commands;
+mod crops;
 mod economy;
 mod footprint;
 mod groups;
@@ -20,6 +21,7 @@ mod steering;
 mod telemetry;
 mod visibility;
 
+pub use crops::FlattenedCrops;
 pub use telemetry::PathingTelemetry;
 pub use visibility::LastSeenCivState;
 
@@ -80,6 +82,7 @@ pub struct World {
     pub map_metadata: Option<MapMetadata>,
     pub map_features: MapFeatures,
     pub terrain: TerrainGrid,
+    pub flattened_crops: FlattenedCrops,
     pub spatial: SpatialHash,
     pub flow_fields: FlowFieldCache,
     pub fow: FowSystem,
@@ -188,6 +191,7 @@ impl World {
             flow_fields: FlowFieldCache::new(w, h),
             fow: FowSystem::new(w, h, 2),
             terrain,
+            flattened_crops: FlattenedCrops::default(),
             players: Vec::new(),
             units: UnitStore::with_capacity(unit_capacity),
             buildings: BuildingStore::with_capacity(128),
@@ -459,6 +463,7 @@ impl World {
             flow_fields: FlowFieldCache::new(w, h),
             fow: cp.fow,
             terrain: cp.terrain,
+            flattened_crops: cp.flattened_crops,
             players: cp.players,
             units: cp.units,
             buildings: cp.buildings,
@@ -578,6 +583,7 @@ impl World {
             &self.spatial,
             &mut self.counters,
         );
+        self.flatten_crops_under_tanks();
         self.step_stealth_and_fow(dt);
         self.step_combat();
         self.refill_ready_racks(dt);

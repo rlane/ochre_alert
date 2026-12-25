@@ -221,6 +221,9 @@ const CROP_TINTS: Record<CropKind, readonly number[]> = {
   corn: [0x7fb03e, 0x8cbd48, 0x719f38],
 };
 
+/** Height and brightness of flattened crops, relative to standing ones. */
+const FLATTENED_CROP_HEIGHT = 0.14;
+const FLATTENED_CROP_BRIGHTNESS = 0.8;
 /** Tiles covered by one crop clump in each direction. */
 const CROP_CLUMP_SIZE = 2;
 
@@ -297,6 +300,8 @@ interface InstancedPropLayer {
   baseColors: Float32Array;
   /** 1 = never draw this instance (crops and decorations under a building). */
   hidden?: Uint8Array;
+  /** For crops, which tanks flatten: the four tiles that each instance covers. */
+  coveredCells?: Int32Array;
 }
 
 export interface Footprint {
@@ -309,7 +314,13 @@ export interface Footprint {
 export interface FoliagePropsVisuals {
   group: THREE.Group;
   setCanopyVisible: (visible: boolean) => void;
-  syncFow: (fowGrid: Uint8Array, omniscient: boolean, fowEnabled: boolean) => void;
+  /** Shows what the viewer has explored. `terrainTypes` tells which crops are flattened. */
+  syncFow: (
+    fowGrid: Uint8Array,
+    terrainTypes: Uint8Array,
+    omniscient: boolean,
+    fowEnabled: boolean
+  ) => void;
   /** Hides crops and decorations under the given building footprints; applied by the next `syncFow`. */
   clearUnder: (footprints: readonly Footprint[]) => void;
   /** Flattens the decorations that a tank at this place drives over. */
@@ -545,7 +556,7 @@ export function buildFoliagePropsVisuals(
     }
   }
 
-  // 2. Crop rows: clumps on each field's own rotated grid, drawn only where the tile is Crops
+  // 2. Crop rows: clumps on each field's own rotated grid, drawn only where the tile has crops
   const crops: Record<CropKind, number[]> = { grain: [], corn: [] };
   const fields = features.fields ?? [];
   for (const field of fields) {
@@ -562,7 +573,8 @@ export function buildFoliagePropsVisuals(
         const iz = Math.floor(z);
         if (ix < 1 || iz < 1 || ix >= mapWidth - 1 || iz >= mapHeight - 1) continue;
         const cell = iz * mapWidth + ix;
-        if ((types[cell] as TerrainKind) !== TerrainKind.Crops) continue;
+        const ground = types[cell] as TerrainKind;
+        if (ground !== TerrainKind.Crops && ground !== TerrainKind.FlattenedCrops) continue;
         const own = fieldDistance(field, x, z);
         if (fields.some((o) => o !== field && fieldDistance(o, x, z) < own)) continue;
         const tints = CROP_TINTS[field.kind];
@@ -676,6 +688,21 @@ export function buildFoliagePropsVisuals(
   if (shrubLayer) layers.push(shrubLayer);
   if (rockLayer) layers.push(rockLayer);
 
+  /** The tiles in the middle of the quarters of each crop clump. */
+  const coveredCells = ({ count, baseMatrices: m }: InstancedPropLayer): Int32Array => {
+    const cells = new Int32Array(count * 4);
+    const offset = CROP_CLUMP_SIZE / 4;
+    for (let i = 0; i < cells.length; i++) {
+      const o = (i >> 2) * 16;
+      const lx = i & 1 ? offset : -offset;
+      const lz = i & 2 ? offset : -offset;
+      const x = Math.floor(m[o + 12] + m[o] * lx + m[o + 8] * lz);
+      const z = Math.floor(m[o + 14] + m[o + 2] * lx + m[o + 10] * lz);
+      cells[i] = z * mapWidth + x;
+    }
+    return cells;
+  };
+
   /** What buildings take the place of, and up to how far from their footprints. */
   const clearableLayers: { layer: InstancedPropLayer; margin: number }[] = [];
   for (const kind of ['grain', 'corn'] as const) {
@@ -685,6 +712,7 @@ export function buildFoliagePropsVisuals(
     const layer = createLayer(crops[kind], geo, false, true);
     if (!layer) continue;
     layer.hidden = new Uint8Array(layer.count);
+    layer.coveredCells = coveredCells(layer);
     layers.push(layer);
     clearableLayers.push({ layer, margin: CROP_CLUMP_SIZE * 0.6 });
   }
@@ -744,11 +772,20 @@ export function buildFoliagePropsVisuals(
     }
   }
 
+  /** Half of its tiles are enough: a track can be just one tile wide. */
+  const isMostlyFlat = (terrainTypes: Uint8Array, cells: Int32Array, index: number): boolean => {
+    let flattened = 0;
+    for (let i = index * 4; i < index * 4 + 4; i++) {
+      if (terrainTypes[cells[i]] === TerrainKind.FlattenedCrops) flattened++;
+    }
+    return flattened >= 2;
+  };
+
   const lastLayerSigs = new Int32Array(layers.length);
   lastLayerSigs.fill(-1);
   let lastShowAll = false;
 
-  const syncFow = (fowGrid: Uint8Array, omniscient: boolean, fowEnabled: boolean): void => {
+  const syncFow: FoliagePropsVisuals['syncFow'] = (fowGrid, terrainTypes, omniscient, fowEnabled) => {
     if (layers.length === 0) return;
     const showAll = omniscient || !fowEnabled || fowGrid.length < mapWidth * mapHeight;
     const showAllChanged = showAll !== lastShowAll;
@@ -756,12 +793,20 @@ export function buildFoliagePropsVisuals(
 
     for (let l = 0; l < layers.length; l++) {
       const layer = layers[l];
-      const { mesh, count, cellIndices, baseMatrices, baseColors, hidden } = layer;
+      const { mesh, count, cellIndices, baseMatrices, baseColors, hidden, coveredCells } = layer;
       let sig = showAll ? -2 : 17;
       if (!showAll) {
         for (let i = 0; i < count; i++) {
           sig = (sig * 31 + fowGrid[cellIndices[i]]) | 0;
         }
+      }
+      if (coveredCells) {
+        // Crops never stand up again, so their number tells whether any changed.
+        let flattened = 0;
+        for (let i = 0; i < coveredCells.length; i++) {
+          if (terrainTypes[coveredCells[i]] === TerrainKind.FlattenedCrops) flattened++;
+        }
+        sig = (sig * 31 + flattened) | 0;
       }
       if (!showAllChanged && sig === lastLayerSigs[l]) continue;
       lastLayerSigs[l] = sig;
@@ -777,10 +822,13 @@ export function buildFoliagePropsVisuals(
         for (let k = 0; k < 16; k++) {
           matArr[dstM + k] = baseMatrices[srcM + k];
         }
+        const isFlat = coveredCells !== undefined && isMostlyFlat(terrainTypes, coveredCells, i);
+        if (isFlat) matArr[dstM + 5] *= FLATTENED_CROP_HEIGHT;
         if (colArr) {
           const c3 = i * 3;
           const dstC = out * 3;
-          const mul = state === FowState.Shroud ? 0.44 : 1.0;
+          const mul =
+            (state === FowState.Shroud ? 0.44 : 1.0) * (isFlat ? FLATTENED_CROP_BRIGHTNESS : 1.0);
           colArr[dstC] = baseColors[c3] * mul;
           colArr[dstC + 1] = baseColors[c3 + 1] * mul;
           colArr[dstC + 2] = baseColors[c3 + 2] * mul;

@@ -95,6 +95,7 @@ fn view_json(view: &ClientViewState) -> Value {
         "buildings": view.buildings.values().map(building_json).collect::<Vec<_>>(),
         "scrap": view.scrap.values().map(scrap_json).collect::<Vec<_>>(),
         "queues": queues,
+        "flattenedCrops": view.flattened_crops,
         "ballistics": view.last_ballistics.iter().map(|b| json!({
             "kind": b.kind, "teamId": b.team,
             "x": dequantize_coord(b.origin_x), "y": dequantize_height(b.origin_y),
@@ -229,6 +230,7 @@ fn baseline() -> FullBaselineSnapshot {
             .map(|i| building(101 + i, BUILDING_KINDS[i as usize]))
             .collect(),
         scrap: (201..=204).map(scrap).collect(),
+        flattened_crops: TileRun::cover(&[9, 3, 4, 5]),
     }
 }
 
@@ -389,6 +391,7 @@ fn delta(base: &FullBaselineSnapshot) -> DeltaSnapshot {
                 flags: 11,
             },
         ],
+        flattened_crops: TileRun::cover(&[6, 20]),
         credit_popups: vec![CreditPopupFxEvent {
             source: 1,
             team: 0,

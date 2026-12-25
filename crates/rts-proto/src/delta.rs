@@ -16,8 +16,8 @@ use crate::messages::{
     ArtilleryFlareFxEvent, BuildingDelta, BuildingQueueState, CreditPopupFxEvent, DeltaSnapshot,
     FireBallisticEvent, FullBaselineSnapshot, ImpactEvent, NoiseFxEvent, PlayerEconomyState,
     QuantizedBuilding, QuantizedScrap, QuantizedSmokeCloud, QuantizedUnit, ScrapDelta, ShotFxEvent,
-    TacticalAlertFxEvent, UnitDelta, NO_PLAYER, OMNISCIENT_TEAM, UNIT_DIRTY_FLAGS, UNIT_DIRTY_HP,
-    UNIT_DIRTY_ROCKETS,
+    TacticalAlertFxEvent, TileRun, UnitDelta, NO_PLAYER, OMNISCIENT_TEAM, UNIT_DIRTY_FLAGS,
+    UNIT_DIRTY_HP, UNIT_DIRTY_ROCKETS,
 };
 use crate::quant::quantize_coord;
 use crate::sight::{building_kind, mask_enemy_building, TeamSight};
@@ -88,6 +88,9 @@ pub struct OmniscientTickView {
     pub player_smoke_cooldowns: Vec<(u8, f32)>,
     /// Active battlefield smoke clouds (`remaining_sec > 0.0`).
     pub smoke_clouds: Vec<QuantizedSmokeCloud>,
+    /// Flattened crops that each watching team knows of, and all of them for `OMNISCIENT_TEAM`.
+    /// Tiles are only ever added, at the end.
+    pub team_flattened_crops: BTreeMap<u8, Vec<u32>>,
     /// Gunfire of this tick, and which teams hear it (bit `t` = team `t`).
     pub noises: Vec<(NoiseFxEvent, u32)>,
 }
@@ -220,6 +223,7 @@ struct StateChanges {
     scrap: Changes<QuantizedScrap, ScrapDelta>,
     players: Vec<PlayerEconomyState>,
     production_queues: Vec<BuildingQueueState>,
+    flattened_crops: Vec<TileRun>,
 }
 
 /// A building of another team as the viewer last saw it.
@@ -245,6 +249,8 @@ pub struct ClientDeltaEncoder {
     sent_scrap: Replicated<QuantizedScrap>,
     sent_players: HashMap<u8, PlayerEconomyState>,
     sent_queues: Replicated<BuildingQueueState>,
+    /// How many of the flattened crops that the viewer knows of were sent.
+    sent_flattened_crops: usize,
     /// Ordered, so that the same match always encodes to the same bytes.
     remembered_buildings: BTreeMap<u32, RememberedBuilding>,
     /// Last cooldowns sent. Negative if the client does not know the current one.
@@ -268,6 +274,7 @@ impl ClientDeltaEncoder {
             sent_scrap: Replicated::default(),
             sent_players: HashMap::new(),
             sent_queues: Replicated::default(),
+            sent_flattened_crops: 0,
             remembered_buildings: BTreeMap::new(),
             sent_artillery_cooldown: 0.0,
             sent_smoke_cooldown: 0.0,
@@ -298,6 +305,7 @@ impl ClientDeltaEncoder {
         self.sent_scrap.sent.clear();
         self.sent_players.clear();
         self.sent_queues.sent.clear();
+        self.sent_flattened_crops = 0;
     }
 
     /// Encodes everything the viewer sees, for a client that just joined, reconnected or switched
@@ -341,6 +349,7 @@ impl ClientDeltaEncoder {
             units: changes.units.created,
             buildings: changes.buildings.created,
             scrap: changes.scrap.created,
+            flattened_crops: changes.flattened_crops,
         }
     }
 
@@ -410,6 +419,7 @@ impl ClientDeltaEncoder {
             shot_fx: visible(&world.shot_fx, |e| sight.sees_shot(e)),
             ballistics: visible(&world.ballistics, |e| sight.sees_ballistic(e)),
             impacts: visible(&world.impacts, |e| sight.sees_impact(e)),
+            flattened_crops: changes.flattened_crops,
             credit_popups: visible(&world.credit_popups, |e| {
                 sight.hears_player(me, e.team, e.player_id)
             }),
@@ -491,7 +501,17 @@ impl ClientDeltaEncoder {
             scrap,
             players,
             production_queues: self.update_queues(world, sight),
+            flattened_crops: self.update_flattened_crops(world),
         }
+    }
+
+    fn update_flattened_crops(&mut self, world: &OmniscientTickView) -> Vec<TileRun> {
+        let Some(known) = world.team_flattened_crops.get(&self.viewer_team) else {
+            return Vec::new();
+        };
+        let new = known.get(self.sent_flattened_crops..).unwrap_or_default();
+        self.sent_flattened_crops = known.len();
+        TileRun::cover(new)
     }
 
     /// Whether the simulation lets the viewer's team see entity `i`. It works with exact positions

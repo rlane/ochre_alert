@@ -389,6 +389,8 @@ pub struct RenderSnapshotBuffer {
     pub hud: Vec<u32>,
     pub fx_events: Vec<u32>,
     pub smoke_clouds: Vec<u32>,
+    /// `TerrainCell` per tile, as far as the viewer knows.
+    pub terrain_types: Vec<u8>,
 }
 
 impl RenderSnapshotBuffer {
@@ -412,10 +414,11 @@ impl RenderSnapshotBuffer {
             hud: vec![0u32; PLAYER_HUD_WORDS],
             fx_events: vec![0u32; DEFAULT_MAX_FX_EVENTS * FX_EVENT_STRIDE_WORDS],
             smoke_clouds: vec![0u32; MAX_SMOKE_CLOUDS * SMOKE_CLOUD_STRIDE_WORDS],
+            terrain_types: Vec::new(),
         }
     }
 
-    /// Serializes the current [`World`] into flat typed-array words with zero heap allocation.
+    /// Serializes the current [`World`] into flat typed-array words. Allocates only for a larger map.
     /// Leaves out what `world.local_team_id` can't see.
     pub fn write_from_world(&mut self, world: &World, last_tick_ms: f32) {
         // Without a team, the viewer sees everything.
@@ -423,6 +426,8 @@ impl RenderSnapshotBuffer {
         let is_live_visible = |pos: [f32; 3]| {
             viewer_team == NEUTRAL_ID || world.fow.is_live_visible(viewer_team, pos[0], pos[2])
         };
+
+        world.write_known_cells(viewer_team, &mut self.terrain_types);
 
         // 1. Units (12 words = 48 B) — FoW-filtered for local team
         let u = &world.units;

@@ -831,7 +831,7 @@ fn build_cost_grid(
                     let c = match TerrainCell::from_u8(terrain.cells[idx]) {
                         TerrainCell::Bridge => 6,
                         TerrainCell::Road => 8,
-                        TerrainCell::Open | TerrainCell::Crops => 10,
+                        TerrainCell::Open | TerrainCell::Crops | TerrainCell::FlattenedCrops => 10,
                         TerrainCell::Forest => 12,
                         TerrainCell::Cliff | TerrainCell::Water => 255,
                     };

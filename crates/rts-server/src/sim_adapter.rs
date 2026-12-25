@@ -13,7 +13,7 @@ use rts_proto::{
     CreditPopupFxEvent, FireBallisticEvent, ImpactEvent, MatchEndReason, NetCommand, NoiseFxEvent,
     OmniscientTickView, PlayerEconomyState, PlayerMatchStats, QuantizedBuilding, QuantizedScrap,
     QuantizedSmokeCloud, QuantizedUnit, ShotFxEvent, TacticalAlertFxEvent,
-    IMPACT_KIND_BUILDING_COLLAPSE, IMPACT_KIND_UNIT_DEATH,
+    IMPACT_KIND_BUILDING_COLLAPSE, IMPACT_KIND_UNIT_DEATH, OMNISCIENT_TEAM,
 };
 use rts_sim::map_layout::MapLayout;
 use rts_sim::sim::LastSeenCivState;
@@ -143,6 +143,11 @@ pub fn extract_tick_data_into(
                 pos_z: quantize_coord(e.pos[2]),
                 amount: e.amount.clamp(0.0, u16::MAX as f32).round() as u16,
             })
+            .collect(),
+        team_flattened_crops: team_ids
+            .iter()
+            .chain(&[OMNISCIENT_TEAM])
+            .map(|&team| (team, world.flattened_crops.known_to(team).to_vec()))
             .collect(),
         noises: world
             .noises

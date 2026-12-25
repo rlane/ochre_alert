@@ -1254,9 +1254,10 @@ impl SimBridge {
         self.world.terrain.heights.as_ptr() as usize
     }
 
-    /// Byte offset of `terrain_types` (`Uint8Array`, `map_width * map_height`).
+    /// Byte offset of `terrain_types` (`Uint8Array`, `map_width * map_height`), as far as the
+    /// viewer knows them.
     pub fn terrain_types_ptr(&self) -> usize {
-        self.world.terrain.cells.as_ptr() as usize
+        self.snapshots.front().terrain_types.as_ptr() as usize
     }
 
     /// Byte offset of `fow_grid` (`Uint8Array`, `map_width * map_height`).

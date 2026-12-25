@@ -1,6 +1,6 @@
 //! The client's side of replication: applies snapshots to rebuild what the server sent.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::codec::ProtoError;
 use crate::fow::{apply_fow_patch, decode_fow_rle};
@@ -8,7 +8,7 @@ use crate::messages::{
     ArtilleryFlareFxEvent, BuildingQueueState, CreditPopupFxEvent, DeltaSnapshot,
     FireBallisticEvent, FullBaselineSnapshot, ImpactEvent, NoiseFxEvent, PlayerEconomyState,
     QuantizedBuilding, QuantizedScrap, QuantizedSmokeCloud, QuantizedUnit, ShotFxEvent,
-    TacticalAlertFxEvent,
+    TacticalAlertFxEvent, TileRun,
 };
 
 /// Client-side replicated state reconstructed from `FullBaselineSnapshot` + `DeltaSnapshot`s.
@@ -24,6 +24,8 @@ pub struct ClientViewState {
     pub scrap: BTreeMap<u32, QuantizedScrap>,
     pub players: BTreeMap<u8, PlayerEconomyState>,
     pub production_queues: BTreeMap<u32, BuildingQueueState>,
+    /// Tiles of flattened crops that the viewer knows of.
+    pub flattened_crops: BTreeSet<u32>,
     pub last_shot_fx: Vec<ShotFxEvent>,
     pub last_ballistics: Vec<FireBallisticEvent>,
     pub last_impacts: Vec<ImpactEvent>,
@@ -74,6 +76,9 @@ impl ClientViewState {
             }
         }
 
+        self.flattened_crops.clear();
+        self.add_flattened_crops(&snap.flattened_crops);
+
         self.last_shot_fx.clear();
         self.last_ballistics.clear();
         self.last_impacts.clear();
@@ -85,6 +90,11 @@ impl ClientViewState {
         self.smoke_clouds.clear();
         self.last_noises.clear();
         Ok(())
+    }
+
+    fn add_flattened_crops(&mut self, runs: &[TileRun]) {
+        let tiles = runs.iter().flat_map(|run| run.tiles());
+        self.flattened_crops.extend(tiles);
     }
 
     pub fn apply_delta(&mut self, delta: &DeltaSnapshot) -> Result<(), ProtoError> {
@@ -143,6 +153,8 @@ impl ClientViewState {
                 self.production_queues.insert(q.building_id, q.clone());
             }
         }
+
+        self.add_flattened_crops(&delta.flattened_crops);
 
         self.last_shot_fx = delta.shot_fx.clone();
         self.last_ballistics = delta.ballistics.clone();

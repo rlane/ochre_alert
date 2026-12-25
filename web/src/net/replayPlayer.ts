@@ -8,10 +8,12 @@ import {
   BUILDING_STRIDE_WORDS,
   SCRAP_STRIDE_WORDS,
   PROJECTILE_STRIDE_WORDS,
+  TerrainKind,
   createLocalSnapshotViews,
   type SnapshotViews,
 } from '../bridge/abi';
 import type { BotThought } from '../bridge/aiCatalog';
+import { showFlattenedCrops } from '../bridge/flattenedCrops';
 
 export interface ReplayKeyframe {
   tick: number;
@@ -24,6 +26,8 @@ export interface ReplayKeyframe {
   buildingsU32: Uint32Array;
   scrapU32: Uint32Array;
   projectilesU32: Uint32Array;
+  /** Tiles of flattened crops. */
+  flattenedCrops?: Uint32Array;
   /** What the bots thought since the previous keyframe. */
   thoughts?: BotThought[];
 }
@@ -100,6 +104,7 @@ export class ReplayPlayer {
       buildingsU32: source.buildingsU32.slice(0, buildingCount * BUILDING_STRIDE_WORDS),
       scrapU32: source.scrapU32.slice(0, scrapCount * SCRAP_STRIDE_WORDS),
       projectilesU32: source.projectilesU32.slice(0, projectileCount * PROJECTILE_STRIDE_WORDS),
+      flattenedCrops: this.findFlattenedCrops(source.terrainTypes),
       thoughts: this.newThoughts,
     });
     this.newThoughts = [];
@@ -108,6 +113,18 @@ export class ReplayPlayer {
     if (this.keyframes.length > 240) {
       this.keyframes.shift();
     }
+  }
+
+  private findFlattenedCrops(types: Uint8Array): Uint32Array {
+    const tiles: number[] = [];
+    for (let i = types.indexOf(TerrainKind.FlattenedCrops); i >= 0; ) {
+      tiles.push(i);
+      i = types.indexOf(TerrainKind.FlattenedCrops, i + 1);
+    }
+    // Usually nothing changed, and then the keyframes share the list.
+    const last = this.keyframes.at(-1)?.flattenedCrops;
+    const isSame = last?.length === tiles.length && last.every((tile, i) => tile === tiles[i]);
+    return isSame ? last : Uint32Array.from(tiles);
   }
 
   public async loadFile(file: File): Promise<boolean> {
@@ -182,6 +199,7 @@ export class ReplayPlayer {
     this.keepSelection(selectedIds);
     this.views.scrapU32.set(kf.scrapU32, 0);
     this.views.projectilesU32.set(kf.projectilesU32, 0);
+    showFlattenedCrops(this.views.terrainTypes, kf.flattenedCrops ?? []);
   }
 
   private selectedUnitIds(): Set<number> {

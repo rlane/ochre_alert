@@ -224,7 +224,9 @@ export class UnitRenderer {
       !frame.isPaused &&
       frame.zoom < MAX_ZOOM.treadTracks &&
       frame.isTurnOf(index, 8) &&
-      (ground === TerrainKind.Open || ground === TerrainKind.Crops)
+      (ground === TerrainKind.Open ||
+        ground === TerrainKind.Crops ||
+        ground === TerrainKind.FlattenedCrops)
     ) {
       vfx.decals.addTreadTrack(x, y, z, -unit.hullHeading);
     }

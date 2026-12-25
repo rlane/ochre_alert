@@ -21,7 +21,7 @@ export interface TerrainVisuals {
   surface: RoadSurface;
   waterMesh: THREE.Mesh | null;
   setFoliageVisible: (visible: boolean) => void;
-  syncTreeFow: (fowGrid: Uint8Array, omniscient: boolean, fowEnabled: boolean) => void;
+  syncTreeFow: FoliagePropsVisuals['syncFow'];
   clearUnder: FoliagePropsVisuals['clearUnder'];
   crushUnder: FoliagePropsVisuals['crushUnder'];
   updateWaterTime: (elapsedSec: number) => void;
@@ -146,7 +146,8 @@ export function buildTerrainVisuals(
     const k = types[i] as TerrainKind;
     if (k === TerrainKind.Forest) forestRaw[i] = 1.0;
     if (k === TerrainKind.Cliff) dirtRaw[i] = 0.65;
-    if (k === TerrainKind.Crops) dirtRaw[i] = 0.8; // Tilled soil between the rows
+    // Tilled soil between the rows
+    if (k === TerrainKind.Crops || k === TerrainKind.FlattenedCrops) dirtRaw[i] = 0.8;
   }
 
   // Stamp subtle dirt clearings around DirtTrack roads & cliff skirts

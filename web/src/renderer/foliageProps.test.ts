@@ -18,20 +18,24 @@ const village: MapFeatures = {
 
 const decor = placeVillageDecor(village, () => true);
 
-function build(palette: BiomePalette, features = village) {
+function build(
+  palette: BiomePalette,
+  features = village,
+  types = new Uint8Array(SIZE * SIZE).fill(TerrainKind.Open)
+) {
   const n = SIZE * SIZE;
   const visuals = buildFoliagePropsVisuals(
     SIZE,
     SIZE,
     new Float32Array(n).fill(1),
-    new Uint8Array(n).fill(TerrainKind.Open),
+    types,
     new Float32Array(n).fill(20),
     features,
     createConifer(null),
     palette
   );
   const draw = () => {
-    visuals.syncFow(new Uint8Array(n), true, true);
+    visuals.syncFow(new Uint8Array(n), types, true, true);
     const meshes = visuals.group.children as THREE.InstancedMesh[];
     return meshes.flatMap((mesh) =>
       Array.from({ length: mesh.count }, (_, i) => {
@@ -89,5 +93,52 @@ describe('village decorations', () => {
     });
     visuals.crushUnder(before[0].x, before[0].z, 0);
     expect(draw()).toEqual(after);
+  });
+});
+
+describe('crops', () => {
+  const field: MapFeatures = {
+    ...emptyMapFeatures(),
+    fields: [{ x: 32, z: 32, half_x: 10, half_z: 10, angle_rad: 0.3, kind: 'grain' }],
+  };
+  const isFlattened = (x: number) => x < 32;
+  const flatten = (types: Uint8Array) => {
+    for (let i = 0; i < types.length; i++) {
+      if (isFlattened(i % SIZE)) types[i] = TerrainKind.FlattenedCrops;
+    }
+  };
+
+  it('lie down where they are flattened, and only there', () => {
+    const types = new Uint8Array(SIZE * SIZE).fill(TerrainKind.Crops);
+    const { draw } = build(TEMPERATE_BIOME, field, types);
+    const before = draw();
+    expect(before.length).toBeGreaterThan(20);
+    flatten(types);
+    const after = draw();
+    expect(after).toHaveLength(before.length);
+    after.forEach(({ x, height }, i) => {
+      // Clumps on the border may go either way.
+      if (x < 31) expect(height).toBeLessThan(before[i].height * 0.3);
+      if (x > 33) expect(height).toBe(before[i].height);
+    });
+  });
+
+  it('show a track that is one tile wide, wherever it is', () => {
+    for (let row = 28; row < 36; row++) {
+      const types = new Uint8Array(SIZE * SIZE).fill(TerrainKind.Crops);
+      const { draw } = build(TEMPERATE_BIOME, { ...field, fields: [{ ...field.fields![0], angle_rad: 0 }] }, types);
+      const before = draw();
+      types.fill(TerrainKind.FlattenedCrops, row * SIZE, (row + 1) * SIZE);
+      const flat = draw().filter(({ height }, i) => height < before[i].height * 0.3);
+      expect(flat.length, `row ${row}`).toBeGreaterThan(8);
+      for (const { z } of flat) expect(Math.abs(z - row - 0.5)).toBeLessThanOrEqual(1);
+    }
+  });
+
+  it('look the same if they were flattened before the terrain was built', () => {
+    const types = new Uint8Array(SIZE * SIZE).fill(TerrainKind.Crops);
+    const { draw } = build(TEMPERATE_BIOME, field, types);
+    flatten(types);
+    expect(build(TEMPERATE_BIOME, field, types).draw()).toEqual(draw());
   });
 });

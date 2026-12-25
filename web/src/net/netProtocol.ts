@@ -10,7 +10,7 @@ import {
 import { buildingMaxHp, unitVars } from '../bridge/gameVars';
 import type { PingKind } from '../renderer/vfx/teamMarks';
 
-export const NET_PROTOCOL_VERSION = 5;
+export const NET_PROTOCOL_VERSION = 6;
 export const DEFAULT_TICK_HZ = 20;
 export const MAX_PLAYERS = 32;
 export const OMNISCIENT_TEAM = 255;
@@ -833,6 +833,18 @@ export function readQuantizedScrap(r: BinaryReader): NetScrapState {
   const sourceKind = r.readU8();
   const flags = r.readU8();
   return { entityId, x, y, z, rotation, credits, sourceKind, flags };
+}
+
+/** Tiles listed as runs of consecutive ones. */
+export function readTileRuns(r: BinaryReader): number[] {
+  const tiles: number[] = [];
+  const count = r.readU16();
+  for (let i = 0; i < count; i++) {
+    const start = r.readU32();
+    const len = r.readU16();
+    for (let tile = start; tile < start + len; tile++) tiles.push(tile);
+  }
+  return tiles;
 }
 
 export function readPlayerEconomy(r: BinaryReader): NetPlayerEconomy {

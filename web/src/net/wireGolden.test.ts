@@ -3,7 +3,7 @@
  * `crates/rts-proto/tests/wire_golden.rs` generates the data and explains how to update it.
  */
 import { expect, test } from 'vitest';
-import { BuildingKind, HeaderWord, HudWord, SMOKE_CLOUD_STRIDE_WORDS, UnitKind } from '../bridge/abi';
+import { BuildingKind, HeaderWord, HudWord, SMOKE_CLOUD_STRIDE_WORDS, TerrainKind, UnitKind } from '../bridge/abi';
 import type { GameCommand } from '../bridge/gameCommand';
 import { NetClient, type NetClientCallbacks } from './netClient';
 import golden from './testdata/wireGolden.json';
@@ -35,7 +35,7 @@ function recordingClient(callbacks: NetClientCallbacks = {}) {
 function viewOf(client: NetClient): unknown {
   const byId = <T extends { entityId: number }>(items: Iterable<T>) =>
     [...items].sort((a, b) => a.entityId - b.entityId);
-  const { headerU32, fowGrid, smokeClouds, hudU32 } = client.views;
+  const { headerU32, fowGrid, smokeClouds, hudU32, terrainTypes } = client.views;
   return {
     tick: headerU32[HeaderWord.Tick],
     fow: [...fowGrid],
@@ -43,6 +43,9 @@ function viewOf(client: NetClient): unknown {
     buildings: byId(client['buildings'].values()),
     scrap: byId(client['scrap'].values()),
     queues: [...client['queues']],
+    flattenedCrops: Array.from(terrainTypes.keys()).filter(
+      (i) => terrainTypes[i] === TerrainKind.FlattenedCrops
+    ),
     ballistics: client['activeBallistics'].map(({ kind, teamId, x, y, z, vx, vy, vz }) => ({
       kind, teamId, x, y, z, vx, vy, vz,
     })),

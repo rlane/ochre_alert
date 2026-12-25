@@ -9,7 +9,7 @@ use crate::command::NetCommand;
 use crate::fow::FowPatchRun;
 
 /// Wire protocol version negotiated on handshake.
-pub const PROTOCOL_VERSION: u16 = 5;
+pub const PROTOCOL_VERSION: u16 = 6;
 
 /// Authoritative server simulation tick rate shared with `rts-sim`.
 pub const DEFAULT_TICK_HZ: u16 = rts_sim::SIM_TICK_HZ as u16;
@@ -1118,6 +1118,59 @@ impl QuantizedSmokeCloud {
 // Snapshots (Server -> Client)
 // ---------------------------------------------------------------------------
 
+/// Consecutive map tiles, by their indices `z * map_width + x` (6 bytes on wire).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TileRun {
+    pub start_idx: u32,
+    pub len: u16,
+}
+
+impl TileRun {
+    /// Covers `tiles`, which may be in any order.
+    pub fn cover(tiles: &[u32]) -> Vec<Self> {
+        let mut tiles = tiles.to_vec();
+        tiles.sort_unstable();
+        let mut runs: Vec<Self> = Vec::new();
+        for tile in tiles {
+            match runs.last_mut() {
+                Some(run) if run.start_idx + u32::from(run.len) == tile && run.len < u16::MAX => {
+                    run.len += 1;
+                }
+                _ => runs.push(Self {
+                    start_idx: tile,
+                    len: 1,
+                }),
+            }
+        }
+        runs
+    }
+
+    pub fn tiles(self) -> impl Iterator<Item = u32> {
+        (0..u32::from(self.len)).map(move |i| self.start_idx.saturating_add(i))
+    }
+
+    fn encode_all(runs: &[Self], w: &mut WireWriter) {
+        let len = runs.len().min(u16::MAX as usize);
+        w.write_u16(len as u16);
+        for run in &runs[..len] {
+            w.write_u32(run.start_idx);
+            w.write_u16(run.len);
+        }
+    }
+
+    fn decode_all(r: &mut WireReader<'_>) -> Result<Vec<Self>, ProtoError> {
+        let len = r.read_u16()?;
+        let mut runs = Vec::with_capacity(usize::from(len));
+        for _ in 0..len {
+            runs.push(Self {
+                start_idx: r.read_u32()?,
+                len: r.read_u16()?,
+            });
+        }
+        Ok(runs)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FullBaselineSnapshot {
     pub tick: u32,
@@ -1130,6 +1183,9 @@ pub struct FullBaselineSnapshot {
     pub units: Vec<QuantizedUnit>,
     pub buildings: Vec<QuantizedBuilding>,
     pub scrap: Vec<QuantizedScrap>,
+    /// All flattened crops that the viewer knows of.
+    #[serde(default)]
+    pub flattened_crops: Vec<TileRun>,
 }
 
 impl FullBaselineSnapshot {
@@ -1169,6 +1225,7 @@ impl FullBaselineSnapshot {
         for s in &self.scrap[..s_len] {
             s.encode(w);
         }
+        TileRun::encode_all(&self.flattened_crops, w);
     }
 
     pub fn decode(r: &mut WireReader<'_>) -> Result<Self, ProtoError> {
@@ -1207,6 +1264,7 @@ impl FullBaselineSnapshot {
         for _ in 0..s_len {
             scrap.push(QuantizedScrap::decode(r)?);
         }
+        let flattened_crops = TileRun::decode_all(r)?;
 
         Ok(Self {
             tick,
@@ -1219,6 +1277,7 @@ impl FullBaselineSnapshot {
             units,
             buildings,
             scrap,
+            flattened_crops,
         })
     }
 }
@@ -1242,6 +1301,9 @@ pub struct DeltaSnapshot {
     pub shot_fx: Vec<ShotFxEvent>,
     pub ballistics: Vec<FireBallisticEvent>,
     pub impacts: Vec<ImpactEvent>,
+    /// Flattened crops that the viewer sees for the first time.
+    #[serde(default)]
+    pub flattened_crops: Vec<TileRun>,
     /// Backwards-compatible optional trailing FX: floating credit popups (`FX_KIND_CREDIT_POPUP = 5`).
     #[serde(default)]
     pub credit_popups: Vec<CreditPopupFxEvent>,
@@ -1348,6 +1410,7 @@ impl DeltaSnapshot {
         for e in &self.impacts[..im_len] {
             e.encode(w);
         }
+        TileRun::encode_all(&self.flattened_crops, w);
 
         // Backwards-compatible optional trailing FX, cooldowns & active smoke clouds:
         // omitted when all trailing sections are empty (0 bytes overhead on routine ticks).
@@ -1482,6 +1545,7 @@ impl DeltaSnapshot {
         for _ in 0..im_len {
             impacts.push(ImpactEvent::decode(r)?);
         }
+        let flattened_crops = TileRun::decode_all(r)?;
 
         let mut credit_popups = Vec::new();
         if r.remaining() > 0 {
@@ -1563,6 +1627,7 @@ impl DeltaSnapshot {
             shot_fx,
             ballistics,
             impacts,
+            flattened_crops,
             credit_popups,
             tactical_alerts,
             artillery_flares,

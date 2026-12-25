@@ -41,12 +41,12 @@ pub use messages::{
     DeltaSnapshot, ErrorCode, FireBallisticEvent, FullBaselineSnapshot, ImpactEvent,
     MatchEndReason, NoiseFxEvent, PingKind, PlayerEconomyState, PlayerMatchStats,
     PlayerRosterEntry, QuantizedBuilding, QuantizedScrap, QuantizedSmokeCloud, QuantizedUnit,
-    ScrapDelta, ServerMessage, ShotFxEvent, TacticalAlertFxEvent, UnitDelta, BLDG_DIRTY_FLAGS,
-    BLDG_DIRTY_GARRISON, BLDG_DIRTY_HP, BLDG_DIRTY_OWNER_TEAM, BLDG_DIRTY_PROGRESS,
-    DEFAULT_TICK_HZ, IMPACT_KIND_BUILDING_COLLAPSE, IMPACT_KIND_UNIT_DEATH, MAX_PLAYERS, NO_PLAYER,
-    OMNISCIENT_TEAM, PROTOCOL_VERSION, SCRAP_DIRTY_FLAGS, SCRAP_DIRTY_VALUE, UNIT_DIRTY_FLAGS,
-    UNIT_DIRTY_HP, UNIT_DIRTY_HULL, UNIT_DIRTY_POS_XZ, UNIT_DIRTY_POS_Y, UNIT_DIRTY_ROCKETS,
-    UNIT_DIRTY_TURRET, UNIT_DIRTY_VEL_XZ,
+    ScrapDelta, ServerMessage, ShotFxEvent, TacticalAlertFxEvent, TileRun, UnitDelta,
+    BLDG_DIRTY_FLAGS, BLDG_DIRTY_GARRISON, BLDG_DIRTY_HP, BLDG_DIRTY_OWNER_TEAM,
+    BLDG_DIRTY_PROGRESS, DEFAULT_TICK_HZ, IMPACT_KIND_BUILDING_COLLAPSE, IMPACT_KIND_UNIT_DEATH,
+    MAX_PLAYERS, NO_PLAYER, OMNISCIENT_TEAM, PROTOCOL_VERSION, SCRAP_DIRTY_FLAGS,
+    SCRAP_DIRTY_VALUE, UNIT_DIRTY_FLAGS, UNIT_DIRTY_HP, UNIT_DIRTY_HULL, UNIT_DIRTY_POS_XZ,
+    UNIT_DIRTY_POS_Y, UNIT_DIRTY_ROCKETS, UNIT_DIRTY_TURRET, UNIT_DIRTY_VEL_XZ,
 };
 pub use quant::{
     dequantize_angle, dequantize_ballistic_vel, dequantize_coord, dequantize_height,
@@ -341,6 +341,7 @@ mod tests {
                 source_kind: UnitKind::Tank as u8,
                 flags: SCRAP_FLAG_ACTIVE,
             }],
+            flattened_crops: TileRun::cover(&[70, 71, 3]),
         };
 
         let delta = DeltaSnapshot {
@@ -409,6 +410,7 @@ mod tests {
                 vel_y: 20,
                 vel_z: -500,
             }],
+            flattened_crops: TileRun::cover(&[72]),
             impacts: vec![ImpactEvent {
                 kind: ProjectileKind::TankShell as u8,
                 pos_x: 400,
@@ -2259,5 +2261,54 @@ mod tests {
         assert_eq!(sight.mask_unit(u).rocket_count, 128);
         u.kind = UnitKind::Tank as u8;
         assert_eq!(sight.mask_unit(u).rocket_count, 0);
+    }
+
+    #[test]
+    fn flattened_crops_are_sent_once_to_those_who_know_them() {
+        let mut world = OmniscientTickView {
+            tick: 1,
+            map_width: 16,
+            map_height: 16,
+            ..Default::default()
+        };
+        let fow = vec![FowState::Visible as u8; 256];
+        world.team_flattened_crops = [
+            (0, vec![20, 4, 5]),
+            (1, vec![]),
+            (OMNISCIENT_TEAM, vec![4, 5, 20]),
+        ]
+        .into();
+        let mut clients: Vec<_> = [0, 1, OMNISCIENT_TEAM]
+            .map(|team| (ClientDeltaEncoder::new(0, team), ClientViewState::default()))
+            .into();
+        for (encoder, view) in &mut clients {
+            view.apply_baseline(&encoder.build_baseline(&world, &fow))
+                .unwrap();
+        }
+        let known =
+            |view: &ClientViewState| view.flattened_crops.iter().copied().collect::<Vec<_>>();
+        assert_eq!(known(&clients[0].1), [4, 5, 20]);
+        assert!(known(&clients[1].1).is_empty());
+        assert_eq!(known(&clients[2].1), [4, 5, 20]);
+
+        world.tick = 2;
+        world.team_flattened_crops.get_mut(&1).unwrap().push(5);
+        let sent: Vec<_> = clients
+            .iter_mut()
+            .map(|(encoder, view)| {
+                let delta = encoder.build_delta(&world, &fow);
+                view.apply_delta(&delta).unwrap();
+                delta.flattened_crops
+            })
+            .collect();
+        assert_eq!(sent, [vec![], TileRun::cover(&[5]), vec![]]);
+        assert_eq!(known(&clients[1].1), [5]);
+
+        // A spectator who switches teams forgets what the first one knew.
+        let (encoder, view) = &mut clients[2];
+        encoder.set_viewer_team(1);
+        view.apply_baseline(&encoder.build_baseline(&world, &fow))
+            .unwrap();
+        assert_eq!(known(view), [5]);
     }
 }
