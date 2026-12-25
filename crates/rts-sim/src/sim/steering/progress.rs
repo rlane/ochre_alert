@@ -1,6 +1,7 @@
 //! Moving all units by one tick, and noticing those that don't get anywhere.
 
 use super::{step_single_match_unit, UnitStepOut};
+use crate::combat::{det_unit, is_steady};
 use crate::fow::FowSystem;
 use crate::pathfind::FlowFieldCache;
 use crate::sim::World;
@@ -109,9 +110,10 @@ impl World {
         }
     }
 
-    /// How long each unit has stood still. Infantry needs that to use bazookas.
+    /// How long each unit has stood still, and how long infantry still needs to get bazookas ready.
     pub(in crate::sim) fn update_stationary_timers(&mut self, dt: f32) {
         for i in 0..self.units.len() {
+            self.update_bazooka_delay(i, dt);
             let fi = self.units.flags[i];
             let spd_sq = self.units.vel_x[i] * self.units.vel_x[i]
                 + self.units.vel_z[i] * self.units.vel_z[i];
@@ -124,6 +126,18 @@ impl World {
                 self.units.stationary_sec[i] = (self.units.stationary_sec[i] + dt).min(60.0);
             }
         }
+    }
+
+    /// Infantry that stop or dig in together would otherwise fire their first volley as one.
+    fn update_bazooka_delay(&mut self, i: usize, dt: f32) {
+        if self.units.kind[i] != UnitKind::Infantry as u8 {
+            return;
+        }
+        self.units.bazooka_delay_sec[i] = if is_steady(&self.vars, &self.units, i) {
+            (self.units.bazooka_delay_sec[i] - dt).max(0.0)
+        } else {
+            self.vars.reaction.bazooka_stagger * det_unit(self.units.ids[i], self.tick)
+        };
     }
 
     /// Counts how often steering, separation and footprint clearance undo each other's movement.

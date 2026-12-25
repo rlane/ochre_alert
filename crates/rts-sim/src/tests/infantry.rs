@@ -661,6 +661,7 @@ fn fortified_and_garrisoned_infantry_fire_bazookas_immediately_without_sight_del
     //    at Tanks, Helicopters, AND Buildings.
     for target_kind in ["tank", "helicopter", "building"] {
         let mut w = new_open_arena();
+        skip_reactions(&mut w);
         let inf = w.spawn_match_unit(UnitKind::Infantry, 0, 0, 118.0, 128.0, 0.0);
         let ui = w.units.index_of(inf).unwrap();
         w.units.flags[ui] |= UNIT_FLAG_FORTIFIED;
@@ -715,6 +716,7 @@ fn fortified_and_garrisoned_infantry_fire_bazookas_immediately_without_sight_del
     // 2. Garrisoned Infantry inside a Civilian Building also immediately fire Bazookas on tick 1!
     for target_kind in ["tank", "helicopter", "building"] {
         let mut w = new_open_arena();
+        skip_reactions(&mut w);
         let civ_id = w.spawn_match_building(
             BuildingKind::CivilianSmall,
             NEUTRAL_ID,
@@ -895,6 +897,7 @@ fn bazooka_range_28_and_unfortified_3s_wait_vs_fortified_0s() {
     // 1. Unfortified ground Infantry at 25 tiles: 0 Bazookas during < 3.0s (first 58 ticks),
     //    then automatically fires Bazookas at >= 3.0s and hits the Tank at 25 tiles!
     let mut w = new_open_arena();
+    skip_reactions(&mut w);
     let inf = w.spawn_match_unit(UnitKind::Infantry, 0, 0, 100.0, 128.0, 0.0);
     let tank = w.spawn_match_unit(UnitKind::Tank, 1, 1, 125.0, 128.0, std::f32::consts::PI);
     let ti = w.units.index_of(tank).unwrap();
@@ -961,6 +964,7 @@ fn bazooka_range_28_and_unfortified_3s_wait_vs_fortified_0s() {
     // 2. Fortified Infantry at 27.5 tiles (with friendly forward spotter) fires on tick 1
     //    and projectile max lifetime comfortably covers >= 34.0 tiles!
     let mut w2 = new_open_arena();
+    skip_reactions(&mut w2);
     let fort_inf = w2.spawn_match_unit(UnitKind::Infantry, 0, 0, 100.0, 128.0, 0.0);
     let fui = w2.units.index_of(fort_inf).unwrap();
     w2.units.flags[fui] |= UNIT_FLAG_FORTIFIED;

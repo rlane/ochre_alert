@@ -3,15 +3,16 @@
 use super::damage::{apply_unit_damage, damage_building};
 use super::geometry::{ray_circle_2d, seg_building_hit_2d};
 use super::ordnance::Struck;
+use super::random::det_signed;
 use super::Battlefield;
 use crate::soa::{BuildingStore, ProjectileSpawn, ProjectileStore, UnitStore};
 use crate::spatial::SpatialHash;
 use crate::terrain::TerrainGrid;
 use crate::types::{
     BuildingKind, FireBallisticEvent, MechanicsCounters, ProjectileKind, ShotFxEvent, TerrainCell,
-    UnitKind, WorldFxQueue, BLDG_FLAG_ALIVE, MAX_BUILDING_HALF_EXTENT, UNIT_FLAG_ALIVE,
-    UNIT_FLAG_GARRISONED, UNIT_FLAG_LOW_AMMO, UNIT_FLAG_REVEALED, UNIT_FLAG_SHOOTING,
-    UNIT_FLAG_STEALTH,
+    UnitKind, WorldFxQueue, BLDG_FLAG_ALIVE, MAX_BUILDING_HALF_EXTENT, SIM_TICK_DT,
+    UNIT_FLAG_ALIVE, UNIT_FLAG_GARRISONED, UNIT_FLAG_LOW_AMMO, UNIT_FLAG_REVEALED,
+    UNIT_FLAG_SHOOTING, UNIT_FLAG_STEALTH,
 };
 use crate::vars::GameVars;
 
@@ -80,7 +81,7 @@ pub fn execute_fire_actions(
                 owner,
                 hits_air,
             } => {
-                start_small_arms_cooldown(vars, field.units, shooter_idx);
+                start_small_arms_cooldown(vars, tick, field.units, shooter_idx);
                 show_firing(vars, field.units, shooter_idx);
                 field.fx.gunfire.push((shooter_idx, kind));
                 let ray = Ray {
@@ -108,6 +109,7 @@ pub fn execute_fire_actions(
             } => {
                 let is_loaded = use_ordnance(
                     vars,
+                    tick,
                     field.units,
                     shooter_idx,
                     consume_rocket,
@@ -134,16 +136,30 @@ fn launch_event(spawn: &ProjectileSpawn) -> FireBallisticEvent {
     }
 }
 
-fn start_small_arms_cooldown(vars: &GameVars, units: &mut UnitStore, i: usize) {
-    units.weapon_cd[i] = match UnitKind::from_u8(units.kind[i]) {
+/// Makes a cooldown a little longer or shorter, so that units which fire together drift apart.
+fn vary_cooldown(vars: &GameVars, tick: u32, units: &UnitStore, i: usize, cooldown: f32) -> f32 {
+    const SALT: u32 = 0x5EED_C001;
+    let variation = vars.reaction.cooldown_variation;
+    if variation <= 0.0 {
+        return cooldown;
+    }
+    let varied = cooldown * (1.0 + variation * det_signed(units.ids[i], tick ^ SALT));
+    // It ends at the tick after it has run out, which is half a tick late on average.
+    (varied - SIM_TICK_DT * 0.5).max(0.0)
+}
+
+fn start_small_arms_cooldown(vars: &GameVars, tick: u32, units: &mut UnitStore, i: usize) {
+    let cooldown = match UnitKind::from_u8(units.kind[i]) {
         Some(UnitKind::Helicopter) => vars.weapons.heli_gun.cooldown,
         _ => vars.weapons.rifle.cooldown,
     };
+    units.weapon_cd[i] = vary_cooldown(vars, tick, units, i, cooldown);
 }
 
 /// Starts the cooldown and takes the round from the unit's stock. Returns `false` if it has none.
 fn use_ordnance(
     vars: &GameVars,
+    tick: u32,
     units: &mut UnitStore,
     i: usize,
     consume_rocket: bool,
@@ -159,10 +175,13 @@ fn use_ordnance(
             };
             units.ready_rack_refill_sec[i] = 0.0;
             let suppression = units.suppression[i].clamp(0.0, 1.0);
-            units.weapon_cd[i] =
-                reload_sec * (1.0 + vars.suppression.tank_reload_increase * suppression);
+            let cooldown = reload_sec * (1.0 + vars.suppression.tank_reload_increase * suppression);
+            units.weapon_cd[i] = vary_cooldown(vars, tick, units, i, cooldown);
         }
-        UnitKind::Infantry => units.secondary_cd[i] = vars.weapons.bazooka.cooldown,
+        UnitKind::Infantry => {
+            units.secondary_cd[i] =
+                vary_cooldown(vars, tick, units, i, vars.weapons.bazooka.cooldown);
+        }
         UnitKind::Helicopter => {
             if consume_rocket {
                 if units.rocket_count[i] == 0 {
@@ -174,7 +193,8 @@ fn use_ordnance(
                     units.flags[i] |= UNIT_FLAG_LOW_AMMO;
                 }
             }
-            units.secondary_cd[i] = vars.weapons.heli_rocket.cooldown;
+            units.secondary_cd[i] =
+                vary_cooldown(vars, tick, units, i, vars.weapons.heli_rocket.cooldown);
         }
         UnitKind::Engineer => {}
     }

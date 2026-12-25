@@ -235,6 +235,16 @@ spread.fortified_mult = 1.0
 edge_mult = 0.75             # damage to what an explosion catches without a direct hit
 
 
+# --- Timing ---
+
+[reaction]                   # keeps units that arrive together from firing in step
+min_time = 0.1               # from first having a target to the first shot
+max_time = 0.5
+reset_time = 1.0             # how long without a target before a unit has to react again
+bazooka_stagger = 1.0        # infantry take up to this much longer to get bazookas ready
+cooldown_variation = 0.1     # share by which each cooldown may be longer or shorter
+
+
 # --- What only some units do ---
 
 [infantry]

@@ -1,7 +1,7 @@
 //! Runs one tick of combat for the whole world. The rules are in `crate::combat`.
 
 use crate::combat::{
-    acquire_and_plan_fire_detailed, cleanup_destroyed_entities, execute_fire_actions,
+    acquire_and_plan_fire_detailed, cleanup_destroyed_entities, det_unit, execute_fire_actions,
     step_ordnance_and_splash, FireAction, PlannedCombat,
 };
 use crate::sim::World;
@@ -130,6 +130,7 @@ impl World {
             let Some(plan) = self.combat_aim_scratch[i] else {
                 self.units.flags[i] &= !UNIT_FLAG_LOF_BLOCKED;
                 self.rest_weapon(i, kind);
+                self.units.no_target_sec[i] = (self.units.no_target_sec[i] + SIM_TICK_DT).min(60.0);
                 continue;
             };
             if plan.lof_blocked {
@@ -139,9 +140,26 @@ impl World {
             }
             self.units.last_combat_aim[i] = plan.aim_angle;
             self.aim_at(i, kind, plan.aim_angle);
-            actions.extend(plan.action);
+            if self.has_reacted(i) {
+                actions.extend(plan.action);
+            }
         }
         actions
+    }
+
+    /// Whether unit `i`, which has a target, has had it for long enough to fire. The time this
+    /// takes is random, so that units which meet an enemy together don't fire together.
+    fn has_reacted(&mut self, i: usize) -> bool {
+        let reaction = &self.vars.reaction;
+        if self.units.no_target_sec[i] >= reaction.reset_time {
+            let share = det_unit(self.units.ids[i], self.tick);
+            self.units.reaction_sec[i] =
+                reaction.min_time + (reaction.max_time - reaction.min_time).max(0.0) * share;
+        } else {
+            self.units.reaction_sec[i] = (self.units.reaction_sec[i] - SIM_TICK_DT).max(0.0);
+        }
+        self.units.no_target_sec[i] = 0.0;
+        self.units.reaction_sec[i] <= 1e-4
     }
 
     fn aim_at(&mut self, i: usize, kind: UnitKind, aim_angle: f32) {

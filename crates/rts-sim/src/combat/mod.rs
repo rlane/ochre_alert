@@ -39,7 +39,9 @@ pub use damage::*;
 pub use fire::{execute_fire_actions, FireAction};
 pub use fire_plan::{acquire_and_plan_fire_detailed, helicopter_strafe_speed_mult, PlannedCombat};
 pub use ordnance::step_ordnance_and_splash;
+pub(crate) use random::det_unit;
 pub use suppression::apply_suppression_pulse;
+pub(crate) use targeting::is_steady;
 pub use weapons::*;
 
 /// The parts of the world that a shot can change, and what is needed to find what it hits.

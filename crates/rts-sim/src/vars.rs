@@ -45,6 +45,7 @@ var_structs! {
         units: UnitsVars,
         buildings: BuildingsVars,
         weapons: WeaponsVars,
+        reaction: ReactionVars,
         infantry: InfantryVars,
         engineer: EngineerVars,
         tank: TankVars,
@@ -102,6 +103,13 @@ var_structs! {
     }
     AntiAirVars { spread_base: f32, spread_at_range: f32, flight: Flight }
     SplashVars { edge_mult: f32 }
+    ReactionVars {
+        min_time: f32,
+        max_time: f32,
+        reset_time: f32,
+        bazooka_stagger: f32,
+        cooldown_variation: f32,
+    }
     InfantryVars {
         fortify_time: f32,
         unfortify_time: f32,
@@ -490,7 +498,10 @@ pub(crate) fn limits(path: &str) -> (f64, f64) {
         "speed" => (1.0, 400.0),
         "range" => (1.0, 400.0),
         "noise" => (0.0, 400.0),
+        "min_time" | "max_time" if group == "reaction" => (0.0, 60.0),
         "min_time" | "max_time" => (0.03, 60.0),
+        "reset_time" | "bazooka_stagger" => (0.0, 60.0),
+        "cooldown_variation" => (0.0, 1.0),
         "vision" | "auto_repair_radius" => (0.5, 400.0),
         "cloud_radius" | "suppression_radius" | "radius" => (0.5, 100.0),
         "splash_radius"

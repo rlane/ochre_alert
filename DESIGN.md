@@ -124,6 +124,7 @@ graph LR
 - **Distance-Based Accuracy:**
   $$\text{SpreadAngle}(d) = \theta_{\text{base}} + k \cdot \left(\frac{d}{R_{\max}}\right)^p + \theta_{\text{move}}$$
   Point-blank engagements are decisive while max-range fire widens naturally; moving adds $\theta_{\text{move}}$ and fortifying tightens Infantry dispersion.
+- **Reaction Time:** A unit takes a random fraction of a second to fire at the first enemy it meets, infantry that stop or dig in together don't get their Bazookas ready together, and every cooldown varies a little. Groups therefore don't fire in step, while their average rate of fire stays the same.
 - **Full Friendly Fire & LOF Discipline:** Stray swept rays and explosive splash damage allied units and buildings equally. Armed units automatically evaluate firing corridors and splash zones and hold fire (`LOF_BLOCKED` indicator) rather than shooting through teammates directly in front of them.
 - **Suppression (All Units):** Nearby enemy shots and impacts build up suppression, more for heavier weapons, which fades after a short hold. Suppressed Infantry and Engineers move slower, all armed units shoot less accurately, and Tanks reload slower. A single hit that takes a large part of a unit's remaining health suppresses it fully.
 
@@ -135,7 +136,7 @@ graph LR
   - Supports **Auto-Repair (`Q`)** and **Area-Scrap Collect (`G`)** automation toggles.
 - **Infantry:**
   - **Rifle:** Engages ground Infantry and Engineers, never Helicopters in the air. Until the Bazooka is ready, also buildings, even on the move.
-  - **Bazooka:** Exclusive anti-armor, anti-building, and **anti-air** weapon, with a proximity fuze against Helicopters. Fires immediately when **fortified or garrisoned**, or after standing still for a while on open ground.
+  - **Bazooka:** Exclusive anti-armor, anti-building, and **anti-air** weapon, with a proximity fuze against Helicopters. Ready within a second when **fortified or garrisoned**, or after standing still for a while on open ground.
   - **Fortify (`F` / Unfortify `U`):** Takes time to dig in and pack up, and **cannot shoot while doing either.** While fortified: immobile, takes far less damage, immune to Tank crushing, and instant Bazooka readiness.
   - **Cover:** Forests and Civilian Buildings reduce damage and grant stealth, broken by firing or by an enemy coming close. Crops are light cover: less protection, and enemies see through it from further away. Fortify and cover stack down to a floor.
   - **Hold-Fire / Ambush (`C`):** Suppresses automatic target acquisition (explicit `AttackEntity` orders still fire) to preserve stealth ambushes; **automatically clears immediately upon taking damage**.
