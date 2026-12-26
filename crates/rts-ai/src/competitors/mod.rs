@@ -73,13 +73,19 @@ pub trait EvolvableBot: CompetitorBot + Sized + 'static {
         r#"{ "round": 0, "genes": {} }"#
     }
 
+    /// Optional behavioral epoch. Bump this after a major behavioral rewrite to cleanly invalidate
+    /// all previously evolved values in `genome.json` without having to perturb every gene default.
+    fn genome_epoch() -> u32 {
+        0
+    }
+
     fn from_genome(player_id: u8, team_id: u8, difficulty: BotDifficulty, genome: &[f32]) -> Self;
 }
 
-/// The evolved genome compiled into a bot, fitted to its current gene table.
+/// The evolved genome compiled into a bot, fitted to its current gene table and epoch.
 pub fn shipped_genome<B: EvolvableBot>() -> Vec<f32> {
     let file = GenomeFile::parse(B::genome_json()).expect("genome.json compiled into the bot");
-    file.genome(B::genes())
+    file.genome_for_epoch(B::genes(), B::genome_epoch())
 }
 
 /// Stable identifier for all competing model-based bots.
@@ -236,6 +242,10 @@ impl CompetitorId {
 
     pub fn shipped_genome(self) -> Vec<f32> {
         with_bot!(self, Bot => shipped_genome::<Bot>())
+    }
+
+    pub fn genome_epoch(self) -> u32 {
+        with_bot!(self, Bot => Bot::genome_epoch())
     }
 
     pub fn default_genome(self) -> Vec<f32> {

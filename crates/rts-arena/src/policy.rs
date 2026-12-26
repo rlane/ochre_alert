@@ -82,6 +82,16 @@ impl EvolvableTarget {
         }
     }
 
+    pub fn genome_epoch(self) -> u32 {
+        match self {
+            Self::Competitor(id) => id.genome_epoch(),
+            #[cfg(feature = "exploiters")]
+            Self::ExploiterFlanker => rts_ai::exploiters::flanker::Competitor::genome_epoch(),
+            #[cfg(feature = "exploiters")]
+            Self::ExploiterAmbush => rts_ai::exploiters::ambush::Competitor::genome_epoch(),
+        }
+    }
+
     pub fn genome_json_path(self) -> PathBuf {
         match self {
             Self::Competitor(id) => format!("crates/rts-ai/src/competitors/{}/genome.json", id.as_str()).into(),

@@ -37,7 +37,8 @@ const MUTATION_STEP: (f32, f32) = (0.30, 0.15);
 /// Games' worth of the generation's mean mixed into every ranking score.
 const PRIOR_GAMES: f32 = 10.0;
 /// Lead over the shipped genome needed for acceptance, in standard errors.
-const GATE_STANDARD_ERRORS: f32 = 0.5;
+/// `1.25 SE` cuts pure-noise false positives from ~31% (at 0.5 SE) down to ~10.5%.
+const GATE_STANDARD_ERRORS: f32 = 1.25;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Preset {
@@ -321,30 +322,79 @@ fn gate_jobs<'a>(
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+struct ModeGateStats {
+    shipped: f32,
+    candidate: f32,
+    standard_error: f32,
+    games: usize,
+}
+
+impl ModeGateStats {
+    fn new(shipped: &[f32], candidate: &[f32]) -> Self {
+        let n = shipped.len() as f32;
+        let mean = |scores: &[f32]| scores.iter().sum::<f32>() / n;
+        let (a, b) = (mean(shipped), mean(candidate));
+        let se = if shipped.len() > 1 {
+            let squares: f32 = shipped
+                .iter()
+                .zip(candidate)
+                .map(|(s, c)| (c - s - (b - a)).powi(2))
+                .sum();
+            (squares / (n - 1.0) / n).sqrt()
+        } else {
+            0.0
+        };
+        Self {
+            shipped: a,
+            candidate: b,
+            standard_error: se,
+            games: shipped.len(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 struct GateResult {
     shipped: f32,
     candidate: f32,
     /// Standard error of the difference, from the game-by-game differences.
     standard_error: f32,
     games: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    mode_1v1: Option<ModeGateStats>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    mode_2v2: Option<ModeGateStats>,
 }
 
 impl GateResult {
     fn new(shipped: &[f32], candidate: &[f32]) -> Self {
-        let n = shipped.len() as f32;
-        let mean = |scores: &[f32]| scores.iter().sum::<f32>() / n;
-        let (a, b) = (mean(shipped), mean(candidate));
-        let squares: f32 = shipped
-            .iter()
-            .zip(candidate)
-            .map(|(s, c)| (c - s - (b - a)).powi(2))
-            .sum();
+        let stats = ModeGateStats::new(shipped, candidate);
         Self {
-            shipped: a,
-            candidate: b,
-            standard_error: (squares / (n - 1.0) / n).sqrt(),
-            games: shipped.len(),
+            shipped: stats.shipped,
+            candidate: stats.candidate,
+            standard_error: stats.standard_error,
+            games: stats.games,
+            mode_1v1: None,
+            mode_2v2: None,
         }
+    }
+
+    fn from_cases(cases: &[Case], shipped: &[f32], candidate: &[f32]) -> Self {
+        let mut res = Self::new(shipped, candidate);
+        let split_mode = |target: MatchMode| -> Option<ModeGateStats> {
+            let mut sa = Vec::new();
+            let mut sb = Vec::new();
+            for ((c, &a), &b) in cases.iter().zip(shipped).zip(candidate) {
+                if c.mode == target {
+                    sa.push(a);
+                    sb.push(b);
+                }
+            }
+            (!sa.is_empty()).then(|| ModeGateStats::new(&sa, &sb))
+        };
+        res.mode_1v1 = split_mode(MatchMode::OneVsOne);
+        res.mode_2v2 = split_mode(MatchMode::TwoVsTwo);
+        res
     }
 
     fn accepted(&self) -> bool {
@@ -433,6 +483,7 @@ fn evolve(cfg: &EvolveConfig, entrant: &Entrant, play: &Play) -> Result<String, 
         }
         Some(state) => state,
         None => {
+            let epoch = id.genome_epoch();
             let mut seeds = vec![id.shipped_genome(), id.default_genome()];
             let previous = (0..cfg.round).rev().find(|&r| state_path(r).exists());
             if let Some(previous) = previous {
@@ -441,7 +492,7 @@ fn evolve(cfg: &EvolveConfig, entrant: &Entrant, play: &Play) -> Result<String, 
                     state
                         .iter()
                         .flat_map(|s| &s.finalists)
-                        .map(|f| f.genome(genes)),
+                        .map(|f| f.genome_for_epoch(genes, epoch)),
                 );
             }
             let mut hasher = DefaultHasher::new();
@@ -469,11 +520,12 @@ fn evolve(cfg: &EvolveConfig, entrant: &Entrant, play: &Play) -> Result<String, 
         state
             .search
             .run_generation(genes, generations, &block, play);
+        let epoch = id.genome_epoch();
         state.finalists = state
             .search
             .population
             .iter()
-            .map(|c| GenomeFile::new(cfg.round, genes, &c.genome))
+            .map(|c| GenomeFile::new_with_epoch(cfg.round, epoch, genes, &c.genome))
             .collect();
         write_json(&path, &state)?;
         let best: Vec<String> = state
@@ -493,7 +545,7 @@ fn evolve(cfg: &EvolveConfig, entrant: &Entrant, play: &Play) -> Result<String, 
     // Gate the genome exactly as it will be read back from genome.json.
     let shipped = id.shipped_genome();
     let winner = &state.finalists[0];
-    let candidate = winner.genome(genes);
+    let candidate = winner.genome_for_epoch(genes, id.genome_epoch());
     if decode_all(genes, &candidate) == decode_all(genes, &shipped) {
         return Ok(format!(
             "{bot} R{}: KEPT (the search found nothing better)\n",
@@ -507,7 +559,7 @@ fn evolve(cfg: &EvolveConfig, entrant: &Entrant, play: &Play) -> Result<String, 
             println!("{bot}: gate, 2 x {} games on held-out maps", cases.len());
             let scores = play(&gate_jobs(&shipped, &candidate, &cases));
             let (a, b) = scores.split_at(cases.len());
-            GateResult::new(a, b)
+            GateResult::from_cases(&cases, a, b)
         }
     };
     if gate.accepted() {
@@ -539,6 +591,22 @@ fn report(
         gate.standard_error * 100.0,
         gate.games
     );
+    if let (Some(m1), Some(m2)) = (gate.mode_1v1, gate.mode_2v2) {
+        let _ = writeln!(
+            out,
+            "  Modes: 1v1 {:.1}% -> {:.1}% ({:+.1} +/- {:.1}, {}g) | 2v2 {:.1}% -> {:.1}% ({:+.1} +/- {:.1}, {}g)",
+            m1.shipped * 100.0,
+            m1.candidate * 100.0,
+            (m1.candidate - m1.shipped) * 100.0,
+            m1.standard_error * 100.0,
+            m1.games,
+            m2.shipped * 100.0,
+            m2.candidate * 100.0,
+            (m2.candidate - m2.shipped) * 100.0,
+            m2.standard_error * 100.0,
+            m2.games
+        );
+    }
     let show = |g: &Gene, v: f32| {
         if g.integer {
             format!("{v}")
@@ -734,15 +802,18 @@ mod tests {
     }
 
     #[test]
-    fn gate_needs_a_lead_of_half_a_standard_error() {
+    fn gate_requires_1_25_standard_errors_and_tracks_mode_breakdown() {
         let gate = |lead: f32| GateResult {
             shipped: 0.5,
             candidate: 0.5 + lead,
             standard_error: 0.05,
             games: 160,
+            mode_1v1: None,
+            mode_2v2: None,
         };
-        assert!(gate(0.026).accepted());
-        assert!(!gate(0.024).accepted());
+        assert!(gate(0.063).accepted());
+        assert!(!gate(0.061).accepted());
+        assert!(!gate(0.030).accepted());
         assert!(!gate(-0.1).accepted());
         // Identical play is not an improvement.
         assert!(!GateResult::new(&[1.0, 0.0, 1.0], &[1.0, 0.0, 1.0]).accepted());
@@ -751,6 +822,18 @@ mod tests {
             (g.shipped, g.candidate, g.standard_error),
             (0.5, 0.75, 0.25)
         );
+        // Mode breakdown splits 1v1 and 2v2 cleanly.
+        let cases = [
+            Case { opponent: 0, mode: MatchMode::OneVsOne, seed: 1, swapped: false },
+            Case { opponent: 0, mode: MatchMode::OneVsOne, seed: 1, swapped: true },
+            Case { opponent: 0, mode: MatchMode::TwoVsTwo, seed: 2, swapped: false },
+            Case { opponent: 0, mode: MatchMode::TwoVsTwo, seed: 2, swapped: true },
+        ];
+        let gm = GateResult::from_cases(&cases, &[0.0, 0.0, 1.0, 1.0], &[1.0, 1.0, 0.0, 1.0]);
+        let m1 = gm.mode_1v1.unwrap();
+        let m2 = gm.mode_2v2.unwrap();
+        assert_eq!((m1.games, m1.shipped, m1.candidate), (2, 0.0, 1.0));
+        assert_eq!((m2.games, m2.shipped, m2.candidate), (2, 1.0, 0.5));
     }
 
     #[test]

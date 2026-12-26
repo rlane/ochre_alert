@@ -134,10 +134,18 @@ pub struct EvolvedGene {
     pub value: f32,
 }
 
+fn is_zero(v: &u32) -> bool {
+    *v == 0
+}
+
 /// Contents of a bot's `genome.json`: real values by name, so it survives edits to the gene table.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct GenomeFile {
     pub round: u32,
+    /// Optional schema/behavior epoch declared by `EvolvableBot::genome_epoch()`.
+    /// When a bot bumps its epoch after a behavioral rewrite, older genomes reset cleanly to defaults.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub epoch: u32,
     pub genes: BTreeMap<String, EvolvedGene>,
 }
 
@@ -147,6 +155,10 @@ impl GenomeFile {
     }
 
     pub fn new(round: u32, genes: &[Gene], genome: &[f32]) -> Self {
+        Self::new_with_epoch(round, 0, genes, genome)
+    }
+
+    pub fn new_with_epoch(round: u32, epoch: u32, genes: &[Gene], genome: &[f32]) -> Self {
         let values = decode_all(genes, genome);
         let entry = |(g, v): (&Gene, f32)| {
             // Four decimals are plenty, and keep the file readable.
@@ -155,6 +167,7 @@ impl GenomeFile {
         };
         Self {
             round,
+            epoch,
             genes: genes.iter().zip(values).map(entry).collect(),
         }
     }
@@ -162,6 +175,15 @@ impl GenomeFile {
     /// Fits the file to the current gene table. New genes start at their default, removed ones are
     /// ignored, and a gene whose default was edited since it evolved takes the new default.
     pub fn genome(&self, genes: &[Gene]) -> Vec<f32> {
+        self.genome_for_epoch(genes, self.epoch)
+    }
+
+    /// Fits the file to the current gene table for `expected_epoch`. If the file was evolved under
+    /// a different epoch, every gene resets cleanly to its current default.
+    pub fn genome_for_epoch(&self, genes: &[Gene], expected_epoch: u32) -> Vec<f32> {
+        if self.epoch != expected_epoch {
+            return default_genome(genes);
+        }
         let position = |g: &Gene| match self.genes.get(g.name) {
             Some(e) if e.default == g.default => g.encode(e.value),
             _ => g.encode(g.default),
@@ -223,5 +245,22 @@ mod tests {
         assert_eq!(decode_all(&new, &file.genome(&new)), [0.3, 6.0, 7.0, 8.0]);
         assert_eq!(GenomeFile::default().genome(&new), default_genome(&new));
         assert!(GenomeFile::parse("nonsense").is_err());
+
+        // Bumping the bot's epoch resets every gene cleanly to its current default.
+        assert_eq!(
+            decode_all(&new, &file.genome_for_epoch(&new, 1)),
+            [0.3, 6.0, 5.0, 5.0]
+        );
+        let ep2 = GenomeFile::new_with_epoch(4, 2, &old, &[0.8; 4]);
+        let ep2 = GenomeFile::parse(&serde_json::to_string(&ep2).unwrap()).unwrap();
+        assert_eq!(ep2.epoch, 2);
+        assert_eq!(
+            decode_all(&new, &ep2.genome_for_epoch(&new, 2)),
+            [0.3, 6.0, 7.0, 8.0]
+        );
+        assert_eq!(
+            decode_all(&new, &ep2.genome_for_epoch(&new, 3)),
+            [0.3, 6.0, 5.0, 5.0]
+        );
     }
 }

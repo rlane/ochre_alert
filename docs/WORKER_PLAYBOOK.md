@@ -61,8 +61,8 @@ After all bots are integrated, the coordinator runs `scripts/evolve-round.sh <N>
 - Declare 6-8 genes (12 at most) in `<bot_id>/genes.rs` with `crate::gene::genes!`. Copy the pattern from `sonnet_high`: `genes.rs`, `genome.json` containing `{ "round": 0, "genes": {} }`, and the `EvolvableBot` impl in `mod.rs`.
 - Pick thresholds with a real trade-off (attack timing, retreat ratio, army mix). Every value in the range must be playable. Do not use engine facts such as weapon range, or anything tied to the APM limit.
 - Moving a literal into a gene must not change play: the same `eval` before and after must give the same result.
-- Never edit `genome.json`. To override an evolved value, change the default in `genes.rs`; the new default wins.
-- Read `ai_arena/evolution/round_<N-1>/<bot_id>.txt` (at most 8 lines). If a gene is "at range limit", consider widening its range.
+- Never edit `genome.json`. To override a single evolved value, change its default in `genes.rs`; the new default wins. To reset **all** stale evolved values after a major behavioral rewrite, bump `fn genome_epoch() -> u32` in your `EvolvableBot` impl.
+- Read `ai_arena/evolution/round_<N-1>/<bot_id>.txt` (at most 9 lines, including 1v1 vs 2v2 breakdown). If a gene is "at range limit", consider widening its range.
 
 ## 2c. Thinking Aloud (`take_thought`)
 Your bot narrates its strategy. Players see the lines live, **enemies included**. Match logs also get a `tag` and the real reason (`why`), so you can see *when and why* your bot changed its mind. `take_thought` is called after every `think_observation`.
