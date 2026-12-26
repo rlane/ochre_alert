@@ -35,7 +35,12 @@ pub fn update_strategic_mode(
     let (my_pow, team_pow, enemy_pow, my_tanks, my_helis, enemy_tanks) = assess_forces(obs);
     let (hx, hz) = mem.home(obs);
     let has_fac = obs.my_buildings.iter().any(|b| b.kind == BuildingKind::Factory && b.is_complete());
-    let has_any_fac = obs.my_buildings.iter().any(|b| matches!(b.kind, BuildingKind::Factory | BuildingKind::Helipad));
+    let is_mech_slot = is_2v2 && obs.player_id % 2 == 0;
+    let has_any_fac = if is_mech_slot {
+        obs.my_buildings.iter().any(|b| b.kind == BuildingKind::Factory)
+    } else {
+        obs.my_buildings.iter().any(|b| matches!(b.kind, BuildingKind::Factory | BuildingKind::Helipad))
+    };
 
     let intruders: Vec<_> = obs
         .enemy_units
@@ -176,10 +181,22 @@ fn plan_buildings(
         && (if is_2v2 { team_pow } else { my_pow }) >= enemy_pow * 0.90;
     let fac1_done = obs.my_buildings.iter().any(|b| b.kind == BuildingKind::Factory && b.is_complete());
 
+    let is_mech_slot = is_2v2 && obs.player_id % 2 == 0;
     let want = if eff_bar == 0 {
         Some((BuildingKind::Barracks, COST_BARRACKS, true))
+    } else if is_mech_slot {
+        // 2v2 Mech-First anchor shields our Air-First ally's Helipad opening!
+        if eff_fac == 0 {
+            Some((BuildingKind::Factory, COST_FACTORY, true))
+        } else if eff_fac == 1 && fac1_done && safe_to_tech && income >= 14.5 && *budget >= 1150.0 {
+            Some((BuildingKind::Factory, COST_FACTORY, false))
+        } else if eff_heli == 0 && fac1_done && *budget >= 1700.0 && mem.seen_enemy_tank {
+            Some((BuildingKind::Helipad, COST_HELIPAD, false))
+        } else {
+            None
+        }
     } else if eff_heli == 0 {
-        // M7 Air-First meta experiment: $1400 Helipad (24s!) before $2200 Factory (40s)!
+        // M7 Air-First meta doctrine: $1400 Helipad (24s!) before $2200 Factory (40s)!
         Some((BuildingKind::Helipad, COST_HELIPAD, true))
     } else if eff_fac == 0 && (eff_heli >= 1 && (count_live(obs, UnitKind::Helicopter) >= 2 || *budget >= 1800.0)) {
         Some((BuildingKind::Factory, COST_FACTORY, true))
@@ -226,9 +243,9 @@ fn plan_buildings(
     let _ = (eff_sup, live_tanks);
     let in_defend = matches!(mem.mode, StrategicMode::Defend);
     if must_save {
-        if kind == BuildingKind::Helipad && count_live(obs, UnitKind::Infantry) < 3 {
+        if (kind == BuildingKind::Helipad || (is_mech_slot && kind == BuildingKind::Factory)) && count_live(obs, UnitKind::Infantry) < 3 {
             0.0
-        } else if kind == BuildingKind::Factory && count_live(obs, UnitKind::Helicopter) < 2 {
+        } else if !is_mech_slot && kind == BuildingKind::Factory && count_live(obs, UnitKind::Helicopter) < 2 {
             0.0
         } else {
             cost

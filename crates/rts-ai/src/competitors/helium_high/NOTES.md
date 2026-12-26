@@ -1,32 +1,43 @@
 ## Module Map
 - `mod.rs` — `Competitor`, `EvolvableBot` (`genome_epoch() = 1`), `CompetitorBot` wiring and decision cadence.
 - `genes.rs` — 8 tunable thresholds (`tank_reverse_hp`, `tank_dock_hp`, `attack_power_ratio`, `min_attack_tanks`, `flank_share`, `inf_target_cap`, `heli_tech_supply`, `artillery_min_value`).
-- `genome.json` — Clean epoch-1 genome file (never hand-tuned).
+- `genome.json` — Clean epoch-1 genome file (`round: 0, epoch: 1, genes: {}`; never hand-tuned).
 - `cmd.rs` — Priority-sorted `CmdQueue` applying deferred `CmdEffect`s only to APM-admitted commands (clears `arty_save_until` on sent Artillery).
-- `memory.rs` — `TacticalMemory`, unit roles, `PendingBuild`, gunfire noise log, `danger_zones`, Tank facing inference, `peak_enemy_power`, dynamic rally tracking, mode hysteresis.
-- `intel.rs` — FoW-safe `assess_forces` (with 2v2 ally weight), `is_safe_for_engineer` (danger-zone aware), armor-first `pick_focus_target`, Artillery clustering (`0.82` moving hit prob), Derrick/scout pickers (`44t` min sector radius).
-- `economy.rs` — Strategic mode state machine, `geo::find_build_site` base layout (fallback `72t/2.0`), `pending_build` + sticky `arty_save_until` reserves, balanced `live_tanks/2 + 4` Infantry screen, dynamic forward rallies.
-- `engineers.rs` — Retreat (`danger_zones` on `<28t`/death), `$1650` pre-Factory recall, build assist, repair, combat medic (`<49%` HP), scrap-first safe salvage (`36t`), Derricks, auto-mode.
-- `infantry.rs` — Lateral-first opening scouts, corner-scout recall (`>52t`), forward `CivilianBuilding` garrisons, `2` `HoldFire` stealth spotters, batched `49t` armor `Fortify`, anti-stealth sweeps, garrison eject.
-- `armor.rs` — `motion.rs`-verified `<= 10.8t` Tank reverse cone (known facing, `dot >= 0.78`), `48t`-safe Factory dock, `FormationMove` concave unblocking, range-safe per-target focus-fire, unified reinforcements behind engaged vanguard, `2`-Tank undefended oil raids.
-- `air_support.rs` — Wolfpack Helicopter helpers (reload, Bazooka evasion, fast transport drops, anti-stealth sweeps), Smoke (`$250`), Artillery (`$850`), 2v2 `MapPing`.
+- `field.rs` — `16x16` FoW-safe `InfluenceField`, Bayesian unseen-enemy power prior, asymmetric Lanchester combat math, `nok_nc` overkill-preventing focus fire, `off_axis_flanker` & `threat_facing_from`.
+- `memory.rs` — `TacticalMemory`, unit roles, `PendingBuild`, gunfire noise log, `danger_zones`, Tank facing inference, `peak_enemy_power`, `is_2v2` latch, mode hysteresis.
+- `intel.rs` — FoW-safe `assess_forces` (2v2 ally weight), `is_safe_for_engineer`, armor-first `pick_focus_target`, Artillery clustering, Derrick/scout pickers.
+- `economy.rs` — Strategic mode state machine, **Air-First 1v1** (`Barracks -> $1400 Helipad -> 2+ Helis -> Factory`) and **2v2 `Mech+Air` role split** (`player_id % 2 == 0` anchors `Factory`, odd opens `Helipad`), `pending_build` + sticky `arty_save_until` reserves.
+- `engineers.rs` — Retreat (`danger_zones`), role-aware pre-tech recall (`$1050` Air / `$1650` Mech), build assist, repair, combat medic, scrap-first salvage, Derricks, auto-mode.
+- `infantry.rs` — Lateral-first scouts, corner-scout recall, forward garrisons, `2` `HoldFire` stealth spotters, batched `49t` armor `Fortify`, anti-stealth sweeps.
+- `armor.rs` — `motion.rs`-verified `<= 10.8t` Tank reverse cone, `48t`-safe Factory dock, `FormationMove` concave unblocking, range-safe focus-fire, `2`-Tank oil raids.
+- `air_support.rs` — Wolfpack Helicopter helpers (reload `56%/44%`, Bazooka evasion, fast transport drops, anti-stealth sweeps), Smoke (`$250`), Artillery (`$850`), 2v2 `MapPing`.
 - `thoughts.rs` — Aerospace/recon commander persona (`Mind`) powered by `crate::narrator`.
 
-## Round 22 Iteration Summary (`v26` vs `22b7f56` and `13e0175`)
-- **Total code size:** `~4,229` lines excl. `thoughts.rs` & `NOTES.md` (`< 4,500`), max file `644` lines (`< 750`), strict FoW + 80 APM.
-- **Paired A/B (`final-check`, 64g `v26` vs `22b7f56`):** `17.0% -> 24.0%` (**`+7.0% ± 4.4%`, `z=+1.60`, `+4` wins**); 1v1 `18.8% -> 20.1%`, 2v2 **`15.3% -> 28.0%`** (`+12.7% ± 6.6%`, `z=+1.93`, `+4` wins). Cumulative vs `13e0175` baseline (`1.8%`): **`+22.2%`**.
-- **Peak combat drill vs `hof:prev1`:** `v20` `56.3%` mean (`urban_skirmish#105` `72.3%`, `tank_concave#109` `63.7%`); `v25` `45.2%` (`tank_concave#101 swp=true` `69.7%`, `alpine_village Fac1=142s Derr=3`).
-- **`v26` `screen` (16g) benchmarks:**
-  - `exp:urban`: **`71.6%`** (11-4-1) | `exp:rush`: **`67.3%`** (10-5-1, `alpine_village` `96.0%`) | `exp:greed`: **`43.8%`** (7-9)
-  - `hof:prev1` 2v2: **`28.0%`** (4-11-1, `farmland` `50.0%`, `urban_desert` `41.3%`, `Arty=34 vs 13`, `Rear=6.3%`, `LOF=12.6% vs 22.9%`)
-  - `hof:prev1` 1v1: **`20.1%`** (3-12-1, `Avg Len=828s`; `v24` peaked **`37.5%`**, `farmland` `75.0%`, `urban_desert` `50.0%`)
-  - `sonnet_high` 1v1: **`21.5%`** (3-12-1, `Rear=7.0%`, `Arty=18 vs 0`; `v25` peaked **`28.2%`**)
-  - `hof:boss` 1v1: **`19.8%`** (3-12-1, `Avg Len=842s`) | `exp:ambush`: **`18.1%`** (2-12-2) | `opus_med`: **`12.5%`** (2-14) | `exp:flanker`: **`7.0%`** (0-14-2)
-  - Earlier `v25` 1v1: `neon_high` **`31.2%`** (5-11), `hof:prev2` **`23.5%`** (3-12-1).
-- **Tests:** `scripts/arena-worker.sh helium_high test` passes 4/4 (0 warnings, strict FoW, 80 APM, gene extremes, thoughts).
+## Meta-Strategy Progression (`helium_high`, `3,231` lines excl. `thoughts.rs`, max file `455`)
+- `13e0175` baseline -> `22b7f56` clean-slate rewrite: `1.8% -> 17.0% (+15.2%, z=+3.48)`.
+- `5c3ea2e` (**v26**): `final-check` `17.0% -> 24.0% (+7.0%, z=+1.60)`; 80g 1v1 PFSP baseline = **`15.8%`** (`hof:prev1 20.1%`, `opus_med 12.5%`, `sonnet_high 21.5%`, `exp:flanker 7.0%`, `exp:ambush 18.1%`).
+- `963fb95` (**M2**): `field.rs` + 8 audit bug fixes (`-1,019` net lines): 80g PFSP **`15.8% -> 28.4% (+12.5%, z=+3.04)`** (`hof:prev1 41.1%`, `2v2 38.1%`).
+- `b3004af` (**M6**): `42t` Tank focus cadence: 80g PFSP `25.8% (+10.0%, z=+2.24)` — best Mech-First vs `hof:prev1` (**`47.9%`**, `opus_med 28.1%`).
+- `f0aacd0` (**M7**): **Air-First `$1400` Helipad opener**: 80g PFSP **`15.8% -> 45.6% (+29.8% ± 5.6%, z=+5.28, +12 wins)`**.
+- **M8–M13** (reverted): early `Helipad #2` / `68%` reload (`40.8%`), `2v2` double-Air (`12.5%`), `3–4H` gate (`40.2%`, 2v2 `34.6%`), Heli `nok_nc` salvo split (`31.2%`, 2v2 `22.5%–26.9%`).
+- **M14** (this commit): Clean `M7` (1v1 100% byte-identical) + minimal 2v2 `Mech+Air` slot split (`+29/-6` lines in `economy.rs`/`engineers.rs`).
 
-## Hypotheses for Next Round (Toward `>= 60%`)
-1. **Solve `alpine_village` vs top bots (`0-6` vs `hof:prev1`/`opus_med`/`hof:boss`):** keep bridge/high-ground concaves intact and eliminate `15–22` Engineer deaths (`target_eng` pacing & avoiding contested bridge scrap).
-2. **Match `opus_med` / `hof:prev1` Oil Derrick steals & Artillery timing (`+$2–7k` oil gap):** coordinate 2-Tank oil raids **with** an Engineer trailing behind safely, and protect `arty_save_until` from starving early-game Tank momentum.
-3. **Unlock `ai3` Helipad without starving `Barracks`/`Factory`:** only transition to Helipad once `Factory #2` or `>= 4` Derricks are online, then run synchronized 2-3 Heli wolfpacks targeting Tanks (`85.7 DPS`) and flanking `exp:flanker`/`exp:ambush`.
-4. **Post-round evolution:** run `rts-arena evolve` on `helium_high` (`genes.rs` epoch 1, clean `genome.json`) to tune `tank_reverse_hp`, `tank_dock_hp`, `attack_power_ratio`, `min_attack_tanks`, `flank_share`, `inf_target_cap`, `heli_tech_supply`, and `artillery_min_value`.
+## Full `M14` League Matrix (`screen`, 16g each, strict FoW, 80 APM, 0 warnings)
+| Opponent | 1v1 Score (W-L-T) | vs `v26` | 2v2 Score (W-L-T) | Notes |
+|---|---:|---:|---:|---|
+| `bot:sonnet_high` | **`87.1%`** (`M7` PFSP) | `+65.6%` (`z=+5.98`) | **`73.9%`** (10-2-4, dec `83.3%`) | `urban 80.9%`, `alpine 77.3%` |
+| `exp:rush` | **`75.0%`** (12-4-0) | `+7.7%` | — | `alpine 83.3%`, `urban 83.3%`, `BldFail=0` |
+| `exp:urban` | **`62.5%`** (10-6-0) | `-9.1%` | — | `alpine 83.3%`, `farmland 75.0%`, `BldFail=0` |
+| `exp:ambush` | **`56.7%`** (`M7` PFSP) | `+38.6%` (`z=+3.18`) | — | Bayesian prior + Air scout |
+| `exp:greed` | **`50.0%`** (8-8-0) | `+6.2%` | — | `farmland 75.0%`, `BldFail=0` |
+| `bot:neon_high` | **`37.5%`** (6-10-0) | `+6.3%` | **`54.9%`** (8-6-2, dec `57.1%`) | 1v1 `alpine 66.7%`; 2v2 `farmland 75.0%` |
+| `hof:prev2` (`r20_opus`) | **`37.1%`** (2-6-8) | `+13.6%` | **`39.3%`** (2-6-8, Edge 5-2) | 1v1 `alpine 43.8%`; 2v2 `farmland 47.4%` |
+| `exp:flanker` | **`36.5%`** (`M7` PFSP) | `+29.5%` (`z=+2.98`) | — | `field.rs` flanking + Air response |
+| `bot:opus_med` | **`28.9%`** (`M7` PFSP) | `+16.4%` (`z=+1.48`) | **`40.9%`** (3-6-7) | `-63.8` Elo in 2v2 |
+| `hof:prev1` (`r21_carbon`) | `18.9%` (`M7` PFSP) | `-1.1%` | `22.3%` (3-11-2) | `M6` Mech-First hit **`47.9%`** 1v1 |
+| `hof:boss` (+20% cr) | `3.1%` (0-15-1) | `-16.7%` | — | `+20%` cr answers Air w/ Helipad+AA |
+
+## Next Steps (Toward `>= 60%` Across All League Leaders)
+1. **Fix 2v2 `BldFail=6–7` (0 in 1v1!):** enforce teammate keep-out / retry offset when `Mech` and `Air` teammates place near each other.
+2. **Adaptive Air vs Mech opener (counter `hof:prev1`/`hof:boss`):** blend `M6` Mech-First (`47.9%` vs `hof:prev1`) with `M7` Air-First (`87.1%` vs `sonnet_high`) based on biome (`urban_desert` `0%` vs `neon_high`) or early enemy Helipad/AA sighting.
+3. **Evolve `genes.rs`:** run `rts-arena evolve` on clean epoch-1 `genome.json` once the opener & 2v2 `BldFail` are resolved.
