@@ -22,8 +22,8 @@ use super::geom::{
 use super::macro_plan::CmdList;
 use super::state::{Memory, StrategyMode};
 use super::tank_combat::{
-    issue_focus_fire, issue_short_reverse, issue_tank_formation, micro_pincer_assault,
-    micro_raid_squad,
+    has_forward_spotter, issue_focus_fire, issue_short_reverse, issue_tank_formation,
+    micro_pincer_assault, micro_raid_squad, should_reverse_staging,
 };
 
 pub fn micro_tanks(
@@ -35,47 +35,21 @@ pub fn micro_tanks(
     let home = mem.home_pt(obs);
     let enemy = mem.enemy_base_guess;
 
-    let all_tanks: Vec<&ObservedUnit> = obs
-        .my_units
-        .iter()
-        .filter(|u| u.kind == UnitKind::Tank && !u.is_docked())
-        .collect();
-    if all_tanks.is_empty() {
-        return;
-    }
-
-    let complete_factories: Vec<_> = obs
-        .my_buildings
-        .iter()
-        .filter(|b| b.kind == BuildingKind::Factory && b.is_complete())
-        .collect();
-
+    let all_tanks: Vec<&ObservedUnit> = obs.my_units.iter().filter(|u| u.kind == UnitKind::Tank && !u.is_docked()).collect();
+    if all_tanks.is_empty() { return; }
+    let complete_factories: Vec<_> = obs.my_buildings.iter().filter(|b| b.kind == BuildingKind::Factory && b.is_complete()).collect();
     let mut handled: BTreeSet<u32> = BTreeSet::new();
     micro_factory_docking(obs, mem, params, &all_tanks, &complete_factories, &mut handled, cmds);
-
-    // 2. SURGICAL DERRICK RAID DETACHMENT (2-3 Tanks escorting Engineer along wide flank!).
     if let Some(raid) = mem.raid {
-        let raid_tanks: Vec<&ObservedUnit> = all_tanks
-            .iter()
-            .copied()
-            .filter(|t| !handled.contains(&t.id) && mem.raid_tank_ids.contains(&t.id))
-            .collect();
+        let raid_tanks: Vec<&ObservedUnit> = all_tanks.iter().copied()
+            .filter(|t| !handled.contains(&t.id) && mem.raid_tank_ids.contains(&t.id)).collect();
         if !raid_tanks.is_empty() {
-            for t in &raid_tanks {
-                handled.insert(t.id);
-            }
+            for t in &raid_tanks { handled.insert(t.id); }
             micro_raid_squad(obs, mem, &raid_tanks, (raid.target_x, raid.target_z), cmds);
         }
     }
-
-    let combat_tanks: Vec<&ObservedUnit> = all_tanks
-        .iter()
-        .copied()
-        .filter(|t| !handled.contains(&t.id))
-        .collect();
-    if combat_tanks.is_empty() {
-        return;
-    }
+    let combat_tanks: Vec<&ObservedUnit> = all_tanks.iter().copied().filter(|t| !handled.contains(&t.id)).collect();
+    if combat_tanks.is_empty() { return; }
 
     if mem.mode == StrategyMode::BaseDefense {
         if let Some(threat) = mem.base_threat {
@@ -319,22 +293,23 @@ fn micro_factory_docking(
         (complete_factories.len() * 2).min((all_tanks.len() / 3).max(2))
     };
     let mut dock_slots = max_dock.saturating_sub(already_docked);
-    let mut rev_slots = (all_tanks.len() / 4).clamp(1, 3);
-    let dock_thresh = if mem.mode == StrategyMode::PincerAssault {
-        (params.dock_hp_frac * 0.72).max(0.28)
+    let mut rev_slots = (all_tanks.len() / 4).clamp(1, if mem.is_team_mode { 3 } else { 2 });
+    let dock_thresh = if mem.mode == StrategyMode::PincerAssault { (params.dock_hp_frac * 0.72).max(0.28) } else { params.dock_hp_frac };
+    let rev_thresh = if mem.is_team_mode || mem.enemy_air_active(tick) || mem.enemy_inf_heavy(tick) {
+        dock_thresh.max(0.48)
     } else {
-        params.dock_hp_frac
+        0.40
     };
-    let rev_thresh = dock_thresh.max(0.48);
     let mut wounded: Vec<&ObservedUnit> = all_tanks.iter().copied().filter(|t| t.hp < t.max_hp * rev_thresh).collect();
     wounded.sort_by(|a, b| a.hp.total_cmp(&b.hp));
 
     for t in wounded {
         // NEVER pivot 180° to dock while inside 49t enemy Tank, 32t fortified Bazooka, or 33t Heli
         // range! Instead reverse wounded Tanks (< 48% HP) <= 9.0t straight back from the threat.
+        let tank_r = if mem.is_team_mode { 54.0 } else { 49.0 };
         let nearest_threat = obs.enemy_units.iter()
             .filter(|e| match e.kind {
-                UnitKind::Tank => dist_sq(e.x, e.z, t.x, t.z) < 49.0 * 49.0,
+                UnitKind::Tank => dist_sq(e.x, e.z, t.x, t.z) < tank_r * tank_r,
                 UnitKind::Infantry => (e.is_fortified() || e.is_garrisoned()) && dist_sq(e.x, e.z, t.x, t.z) < 32.0 * 32.0,
                 UnitKind::Helicopter => dist_sq(e.x, e.z, t.x, t.z) < 33.0 * 33.0,
                 UnitKind::Engineer => false,
@@ -477,35 +452,21 @@ fn micro_engaged_duel(
                     })
                     .collect();
                 let last_t = if is_flank { mem.last_flank_form_tick } else { mem.last_form_tick };
-                if !out_of_range.is_empty() && tick.saturating_sub(last_t) >= 48 {
-                    if is_flank {
-                        mem.last_flank_form_tick = tick;
-                    } else {
-                        mem.last_form_tick = tick;
-                    }
+                let has_lof = out_of_range.iter().any(|t| t.is_lof_blocked());
+                let nudge_cd = if has_lof { 28 } else { 44 };
+                if !out_of_range.is_empty() && tick.saturating_sub(last_t) >= nudge_cd {
+                    if is_flank { mem.last_flank_form_tick = tick; } else { mem.last_form_tick = tick; }
                     if out_of_range.len() * 2 >= grp.len() {
-                        // Whole line out of range -> advance entire concave together in lockstep!
                         let desired = step_toward(enemy_centroid, gc, params.standoff_dist);
                         let ground = best_tank_ground(obs, desired.0, desired.1, 6);
-                        cmds.push((
-                            CommandPriority::ArmyMovement,
-                            PlayerCommand::FormationMove {
-                                player_id: pid,
-                                unit_ids: grp.iter().map(|t| t.id).collect(),
-                                center_x: ground.0,
-                                center_z: ground.1,
-                                facing_rad: g_face,
-                                spacing: 5.0,
-                                shift_queue: false,
-                            },
-                        ));
+                        cmds.push((CommandPriority::ArmyMovement, PlayerCommand::FormationMove {
+                            player_id: pid, unit_ids: grp.iter().map(|t| t.id).collect(),
+                            center_x: ground.0, center_z: ground.1, facing_rad: g_face, spacing: 5.2, shift_queue: false,
+                        }));
                     } else {
-                        // Only a few Tanks blocked/far -> step each along its OWN lane (zero lateral crossing!).
                         let perp = (-g_face.sin(), g_face.cos());
                         for t in out_of_range.into_iter().take(3) {
-                            if !mem.can_order(t.id, tick, 40) {
-                                continue;
-                            }
+                            if !mem.can_order(t.id, tick, 28) { continue; }
                             let dest = if t.is_lof_blocked() {
                                 let side = if (t.x - gc.0) * perp.0 + (t.z - gc.1) * perp.1 >= 0.0 { 1.0 } else { -1.0 };
                                 (t.x + perp.0 * side * 6.5, t.z + perp.1 * side * 6.5)
@@ -514,16 +475,9 @@ fn micro_engaged_duel(
                             };
                             let safe = obs.find_nearest_fair_passable(UnitKind::Tank, dest.0, dest.1, 4);
                             mem.mark_ordered(&[t.id], tick);
-                            cmds.push((
-                                CommandPriority::ArmyMovement,
-                                PlayerCommand::Move {
-                                    player_id: pid,
-                                    unit_ids: vec![t.id],
-                                    x: safe.0,
-                                    z: safe.1,
-                                    shift_queue: false,
-                                },
-                            ));
+                            cmds.push((CommandPriority::ArmyMovement, PlayerCommand::Move {
+                                player_id: pid, unit_ids: vec![t.id], x: safe.0, z: safe.1, shift_queue: false,
+                            }));
                         }
                     }
                 }
@@ -568,13 +522,20 @@ fn micro_engaged_duel(
         })
         .min_by(|a, b| dist_sq(a.x, a.z, cx, cz).total_cmp(&dist_sq(b.x, b.z, cx, cz)));
     if let Some(noise) = recent_shell {
-        if noise.kind == ProjectileKind::TankShell && combat_tanks.len() >= 6 {
-            let dest = step_toward((noise.x, noise.z), (cx, cz), 22.0);
+        let team_tanks_n = combat_tanks.len()
+            + obs.ally_units.iter().filter(|u| u.kind == UnitKind::Tank && !u.is_docked()).count();
+        let vs_air = mem.enemy_helipad_seen || mem.enemy_air_active(tick);
+        let push_noise = noise.kind == ProjectileKind::TankShell
+            && if mem.is_team_mode {
+                combat_tanks.len() >= 7 && (vs_air || (team_tanks_n as f32) >= mem.est_enemy_tanks * 1.18)
+            } else {
+                vs_air && combat_tanks.len() >= 6
+            };
+        if push_noise {
+            let dest = step_toward((noise.x, noise.z), (cx, cz), if mem.is_team_mode { 30.0 } else { 24.0 });
             let ground = best_tank_ground(obs, dest.0, dest.1, 8);
-            let facing = angle_between(ground, (noise.x, noise.z));
-            issue_tank_formation(obs, mem, combat_tanks, ground, facing, 4.8, false, false, cmds);
+            issue_tank_formation(obs, mem, combat_tanks, ground, angle_between(ground, (noise.x, noise.z)), 5.0, false, false, cmds);
         } else {
-            // Back up in short front-armor steps away from unseen shell/Bazooka fire instead of turning 180°!
             let goal = step_toward((noise.x, noise.z), home, 58.0);
             issue_short_reverse(obs, mem, combat_tanks, goal, (noise.x, noise.z), cmds);
         }
@@ -600,22 +561,42 @@ fn micro_creep_staging(
             .iter()
             .filter(|u| u.kind == UnitKind::Tank && !u.is_docked())
             .count();
+    let tank_ratio = team_tanks_n as f32 / mem.est_enemy_tanks.max(4.0);
     let small_map = obs.map_width <= 192;
+    let crushed_rebuild = mem.exited_opening
+        && team_tanks_n <= if mem.is_team_mode { 4 } else { 2 }
+        && tank_ratio < 0.55;
     let rebuilding_behind = mem.exited_opening
-        && (team_tanks_n <= if mem.is_team_mode { 5 } else { 2 }
-            || (mem.my_tanks_lost_recent >= 2.5
-                && (team_tanks_n as f32) < mem.est_enemy_tanks * 0.55
-                && team_tanks_n < if mem.is_team_mode { 10 } else { 5 }));
-    let eff_hold_frac = if rebuilding_behind {
+        && (team_tanks_n <= if mem.is_team_mode { 5 } else { 3 }
+            || (mem.my_tanks_lost_recent >= 2.0 && tank_ratio < 0.72 && team_tanks_n < if mem.is_team_mode { 10 } else { 6 }));
+    let base_mid = if small_map { 0.43 } else { 0.47 };
+    let spotter_ok = has_forward_spotter(obs, combat_tanks, home, enemy, base_mid);
+    let vs_air = mem.enemy_helipad_seen || mem.enemy_air_active(obs.tick);
+    let level_hold_cap = if mem.is_team_mode {
+        if !(vs_air || mem.enemy_inf_heavy(obs.tick)) && tank_ratio < 0.84 { 0.40 } else { 1.0 }
+    } else if vs_air {
+        1.0
+    } else if tank_ratio < 0.88 {
+        0.37
+    } else if team_tanks_n < 8 && tank_ratio < 1.12 {
+        if spotter_ok { 0.41 } else { 0.38 }
+    } else if tank_ratio < 1.15 && !spotter_ok {
+        0.41
+    } else {
+        1.0
+    };
+    let eff_hold_frac = if crushed_rebuild {
+        0.20
+    } else if rebuilding_behind {
         0.30
     } else if team_tanks_n < if mem.is_team_mode { 8 } else { 4 } {
         0.34
-    } else if team_tanks_n < if mem.is_team_mode { 14 } else { 7 } {
-        if small_map { 0.43 } else { 0.47 }
+    } else if team_tanks_n < if mem.is_team_mode { 14 } else { 8 } {
+        if mem.is_team_mode { base_mid.min(level_hold_cap) } else { base_mid.min(mem.hold_frac).min(level_hold_cap) }
     } else if small_map {
-        mem.hold_frac.min(0.56)
+        mem.hold_frac.min(0.56).min(level_hold_cap)
     } else {
-        mem.hold_frac
+        mem.hold_frac.min(level_hold_cap)
     };
     // In 2v2, BOTH teammates compute the EXACT SAME `(anchor_home, anchor_enemy)` from ALL team
     // production buildings so `best_dry_staging_ground` NEVER splits teammates onto opposite banks!
@@ -669,13 +650,7 @@ fn micro_creep_staging(
             }
         }
         let facing = angle_between(ground, anchor_enemy);
-        // Never turn 180° when staging pulls backward while enemies or shells are nearby!
-        let pulling_back = tank_centroid(combat_tanks).is_some_and(|c| {
-            let d_back = dist(c.0, c.1, home.0, home.1) - dist(ground.0, ground.1, home.0, home.1);
-            d_back > 11.0 && (obs.enemy_units.iter().any(|e| !e.kind.is_air() && dist_sq(e.x, e.z, c.0, c.1) <= 60.0 * 60.0)
-                || mem.heard_noises.iter().any(|n| obs.tick.saturating_sub(n.tick) <= 60 && dist_sq(n.x, n.z, c.0, c.1) <= 60.0 * 60.0))
-        });
-        if pulling_back {
+        if should_reverse_staging(obs, mem, combat_tanks, home, ground) {
             issue_short_reverse(obs, mem, combat_tanks, ground, anchor_enemy, cmds);
         } else {
             issue_tank_formation(obs, mem, combat_tanks, ground, facing, 5.4, false, false, cmds);
@@ -718,22 +693,23 @@ fn micro_creep_staging(
                 mem.pincer_wing_ids.insert(t.id);
             }
         }
-        let (anvil, hammer): (Vec<&ObservedUnit>, Vec<&ObservedUnit>) = combat_tanks
-            .iter()
-            .copied()
-            .partition(|t| !mem.pincer_wing_ids.contains(&t.id));
-        let a_face = angle_between(shared_ground, enemy);
-        let h_face = angle_between(wing_ground, lerp_pt(shared_ground, enemy, 0.35));
+        let (anvil, hammer): (Vec<&ObservedUnit>, Vec<&ObservedUnit>) =
+            combat_tanks.iter().copied().partition(|t| !mem.pincer_wing_ids.contains(&t.id));
         if !anvil.is_empty() {
-            issue_tank_formation(obs, mem, &anvil, shared_ground, a_face, 5.0, false, false, cmds);
+            issue_tank_formation(obs, mem, &anvil, shared_ground, angle_between(shared_ground, enemy), 5.0, false, false, cmds);
         }
         if !hammer.is_empty() {
+            let h_face = angle_between(wing_ground, lerp_pt(shared_ground, enemy, 0.35));
             issue_tank_formation(obs, mem, &hammer, wing_ground, h_face, 4.6, true, false, cmds);
         }
         issue_focus_fire(obs, mem, combat_tanks, true, cmds);
     } else {
         let facing = angle_between(shared_ground, enemy);
-        issue_tank_formation(obs, mem, combat_tanks, shared_ground, facing, 5.0, false, false, cmds);
+        if should_reverse_staging(obs, mem, combat_tanks, home, shared_ground) {
+            issue_short_reverse(obs, mem, combat_tanks, shared_ground, enemy, cmds);
+        } else {
+            issue_tank_formation(obs, mem, combat_tanks, shared_ground, facing, 5.0, false, false, cmds);
+        }
         issue_focus_fire(obs, mem, combat_tanks, true, cmds);
     }
 }

@@ -251,14 +251,15 @@ fn pick_defensive_or_staging_target(obs: &BotObservation<'_>, mem: &TacticalMemo
             let (ex, ez) = (wx / wsum, wz / wsum);
             let shroud_tank_r = if has_teammate(obs) { (max_shroud_cr + 3.0).max(51.0) } else { (max_shroud_cr + 3.5).max(51.5) };
             let hold_r = if prefer_buildings { if any_vis { 41.0 } else { shroud_tank_r } } else if any_vis { 30.5 } else { 34.5 };
-            let (ax, az) = if has_teammate(obs) {
-                obs.ally_buildings.iter().find(|b| b.kind.is_production()).map(|b| ((home_x + b.x) * 0.5, (home_z + b.z) * 0.5)).unwrap_or((home_x, home_z))
-            } else { (home_x, home_z) };
+            let (ax, az) = mem.team_home(obs);
             let (mut ix, mut iz) = step_clamped(obs, ex, ez, (mhx - ex) * 0.36 + (ax - ex) * 0.64, (mhz - ez) * 0.36 + (az - ez) * 0.64, 1.0, hold_r, 6.0);
             if has_teammate(obs) {
                 let d = dist_sq(ex, ez, ix, iz).sqrt().max(1.0);
-                let side = if team_role_info(obs).1.is_multiple_of(2) { -9.5 } else { 9.5 };
-                (ix, iz) = clamp_map(obs, ix - ((ez - iz) / d) * side, iz + ((ex - ix) / d) * side, 6.0);
+                let (ux, uz) = ((ix - ex) / d, (iz - ez) / d);
+                let nat_lat = (home_x - ax) * (-uz) + (home_z - az) * ux;
+                let side_sign = if nat_lat.abs() > 1.5 { nat_lat.signum() } else if team_role_info(obs).1.is_multiple_of(2) { -1.0 } else { 1.0 };
+                let side = side_sign * 9.5;
+                (ix, iz) = clamp_map(obs, ix - uz * side, iz + ux * side, 6.0);
             }
             let nav = if prefer_buildings { UnitKind::Tank } else { UnitKind::Infantry };
             return obs.find_nearest_fair_passable(nav, ix, iz, 8);

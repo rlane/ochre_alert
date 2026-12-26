@@ -35,12 +35,7 @@ pub fn update_strategic_mode(
     let (my_pow, team_pow, enemy_pow, my_tanks, my_helis, enemy_tanks) = assess_forces(obs);
     let (hx, hz) = mem.home(obs);
     let has_fac = obs.my_buildings.iter().any(|b| b.kind == BuildingKind::Factory && b.is_complete());
-    let is_mech_slot = mem.is_mech_slot();
-    let has_any_fac = if is_mech_slot {
-        obs.my_buildings.iter().any(|b| b.kind == BuildingKind::Factory)
-    } else {
-        obs.my_buildings.iter().any(|b| matches!(b.kind, BuildingKind::Factory | BuildingKind::Helipad))
-    };
+    let has_any_fac = obs.my_buildings.iter().any(|b| b.kind == BuildingKind::Factory);
 
     let intruders: Vec<_> = obs
         .enemy_units
@@ -165,7 +160,7 @@ fn bldg_cost(kind: BuildingKind) -> f32 {
 fn plan_buildings(
     obs: &BotObservation<'_>,
     mem: &TacticalMemory,
-    _params: &Params,
+    params: &Params,
     is_2v2: bool,
     eff_bar: usize,
     eff_fac: usize,
@@ -180,30 +175,32 @@ fn plan_buildings(
     let safe_to_tech = !matches!(mem.mode, StrategicMode::Defend)
         && (if is_2v2 { team_pow } else { my_pow }) >= enemy_pow * 0.90;
     let fac1_done = obs.my_buildings.iter().any(|b| b.kind == BuildingKind::Factory && b.is_complete());
+    let in_defend = matches!(mem.mode, StrategicMode::Defend);
+    let reactive_heli = eff_heli == 0 && fac1_done && mem.seen_enemy_heli && live_tanks >= 3;
+    let save_reactive_heli = reactive_heli && !in_defend && obs.tick >= 390 * 20 && live_tanks >= 4;
+    let tech_heli = eff_heli == 0
+        && fac1_done
+        && live_tanks >= 4
+        && eff_sup >= params.heli_tech_supply
+        && (mem.seen_enemy_tank || *budget >= 1550.0);
+    let want_fac2 = eff_fac == 1
+        && fac1_done
+        && ((safe_to_tech && ((is_2v2 && income >= 14.5) || (my_derricks >= 3 && income >= 18.0)) && *budget >= 1550.0)
+            || *budget >= 2100.0);
 
-    let is_mech_slot = mem.is_mech_slot();
     let want = if eff_bar == 0 {
         Some((BuildingKind::Barracks, COST_BARRACKS, true))
-    } else if is_mech_slot {
-        // 2v2 Mech-First anchor shields our Air-First ally's Helipad opening!
-        if eff_fac == 0 {
-            Some((BuildingKind::Factory, COST_FACTORY, true))
-        } else if eff_fac == 1 && fac1_done && safe_to_tech && income >= 14.5 && *budget >= 1150.0 {
-            Some((BuildingKind::Factory, COST_FACTORY, false))
-        } else if eff_heli == 0 && fac1_done && *budget >= 1700.0 && mem.seen_enemy_tank {
-            Some((BuildingKind::Helipad, COST_HELIPAD, false))
-        } else {
-            None
-        }
-    } else if eff_heli == 0 && !mem.opener_helis_done {
-        // M7 Air-First meta doctrine: $1400 Helipad (24s!) before $2200 Factory (40s)!
-        Some((BuildingKind::Helipad, COST_HELIPAD, true))
-    } else if eff_fac == 0 && (mem.opener_helis_done || (eff_heli >= 1 && (count_live(obs, UnitKind::Helicopter) >= 2 || *budget >= 1800.0))) {
+    } else if eff_fac == 0 {
+        // Factory-first in both 1v1 and 2v2 so armor is online by ~160-170s.
         Some((BuildingKind::Factory, COST_FACTORY, true))
-    } else if eff_fac == 1 && fac1_done && safe_to_tech && ((is_2v2 && income >= 14.5) || (my_derricks >= 3 && income >= 18.0) || *budget >= 1800.0) && *budget >= 1150.0 {
+    } else if reactive_heli && (*budget >= COST_HELIPAD || save_reactive_heli) {
+        Some((BuildingKind::Helipad, COST_HELIPAD, save_reactive_heli))
+    } else if want_fac2 {
         Some((BuildingKind::Factory, COST_FACTORY, false))
-    } else if eff_heli == 1 && fac1_done && *budget >= 2100.0 && mem.seen_enemy_tank {
+    } else if tech_heli {
         Some((BuildingKind::Helipad, COST_HELIPAD, false))
+    } else if eff_fac == 2 && fac1_done && *budget >= 2600.0 {
+        Some((BuildingKind::Factory, COST_FACTORY, false))
     } else {
         None
     };
@@ -244,17 +241,13 @@ fn plan_buildings(
         }
     }
 
-    let _ = (eff_sup, live_tanks);
-    let in_defend = matches!(mem.mode, StrategicMode::Defend);
     if must_save {
-        if (kind == BuildingKind::Helipad || (is_mech_slot && kind == BuildingKind::Factory)) && count_live(obs, UnitKind::Infantry) < 3 {
-            0.0
-        } else if !is_mech_slot && !mem.opener_helis_done && kind == BuildingKind::Factory && count_live(obs, UnitKind::Helicopter) < 2 {
+        if kind == BuildingKind::Factory && count_live(obs, UnitKind::Infantry) < 3 {
             0.0
         } else {
             cost
         }
-    } else if !in_defend && kind == BuildingKind::Factory && eff_fac == 1 && *budget >= 1150.0 {
+    } else if !in_defend && kind == BuildingKind::Factory && eff_fac == 1 && *budget >= 1750.0 {
         cost
     } else {
         0.0
@@ -354,34 +347,33 @@ fn plan_production(
     let queued_helis: usize = obs.my_buildings.iter().filter(|b| b.kind == BuildingKind::Helipad).map(|b| b.queue_len).sum();
     let target_helis: usize = if eff_heli == 0 {
         0
-    } else if !fac_complete {
-        // Cap pre-Factory Helis at 2 so losses never stall Factory #1 savings (`seed=105`!).
-        2
     } else if *budget >= 1100.0 {
         4
-    } else {
+    } else if mem.seen_enemy_heli || live_tanks >= 4 {
         3
+    } else {
+        2
     };
-    let mut need_helis = target_helis.saturating_sub(live_helis + queued_helis);
-
-    // Air-First priority: pump 2 Tank-immune Helicopters immediately once Helipad finishes,
-    // then hold credits for Factory #1 once `opener_helis_done` latches!
-    if eff_heli >= 1 && need_helis > 0 && (!mem.opener_helis_done || fac_complete) {
-        let (qh, _) = queue_building_units(obs, BuildingKind::Helipad, UnitKind::Helicopter, need_helis, COST_HELI, 4, 9, true, &mut prod_budget, budget, rem_sup, queue);
-        need_helis = need_helis.saturating_sub(qh);
-    }
+    let need_helis = target_helis.saturating_sub(live_helis + queued_helis);
 
     let (_, fac_wants_credits) = queue_building_units(obs, BuildingKind::Factory, UnitKind::Tank, 8, COST_TANK, 3, 10, false, &mut prod_budget, budget, rem_sup, queue);
 
-    if need_helis > 0 {
-        queue_building_units(obs, BuildingKind::Helipad, UnitKind::Helicopter, need_helis, COST_HELI, 4, 14, true, &mut prod_budget, budget, rem_sup, queue);
+    if need_helis > 0 && fac_complete {
+        let prio = if mem.seen_enemy_heli && live_helis < 2 { 11 } else { 14 };
+        queue_building_units(obs, BuildingKind::Helipad, UnitKind::Helicopter, need_helis, COST_HELI, 4, prio, true, &mut prod_budget, budget, rem_sup, queue);
     }
 
     // Barracks: cap Engineers cleanly (3 in 1v1, 2 in 2v2); never starve Engineer #1.
     let target_eng: usize = if is_2v2 { 2 } else { 3 };
     let eng_cd = mem.last_eng_loss_tick > 0 && obs.tick.saturating_sub(mem.last_eng_loss_tick) < 420 && live_eng >= 2;
     let need_eng = if eng_cd { 0 } else { target_eng.saturating_sub(live_eng + bar_queued.min(target_eng.saturating_sub(live_eng))) };
-    let target_inf = if !fac_complete { 3 } else { (live_tanks / 2 + 4).clamp(4, params.inf_target_cap) };
+    let target_inf = if !fac_complete {
+        3
+    } else if mem.seen_enemy_heli {
+        (live_tanks / 2 + 6).clamp(6, params.inf_target_cap.max(10))
+    } else {
+        (live_tanks / 2 + 4).clamp(4, params.inf_target_cap)
+    };
     let est_inf_q = bar_queued.saturating_sub(target_eng.saturating_sub(live_eng));
     let mut need_inf = target_inf.saturating_sub(live_inf + est_inf_q);
 

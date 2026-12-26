@@ -13,7 +13,7 @@
 - `engineers.rs` — Engineer jobs; `engineers`, `assign_job`, `drive_builder`, `derrick_targets`
 - `picket.rs` — `HoldFire` spotters ahead of the holding line; `pickets`, `post`, `cover_near`
 - `army.rs` — reserve post (`rally`), strike, retreat; `run`, `decide`, `objective`
-- `micro.rs` — per-unit combat, waiting Tanks form a line facing the enemy; `control`, `tank`, `sidestep`
+- `micro.rs` — per-unit combat (rifles dig in against Helis), waiting Tanks form a line facing the enemy; `control`, `tank`, `sidestep`
 - `support.rs` — Tank dock repair (reverses out of enemy reach first) and artillery; `docking`, `artillery`
 - `thoughts.rs` — what the bot says about its strategy (reads state only); `Mind::reflect`, `LINES`
 
@@ -25,21 +25,10 @@
 - R21: team `forward_hold` 0.47, 1v1 0.32; `TEAM_SCREEN` 6 helped; idle Tanks charging unseen
   cannons hurt.
 
-## Round 22 (512/512 games; paired `ab --suite screen`, 16 games per cell)
-The `exp:ambush` losses started with a false "their wave is spent" attack: hidden Tanks were never
-seen, so "few left" was wrong (22 Tanks into 22, then dead).
-| Shipped | Result |
-| :--- | :--- |
-| Attack only after 8 watched Tank kills (`intel.tank_kills`) | 1v1 ambush 6% -> 52%, carbon +5 |
-| Kill threshold 8 -> 14 | 1v1 carbon 67% -> 76%, flanker 29% -> 37%, 2v2 unchanged |
-| Same gate on team attacks (spent wave and count-based) | 2v2 ambush 25% -> 40% |
-| `genome_epoch` 1 (genes were tuned under old balance) | 2v2 boss 10% -> 26% |
-| Engage range capped at the 48-tile cannon (was 52) | not measured alone |
-
-Rejected: reverse in 11-tile steps when leaving a gun fight (1v1 boss -9, 2v2 ambush -7); 2v2 2
-Engineers per bot (no change); team `forward_hold` 0.38 (-9) and 0.28 (ambush -23, boss +17); 8
-Tanks gathered before going forward in 2v2 (-5); `TEAM_SCREEN` 9 (boss -20); `strike_infantry` 10
-(carbon -8, ambush +3).
+## Round 22 (balance change; `screen`)
+Shipped: attack only after 14 watched Tank kills (1v1 and team; hidden Tanks made "few left"
+wrong), `genome_epoch` 1, engage range capped at 48. Rejected: 11-tile reverse when leaving a gun
+fight, 2 team Engineers, team `forward_hold` 0.28/0.38, `TEAM_SCREEN` 9, `strike_infantry` 10.
 
 ## Round 23 (2v2; paired `ab`, `screen` = 16 games per cell, four opponents = 64)
 Trace (seed 101 vs boss): no attacks at all; the reserve holds midfield and bleeds from 10 Tanks
@@ -81,10 +70,24 @@ Rejected (2v2): early joint strike at t=270-420 s when 2:1 on Tanks (-8); `TEAM_
 team `forward_hold` 0.40 (-15) / 0.52 (-7); `BACK_OFF` 46 (-2); `DOCK_HP` 0.35 (-11) / 0.6 (-14);
 pull-back below 70% (-13); lower hold-post hysteresis (no effect at all).
 
-## Next (Round 26)
-- The opus line in 1v1 lost ground: trace `hof:prev2` 1v1 first.
-- Enemy still ends with far more Tanks: measure Factory idle time and Infantry/Engineer spend.
-- A second Factory in 1v1 once Derricks are held; test `TEAM_SCREEN` against mass Infantry.
+## Round 26 (paired `ab --suite screen`, against `f28bd84`)
+Trace vs `hof:prev2`: ahead 15 Tanks to 6 at t=480, then gunships killed them all by t=800.
+| Shipped (both depend on having met a Helicopter) | Result |
+| :--- | :--- |
+| Screen +8 Infantry per Heli, max +32 (was 3 / 12); dig in against Helis at 34t | 1v1 prev2 23% -> 45% |
+| Rifles march with 1v1 strikes, all but a home guard of 6 | prev2 +3 (noise) |
+
+Together 1v1: prev2 23 -> 46, flanker 33 -> 41, ambush 36 -> 49. 2v2: prev2 30 -> 46, flanker -4,
+ambush +1. `neon_high` games are identical (no Helipad seen), so prev1 / boss are unaffected.
+Rejected (1v1 vs prev2): attack on 12+ Tanks at 2:1 without watched kills (-6); Infantry before
+Tanks (-7); attack when supply-capped with a bank (-6); late press on 22 Tanks + 20 rifles (-3);
+large army holds at 0.46 (0).
+
+## Next (Round 27)
+- Still almost no 1v1 wins vs the opus line: games time out ahead 28 Tanks to 13. Find a safe
+  finisher (artillery on their parked guns, or spotters ahead of a slow advance).
+- Infantry never steal Derricks: escort an Engineer with the surplus screen.
+- `neon_high` 1v1 (32% on screen seeds) is unexamined this round: trace a loss.
 
 ## Older findings (R6-R16)
 - Flank sweepers replaced without limit cost ~50 Infantry a game; now 3 losses with growing delay.

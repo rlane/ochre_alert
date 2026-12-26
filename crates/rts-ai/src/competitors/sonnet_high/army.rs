@@ -30,6 +30,8 @@ const LEFT_MEMORY: u32 = 900;
 const OVERWHELM: usize = 22;
 /// Enemy Tanks we must have watched die before attacking on our own initiative (both modes).
 const PRESS_KILLS: usize = 14;
+/// 1v1 against Helicopters: Infantry that stay at home when a strike marches.
+const HOME_GUARD: usize = 6;
 /// `WaveCall` reason for calling a strike off to save the base.
 pub const BASE_RECALL: &str = "base cannot hold alone";
 
@@ -286,11 +288,11 @@ impl Army {
         }
     }
 
-    /// Adds the reserve's Tanks to the strike, with only a few Infantry to spot for them.
-    fn enlist(&mut self, reserve: &[&ObservedUnit], mut foot: usize) {
+    /// Adds the reserve's Tanks to the strike, with `march` Infantry to spot for them.
+    fn enlist(&mut self, reserve: &[&ObservedUnit], mut foot: usize, march: usize) {
         for u in reserve {
             if u.kind != UnitKind::Tank {
-                if foot >= self.params.strike_infantry {
+                if foot >= march {
                     continue;
                 }
                 foot += 1;
@@ -397,7 +399,14 @@ impl Army {
                             || tanks >= self.params.strike_min_tanks + 2
                             || (near_cap && ready >= 8.0))))
             {
-                self.enlist(&reserve, 0);
+                // Against gunships the rifles go too, all but a small home guard.
+                let foot = reserve.iter().filter(|u| u.kind == UnitKind::Infantry).count();
+                let march = if self.solo && intel.air > 0 {
+                    foot.saturating_sub(HOME_GUARD).max(self.params.strike_infantry)
+                } else {
+                    self.params.strike_infantry
+                };
+                self.enlist(&reserve, 0, march);
                 let reason = match (join, near_cap) {
                     (true, _) => "joining ally push",
                     _ if press => "their wave is spent",
@@ -440,7 +449,7 @@ impl Army {
             self.strike.clear();
         } else if power(&reserve) >= self.params.reinforce_power && threat < POKE {
             let foot = strikers.iter().filter(|u| u.kind == UnitKind::Infantry).count();
-            self.enlist(&reserve, foot);
+            self.enlist(&reserve, foot, self.params.strike_infantry);
         }
     }
 

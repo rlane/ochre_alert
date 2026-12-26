@@ -115,9 +115,8 @@ pub struct TacticalMemory {
     pub peak_enemy_power: f32,
     pub peak_enemy_tick: u32,
     pub seen_enemy_tank: bool,
-    pub opener_helis_done: bool,
+    pub seen_enemy_heli: bool,
     pub is_2v2: bool,
-    pub is_mech_anchor: Option<bool>,
     pub next_sector: usize,
 }
 
@@ -171,13 +170,6 @@ impl TacticalMemory {
         }
     }
 
-    /// True for the designated 2v2 Mech-First anchor (lowest `player_id` on our team).
-    /// Note: both teammates share `player_id % 2` parity in 2v2, so compare against ally ID!
-    #[inline]
-    pub fn is_mech_slot(&self) -> bool {
-        self.is_2v2 && self.is_mech_anchor.unwrap_or(false)
-    }
-
     /// True if `(x, z)` sits inside a fresh Engineer danger zone (`< 45s`).
     #[inline]
     pub fn in_danger_zone(&self, x: f32, z: f32, tick: u32, radius: f32) -> bool {
@@ -192,17 +184,8 @@ impl TacticalMemory {
         if self.flank_sign == 0.0 {
             self.flank_sign = if player_id % 2 == 0 { 1.0 } else { -1.0 };
         }
-        if self.is_mech_anchor.is_none() {
-            if let Some(min_ally) = obs
-                .ally_units
-                .iter()
-                .map(|u| u.owner)
-                .chain(obs.ally_buildings.iter().map(|b| b.owner))
-                .min()
-            {
-                self.is_2v2 = true;
-                self.is_mech_anchor = Some(player_id < min_ally);
-            }
+        if !obs.ally_units.is_empty() || !obs.ally_buildings.is_empty() {
+            self.is_2v2 = true;
         }
 
         self.update_home_and_enemy_guess(obs);
@@ -210,15 +193,6 @@ impl TacticalMemory {
         self.update_unit_motion(obs);
         self.update_remembered_buildings(obs);
         self.update_pending_build(obs);
-        if !self.opener_helis_done {
-            let has_fac = obs.my_buildings.iter().any(|b| b.kind == rts_sim::types::BuildingKind::Factory)
-                || self.pending_build.is_some_and(|p| p.kind == rts_sim::types::BuildingKind::Factory);
-            let has_pad = obs.my_buildings.iter().any(|b| b.kind == rts_sim::types::BuildingKind::Helipad && b.is_complete());
-            let helis = obs.my_units.iter().filter(|u| u.kind == UnitKind::Helicopter).count();
-            if has_fac || helis >= 2 || (has_pad && tick >= 185 * 20) {
-                self.opener_helis_done = true;
-            }
-        }
 
         let cur_engs: BTreeMap<u32, (f32, f32)> = obs
             .my_units
@@ -246,8 +220,10 @@ impl TacticalMemory {
         if !obs.enemy_units.is_empty() {
             let mut vis_pow = 0.0_f32;
             for e in &obs.enemy_units {
-                if e.kind == UnitKind::Tank {
-                    self.seen_enemy_tank = true;
+                match e.kind {
+                    UnitKind::Tank => self.seen_enemy_tank = true,
+                    UnitKind::Helicopter => self.seen_enemy_heli = true,
+                    _ => {}
                 }
                 vis_pow += match e.kind {
                     UnitKind::Tank => 5.4,
@@ -427,7 +403,7 @@ impl TacticalMemory {
             b.kind == pb.kind && (b.x - pb.x).hypot(b.z - pb.z) < 3.0
         });
         let eng_alive = obs.my_units.iter().any(|u| u.id == pb.eng_id);
-        let timed_out = obs.tick.saturating_sub(pb.issued_tick) > 520;
+        let timed_out = obs.tick.saturating_sub(pb.issued_tick) > 900;
         if started || !eng_alive || timed_out {
             self.pending_build = None;
         }

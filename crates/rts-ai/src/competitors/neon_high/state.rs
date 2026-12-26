@@ -354,7 +354,8 @@ impl Memory {
         let derrick_pay = if self.is_team_mode { 5.0 } else { 4.0 };
         let est_opp_inc = 10.0 * team_scale + est_opp_d * derrick_pay;
         let tanks_per_sec = (est_opp_inc / 460.0).min(team_scale / 16.5);
-        let prior_tanks = if sec < 160.0 { 0.0 } else { ((sec - 160.0) * tanks_per_sec).min(34.0 * team_scale) };
+        let air_discount = if self.enemy_helipad_seen || self.enemy_air_active(tick) { 0.72 } else { 1.0 };
+        let prior_tanks = if sec < 160.0 { 0.0 } else { ((sec - 160.0) * tanks_per_sec * air_discount).min(34.0 * team_scale) };
         let seen_et = self.enemy_units.values().filter(|e| e.kind == UnitKind::Tank).count() as f32;
         let prior_adj = (prior_tanks - self.enemy_tanks_killed_recent * 0.85).max(0.0);
         if seen_et > self.est_enemy_tanks {
@@ -510,7 +511,8 @@ impl Memory {
             self.pincer_wing_ids.clear();
             self.my_tanks_lost_recent *= 0.45;
             self.enemy_tanks_killed_recent *= 0.45;
-            self.hold_frac = (self.hold_frac - params.creep_step_pct as f32 * 0.015).clamp(0.42, params.hold_line_frac);
+            let min_hold = if self.is_team_mode { 0.42 } else { 0.36 };
+            self.hold_frac = (self.hold_frac - 0.07).clamp(min_hold, params.hold_line_frac);
             return;
         }
 

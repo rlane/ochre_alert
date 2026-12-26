@@ -110,10 +110,10 @@ impl InfluenceField {
         // Combat build starts after Barracks + Factory (~155s); ~1 Tank ($400, 5.4 pow) every ~16s/fac.
         let est_army_cr = ((elapsed_sec - 145.0).max(0.0) * income_rate * 0.72).clamp(0.0, 14_000.0 * team_scale);
         let econ_prior = (est_army_cr / 400.0) * 5.2;
-        let base_floor = ((12.0 + elapsed_sec * 0.05) * team_scale).min(68.0 * team_scale);
+        let base_floor = ((10.0 + elapsed_sec * 0.032) * team_scale).min(56.0 * team_scale);
         let bayesian_enemy_power = vis_enemy_pow
             .max(mem.peak_enemy_power * 0.85)
-            .max(econ_prior * 0.72)
+            .max(econ_prior * 0.56)
             .max(base_floor);
 
         Self {

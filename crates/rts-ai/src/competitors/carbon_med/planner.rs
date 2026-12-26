@@ -49,14 +49,17 @@ fn compute_tech_and_support_reserves(st: &mut PlanState<'_>, mem: &TacticalMemor
     let enemy_static = obs.enemy_units.iter().filter(|e| !e.is_moving() && (e.kind == UnitKind::Tank || (e.kind == UnitKind::Infantry && e.is_fortified()))).count();
     let team_tanks = st.tank_count + obs.ally_units.iter().filter(|u| u.kind == UnitKind::Tank && !u.is_docked()).count();
     let my_arty_slot = !st.is_2v2 || ((obs.tick / 1200) as usize + st.team_slot).is_multiple_of(2);
-    st.dominant_stalemate_arty = (!obs.enemy_buildings.is_empty() || !mem.remembered_enemy_buildings.is_empty()) && my_arty_slot
-        && ((st.bc.complete_factories >= 2 && st.tank_count >= 5 && st.tank_count >= st.enemy_tanks_vis + 1)
-            || (st.tank_count >= 7 && st.tank_count >= st.enemy_tanks_vis + 3 && obs.tick >= 8400)
-            || (st.is_2v2 && st.tank_count >= 4 && team_tanks >= 8 && team_tanks >= st.enemy_tanks_vis * 2 + 2 && obs.tick >= 7200)
-            || (st.tank_count >= 9 && st.tank_count >= st.enemy_tanks_vis * 2 + 3));
-    let shroud_static = mem.recent_shell_shooters.len();
-    let shroud_arty_ok = shroud_static >= 2 && st.tank_count >= 6;
-    let live_arty_target = obs.enemy_buildings.iter().any(|b| b.kind.is_production() && obs.fow_at(b.x, b.z) != FowState::Unexplored) || !mem.remembered_enemy_buildings.is_empty() || enemy_static >= 3 || shroud_arty_ok || (st.is_2v2 && !mem.contested_civ_buildings.is_empty() && st.tank_count >= 8) || st.dominant_stalemate_arty;
+    let vis_enemy_prod = obs.enemy_buildings.iter().any(|b| b.kind.is_production() && obs.fow_at(b.x, b.z) == FowState::Visible);
+    let rich_shroud_arty = (!obs.enemy_buildings.is_empty() || !mem.remembered_enemy_buildings.is_empty())
+        && (st.bc.complete_factories >= 2 && st.budget >= 1450.0 || obs.effective_supply_used() >= 106);
+    st.dominant_stalemate_arty = (vis_enemy_prod || rich_shroud_arty) && my_arty_slot
+        && ((st.bc.complete_factories >= 2 && st.tank_count >= 6 && st.tank_count >= st.enemy_tanks_vis + 1)
+            || (vis_enemy_prod && st.tank_count >= 7 && st.tank_count >= st.enemy_tanks_vis + 3 && obs.tick >= 8400)
+            || (vis_enemy_prod && st.is_2v2 && st.tank_count >= 4 && team_tanks >= 8 && team_tanks >= st.enemy_tanks_vis * 2 + 2 && obs.tick >= 7200)
+            || (st.tank_count >= 10 && st.tank_count >= st.enemy_tanks_vis * 2 + 3));
+    let shroud_static = mem.recent_shell_shooters.iter().filter(|&&(_, _, ht)| obs.tick.saturating_sub(ht) <= 84).count();
+    let shroud_arty_ok = shroud_static >= 3 && st.tank_count >= if st.is_2v2 { 7 } else { 8 };
+    let live_arty_target = vis_enemy_prod || rich_shroud_arty || enemy_static >= 3 || shroud_arty_ok || (st.is_2v2 && !mem.contested_civ_buildings.is_empty() && st.tank_count >= 8) || st.dominant_stalemate_arty;
     let retreat_under_fire = obs.tick < mem.regroup_until_tick && st.factory_queued >= 1 && (st.enemy_tanks_vis >= 1 || !mem.recent_shell_shooters.is_empty());
     let crit_bldg_smoke = obs.my_buildings.iter().any(|b| b.kind.is_production() && b.is_complete() && b.hp < b.max_hp * 0.62);
     let off_battle_smoke = !mem.committed_attackers.is_empty() && st.tank_count >= if st.is_2v2 { 6 } else { 7 }
@@ -209,7 +212,7 @@ fn queue_barracks_units(st: &mut PlanState<'_>, mem: &TacticalMemory, need_reser
     } else { st.params.field_engineer_cap };
     let desired_engs = if !st.allow_heavy || (st.attackers_near_base >= 3 && st.inf_count + st.tank_count * 2 < 4) { 1 }
         else if st.has_t2 && opening_armor && (capturable_derricks >= 2 || obs.visible_scrap.len() >= if st.is_2v2 { 3 } else { 2 } || st.bc.factories >= 2 || (!st.is_2v2 && st.tank_count >= 7)) { eng_cap }
-        else if want_pre_t2_third_eng || (st.has_t2 && (capturable_derricks >= 1 || !obs.visible_scrap.is_empty() || st.tank_count >= if st.is_2v2 { 5 } else { 3 } || st.bc.factories >= 2 || st.base_bldg_critical)) { 3.min(eng_cap.max(2)) } else { 2 };
+        else if want_pre_t2_third_eng || (st.has_t2 && (capturable_derricks >= 1 || !obs.visible_scrap.is_empty() || st.tank_count >= if st.is_2v2 { 2 } else { 3 } || st.bc.factories >= 2 || st.base_bldg_critical)) { 3.min(eng_cap.max(2)) } else { 2 };
 
     let max_inf = if !st.allow_heavy { 4 }
         else if st.has_t2 {

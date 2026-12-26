@@ -31,7 +31,7 @@ fn try_call_artillery(obs: &BotObservation<'_>, mem: &TacticalMemory, home_x: f3
     for eb in &obs.enemy_buildings {
         if !eb.kind.is_production() { continue; }
         let fow = obs.fow_at(eb.x, eb.z);
-        if fow == FowState::Unexplored || (fow != FowState::Visible && *avail_credits < 1800.0 && obs.tick < 9600) { continue; }
+        if fow == FowState::Unexplored || (fow != FowState::Visible && *avail_credits < 1800.0 && obs.effective_supply_used() < 106) { continue; }
         let nb = obs.enemy_buildings.iter().find(|ob| ob.id != eb.id && ob.kind.is_production() && dist_sq(ob.x, ob.z, eb.x, eb.z) <= 20.0 * 20.0);
         let (aim_x, aim_z) = if let Some(n) = nb { clamp_map(obs, eb.x * 0.65 + n.x * 0.35, eb.z * 0.65 + n.z * 0.35, 6.0) }
             else { step_clamped(obs, eb.x, eb.z, eb.x - home_x, eb.z - home_z, 1.0, 4.2, 6.0) };
@@ -62,13 +62,16 @@ fn try_call_artillery(obs: &BotObservation<'_>, mem: &TacticalMemory, home_x: f3
         }
     }
 
-    let shroud_min_cnt = 2;
-    let allow_shroud_arty = distinct_allies != 0 || my_active_tanks >= 6 || *avail_credits >= 1200.0;
-    if best_arty.is_none() && *avail_credits >= arty_cost && allow_shroud_arty && mem.recent_shell_shooters.len() >= shroud_min_cnt {
-        for &(sx, sz, _) in &mem.recent_shell_shooters {
+    let shroud_min_cnt = 3;
+    let live_shooters: Vec<(f32, f32)> = mem.recent_shell_shooters.iter()
+        .filter(|&&(_, _, ht)| obs.tick.saturating_sub(ht) <= 84)
+        .map(|&(sx, sz, _)| (sx, sz)).collect();
+    let allow_shroud_arty = my_active_tanks >= if distinct_allies != 0 { 7 } else { 8 } || *avail_credits >= 1350.0;
+    if best_arty.is_none() && *avail_credits >= arty_cost && allow_shroud_arty && live_shooters.len() >= shroud_min_cnt {
+        for &(sx, sz) in &live_shooters {
             let (mut cx, mut cz, mut cnt) = (0.0_f32, 0.0_f32, 0usize);
-            for &(ox, oz, _) in &mem.recent_shell_shooters {
-                if dist_sq(sx, sz, ox, oz) <= 13.5 * 13.5 { cx += ox; cz += oz; cnt += 1; }
+            for &(ox, oz) in &live_shooters {
+                if dist_sq(sx, sz, ox, oz) <= 12.5 * 12.5 { cx += ox; cz += oz; cnt += 1; }
             }
             if cnt >= shroud_min_cnt {
                 (cx, cz) = (cx / cnt as f32, cz / cnt as f32);
@@ -80,7 +83,7 @@ fn try_call_artillery(obs: &BotObservation<'_>, mem: &TacticalMemory, home_x: f3
             }
         }
     }
-    if best_arty.is_none() && (my_active_tanks >= 4 || *avail_credits >= 1650.0 || obs.tick >= 9600) {
+    if best_arty.is_none() && (*avail_credits >= 1800.0 || obs.effective_supply_used() >= 106) {
         for rb in &mem.remembered_enemy_buildings {
             let fow = obs.fow_at(rb.x, rb.z);
             if fow != FowState::Unexplored && !ally_pinged(rb.x, rb.z) && friendly_safe(rb.x, rb.z, fow) {
@@ -181,7 +184,8 @@ pub fn micro_support_abilities(obs: &BotObservation<'_>, mem: &mut TacticalMemor
     try_call_smoke(obs, mem, home_x, home_z, has_t2, banking_major_tech, avail_credits, out_cmds);
 
     let ping_pending_for_wave = mem.wave_state_tick > 0 && !mem.last_ping_tick.is_some_and(|t| t >= mem.wave_state_tick);
-    let just_retreated = obs.tick < mem.regroup_until_tick && obs.tick.saturating_sub(mem.wave_state_tick) <= 68 && ping_pending_for_wave;
+    let in_any_retreat = obs.tick < mem.regroup_until_tick || (mem.committed_attackers.is_empty() && obs.tick < mem.staging_pullback_until);
+    let just_retreated = in_any_retreat && obs.tick.saturating_sub(mem.wave_state_tick) <= 68 && ping_pending_for_wave;
     let just_launched = !mem.committed_attackers.is_empty() && obs.tick.saturating_sub(mem.wave_state_tick) <= 68 && ping_pending_for_wave;
     let ping_cd = if just_fired_arty.is_some() || just_retreated || just_launched { 40 } else { 420 };
     if has_teammate(obs) && mem.last_ping_tick.is_none_or(|t| obs.tick.saturating_sub(t) >= ping_cd) {

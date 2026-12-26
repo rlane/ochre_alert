@@ -12,8 +12,8 @@ use super::intel::Intel;
 use super::orders::Orders;
 
 /// Extra Infantry per enemy Helicopter met, and the most extra ever kept.
-const AA_PER_HELI: usize = 3;
-const AA_MAX: usize = 12;
+const AA_PER_HELI: usize = 8;
+const AA_MAX: usize = 32;
 
 /// What this think's training decisions are based on.
 struct Muster {

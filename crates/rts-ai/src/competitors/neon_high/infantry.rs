@@ -196,12 +196,17 @@ fn micro_opening_recon(
             }
             continue;
         }
-        let sector = (idx + 1) + (mem.teammate_rank as usize);
-        let wp = next_unexplored_in_sector(obs, (inf.x, inf.z), home, enemy, sector)
-            .unwrap_or_else(|| {
+        let has_fac_started = obs.my_buildings.iter().any(|b| b.kind == rts_sim::types::BuildingKind::Factory);
+        let wp = if idx == 0 && has_fac_started {
+            let fwd_pt = lerp_pt(home, enemy, 0.52);
+            find_stealth_cover(obs, fwd_pt.0, fwd_pt.1, 14)
+        } else {
+            let sector = (idx + 1) + (mem.teammate_rank as usize);
+            next_unexplored_in_sector(obs, (inf.x, inf.z), home, enemy, sector).unwrap_or_else(|| {
                 let fwd_pt = lerp_pt(home, enemy, 0.55);
                 find_stealth_cover(obs, fwd_pt.0, fwd_pt.1, 14)
-            });
+            })
+        };
         if (!inf.is_busy || dist_sq(inf.x, inf.z, wp.0, wp.1) < 12.0 * 12.0)
             && dist_sq(inf.x, inf.z, wp.0, wp.1) > 6.0 * 6.0
             && mem.can_order(inf.id, tick, 24)

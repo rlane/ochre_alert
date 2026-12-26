@@ -14,7 +14,7 @@ use super::recon::{cannon_range_at, civ_extra_r, clamp_map, dist_sq, has_teammat
 struct TankCtx<'a> {
     obs: &'a BotObservation<'a>, params: &'a Params, tanks: &'a [ObservedUnit], team_tanks: &'a [ObservedUnit],
     home_x: f32, home_z: f32, vanguard_obj_x: f32, vanguard_obj_z: f32,
-    shared_focus_tank_id: Option<u32>, has_tm: bool, vis_enemy_tanks_all: usize,
+    shared_focus_tank_id: Option<u32>, has_tm: bool, vis_enemy_tanks_all: usize, front_battle_active: bool,
 }
 
 /// Ejects docked Tanks early when a repairing Factory is under fire or critically low.
@@ -53,18 +53,21 @@ fn try_tank_survival_and_maneuver<'a>(ctx: &TankCtx<'a>, mem: &mut TacticalMemor
     }).count();
     let clear_close = !obs.enemy_units.iter().any(|e| e.kind != UnitKind::Engineer && dist_sq(tank.x, tank.z, e.x, e.z) < 26.0 * 26.0);
     if !free_factories.is_empty() && clear_close {
+        let calm_r = if ctx.front_battle_active { 72.0_f32 } else { 220.0_f32 };
         let calm_dock = nearest_et_d >= 49.5 && !recently_hit && (
-            (tank.hp < tank.max_hp * ctx.params.combat_dock_hp && free_factories.iter().any(|f| dist_sq(tank.x, tank.z, f.x, f.z) <= 220.0 * 220.0))
-            || (tank.hp < tank.max_hp * 0.76 && free_factories.iter().any(|f| dist_sq(tank.x, tank.z, f.x, f.z) <= 62.0 * 62.0))
+            (tank.hp < tank.max_hp * ctx.params.combat_dock_hp && free_factories.iter().any(|f| dist_sq(tank.x, tank.z, f.x, f.z) <= calm_r * calm_r))
+            || (!ctx.front_battle_active && tank.hp < tank.max_hp * 0.76 && free_factories.iter().any(|f| dist_sq(tank.x, tank.z, f.x, f.z) <= 62.0 * 62.0))
         );
+        let crit_combat_dock = nearest_et_d >= 49.0 && (line_backers >= 1 || !recently_hit) && tank.hp < tank.max_hp * 0.30
+            && free_factories.iter().any(|f| dist_sq(tank.x, tank.z, f.x, f.z) <= 135.0 * 135.0 && !f.is_repairing_unit());
         let screened_combat_dock = if ctx.has_tm {
-            nearest_et_d >= 49.0 && line_backers >= 1 && tank.hp < tank.max_hp * 0.50
-                && free_factories.iter().any(|f| dist_sq(tank.x, tank.z, f.x, f.z) <= 205.0 * 205.0 && (!f.is_repairing_unit() || dist_sq(tank.x, tank.z, f.x, f.z) >= 24.0 * 24.0))
+            nearest_et_d >= 49.0 && line_backers >= 1 && tank.hp < tank.max_hp * 0.44
+                && free_factories.iter().any(|f| dist_sq(tank.x, tank.z, f.x, f.z) <= 84.0 * 84.0 && !f.is_repairing_unit())
         } else {
             nearest_et_d >= 49.0 && line_backers >= 2 && tank.hp < tank.max_hp * 0.34
                 && free_factories.iter().any(|f| dist_sq(tank.x, tank.z, f.x, f.z) <= 84.0 * 84.0 && !f.is_repairing_unit())
         };
-        if calm_dock || screened_combat_dock {
+        if calm_dock || crit_combat_dock || screened_combat_dock {
             let idx = free_factories.iter().enumerate().min_by(|(_, a), (_, b)| {
                 let pa = dist_sq(tank.x, tank.z, a.x, a.z).sqrt() + if a.is_repairing_unit() { 28.0 } else { 0.0 };
                 let pb = dist_sq(tank.x, tank.z, b.x, b.z).sqrt() + if b.is_repairing_unit() { 28.0 } else { 0.0 };
@@ -285,7 +288,7 @@ pub fn micro_tanks(obs: &BotObservation<'_>, mem: &mut TacticalMemory, params: &
 
     let mut free_factories: Vec<&ObservedBuilding> = obs.my_buildings.iter().filter(|b| {
         let en_route = mem.docking_vehicles.iter().any(|(&uid, &(bid, _))| bid == b.id && obs.my_units.iter().any(|u| u.id == uid && !u.is_docked()));
-        let finishing_soon = !b.is_repairing_unit() || obs.my_units.iter().any(|u| u.kind == UnitKind::Tank && u.is_docked() && u.hp >= u.max_hp * 0.56 && dist_sq(u.x, u.z, b.x, b.z) < 8.5 * 8.5);
+        let finishing_soon = !b.is_repairing_unit() || obs.my_units.iter().any(|u| u.kind == UnitKind::Tank && u.is_docked() && u.hp >= u.max_hp * 0.84 && dist_sq(u.x, u.z, b.x, b.z) < 8.5 * 8.5);
         b.kind == BuildingKind::Factory && b.is_complete() && finishing_soon && !en_route && b.hp > b.max_hp * 0.58
             && !obs.enemy_units.iter().any(|e| e.kind != UnitKind::Engineer && dist_sq(e.x, e.z, b.x, b.z) < 25.0 * 25.0)
     }).collect();
@@ -295,9 +298,12 @@ pub fn micro_tanks(obs: &BotObservation<'_>, mem: &mut TacticalMemory, params: &
         .min_by(|a, b| ((a.hp / a.max_hp.max(1.0)) * 38.0 + dist_sq(all_tcx, all_tcz, a.x, a.z).sqrt() * 0.42).total_cmp(&((b.hp / b.max_hp.max(1.0)) * 38.0 + dist_sq(all_tcx, all_tcz, b.x, b.z).sqrt() * 0.42)))
         .map(|e| e.id);
 
+    let vis_enemy_tanks_all = obs.enemy_units.iter().filter(|e| e.kind == UnitKind::Tank).count();
+    let front_battle_active = vis_enemy_tanks_all > 0
+        || mem.recent_shell_shooters.iter().any(|&(sx, sz, ht)| obs.tick.saturating_sub(ht) <= 72 && dist_sq(all_tcx, all_tcz, sx, sz) < 72.0 * 72.0);
     let ctx = TankCtx {
         obs, params, tanks: &tanks, team_tanks: &team_tanks, home_x, home_z, vanguard_obj_x, vanguard_obj_z,
-        shared_focus_tank_id, has_tm: has_teammate(obs), vis_enemy_tanks_all: obs.enemy_units.iter().filter(|e| e.kind == UnitKind::Tank).count(),
+        shared_focus_tank_id, has_tm: has_teammate(obs), vis_enemy_tanks_all, front_battle_active,
     };
     let (mut attack_tanks, mut staging_tanks, mut recall_tanks, mut raid_tanks, mut eng_snipes_assigned, mut inf_snipes_assigned, mut lof_used) = (Vec::new(), Vec::new(), Vec::new(), Vec::new(), 0usize, 0usize, 0usize);
     let mut tank_attack_batches: BTreeMap<u32, Vec<u32>> = BTreeMap::new();

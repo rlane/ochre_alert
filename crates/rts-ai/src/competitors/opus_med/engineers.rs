@@ -190,7 +190,7 @@ fn construct(
     if mem.pending_build.is_some() {
         return;
     }
-    let Some(kind) = desired_next_building(obs, credits, full_tech, mem.helis_built.len()) else { return };
+    let Some(kind) = desired_next_building(obs, credits, full_tech) else { return };
     let cost = kind.credit_cost() as f32;
     if credits < cost - 320.0 {
         return;

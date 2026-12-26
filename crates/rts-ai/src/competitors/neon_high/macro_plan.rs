@@ -57,7 +57,7 @@ fn opening_rush_raiders(obs: &BotObservation<'_>, mem: &Memory) -> usize {
         .iter()
         .filter(|e| !e.kind.is_air() && e.kind != UnitKind::Engineer && (e.x - tx).hypot(e.z - tz) <= 46.0)
         .count();
-    let bldg_hurt = obs.my_buildings.iter().any(|b| b.kind.is_production() && b.hp < b.max_hp - 1.0);
+    let bldg_hurt = obs.my_buildings.iter().any(|b| b.kind.is_production() && b.hp < b.max_hp * 0.88);
     if bldg_hurt || raiders >= 2 { raiders } else { 0 }
 }
 
@@ -156,7 +156,8 @@ pub fn plan_production(
         }
     }
     let reserve = reserve.max(if saving_for_helipad { 1400.0 } else { 0.0 });
-    let tank_upkeep_reserve = if has_any_factory { (hungry_facs_after as f32) * 400.0 } else { 0.0 };
+    let unfinished_fac_reserve = if has_any_factory && complete_factories == 0 { 400.0 } else { 0.0 };
+    let tank_upkeep_reserve = if has_any_factory { ((hungry_facs_after as f32) * 400.0).max(unfinished_fac_reserve) } else { 0.0 };
     let fac_idle_reserve = if has_any_factory { (idle_facs_after as f32) * 400.0 } else { 0.0 };
 
     let Some(brk) = barracks.iter().min_by_key(|b| b.queue_len) else { return };
