@@ -7,7 +7,7 @@
 //! - Helicopter vs Tank: `85.7 DPS` (`12×90` rockets, `30t`), immune to Tank cannons & Rifles.
 //! - High ground: `+5%` weapon range and `+2.0t` vision per tile above `y=1.0`.
 
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 
 use rts_sim::types::{ProjectileKind, UnitKind};
 
@@ -249,12 +249,12 @@ pub fn assign_no_overkill_targets(
     prefer_armor: bool,
     max_range: f32,
 ) -> Vec<(u32, Vec<u32>)> {
-    let mut rem_hp: HashMap<u32, f32> = obs
+    let mut rem_hp: BTreeMap<u32, f32> = obs
         .enemy_units
         .iter()
         .map(|e| (e.id, e.hp))
         .collect();
-    let mut groups: HashMap<u32, Vec<u32>> = HashMap::new();
+    let mut groups: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
 
     for tank in engaged {
         let mut best: Option<(f32, u32)> = None;

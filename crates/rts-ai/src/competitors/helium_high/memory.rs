@@ -2,7 +2,7 @@
 //!
 //! Tracks only information observed via `BotObservation` and `hear(&[ObservedNoise])`.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet};
 
 use rts_sim::types::{BuildingKind, ProjectileKind, UnitKind};
 
@@ -87,18 +87,18 @@ pub struct TacticalMemory {
     pub noises: Vec<NoiseContact>,
     /// Recently lethal spots for Engineers `(x, z, tick)` so replacements don't loop into death.
     pub danger_zones: Vec<(f32, f32, u32)>,
-    pub prev_eng_pos: HashMap<u32, (f32, f32)>,
+    pub prev_eng_pos: BTreeMap<u32, (f32, f32)>,
 
-    pub last_order_tick: HashMap<u32, u32>,
-    pub eng_roles: HashMap<u32, EngRole>,
-    pub eng_targets: HashMap<u32, u32>,
-    pub inf_sector: HashMap<u32, usize>,
-    pub tank_roles: HashMap<u32, TankRole>,
-    pub docking_tanks: HashMap<u32, u32>,
-    pub reloading_helis: HashSet<u32>,
-    pub transport_drop: HashMap<u32, (f32, f32)>,
-    pub prev_pos: HashMap<u32, (f32, f32)>,
-    pub tank_facing: HashMap<u32, (f32, f32)>,
+    pub last_order_tick: BTreeMap<u32, u32>,
+    pub eng_roles: BTreeMap<u32, EngRole>,
+    pub eng_targets: BTreeMap<u32, u32>,
+    pub inf_sector: BTreeMap<u32, usize>,
+    pub tank_roles: BTreeMap<u32, TankRole>,
+    pub docking_tanks: BTreeMap<u32, u32>,
+    pub reloading_helis: BTreeSet<u32>,
+    pub transport_drop: BTreeMap<u32, (f32, f32)>,
+    pub prev_pos: BTreeMap<u32, (f32, f32)>,
+    pub tank_facing: BTreeMap<u32, (f32, f32)>,
 
     pub last_tank_group_tick: u32,
     pub last_focus_tick: u32,
@@ -220,7 +220,7 @@ impl TacticalMemory {
             }
         }
 
-        let cur_engs: HashMap<u32, (f32, f32)> = obs
+        let cur_engs: BTreeMap<u32, (f32, f32)> = obs
             .my_units
             .iter()
             .filter(|u| u.kind == UnitKind::Engineer)
@@ -337,7 +337,7 @@ impl TacticalMemory {
 
     /// Cleans out dead or completed unit state maps.
     fn prune_dead_units(&mut self, obs: &BotObservation<'_>) {
-        let alive: HashSet<u32> = obs.my_units.iter().map(|u| u.id).collect();
+        let alive: BTreeSet<u32> = obs.my_units.iter().map(|u| u.id).collect();
         self.last_order_tick.retain(|id, _| alive.contains(id));
         self.eng_roles.retain(|id, _| alive.contains(id));
         self.eng_targets.retain(|id, _| alive.contains(id));
@@ -366,7 +366,7 @@ impl TacticalMemory {
             !(u.rocket_count >= 12 && u.hp >= u.max_hp * 0.95 && !u.is_docked())
         });
 
-        let alive_bldgs: HashSet<u32> = obs.my_buildings.iter().map(|b| b.id).collect();
+        let alive_bldgs: BTreeSet<u32> = obs.my_buildings.iter().map(|b| b.id).collect();
         self.rallied_buildings.retain(|id| alive_bldgs.contains(id));
     }
 
