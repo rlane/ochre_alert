@@ -35,7 +35,7 @@ pub fn update_strategic_mode(
     let (my_pow, team_pow, enemy_pow, my_tanks, my_helis, enemy_tanks) = assess_forces(obs);
     let (hx, hz) = mem.home(obs);
     let has_fac = obs.my_buildings.iter().any(|b| b.kind == BuildingKind::Factory && b.is_complete());
-    let has_any_fac = obs.my_buildings.iter().any(|b| b.kind == BuildingKind::Factory);
+    let has_any_fac = obs.my_buildings.iter().any(|b| matches!(b.kind, BuildingKind::Factory | BuildingKind::Helipad));
 
     let intruders: Vec<_> = obs
         .enemy_units
@@ -160,7 +160,7 @@ fn bldg_cost(kind: BuildingKind) -> f32 {
 fn plan_buildings(
     obs: &BotObservation<'_>,
     mem: &TacticalMemory,
-    params: &Params,
+    _params: &Params,
     is_2v2: bool,
     eff_bar: usize,
     eff_fac: usize,
@@ -178,19 +178,14 @@ fn plan_buildings(
 
     let want = if eff_bar == 0 {
         Some((BuildingKind::Barracks, COST_BARRACKS, true))
-    } else if eff_fac == 0 {
+    } else if eff_heli == 0 {
+        // M7 Air-First meta experiment: $1400 Helipad (24s!) before $2200 Factory (40s)!
+        Some((BuildingKind::Helipad, COST_HELIPAD, true))
+    } else if eff_fac == 0 && (eff_heli >= 1 && (count_live(obs, UnitKind::Helicopter) >= 2 || *budget >= 1800.0)) {
         Some((BuildingKind::Factory, COST_FACTORY, true))
     } else if eff_fac == 1 && fac1_done && safe_to_tech && ((is_2v2 && income >= 14.5) || (my_derricks >= 3 && income >= 18.0) || *budget >= 1800.0) && *budget >= 1150.0 {
         Some((BuildingKind::Factory, COST_FACTORY, false))
-    } else if eff_heli == 0 && fac1_done && safe_to_tech && (eff_fac >= 2 || (my_derricks >= 4 && live_tanks >= 6)) && eff_sup >= params.heli_tech_supply && *budget >= 950.0 {
-        Some((BuildingKind::Helipad, COST_HELIPAD, false))
-    } else if eff_fac == 1 && fac1_done && *budget >= 2100.0 {
-        Some((BuildingKind::Factory, COST_FACTORY, false))
-    } else if eff_bar == 1 && eff_fac >= 2 && *budget >= 2100.0 && count_live(obs, UnitKind::Infantry) < params.inf_target_cap {
-        Some((BuildingKind::Barracks, COST_BARRACKS, false))
-    } else if eff_fac == 2 && *budget >= 2600.0 && (is_2v2 || income >= 22.0) {
-        Some((BuildingKind::Factory, COST_FACTORY, false))
-    } else if eff_heli == 1 && *budget >= 2400.0 && mem.seen_enemy_tank {
+    } else if eff_heli == 1 && fac1_done && *budget >= 2100.0 && mem.seen_enemy_tank {
         Some((BuildingKind::Helipad, COST_HELIPAD, false))
     } else {
         None
@@ -228,14 +223,17 @@ fn plan_buildings(
         }
     }
 
+    let _ = (eff_sup, live_tanks);
     let in_defend = matches!(mem.mode, StrategicMode::Defend);
     if must_save {
-        if kind == BuildingKind::Factory && count_live(obs, UnitKind::Infantry) < 3 {
+        if kind == BuildingKind::Helipad && count_live(obs, UnitKind::Infantry) < 3 {
+            0.0
+        } else if kind == BuildingKind::Factory && count_live(obs, UnitKind::Helicopter) < 2 {
             0.0
         } else {
             cost
         }
-    } else if !in_defend && ((kind == BuildingKind::Factory && eff_fac == 1 && live_tanks >= 5 && *budget >= 1150.0) || (kind == BuildingKind::Helipad && *budget >= 950.0)) {
+    } else if !in_defend && kind == BuildingKind::Factory && eff_fac == 1 && *budget >= 1150.0 {
         cost
     } else {
         0.0
@@ -333,11 +331,11 @@ fn plan_production(
     let mut prod_budget = (*budget - reserve - repair_buf).max(0.0);
 
     let queued_helis: usize = obs.my_buildings.iter().filter(|b| b.kind == BuildingKind::Helipad).map(|b| b.queue_len).sum();
-    let target_helis: usize = if eff_heli == 0 { 0 } else if *budget >= 1400.0 && live_tanks >= 6 { 3 } else { 2 };
+    let target_helis: usize = if eff_heli == 0 { 0 } else if *budget >= 1100.0 || !fac_complete { 4 } else { 3 };
     let mut need_helis = target_helis.saturating_sub(live_helis + queued_helis);
 
-    // Build first 2 Helicopters once Helipad finishes (Tank-immune 85.7 DPS wolfpack!).
-    if eff_heli >= 1 && (live_helis + queued_helis) < 2 && live_tanks >= 4 && need_helis > 0 {
+    // Air-First priority: pump 2-4 Tank-immune Helicopters immediately once Helipad finishes!
+    if eff_heli >= 1 && need_helis > 0 {
         let (qh, _) = queue_building_units(obs, BuildingKind::Helipad, UnitKind::Helicopter, need_helis, COST_HELI, 4, 9, true, &mut prod_budget, budget, rem_sup, queue);
         need_helis = need_helis.saturating_sub(qh);
     }

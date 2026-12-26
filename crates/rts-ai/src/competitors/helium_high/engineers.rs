@@ -140,8 +140,8 @@ fn try_retreat_engineer(obs: &BotObservation<'_>, mem: &mut TacticalMemory, fiel
 /// Recalls one non-capping Engineer home at `$1650` pre-Factory using `EngRole::AutoMode`
 /// so `pick_builder_engineer` picks it immediately without any penalty!
 fn try_prefactory_recall(obs: &BotObservation<'_>, mem: &TacticalMemory, eng: ObservedUnit, ctx: &mut EngCtx, queue: &mut CmdQueue) -> bool {
-    if obs.my_buildings.iter().any(|b| b.kind == BuildingKind::Factory)
-        || obs.economy.credits < 1650.0
+    if obs.my_buildings.iter().any(|b| matches!(b.kind, BuildingKind::Factory | BuildingKind::Helipad))
+        || obs.economy.credits < 1050.0
         || ctx.unfinished.is_some()
         || ctx.builders_assigned > 0
         || (eng.x - ctx.home.0).hypot(eng.z - ctx.home.1) <= 20.0
