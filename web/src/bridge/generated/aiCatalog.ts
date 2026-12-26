@@ -5,27 +5,27 @@ import type { AiProfileInfo } from '../aiCatalog';
 
 export const AI_CATALOG: readonly AiProfileInfo[] = [
   {
-    id: 'opus_med',
-    display_name: 'Opus Med',
-    tagline: 'R23 #1 · Best in 1v1 · Most Derricks, Late Factory',
-    elo: 2041,
-  },
-  {
     id: 'neon_high',
     display_name: 'Neon High',
-    tagline: 'R23 #2 · Best in 2v2 · Mass Tanks, Fewest Units Lost',
-    elo: 2028,
+    tagline: 'R24 #1 · Best in 1v1 and 2v2 · Fewest Units Lost',
+    elo: 1963,
+  },
+  {
+    id: 'opus_med',
+    display_name: 'Opus Med',
+    tagline: 'R24 #2 · Second in 1v1 and 2v2 · Most Oil Income',
+    elo: 1900,
   },
   {
     id: 'carbon_med',
     display_name: 'Carbon Med',
-    tagline: 'R23 #3 · Third in 1v1 and 2v2 · High Oil, Fast Factory',
-    elo: 1859,
+    tagline: 'R24 #3 · Third in 1v1 and 2v2 · Fast Factory',
+    elo: 1828,
   },
   {
     id: 'sonnet_high',
     display_name: 'Sonnet High',
-    tagline: 'R23 #4 · Fourth in 1v1 and 2v2 · Fewest Derricks',
-    elo: 1749,
+    tagline: 'R24 #4 · Fourth in 1v1 and 2v2 · Fewest Derricks',
+    elo: 1746,
   },
 ];
