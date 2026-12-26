@@ -8,28 +8,26 @@ use rts_sim::PlayerCommand;
 
 use crate::apm::{ApmLimiter, CommandPriority};
 
-use super::memory::{
-    EngRole, HeliRole, InfRole, PendingBuild, StrategicMode, TacticalMemory, TankRole,
-};
+use super::memory::{EngRole, PendingBuild, TacticalMemory, TankRole};
 
 /// Deferred state update applied only if its command passes the 80 APM / 6 burst gate.
 #[derive(Debug, Clone)]
 pub enum CmdEffect {
     None,
     PendingBuild(PendingBuild, u32),
-    RallyBuilding(u32),
+    RallyBuilding(u32, (f32, f32)),
     UnitOrders(Vec<u32>),
     EngRole(u32, EngRole, Option<u32>),
-    InfOrders(Vec<u32>, Option<InfRole>),
-    TankOrders(Vec<u32>, Option<TankRole>, Option<(f32, f32)>),
+    InfGroupMove(Vec<u32>),
+    TankOrders(Vec<u32>, Option<TankRole>),
+    TankGroupMove(Vec<u32>, Option<TankRole>),
+    TankFocus(Vec<u32>),
     TankDock(u32),
-    HeliOrders(Vec<u32>, Option<HeliRole>),
     HeliReload(Vec<u32>),
     ArtillerySent,
-    SmokeSent,
-    PingSent,
+    PingSent(u32),
     TransportLaunch { heli_id: u32, drop_pos: (f32, f32) },
-    ModeShift(StrategicMode),
+    TransportDone(u32),
 }
 
 /// Candidate command awaiting priority sort and APM admission.
@@ -112,18 +110,21 @@ impl CmdQueue {
 }
 
 /// Applies a single admitted command's deferred memory mutation.
-fn apply_effect(eff: CmdEffect, cmd: &PlayerCommand, tick: u32, mem: &mut TacticalMemory) {
+fn apply_effect(eff: CmdEffect, _cmd: &PlayerCommand, tick: u32, mem: &mut TacticalMemory) {
     match eff {
         CmdEffect::None => {}
         CmdEffect::PendingBuild(pb, eng_id) => {
             mem.pending_build = Some(pb);
             mem.last_order_tick.insert(eng_id, tick);
             mem.eng_roles.insert(eng_id, EngRole::Build);
+            mem.eng_targets.remove(&eng_id); // Free any Derrick this builder previously claimed!
         }
-        CmdEffect::RallyBuilding(bid) => {
+        CmdEffect::RallyBuilding(bid, pos) => {
             if !mem.rallied_buildings.contains(&bid) {
                 mem.rallied_buildings.push(bid);
             }
+            mem.last_rally_pos = Some(pos);
+            mem.last_rally_refresh_tick = tick;
         }
         CmdEffect::UnitOrders(ids) => {
             for id in ids {
@@ -139,23 +140,33 @@ fn apply_effect(eff: CmdEffect, cmd: &PlayerCommand, tick: u32, mem: &mut Tactic
                 mem.eng_targets.remove(&eid);
             }
         }
-        CmdEffect::InfOrders(ids, role) => {
+        CmdEffect::InfGroupMove(ids) => {
+            mem.last_inf_group_tick = tick;
             for id in ids {
                 mem.last_order_tick.insert(id, tick);
-                if let Some(r) = role {
-                    mem.inf_roles.insert(id, r);
-                }
             }
         }
-        CmdEffect::TankOrders(ids, role, aim) => {
+        CmdEffect::TankOrders(ids, role) => {
             for id in ids {
                 mem.last_order_tick.insert(id, tick);
                 if let Some(r) = role {
                     mem.tank_roles.insert(id, r);
                 }
-                if let Some(pt) = aim {
-                    mem.tank_aim.insert(id, pt);
+            }
+        }
+        CmdEffect::TankGroupMove(ids, role) => {
+            mem.last_tank_group_tick = tick;
+            for id in ids {
+                mem.last_order_tick.insert(id, tick);
+                if let Some(r) = role {
+                    mem.tank_roles.insert(id, r);
                 }
+            }
+        }
+        CmdEffect::TankFocus(ids) => {
+            mem.last_focus_tick = tick;
+            for id in ids {
+                mem.last_order_tick.insert(id, tick);
             }
         }
         CmdEffect::TankDock(tid) => {
@@ -163,43 +174,30 @@ fn apply_effect(eff: CmdEffect, cmd: &PlayerCommand, tick: u32, mem: &mut Tactic
             mem.tank_roles.insert(tid, TankRole::Docking);
             mem.last_order_tick.insert(tid, tick);
         }
-        CmdEffect::HeliOrders(ids, role) => {
-            for id in ids {
-                mem.last_order_tick.insert(id, tick);
-                if let Some(r) = role {
-                    mem.heli_roles.insert(id, r);
-                }
-            }
-        }
         CmdEffect::HeliReload(ids) => {
             for id in ids {
                 mem.reloading_helis.insert(id);
-                mem.heli_roles.insert(id, HeliRole::Reload);
                 mem.last_order_tick.insert(id, tick);
             }
         }
         CmdEffect::ArtillerySent => {
             mem.last_arty_tick = tick;
             mem.arty_save_until = 0;
-            if let PlayerCommand::ArtilleryCall { x, z, .. } = cmd {
-                mem.last_arty_pos = Some((*x, *z));
-            }
         }
-        CmdEffect::SmokeSent => {
-            mem.last_smoke_tick = tick;
-        }
-        CmdEffect::PingSent => {
+        CmdEffect::PingSent(scrap_id) => {
             mem.last_ping_tick = tick;
+            if scrap_id != 0 {
+                mem.last_ping_scrap_id = scrap_id;
+            }
         }
         CmdEffect::TransportLaunch { heli_id, drop_pos } => {
             mem.transport_drop.insert(heli_id, drop_pos);
-            mem.heli_roles.insert(heli_id, HeliRole::Transport);
             mem.last_transport_tick = tick;
             mem.last_order_tick.insert(heli_id, tick);
         }
-        CmdEffect::ModeShift(mode) => {
-            mem.mode = mode;
-            mem.mode_since_tick = tick;
+        CmdEffect::TransportDone(heli_id) => {
+            mem.transport_drop.remove(&heli_id);
+            mem.last_order_tick.insert(heli_id, tick);
         }
     }
 }

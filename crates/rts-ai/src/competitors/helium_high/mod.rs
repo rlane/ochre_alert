@@ -12,6 +12,7 @@ pub mod armor;
 pub mod cmd;
 pub mod economy;
 pub mod engineers;
+pub mod field;
 pub mod genes;
 pub mod infantry;
 pub mod intel;
@@ -137,12 +138,17 @@ impl CompetitorBot for Competitor {
         self.memory.refresh(obs, self.player_id);
 
         let mut queue = CmdQueue::new();
-        update_strategic_mode(obs, &mut self.memory, &self.params);
-        let saving_for = plan_economy(obs, &mut self.memory, &self.params, &mut queue);
-        micro_engineers(obs, &mut self.memory, &mut queue);
-        micro_infantry(obs, &mut self.memory, &mut queue);
-        micro_tanks(obs, &mut self.memory, &self.params, &mut queue);
-        micro_air_and_support(obs, &mut self.memory, &self.params, saving_for, &mut queue);
+        if !obs.ally_units.is_empty() || !obs.ally_buildings.is_empty() {
+            self.memory.is_2v2 = true;
+        }
+        let is_2v2 = self.memory.is_2v2;
+        let field = field::InfluenceField::build(obs, &self.memory, is_2v2);
+        update_strategic_mode(obs, &mut self.memory, &field, &self.params, is_2v2);
+        let saving_for = plan_economy(obs, &mut self.memory, &field, &self.params, is_2v2, &mut queue);
+        micro_engineers(obs, &mut self.memory, &field, &mut queue);
+        micro_infantry(obs, &mut self.memory, &field, &mut queue);
+        micro_tanks(obs, &mut self.memory, &field, &self.params, &mut queue);
+        micro_air_and_support(obs, &mut self.memory, &field, &self.params, saving_for, &mut queue);
 
         let admitted = queue.flush(tick, &mut self.apm, &mut self.memory);
         self.mind.reflect(obs, &self.memory, &admitted);

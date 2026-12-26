@@ -3,7 +3,7 @@
 //! Models the `ai3` balance accurately: 48t Tank cannons, 31t Bazookas, 6.5t/8.0t/18.0t
 //! anti-stealth detection, short-range Tank reverse gear, and smoke occlusion.
 
-use rts_sim::types::{BuildingKind, ProjectileKind, SmokeCloud, UnitKind};
+use rts_sim::types::{BuildingKind, ProjectileKind, UnitKind};
 
 use crate::observe::{BotObservation, ObservedBuilding, ObservedUnit};
 
@@ -201,14 +201,15 @@ pub fn pick_focus_target(
     if best.is_some() {
         return best.map(|b| b.1);
     }
-    // Otherwise target visible enemy production buildings in range.
+    // Only target enemy production buildings strictly within `max_range` (no +4t leash pulling
+    // fortified Infantry or Tanks out of position!).
     let mut best_b: Option<(f32, u32)> = None;
     for b in &obs.enemy_buildings {
         if !b.kind.is_production() {
             continue;
         }
         let d = (b.x - cx).hypot(b.z - cz);
-        if d > max_range + 4.0 {
+        if d > max_range {
             continue;
         }
         let prio = match b.kind {
@@ -297,34 +298,6 @@ pub fn best_artillery_target(
     best.map(|(v, x, z)| (x, z, v))
 }
 
-/// Checks if a straight segment `a -> b` passes through any active smoke cloud (`7.0t` radius).
-pub fn segment_blocked_by_smoke(
-    smoke: &[SmokeCloud],
-    ax: f32,
-    az: f32,
-    bx: f32,
-    bz: f32,
-) -> bool {
-    let abx = bx - ax;
-    let abz = bz - az;
-    let len_sq = abx * abx + abz * abz;
-    if len_sq < 1e-4 {
-        return false;
-    }
-    for c in smoke {
-        if c.remaining_sec <= 0.5 {
-            continue;
-        }
-        let t = (((c.x - ax) * abx + (c.z - az) * abz) / len_sq).clamp(0.0, 1.0);
-        let px = ax + abx * t;
-        let pz = az + abz * t;
-        if (px - c.x).hypot(pz - c.z) <= c.radius {
-            return true;
-        }
-    }
-    false
-}
-
 /// Computes the nearest enemy unit threatening `(x, z)`.
 pub fn nearest_enemy_combat(
     obs: &BotObservation<'_>,
@@ -396,7 +369,7 @@ pub fn best_derrick_for_engineer(
                 let ally_eng_near = obs
                     .ally_units
                     .iter()
-                    .filter(|a| a.kind == UnitKind::Engineer && (a.x - d.x).hypot(a.z - d.z) < 9.0)
+                    .filter(|a| a.kind == UnitKind::Engineer && (a.x - d.x).hypot(a.z - d.z) < 26.0)
                     .count();
                 assigned + ally_eng_near < cap
             })

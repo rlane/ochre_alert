@@ -32,18 +32,6 @@ pub enum EngRole {
     AutoMode,
 }
 
-/// Active assignment of an Infantry unit.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum InfRole {
-    Scout,
-    Spotter,
-    Screen,
-    Raider,
-    Garrison,
-    Sweep,
-    Retreat,
-}
-
 /// Active assignment of a Tank.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TankRole {
@@ -53,15 +41,6 @@ pub enum TankRole {
     Docking,
     Defend,
     Reverse,
-}
-
-/// Active assignment of a Helicopter.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum HeliRole {
-    Recon,
-    Gunship,
-    Transport,
-    Reload,
 }
 
 /// Pending `BuildOrder` awaiting arrival / start of construction.
@@ -113,12 +92,8 @@ pub struct TacticalMemory {
     pub last_order_tick: HashMap<u32, u32>,
     pub eng_roles: HashMap<u32, EngRole>,
     pub eng_targets: HashMap<u32, u32>,
-    pub inf_roles: HashMap<u32, InfRole>,
     pub inf_sector: HashMap<u32, usize>,
     pub tank_roles: HashMap<u32, TankRole>,
-    pub tank_aim: HashMap<u32, (f32, f32)>,
-    pub heli_roles: HashMap<u32, HeliRole>,
-
     pub docking_tanks: HashMap<u32, u32>,
     pub reloading_helis: HashSet<u32>,
     pub transport_drop: HashMap<u32, (f32, f32)>,
@@ -134,21 +109,14 @@ pub struct TacticalMemory {
     pub last_eng_loss_tick: u32,
     pub last_arty_tick: u32,
     pub arty_save_until: u32,
-    pub last_arty_pos: Option<(f32, f32)>,
-    pub last_smoke_tick: u32,
     pub last_ping_tick: u32,
+    pub last_ping_scrap_id: u32,
     pub last_transport_tick: u32,
-    pub last_reject_check_tick: u32,
-    pub base_under_attack_tick: u32,
-    pub last_seen_enemy_tick: u32,
     pub peak_enemy_power: f32,
     pub peak_enemy_tick: u32,
     pub seen_enemy_tank: bool,
-    pub seen_enemy_heli: bool,
-    pub last_issued_arty: bool,
-    pub last_issued_smoke: bool,
+    pub is_2v2: bool,
     pub next_sector: usize,
-    pub next_flank_slot: usize,
 }
 
 impl TacticalMemory {
@@ -246,37 +214,28 @@ impl TacticalMemory {
         self.danger_zones.retain(|&(_, _, t)| tick.saturating_sub(t) <= 900);
 
         if !obs.enemy_units.is_empty() {
-            self.last_seen_enemy_tick = tick;
             let mut vis_pow = 0.0_f32;
             for e in &obs.enemy_units {
                 if e.kind == UnitKind::Tank {
                     self.seen_enemy_tank = true;
                 }
-                if e.kind == UnitKind::Helicopter {
-                    self.seen_enemy_heli = true;
-                }
                 vis_pow += match e.kind {
                     UnitKind::Tank => 5.4,
-                    UnitKind::Helicopter => 5.8,
-                    UnitKind::Infantry => 1.25,
+                    UnitKind::Helicopter => 6.2,
+                    UnitKind::Infantry => if e.is_fortified() || e.is_garrisoned() { 2.2 } else { 1.25 },
                     UnitKind::Engineer => 0.0,
                 };
             }
-            if vis_pow >= self.peak_enemy_power || tick.saturating_sub(self.peak_enemy_tick) > 900 {
+            if vis_pow >= self.peak_enemy_power || tick.saturating_sub(self.peak_enemy_tick) > 700 {
                 self.peak_enemy_power = vis_pow;
                 self.peak_enemy_tick = tick;
             }
-        } else if self.peak_enemy_power > 0.0 && tick.saturating_sub(self.peak_enemy_tick) > 600 {
-            self.peak_enemy_power *= 0.992;
+        } else if self.peak_enemy_power > 0.0 && tick.saturating_sub(self.peak_enemy_tick) > 350 {
+            self.peak_enemy_power *= 0.985;
         }
-
-        let (hx, hz) = self.home(obs);
-        let raided = obs
-            .enemy_units
-            .iter()
-            .any(|e| e.kind != UnitKind::Engineer && (e.x - hx).hypot(e.z - hz) < 42.0);
-        if raided {
-            self.base_under_attack_tick = tick;
+        // Clear stale Heli reloads if all Helipads were destroyed!
+        if !obs.my_buildings.iter().any(|b| b.kind == BuildingKind::Helipad && b.is_complete()) {
+            self.reloading_helis.clear();
         }
     }
 
@@ -352,11 +311,8 @@ impl TacticalMemory {
         self.last_order_tick.retain(|id, _| alive.contains(id));
         self.eng_roles.retain(|id, _| alive.contains(id));
         self.eng_targets.retain(|id, _| alive.contains(id));
-        self.inf_roles.retain(|id, _| alive.contains(id));
         self.inf_sector.retain(|id, _| alive.contains(id));
         self.tank_roles.retain(|id, _| alive.contains(id));
-        self.tank_aim.retain(|id, _| alive.contains(id));
-        self.heli_roles.retain(|id, _| alive.contains(id));
         self.transport_drop.retain(|id, _| alive.contains(id));
         self.prev_pos.retain(|id, _| alive.contains(id));
         self.tank_facing.retain(|id, _| alive.contains(id));
@@ -369,7 +325,8 @@ impl TacticalMemory {
             if u.hp >= u.max_hp * 0.96 {
                 return false;
             }
-            u.is_docked() || tick.saturating_sub(*issued) < 520
+            // Never eject a slow Tank returning across a 320x320 map half-dead at 26s!
+            u.is_docked() || u.is_moving() || tick.saturating_sub(*issued) < 700
         });
 
         self.reloading_helis.retain(|id| {
@@ -440,7 +397,7 @@ impl TacticalMemory {
             b.kind == pb.kind && (b.x - pb.x).hypot(b.z - pb.z) < 3.0
         });
         let eng_alive = obs.my_units.iter().any(|u| u.id == pb.eng_id);
-        let timed_out = obs.tick.saturating_sub(pb.issued_tick) > 380;
+        let timed_out = obs.tick.saturating_sub(pb.issued_tick) > 520;
         if started || !eng_alive || timed_out {
             self.pending_build = None;
         }
