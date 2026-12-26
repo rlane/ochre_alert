@@ -19,14 +19,18 @@ const INF_SCREEN: usize = 10;
 const TEAM_SCREEN: usize = 14;
 /// Most Tanks we build; the money beyond that goes into Infantry.
 const TANK_CAP: usize = 32;
-/// Helicopters built before we save for a Factory.
+/// Helicopters a lone player builds before it saves for a Factory.
 const AIR_FIRST: usize = 1;
 /// Most Helicopters per player.
 const HELI_CAP: usize = 8;
+/// Tanks a team's flyer has before it adds a Helipad.
+const PAD_TANKS: usize = 3;
+/// Tanks per Helicopter from which on the Factory waits until the next one is paid.
+const TANKS_PER_HELI: usize = 3;
 /// Enemies this close to one of our buildings count as attackers.
 const UNDER_ATTACK_R: f32 = 38.0;
 
-/// Whether we open with Helicopters: in teams one player does, behind the other's Tanks.
+/// Whether we fly at all: in teams only one player does, once it has Tanks of its own.
 fn flies_first(obs: &BotObservation<'_>) -> bool {
     let ally = obs.ally_units.iter().map(|u| u.owner).chain(obs.ally_buildings.iter().map(|b| b.owner)).min();
     ally.is_none_or(|a| obs.player_id < a)
@@ -45,7 +49,7 @@ pub fn desired_next_building(obs: &BotObservation<'_>, credits: f32, full_tech: 
     }
     // A second Factory only once credits pile up: income hardly feeds one that never stops.
     let tanks = of_kind(&obs.my_units, UnitKind::Tank).count();
-    let flies = full_tech && flies_first(obs);
+    let flies = full_tech && flies_first(obs) && (!has_team(obs) || (factories > 0 && tanks >= PAD_TANKS));
     if flies && count(Helipad) == 0 {
         return Some(Helipad);
     }
@@ -172,6 +176,10 @@ pub fn plan_production(
     let avail = if c.serious_attack { credits } else { (credits - saving).max(0.0) };
     let chest = war_chest(obs, mem, c.tanks);
     let mut purse = Purse { budget: (credits - chest).max(0.0), avail: (avail - chest).max(0.0) };
+    // A running Factory would eat the savings for the Helipad: its Tanks wait.
+    if saving == BuildingKind::Helipad.credit_cost() as f32 && c.has_factory && !c.serious_attack {
+        purse.budget = (purse.budget - saving).max(0.0);
+    }
     queue_helicopters(obs, mem, &mut c, &mut purse, out);
     let reserve = queue_heavy(obs, &mut c, &mut purse, saving, full_tech, out);
 
@@ -220,7 +228,8 @@ fn tech_savings(obs: &BotObservation<'_>, helis_built: usize, c: &Census, credit
     }
 }
 
-/// Queues Helicopters ahead of Tanks, one at a time per Helipad.
+/// Queues Helicopters ahead of Tanks, one at a time per Helipad. A running Factory eats all income,
+/// so credits for an overdue Helicopter are taken out of the purse until it is paid.
 fn queue_helicopters(
     obs: &BotObservation<'_>, mem: &TacticalMemory, c: &mut Census, purse: &mut Purse, out: &mut Vec<PlayerCommand>,
 ) {
@@ -235,6 +244,9 @@ fn queue_helicopters(
             purse.avail = (purse.avail - cost).max(0.0);
             purse.budget -= cost;
             c.supply_left -= supply;
+        } else if share && helis < HELI_CAP && !c.serious_attack && c.tanks >= helis.max(1) * TANKS_PER_HELI {
+            purse.avail = (purse.avail - cost).max(0.0);
+            purse.budget = (purse.budget - cost).max(0.0);
         }
     }
 }

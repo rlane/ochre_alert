@@ -5,6 +5,7 @@ pub mod engineers;
 pub mod genes;
 pub mod geom;
 pub mod infantry;
+pub mod infantry_aa;
 pub mod macro_plan;
 pub mod state;
 pub mod support;

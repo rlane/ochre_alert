@@ -21,25 +21,31 @@
 - `geom.rs` — distances, filters, `siege_arc_point`, `blast_zone`
 - `thoughts.rs` — what the bot says about its strategy (reads state only, playbook 2c); `Mind::reflect`, `LINES`
 
-## Round 22 (current state): Helicopters
-- **Opening:** Barracks, Helipad (~105s), one Helicopter, Factory, then a Helicopter whenever Tanks outnumber them (max 8).
-  In teams only the lower player id flies. Tanks cannot shoot back, and rivals spend on Helipads and Infantry.
-- **Strikes** start only where remembered Infantry (25s) does not reach: none for 1-2 Helicopters, up to n/2 from 3 on.
-- Paired `ab` against the Round 21 code (16 games per cell, SE 8-15 points; base -> new). Boss was measured one step
-  earlier, with two Helicopters before the Factory:
+## Round 23 (current state): Tanks make room for Helicopters
+- A Factory that never stops costs 25 cr/s and income is ~22, so no second Helicopter was ever paid for.
+  Now Tanks wait for one at 3 Tanks per living Helicopter (`TANKS_PER_HELI`), and in teams also for the Helipad.
+- **1v1 opening:** Barracks, Helipad (~105s), one Helicopter, Factory (~250s). **Teams:** both build the Factory
+  first; the lower player id adds the Helipad at 3 Tanks (`PAD_TANKS`).
+- Paired `ab` against the Round 22 code (`screen`, 16 games per cell, SE 5-10 points; base -> new):
   | opponent | 1v1 | 2v2 |
   | :-- | :--: | :--: |
-  | hof:prev1 (carbon) | 56 -> 89% | 47 -> 65% |
-  | neon_high | 94 -> 88% | 45 -> 74% (one step earlier) |
-  | sonnet_high | 72 -> 78% | **82 -> 65%** (regression, z=-2.0) |
-  | hof:boss | 40 -> 63% | 17 -> 45% |
-  | exp:ambush | 33 -> 64% (first version) | 66 -> 69% |
-- **Steps that mattered:** Factory after 1 Helicopter instead of 2 (neon 65 -> 88%, credits lay idle at t=225s);
-  `CONTEST_TANKS` 3 -> 7 (three Tanks walked into ten; sonnet 63 -> 85%).
-- **No effect:** new balance numbers alone (cannon 48 etc.) 53.7 -> 51.8%.
-- **REVERTED:** waiting for 3 living Helicopters before a Factory (lost 2 of 2 traces); both teammates flying
-  (2v2 sonnet 57%, carbon 40%); Infantry float 900 -> 1800 in teams (62.9% vs 65.0%).
-- Teams no longer save for a second Factory from Tank 4 on: income (~20 cr/s) hardly feeds one (25 cr/s).
+  | hof:prev1 (neon) | 67 -> 91% | 74 -> 85% |
+  | hof:boss | 61 -> 81% | 57 -> 56% |
+  | exp:ambush | 27 -> 42% | 41 -> 58% |
+  | exp:flanker | 39 -> 43% | 47 -> 47% |
+  | carbon_med | 94 -> 87% | 63 -> 68% |
+  | sonnet_high | 72 -> 94% | 65 -> 77% |
+- **Earlier 1v1 Factory, three tries (48 games each: prev1, boss, ambush; base 51.5%, kept version 71.5%), all REVERTED:**
+  - Factory first, Helipad at 3 Tanks but never paid for: 43.0% (ambush 60%, boss 19%).
+  - Helipad, then Factory before the Helicopter: 33.1%.
+  - Factory first, Tanks wait for the Helipad: 63.7%. Close; it lost all 4 neon/boss games on seed 111 (urban_desert 256).
+- 4 Tanks per Helicopter was too rare to matter against neon (55.9%).
+
+## Round 22 lessons
+- Strikes start only where remembered Infantry (25s) does not reach: none for 1-2 Helicopters, up to n/2 from 3 on.
+- `CONTEST_TANKS` 3 -> 7 (three Tanks walked into ten; sonnet 63 -> 85%).
+- REVERTED: waiting for 3 living Helicopters before a Factory; both teammates flying (2v2); Infantry float 1800.
+- Teams no longer save for a second Factory from Tank 4 on: income hardly feeds one.
 
 ## Round 21 lessons
 - Hurt Tanks at the midfield drive home for repair: 51 -> 67% against our Round 20 code; docking reached only 50 tiles.
@@ -87,7 +93,8 @@
 - REJECTED: idle reserve raiding Derricks (R6), rush all-in, no regrouping near known enemies (R12).
 
 ## Ideas for Next Round
-- 2v2 against sonnet_high: it has 23 Tanks to our 14 at t=525s while our team holds ~25 Infantry and ~1000 credits.
-- Helicopters often idle over the army when Infantry screen the enemy Tanks: more of them, or clear the screen first.
-- Make `AIR_FIRST`, `CONTEST_TANKS`, `HELI_CAP` and the flak allowance genes (12 is the maximum: drop unused ones).
-- No drops or smoke yet. Exploiter flanker is unmeasured with the new opening.
+- 2v2 against the exploiters (our own code base) still times out in most games at ~0.5: collect more scrap in teams
+  (3300 vs 6475 cr in a trace), or strike earlier. Neither was tested this round.
+- 2v2 losses to neon and the boss sit on seed 111 (urban_desert 256) and 114 (farmland 192), before t=900s.
+- Choose the 1v1 opening by map or by what the scouts see; make `TANKS_PER_HELI` and `PAD_TANKS` genes.
+- No drops or smoke yet.

@@ -40,6 +40,7 @@ impl Competitor {
 impl EvolvableBot for Competitor {
     fn genes() -> &'static [Gene] { genes::GENES }
     fn genome_json() -> &'static str { include_str!("genome.json") }
+    fn genome_epoch() -> u32 { 1 }
     fn from_genome(player_id: u8, team_id: u8, difficulty: BotDifficulty, genome_vals: &[f32]) -> Self {
         let decision_interval_ticks = match difficulty { BotDifficulty::Easy => 30, BotDifficulty::Normal => 14, BotDifficulty::Hard | BotDifficulty::Brutal => 6 };
         Self { player_id, team_id, difficulty, focus: TechFocus::for_player(player_id), params: Params::decode(genome_vals), decision_interval_ticks, last_decision_tick: 0, initialized: false, memory: TacticalMemory::default(), mind: thoughts::Mind::new(player_id), apm: ApmLimiter::default() }

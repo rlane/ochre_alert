@@ -19,13 +19,15 @@ pub struct TacticalMemory {
     pub rallied_buildings: BTreeSet<u32>, pub reloading_helis: BTreeSet<u32>, pub remembered_enemy_buildings: Vec<RememberedBuilding>, pub contested_civ_buildings: BTreeMap<u32, u32>,
     pub committed_sector: Option<(f32, f32, u32)>, pub committed_attackers: BTreeSet<u32>, pub wave_state_tick: u32, pub regroup_until_tick: u32,
     pub wave_peak_tanks: usize, pub wave_peak_healthy: f32, pub midfield_hold_frac: f32,
+    pub staging_pullback_until: u32, pub staging_prev_tanks: usize,
     pub pending_noises: Vec<ObservedNoise>, pub recent_shell_shooters: Vec<(f32, f32, u32)>, pub retreat_enemy_tanks: usize, pub retreat_enemy_tick: u32, pub last_armor_clash_tick: u32,
     pub prev_bldg_hp: BTreeMap<u32, f32>, pub base_attack_until: u32, pub base_threat_pos: Option<(f32, f32)>, pub base_intruder_pwr: f32, pub recalling_tank_ids: BTreeSet<u32>,
     /// Numbers behind the latest attack or fall-back decision (for `thoughts.rs` only).
     pub wave_call: WaveCall,
     pub last_unit_order: BTreeMap<u32, IssuedOrder>, pub last_hold_fire_order: BTreeMap<u32, (bool, u32)>, pub last_eng_queued_tick: Option<u32>, pub admitted_cmd_ticks: VecDeque<u32>,
     pub spotter_id: Option<u32>, pub sweeper_2_id: Option<u32>, pub picket_3_id: Option<u32>, pub observer_id: Option<u32>, pub pre_t2_spotter_attempts: u8, pub pre_t2_observer_attempts: u8, pub scout_phase: u32, pub spotter_flank_sign: i8,
-    pub prev_enemy_tank_pos: BTreeMap<u32, (f32, f32, u32)>, pub enemy_tank_facing: BTreeMap<u32, (f32, f32, u32)>,
+    pub prev_enemy_tank_pos: BTreeMap<u32, (f32, f32, f32, u32)>, pub enemy_tank_facing: BTreeMap<u32, (f32, f32, u32)>,
+    pub enemy_tank_kill_ticks: Vec<u32>, pub seen_scrap_ids: BTreeSet<u32>,
     pub raid_derrick_id: Option<u32>, pub raid_tank_ids: BTreeSet<u32>,
     pub seen_own_tank_ids: BTreeSet<u32>, pub field_medic_id: Option<u32>, pub wounded_tank_until: BTreeMap<u32, u32>, pub lof_sidestep_until: BTreeMap<u32, u32>,
     pub docking_vehicles: BTreeMap<u32, (u32, u32)>, pub prev_own_hp: BTreeMap<u32, f32>, pub last_hit_tick: BTreeMap<u32, u32>,
@@ -67,21 +69,25 @@ impl TacticalMemory {
             return self.staging_point(obs, if for_tank { 20.5 } else { 29.5 });
         }
         let hc_d = dist_sq(hx, hz, cx, cz).sqrt().max(1.0);
-        let base_frac = if self.midfield_hold_frac > 0.005 { self.midfield_hold_frac } else { 0.14 };
-        let outnumbered = self.recent_enemy_tanks > team_tanks;
+        let base_frac = if self.midfield_hold_frac > 0.005 { self.midfield_hold_frac } else { 0.18 };
+        let owned_d = obs.oil_derricks.iter().filter(|d| d.team == obs.team_id).count();
+        let enemy_d = obs.oil_derricks.iter().filter(|d| d.team != obs.team_id && d.team != NEUTRAL_ID).count();
+        let est_clock_et = if enemy_d > owned_d && obs.tick >= 3600 { (((obs.tick - 3300) / 360) as usize * tm_n).min(10 * tm_n) } else { 0 };
+        let outnumbered = self.recent_enemy_tanks > team_tanks || est_clock_et > team_tanks + tm_n;
+        let pullback = obs.tick < self.regroup_until_tick || obs.tick < self.staging_pullback_until;
         let unseen_shelling = self.committed_attackers.is_empty() && !obs.enemy_units.iter().any(|e| e.kind == UnitKind::Tank)
             && (!self.recent_shell_shooters.is_empty() || obs.my_units.iter().any(|u| u.kind == UnitKind::Tank && self.last_hit_tick.get(&u.id).is_some_and(|&ht| obs.tick.saturating_sub(ht) <= 96)));
-        let shroud_pad = if unseen_shelling { 0.10 } else { 0.0 };
+        let shroud_pad = if unseen_shelling { 0.12 } else { 0.0 };
         let (tank_r, r_from_c) = if tm_n == 2 {
-            let creep_off = if !outnumbered && team_tanks >= 9 * tm_n { -0.18 } else if !outnumbered && team_tanks >= 7 * tm_n { -0.04 } else { 0.10 };
-            let tank_frac = if obs.tick < self.regroup_until_tick { (base_frac + 0.22).min(0.38) } else { (base_frac + creep_off + shroud_pad).clamp(-0.08, 0.34) };
+            let creep_off = if outnumbered { 0.18 } else if team_tanks >= 9 * tm_n { -0.14 } else if team_tanks >= 7 * tm_n { -0.02 } else { 0.10 };
+            let tank_frac = if pullback { (base_frac + 0.22).clamp(0.32, 0.42) } else { (base_frac + creep_off + shroud_pad).clamp(-0.08, 0.38) };
             let tr = (hc_d * tank_frac).clamp(-hc_d * 0.10, (hc_d - 22.0).max(16.0));
             (tr, if for_tank { tr } else { tr - 9.5 })
         } else {
-            let creep_off = if !outnumbered && team_tanks >= 13 { -0.12 } else if !outnumbered && team_tanks >= 10 { -0.04 } else if !outnumbered && team_tanks >= 6 { 0.06 } else { 0.14 };
-            let tank_frac = if obs.tick < self.regroup_until_tick { (base_frac + 0.24).min(0.42) } else { (base_frac + creep_off + shroud_pad).clamp(0.02, 0.36) };
+            let creep_off = if outnumbered { 0.20 } else if team_tanks >= 13 { -0.10 } else if team_tanks >= 10 { -0.02 } else if team_tanks >= 6 { 0.06 } else { 0.14 };
+            let tank_frac = if pullback { (base_frac + 0.24).clamp(0.34, 0.44) } else { (base_frac + creep_off + shroud_pad).clamp(0.02, 0.40) };
             let tr = (hc_d * tank_frac).clamp(4.0, (hc_d - 22.0).max(16.0));
-            (tr, if for_tank { tr } else { (tr - 13.0).max(-4.0) })
+            (tr, if for_tank { tr } else { (tr - 11.5).max(-2.0) })
         };
         let _ = tank_r;
         let (ux, uz) = ((hx - cx) / hc_d, (hz - cz) / hc_d);
@@ -218,7 +224,7 @@ fn refresh_enemy_intel(&mut self, obs: &BotObservation<'_>, hx: f32, hz: f32) ->
     }
     self.remembered_enemy_buildings.retain(|r| obs.fow_at(r.x, r.z) != FowState::Visible || obs.enemy_buildings.iter().any(|eb| eb.kind.is_production() && dist_sq(eb.x, eb.z, r.x, r.z) < 8.5 * 8.5));
     let (ox, oz) = obs.enemy_buildings.iter().find(|b| b.kind.is_production()).map(|b| (b.x, b.z)).or_else(|| self.remembered_enemy_buildings.first().map(|b| (b.x, b.z))).unwrap_or_else(|| opp_base(obs, hx, hz));
-        let close_rush_r2 = (dist_sq(hx, hz, ox, oz).sqrt().max(80.0) * 0.40).clamp(42.0, 72.0).powi(2);
+        let close_rush_r2 = (dist_sq(hx, hz, ox, oz).sqrt().max(80.0) * 0.32).clamp(38.0, 62.0).powi(2);
         let (mut vis_inf, mut vis_tanks, mut vis_helis, mut close_rushers, mut crossed_mid_inf) = (0, 0, 0, 0, 0);
         for e in &obs.enemy_units {
             match e.kind {
@@ -230,13 +236,13 @@ fn refresh_enemy_intel(&mut self, obs: &BotObservation<'_>, hx: f32, hz: f32) ->
                 }
                 UnitKind::Tank => {
                     vis_tanks += 1;
-                    if let Some(&(px, pz, pt)) = self.prev_enemy_tank_pos.get(&e.id) {
+                    if let Some(&(px, pz, _, pt)) = self.prev_enemy_tank_pos.get(&e.id) {
                         let d = dist_sq(e.x, e.z, px, pz).sqrt();
                         if d >= 0.18 && obs.tick.saturating_sub(pt) <= 36 {
                             self.enemy_tank_facing.insert(e.id, ((e.x - px) / d, (e.z - pz) / d, obs.tick));
                         }
                     }
-                    self.prev_enemy_tank_pos.insert(e.id, (e.x, e.z, obs.tick));
+                    self.prev_enemy_tank_pos.insert(e.id, (e.x, e.z, e.hp, obs.tick));
                 }
                 UnitKind::Helicopter => vis_helis += 1, UnitKind::Engineer => {}
             }
@@ -246,7 +252,7 @@ fn refresh_enemy_intel(&mut self, obs: &BotObservation<'_>, hx: f32, hz: f32) ->
             if self.pending_noises[..idx].iter().any(|p| p.kind == n.kind && dist_sq(p.x, p.z, n.x, n.z) < 6.8 * 6.8) { continue; }
             if n.kind == ProjectileKind::TankShell {
                 let ht = obs.tick.saturating_sub(n.age_ticks as u32);
-                if let Some(ex) = self.recent_shell_shooters.iter_mut().find(|s| dist_sq(s.0, s.1, n.x, n.z) < 7.2 * 7.2) { *ex = (n.x, n.z, ex.2.max(ht)); }
+                if let Some(ex) = self.recent_shell_shooters.iter_mut().find(|s| dist_sq(s.0, s.1, n.x, n.z) < 3.8 * 3.8) { *ex = (n.x, n.z, ex.2.max(ht)); }
                 else if self.recent_shell_shooters.len() < 42 { self.recent_shell_shooters.push((n.x, n.z, ht)); }
             } else if matches!(n.kind, ProjectileKind::RifleTracer | ProjectileKind::Bazooka) {
                 if dist_sq(n.x, n.z, hx, hz) < dist_sq(n.x, n.z, ox, oz) * 0.78 { unseen_mid_inf += 1; }
@@ -257,15 +263,36 @@ fn refresh_enemy_intel(&mut self, obs: &BotObservation<'_>, hx: f32, hz: f32) ->
         }
         self.recent_shell_shooters.retain(|&(sx, sz, ht)| {
             let dt = obs.tick.saturating_sub(ht);
-            let dedup_r = (7.5 + (dt as f32) * 0.22).min(20.5);
+            let dedup_r = (4.5 + (dt as f32) * 0.14).min(10.5);
             dt <= 200 && obs.fow_at(sx, sz) != FowState::Visible && !obs.enemy_units.iter().any(|e| e.kind == UnitKind::Tank && dist_sq(e.x, e.z, sx, sz) < dedup_r * dedup_r)
         });
+        let mut new_tank_scraps = Vec::new();
+        for s in &obs.visible_scrap {
+            if s.credit_value >= 180 && self.seen_scrap_ids.insert(s.id) { new_tank_scraps.push((s.x, s.z)); }
+        }
+        let mut killed_eids = Vec::new();
+        for (&eid, &(px, pz, php, pt)) in &self.prev_enemy_tank_pos {
+            if pt < obs.tick && obs.tick.saturating_sub(pt) <= 18 && !obs.enemy_units.iter().any(|e| e.id == eid) {
+                let scrap_here = new_tank_scraps.iter().any(|&(sx, sz)| dist_sq(px, pz, sx, sz) <= 6.0 * 6.0);
+                if scrap_here || (php <= 210.0 && obs.fow_at(px, pz) == FowState::Visible) {
+                    killed_eids.push(eid);
+                }
+            }
+        }
+        for eid in killed_eids {
+            self.prev_enemy_tank_pos.remove(&eid);
+            self.enemy_tank_kill_ticks.push(obs.tick);
+            self.recent_enemy_tanks = self.recent_enemy_tanks.saturating_sub(1);
+        }
+        self.enemy_tank_kill_ticks.retain(|&kt| obs.tick.saturating_sub(kt) <= 2400);
         let unseen_cannons = self.recent_shell_shooters.len();
+        let live_volley_cannons = self.recent_shell_shooters.iter().filter(|&&(_, _, ht)| obs.tick.saturating_sub(ht) <= 52).count();
         self.seen_enemy_inf_ticks.retain(|_, seen_t| obs.tick.saturating_sub(*seen_t) <= 560);
         let tm_n = if has_teammate(obs) { 2 } else { 1 };
         if obs.tick.is_multiple_of(64) {
-            self.prev_enemy_tank_pos.retain(|_, &mut (_, _, t)| obs.tick.saturating_sub(t) <= 180);
+            self.prev_enemy_tank_pos.retain(|_, &mut (_, _, _, t)| obs.tick.saturating_sub(t) <= 180);
             self.enemy_tank_facing.retain(|_, &mut (_, _, t)| obs.tick.saturating_sub(t) <= 240);
+            if self.seen_scrap_ids.len() > 256 { self.seen_scrap_ids.clear(); }
         }
         let saw_t2_bldg = obs.enemy_buildings.iter().any(|b| matches!(b.kind, BuildingKind::Factory | BuildingKind::Helipad));
         if saw_t2_bldg || vis_tanks > 0 || unseen_cannons > 0 || vis_helis > 0 { self.seen_enemy_t2_bldg = true; }
@@ -277,12 +304,16 @@ fn refresh_enemy_intel(&mut self, obs: &BotObservation<'_>, hx: f32, hz: f32) ->
         if vis_helis > 0 { self.last_seen_enemy_air_tick = Some(obs.tick); self.peak_enemy_air_seen = self.peak_enemy_air_seen.max(vis_helis); }
         if obs.tick.saturating_sub(self.last_intel_decay_tick) >= 160 {
             self.last_intel_decay_tick = obs.tick;
-            self.recent_enemy_inf = self.recent_enemy_inf.saturating_sub(1); self.recent_enemy_tanks = self.recent_enemy_tanks.saturating_sub(1); self.recent_enemy_helis = self.recent_enemy_helis.saturating_sub(1);
+            self.recent_enemy_inf = self.recent_enemy_inf.saturating_sub(1);
+            if obs.tick.is_multiple_of(320) || !obs.enemy_buildings.is_empty() {
+                self.recent_enemy_tanks = self.recent_enemy_tanks.saturating_sub(1);
+            }
+            self.recent_enemy_helis = self.recent_enemy_helis.saturating_sub(1);
             if vis_helis < self.peak_enemy_air_seen && obs.tick.saturating_sub(self.last_seen_enemy_air_tick.unwrap_or(0)) >= 320 {
                 self.peak_enemy_air_seen = self.peak_enemy_air_seen.saturating_sub(1).max(vis_helis);
             }
         }
-        let (distinct_inf, vis_tanks_eff) = (self.seen_enemy_inf_ticks.len(), vis_tanks + unseen_cannons);
+        let (distinct_inf, vis_tanks_eff) = (self.seen_enemy_inf_ticks.len(), vis_tanks + live_volley_cannons);
         (self.recent_enemy_inf, self.recent_enemy_tanks, self.recent_enemy_helis) = (self.recent_enemy_inf.max(vis_inf + unseen_mid_inf).max(distinct_inf), self.recent_enemy_tanks.max(vis_tanks_eff), self.recent_enemy_helis.max(vis_helis));
 
         let has_t2 = has_complete_t2(obs);
@@ -291,11 +322,11 @@ fn refresh_enemy_intel(&mut self, obs: &BotObservation<'_>, hx: f32, hz: f32) ->
             (self.blunted_enemy_rush, self.enemy_rush_detected, self.enemy_rush_advancing) = (false, false, false);
         } else if !has_t2 {
             let tm = if has_teammate(obs) { 2 } else { 1 };
-            let eff_mid = crossed_mid_inf + unseen_mid_inf.min(2);
-            let real_mass = distinct_inf >= 6 * tm || vis_inf >= 5 * tm || close_rushers >= 3 * tm;
+            let _ = unseen_mid_inf;
+            let real_mass = distinct_inf >= 6 * tm || vis_inf >= 5 * tm || close_rushers >= 4 * tm;
             let early_mass = (distinct_inf >= 7 * tm && obs.tick <= 2100) || vis_inf >= 8 * tm;
             let early_probe = obs.tick <= if obs.map_width.max(obs.map_height) >= 300 { 3800 } else { 3200 }
-                && (close_rushers >= 2 * tm + 1 || (distinct_inf >= 5 * tm && eff_mid >= 3 * tm));
+                && (close_rushers >= 3 * tm + 1 || (distinct_inf >= 7 * tm && crossed_mid_inf >= 4 * tm));
             if (real_mass && (crossed_mid_inf >= 4 * tm + 1 || close_rushers >= 3 * tm)) || close_rushers >= 3 * tm + 1 {
                 self.last_rush_advance_tick = Some(obs.tick);
                 (self.enemy_rush_advancing, self.enemy_rush_detected, self.blunted_enemy_rush) = (true, true, true);
@@ -333,8 +364,29 @@ fn refresh_enemy_intel(&mut self, obs: &BotObservation<'_>, hx: f32, hz: f32) ->
         }
         refresh_wave_controller(self, obs, params, &alive_ids, hx, hz, ox, oz, vis_tanks, has_t2);
         for &rid in &self.recalling_tank_ids { self.committed_attackers.remove(&rid); }
+        self.refresh_staging_pullback(obs, has_t2);
         self.refresh_derrick_raid(obs, &alive_ids, hx, hz, ox, oz, has_t2);
         self.pending_noises.clear();
+    }
+
+    /// Pulls staging armor back toward our defensive half when outnumbered or taking unanswered spotter fire.
+    fn refresh_staging_pullback(&mut self, obs: &BotObservation<'_>, has_t2: bool) {
+        let tm_n = if has_teammate(obs) { 2 } else { 1 };
+        let team_tanks = obs.my_units.iter().chain(obs.ally_units.iter()).filter(|u| u.kind == UnitKind::Tank && !u.is_docked()).count();
+        if has_t2 && self.committed_attackers.is_empty() {
+            let vis_et = obs.enemy_units.iter().filter(|e| e.kind == UnitKind::Tank).count();
+            let shroud_et = self.recent_shell_shooters.iter().filter(|&&(_, _, ht)| obs.tick.saturating_sub(ht) <= 56).count();
+            let live_et = vis_et + shroud_et;
+            let hit_tanks = obs.my_units.iter().filter(|u| u.kind == UnitKind::Tank && !u.is_docked() && self.last_hit_tick.get(&u.id).is_some_and(|&t| obs.tick.saturating_sub(t) <= 56)).count();
+            let lost_tank = team_tanks < self.staging_prev_tanks && (live_et > 0 || hit_tanks > 0);
+            let unanswered_spotter = vis_et == 0 && self.recent_shell_shooters.len() >= 2 && hit_tanks >= 2 && team_tanks < 8 * tm_n;
+            let outgunned = (live_et > 0 || hit_tanks > 0)
+                && (live_et >= team_tanks + 2 * tm_n || self.recent_enemy_tanks >= team_tanks + 2 * tm_n || (lost_tank && team_tanks + tm_n <= live_et.max(self.recent_enemy_tanks)));
+            if unanswered_spotter || outgunned {
+                self.staging_pullback_until = self.staging_pullback_until.max(obs.tick + 180);
+            }
+        }
+        self.staging_prev_tanks = team_tanks;
     }
 
     /// Assigns or aborts a 2-Tank flank detachment to escort an Engineer stealing a lightly guarded Oil Derrick.
@@ -352,7 +404,7 @@ fn refresh_enemy_intel(&mut self, obs: &BotObservation<'_>, hx: f32, hz: f32) ->
                 let own_side_d = dist_sq(d.x, d.z, hx, hz) <= dist_sq(d.x, d.z, ox, oz) * 0.78 && dist_sq(d.x, d.z, ox, oz) > 84.0 * 84.0;
                 let our_d = d.team == obs.team_id || (dist_sq(d.x, d.z, hx, hz) <= dist_sq(d.x, d.z, ox, oz) * 0.90 && d.is_capturing() && d.garrison_count != obs.team_id);
                 let live_owned_steal = d.team == obs.team_id && ((d.is_capturing() && d.garrison_count != obs.team_id) || obs.enemy_units.iter().any(|e| e.kind == UnitKind::Engineer && dist_sq(e.x, e.z, d.x, d.z) < 16.0 * 16.0));
-                let reclaim_stolen_own = da == 0 && own_tanks.len() >= 5 && own_engs >= 2 && own_side_d && d.team != obs.team_id && d.team != NEUTRAL_ID && (owned_d_cnt < enemy_d_cnt || own_tanks.len() >= 6);
+                let reclaim_stolen_own = da == 0 && own_tanks.len() >= 8 && own_tanks.len() >= self.recent_enemy_tanks + 1 && own_engs >= 2 && own_side_d && d.team != obs.team_id && d.team != NEUTRAL_ID && (owned_d_cnt < enemy_d_cnt || own_tanks.len() >= 10);
                 let enemy_stealing = (our_d && ((d.is_capturing() && d.garrison_count != obs.team_id) || obs.enemy_units.iter().any(|e| e.kind == UnitKind::Engineer && dist_sq(e.x, e.z, d.x, d.z) < 18.0 * 18.0)))
                     || reclaim_stolen_own;
                 if !enemy_stealing { return None; }
@@ -361,8 +413,10 @@ fn refresh_enemy_intel(&mut self, obs: &BotObservation<'_>, hx: f32, hz: f32) ->
                     + self.recent_shell_shooters.iter().filter(|&&(sx, sz, _)| dist_sq(sx, sz, d.x, d.z) < 50.5 * 50.5).count();
                 let ei = obs.enemy_units.iter().filter(|e| e.kind == UnitKind::Infantry && dist_sq(e.x, e.z, d.x, d.z) < 31.0 * 31.0).count();
                 let min_t = if da >= 1 || (live_owned_steal && et == 0 && ei <= 2) { 2 } else { 5 };
-                let can_spare = (et == 0 && own_tanks.len() >= min_t) || (et <= 1 && own_tanks.len() >= et + 5);
-                (can_spare && !obs.ally_units.iter().any(|a| a.kind == UnitKind::Tank && dist_sq(a.x, a.z, d.x, d.z) < 30.0 * 30.0)).then_some((d, (et + 1).clamp(1, 2)))
+                let can_spare = (et == 0 && own_tanks.len() >= min_t)
+                    || (et <= 1 && own_tanks.len() >= et + 4)
+                    || (live_owned_steal && et <= 2 && own_tanks.len() >= et + 3);
+                (can_spare && !obs.ally_units.iter().any(|a| a.kind == UnitKind::Tank && dist_sq(a.x, a.z, d.x, d.z) < 30.0 * 30.0)).then_some((d, (et + 1).clamp(1, if live_owned_steal { 3 } else { 2 })))
             }).min_by(|(a, _), (b, _)| dist_sq(a.x, a.z, hx, hz).total_cmp(&dist_sq(b.x, b.z, hx, hz))) {
                 if self.raid_derrick_id != Some(d.id) || self.raid_tank_ids.len() < need_t {
                     self.raid_derrick_id = Some(d.id);
@@ -376,13 +430,15 @@ fn refresh_enemy_intel(&mut self, obs: &BotObservation<'_>, hx: f32, hz: f32) ->
         }
         let keep_active = self.raid_derrick_id.is_some() && !self.raid_tank_ids.is_empty();
         let vis_et_now = obs.enemy_units.iter().filter(|e| e.kind == UnitKind::Tank).count();
+        let team_tanks_now = own_tanks.len() + obs.ally_units.iter().filter(|a| a.kind == UnitKind::Tank && !a.is_docked()).count();
+        let est_front_et = self.recent_enemy_tanks.max(vis_et_now + self.recent_shell_shooters.len());
         let (calm_front, wave_allows, min_raid_tanks, dz_ticks, dz_r) = if da >= 1 {
-            (keep_active || own_tanks.len() + 1 >= vis_et_now, self.committed_attackers.is_empty() || keep_active || own_tanks.len() >= 8, 5, 450, 30.0_f32)
+            (keep_active || team_tanks_now >= est_front_et + 2, self.committed_attackers.is_empty() || keep_active || own_tanks.len() >= 8, 7, 450, 30.0_f32)
         } else {
-            (keep_active || (vis_et_now >= 3 && own_tanks.len() >= vis_et_now + 3), !self.committed_attackers.is_empty() || keep_active, 13, 1200, 42.0_f32)
+            (keep_active || team_tanks_now >= est_front_et + 2, !self.committed_attackers.is_empty() || keep_active || own_tanks.len() >= 10, 10, 1200, 42.0_f32)
         };
         let allow_raid = has_t2 && !self.enemy_has_active_air(obs.tick) && wave_allows
-            && calm_front && obs.tick >= self.regroup_until_tick && obs.tick >= self.base_attack_until
+            && calm_front && obs.tick >= self.regroup_until_tick && obs.tick >= self.staging_pullback_until && obs.tick >= self.base_attack_until
             && own_tanks.len() >= min_raid_tanks && own_engs >= 2 && (da == 0 || slot == 1 || !obs.ally_units.iter().any(|a| a.kind == UnitKind::Engineer));
         if !allow_raid { self.raid_derrick_id = None; self.raid_tank_ids.clear(); return; }
 
@@ -411,7 +467,7 @@ fn refresh_enemy_intel(&mut self, obs: &BotObservation<'_>, hx: f32, hz: f32) ->
                     sc(a).total_cmp(&sc(b))
                 });
             if let Some(d) = cand {
-                let escort_n = if da >= 1 && own_tanks.len() >= 10 { 2 } else { 1 };
+                let escort_n = if own_tanks.len() >= 9 { 2 } else { 1 };
                 self.raid_derrick_id = Some(d.id);
                 let mut sorted: Vec<&ObservedUnit> = own_tanks.into_iter().filter(|t| !self.committed_attackers.contains(&t.id) || (da >= 1 && self.committed_attackers.len() >= 6) || (da == 0 && self.committed_attackers.len() >= 11)).collect();
                 sorted.sort_by(|a, b| (dist_sq(a.x, a.z, d.x, d.z).sqrt() - (a.hp / a.max_hp.max(1.0)) * 30.0).total_cmp(&(dist_sq(b.x, b.z, d.x, d.z).sqrt() - (b.hp / b.max_hp.max(1.0)) * 30.0)));

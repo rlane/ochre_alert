@@ -41,10 +41,23 @@ Engineers per bot (no change); team `forward_hold` 0.38 (-9) and 0.28 (ambush -2
 Tanks gathered before going forward in 2v2 (-5); `TEAM_SCREEN` 9 (boss -20); `strike_infantry` 10
 (carbon -8, ambush +3).
 
-## Next (Round 23)
-- 2v2 vs `hof:boss` is still ~26%: it takes turns attacking while we only hold. Tank damage from
-  behind was 18% (theirs 6%); find which long move turns them (dock trip, `rally` falling home).
-- No real spotter sweep yet: Infantry stay with the line. Try a small patrol ahead of the line.
+## Round 23 (2v2; paired `ab`, `screen` = 16 games per cell, four opponents = 64)
+Trace (seed 101 vs boss): no attacks at all; the reserve holds midfield and bleeds from 10 Tanks
+to 4 under spotter fire (boss 36k spotter damage, ours 14k). 65% of hits land on flank or rear.
+| Tried | Result vs baseline |
+| :--- | :--- |
+| **Shipped:** both bots' Tanks count for going forward (floor `2 * HOLD_TANKS`) | +3.2 ±3.5; second suite +1.6 ±3.2 |
+| Same with floor 12 | -2.2 ±4.3 |
+| Fall back near both bases when losing Tanks or out-numbered (share 0.3) | -6.6 ±2.9 (0.18 also worse) |
+| 2 Engineers per bot, always / only before the Factory | -5.3 ±5.4 / -5.1 ±5.3 |
+| Team `engage_range` 48 | -1.5 ±4.2 |
+
+The fall-back drives Tanks home with their backs turned and gives up forward territory.
+
+## Next (Round 24)
+- The spotter gap is the main 2v2 problem: try more pickets per bot, or a sweep of theirs.
+- `genome.json` predates epoch 1, so every gene runs at its default; run `--evolve` or test
+  team `retreat_ratio` and `team_screen_scale` by hand.
 - `tank_kills` only counts Tanks under 40% health that vanish in view; check how many it misses.
 
 ## Older findings (R6-R16)

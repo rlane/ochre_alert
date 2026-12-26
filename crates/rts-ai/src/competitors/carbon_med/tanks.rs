@@ -77,9 +77,12 @@ fn try_tank_survival_and_maneuver<'a>(ctx: &TankCtx<'a>, mem: &mut TacticalMemor
     }
     if tank.hp >= tank.max_hp * 0.52 {
         if let Some(sc) = obs.smoke_clouds.iter().find(|s| s.remaining_sec > 1.0 && dist_sq(tank.x, tank.z, s.x, s.z) < (s.radius + 0.6).powi(2)) {
-            let (raw_x, raw_z) = step_clamped(obs, sc.x, sc.z, -(ctx.home_z - sc.z), ctx.home_x - sc.x, 1.0, (if tank.id.is_multiple_of(2) { 1.0 } else { -1.0 }) * (sc.radius + 2.8), 5.0);
-            let (ox, oz) = obs.find_nearest_fair_passable(UnitKind::Tank, raw_x, raw_z, 6);
-            mem.push_move(obs, out_cmds, CommandPriority::TacticalMicro, tank, ox, oz, 16, 2.2);
+            let (raw_x, raw_z) = step_clamped(obs, sc.x, sc.z, -(ctx.home_z - sc.z), ctx.home_x - sc.x, 1.0, (if tank.id.is_multiple_of(2) { 1.0 } else { -1.0 }) * 8.6, 5.0);
+            let (ox, oz) = obs.find_nearest_fair_passable(UnitKind::Tank, raw_x, raw_z, 5);
+            let face_pt = nearest_enemy_tank.map(|e| (e.x, e.z)).unwrap_or((ctx.vanguard_obj_x, ctx.vanguard_obj_z));
+            if mem.needs_move_order(tank, ox, oz, obs.tick, 16, 2.2) {
+                out_cmds.push(PrioritizedCmd::formation_move(CommandPriority::TacticalMicro, obs.player_id, vec![tank.id], ox, oz, (face_pt.1 - oz).atan2(face_pt.0 - ox), 4.8));
+            }
             return true;
         }
     }
@@ -318,9 +321,9 @@ pub fn micro_tanks(obs: &BotObservation<'_>, mem: &mut TacticalMemory, params: &
 
         if try_tank_survival_and_maneuver(&ctx, mem, tank, nearest_enemy_tank, nearest_et_d, live_cannon_on_us, &mut lof_used, &mut free_factories, out_cmds) { continue; }
         let defending_own_bldg = obs.my_buildings.iter().chain(obs.ally_buildings.iter()).any(|b| b.kind.is_production() && dist_sq(tank.x, tank.z, b.x, b.z) < 34.0 * 34.0);
-        let rear_guard_clinch = nearest_et_d < 35.5 && tank.hp < tank.max_hp * 0.46;
+        let rear_guard_clinch = nearest_et_d < 25.0 && tank.hp < tank.max_hp * 0.46;
         if active_regroup_retreat && !defending_own_bldg && !rear_guard_clinch {
-            if (41.5..50.8).contains(&nearest_et_d) {
+            if (25.0..50.8).contains(&nearest_et_d) {
                 if let Some((ex, ez)) = nearest_enemy_tank.map(|e| (e.x, e.z)).or_else(|| mem.recent_shell_shooters.iter().map(|&(sx, sz, _)| (sx, sz)).min_by(|a, b| dist_sq(tank.x, tank.z, a.0, a.1).total_cmp(&dist_sq(tank.x, tank.z, b.0, b.1)))) {
                     let (raw_x, raw_z) = step_clamped(obs, tank.x, tank.z, (tank.x - ex) * 0.86 + (home_x - tank.x) * 0.14, (tank.z - ez) * 0.86 + (home_z - tank.z) * 0.14, 0.5, 9.0, 5.0);
                     let (kx, kz) = obs.find_nearest_fair_passable(UnitKind::Tank, raw_x, raw_z, 3);

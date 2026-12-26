@@ -18,6 +18,9 @@ use super::geom::{
     cell_at, clamp_map, dist_sq, find_stealth_cover, find_urban_spotter_garrison, has_forest_near,
     lerp_pt, next_unexplored_in_sector, step_toward, tank_centroid,
 };
+use super::infantry_aa::{
+    assign_base_aa_guards, is_real_opening_rush, micro_aa_bazookas, micro_opening_base_defense,
+};
 use super::macro_plan::CmdList;
 use super::state::{Memory, StrategyMode};
 
@@ -43,25 +46,36 @@ pub fn micro_infantry(
 
     // 0. Emergency ungarrison if a civilian building we occupy is about to collapse (< 35% HP)!
     for b in &obs.civilian_buildings {
-        if b.team == obs.team_id && b.garrison_count > 0 && b.hp < b.max_hp * 0.35 {
-            if mem.can_order(b.id, tick, 30) {
-                mem.mark_ordered(&[b.id], tick);
-                cmds.push((
-                    CommandPriority::CriticalSurvival,
-                    PlayerCommand::Ungarrison {
-                        player_id: pid,
-                        building_id: b.id,
-                    },
-                ));
-            }
+        if b.team == obs.team_id && b.garrison_count > 0 && b.hp < b.max_hp * 0.35 && mem.can_order(b.id, tick, 30) {
+            mem.mark_ordered(&[b.id], tick);
+            cmds.push((CommandPriority::CriticalSurvival, PlayerCommand::Ungarrison { player_id: pid, building_id: b.id }));
         }
     }
 
     // 1. Maintain sticky role pools:
     //    - Up to 3 Front Stealth Spotters (HoldFire = true, always ahead of our Tank line in cover!)
-    //    - Up to 2 Flank / Derrick Watchers (HoldFire = true, watching flanks & enemy Derricks!)
-    let want_spotters = if all_inf.len() >= 5 { 3 } else { all_inf.len().min(2) };
-    let want_watchers = if all_inf.len() >= 7 { 2 } else if all_inf.len() >= 4 { 1 } else { 0 };
+    //    - Up to 2 Flank / Derrick Watchers (reduced to 1 under air threat so more Bazookas guard Tanks/base!)
+    let air_active = mem.enemy_air_active(tick);
+    let want_spotters = if all_inf.len() >= 5 { if air_active { 2 } else { 3 } } else { all_inf.len().min(2) };
+    let want_watchers = if air_active {
+        if all_inf.len() >= 6 { 1 } else { 0 }
+    } else if all_inf.len() >= 7 {
+        2
+    } else if all_inf.len() >= 4 {
+        1
+    } else {
+        0
+    };
+    while mem.spotter_ids.len() > want_spotters {
+        if let Some(&id) = mem.spotter_ids.iter().next_back() {
+            mem.spotter_ids.remove(&id);
+        }
+    }
+    while mem.flank_watcher_ids.len() > want_watchers {
+        if let Some(&id) = mem.flank_watcher_ids.iter().next_back() {
+            mem.flank_watcher_ids.remove(&id);
+        }
+    }
 
     // Assign new spotters/watchers deterministically by ID.
     let mut free_for_roles: Vec<&ObservedUnit> = all_inf
@@ -88,7 +102,13 @@ pub fn micro_infantry(
         .iter()
         .filter(|u| u.kind == UnitKind::Tank && !u.is_docked())
         .collect();
-    if my_tanks.is_empty() && tick < 2800 && mem.base_threat.is_none() {
+    if my_tanks.is_empty() && tick < 2800 {
+        if is_real_opening_rush(obs, mem) {
+            if let Some(threat) = mem.base_threat {
+                micro_opening_base_defense(obs, mem, &all_inf, threat, cmds);
+                return;
+            }
+        }
         micro_opening_recon(obs, mem, &all_inf, cmds);
         return;
     }
@@ -139,15 +159,9 @@ pub fn micro_infantry(
     }
     if !fortify_batch.is_empty() {
         mem.mark_ordered(&fortify_batch, tick);
-        cmds.push((
-            CommandPriority::CriticalSurvival,
-            PlayerCommand::Fortify {
-                player_id: pid,
-                unit_ids: fortify_batch,
-                enable: Some(true),
-                shift_queue: false,
-            },
-        ));
+        cmds.push((CommandPriority::CriticalSurvival, PlayerCommand::Fortify {
+            player_id: pid, unit_ids: fortify_batch, enable: Some(true), shift_queue: false,
+        }));
     }
 }
 
@@ -253,103 +267,56 @@ fn micro_front_spotters(
         );
 
         if inf.is_garrisoned() {
-            // Stay safely hidden inside building unless our front moved way past (> 72t)!
             if dist_sq(inf.x, inf.z, desired_raw.0, desired_raw.1) > 72.0 * 72.0 {
-                if let Some(b) = obs.civilian_buildings.iter().find(|b| {
-                    b.team == obs.team_id && dist_sq(b.x, b.z, inf.x, inf.z) < 9.0 * 9.0
-                }) {
+                if let Some(b) = obs.civilian_buildings.iter().find(|b| b.team == obs.team_id && dist_sq(b.x, b.z, inf.x, inf.z) < 9.0 * 9.0) {
                     if mem.can_order(b.id, tick, 60) {
                         mem.mark_ordered(&[b.id], tick);
-                        cmds.push((
-                            CommandPriority::TacticalMicro,
-                            PlayerCommand::Ungarrison {
-                                player_id: pid,
-                                building_id: b.id,
-                            },
-                        ));
+                        cmds.push((CommandPriority::TacticalMicro, PlayerCommand::Ungarrison { player_id: pid, building_id: b.id }));
                     }
                 }
             }
             continue;
         }
-
-        // Fearless stealth spotting: respect role-specific anti-stealth radii
-        // (Tanks=3.2t, Infantry=6.5t, Heli=8t Forest / 18t Crops)!
         let cur_cell = cell_at(obs, inf.x, inf.z);
-        let danger = closest_spotter_danger(obs, inf, cur_cell);
-        if let Some(danger) = danger {
+        if let Some(danger) = closest_spotter_danger(obs, inf, cur_cell) {
             if mem.can_order(inf.id, tick, 20) {
                 let away = step_toward((danger.x, danger.z), (inf.x, inf.z), 22.0);
-                let retreat_pt = find_stealth_cover(
-                    obs,
-                    away.0 * 0.6 + tank_anchor.0 * 0.4,
-                    away.1 * 0.6 + tank_anchor.1 * 0.4,
-                    12,
-                );
+                let retreat_pt = find_stealth_cover(obs, away.0 * 0.6 + tank_anchor.0 * 0.4, away.1 * 0.6 + tank_anchor.1 * 0.4, 12);
                 mem.mark_ordered(&[inf.id], tick);
-                cmds.push((
-                    CommandPriority::CriticalSurvival,
-                    PlayerCommand::Move {
-                        player_id: pid,
-                        unit_ids: vec![inf.id],
-                        x: retreat_pt.0,
-                        z: retreat_pt.1,
-                        shift_queue: false,
-                    },
-                ));
+                cmds.push((CommandPriority::CriticalSurvival, PlayerCommand::Move {
+                    player_id: pid, unit_ids: vec![inf.id], x: retreat_pt.0, z: retreat_pt.1, shift_queue: false,
+                }));
             }
             continue;
         }
-
-        // On urban maps with NO nearby Forest, garrison a healthy Civilian Building for 3.2t stealth!
         if !has_forest_near(obs, desired_raw.0, desired_raw.1, 16) {
             if let Some(civ) = find_urban_spotter_garrison(obs, desired_raw.0, desired_raw.1, 20.0) {
                 if !claimed_garrisons.contains(&civ.id)
-                    && !obs
-                        .enemy_units
-                        .iter()
-                        .any(|e| dist_sq(e.x, e.z, civ.x, civ.z) < 22.0 * 22.0)
+                    && !obs.enemy_units.iter().any(|e| dist_sq(e.x, e.z, civ.x, civ.z) < 22.0 * 22.0)
                 {
                     claimed_garrisons.insert(civ.id);
                     if !inf.is_moving() && mem.can_order(inf.id, tick, 80) {
                         mem.mark_ordered(&[inf.id], tick);
-                        cmds.push((
-                            CommandPriority::TacticalMicro,
-                            PlayerCommand::Garrison {
-                                player_id: pid,
-                                unit_ids: vec![inf.id],
-                                building_id: civ.id,
-                                shift_queue: false,
-                            },
-                        ));
+                        cmds.push((CommandPriority::TacticalMicro, PlayerCommand::Garrison {
+                            player_id: pid, unit_ids: vec![inf.id], building_id: civ.id, shift_queue: false,
+                        }));
                     }
                     continue;
                 }
             }
         }
-
-        // Snap to best Forest / Crops stealth cover near desired_raw!
         let cover_pt = find_stealth_cover(obs, desired_raw.0, desired_raw.1, 14);
-        let d_cover_sq = dist_sq(inf.x, inf.z, cover_pt.0, cover_pt.1);
         let in_good_cover = matches!(cur_cell, TerrainCell::Forest | TerrainCell::Crops)
             && dist_sq(inf.x, inf.z, desired_raw.0, desired_raw.1) <= 26.0 * 26.0;
-
-        if in_good_cover || d_cover_sq <= 7.5 * 7.5 {
+        if in_good_cover || dist_sq(inf.x, inf.z, cover_pt.0, cover_pt.1) <= 7.5 * 7.5 {
             if !inf.is_fortified() && !inf.is_fortifying() && !inf.is_moving() && mem.can_order(inf.id, tick, 35) {
                 fortify_batch.push(inf.id);
             }
         } else if !inf.is_moving() && mem.can_order(inf.id, tick, 60) {
             mem.mark_ordered(&[inf.id], tick);
-            cmds.push((
-                CommandPriority::ArmyMovement,
-                PlayerCommand::Move {
-                    player_id: pid,
-                    unit_ids: vec![inf.id],
-                    x: cover_pt.0,
-                    z: cover_pt.1,
-                    shift_queue: false,
-                },
-            ));
+            cmds.push((CommandPriority::ArmyMovement, PlayerCommand::Move {
+                player_id: pid, unit_ids: vec![inf.id], x: cover_pt.0, z: cover_pt.1, shift_queue: false,
+            }));
         }
     }
 }
@@ -395,20 +362,12 @@ fn micro_flank_watchers(
                 let away = step_toward((danger.x, danger.z), (inf.x, inf.z), 26.0);
                 let safe = find_stealth_cover(obs, away.0, away.1, 10);
                 mem.mark_ordered(&[inf.id], tick);
-                cmds.push((
-                    CommandPriority::CriticalSurvival,
-                    PlayerCommand::Move {
-                        player_id: pid,
-                        unit_ids: vec![inf.id],
-                        x: safe.0,
-                        z: safe.1,
-                        shift_queue: false,
-                    },
-                ));
+                cmds.push((CommandPriority::CriticalSurvival, PlayerCommand::Move {
+                    player_id: pid, unit_ids: vec![inf.id], x: safe.0, z: safe.1, shift_queue: false,
+                }));
             }
             continue;
         }
-
         let watch_raw = if let Some(ed) = enemy_derricks.get(idx) {
             step_toward((ed.x, ed.z), home, 20.0)
         } else {
@@ -423,16 +382,9 @@ fn micro_flank_watchers(
             }
         } else if !inf.is_moving() && mem.can_order(inf.id, tick, 75) {
             mem.mark_ordered(&[inf.id], tick);
-            cmds.push((
-                CommandPriority::ArmyMovement,
-                PlayerCommand::Move {
-                    player_id: pid,
-                    unit_ids: vec![inf.id],
-                    x: cover.0,
-                    z: cover.1,
-                    shift_queue: false,
-                },
-            ));
+            cmds.push((CommandPriority::ArmyMovement, PlayerCommand::Move {
+                player_id: pid, unit_ids: vec![inf.id], x: cover.0, z: cover.1, shift_queue: false,
+            }));
         }
     }
 }
@@ -454,6 +406,7 @@ fn micro_combat_screen(
     let pid = obs.player_id;
     let home = mem.home_pt(obs);
     let mut combat_inf_refs: Vec<&ObservedUnit> = Vec::new();
+    let mut combat_gar_refs: Vec<&ObservedUnit> = Vec::new();
     let mut garrisoned_combat = 0usize;
     for inf in all_inf {
         if mem.spotter_ids.contains(&inf.id) || mem.flank_watcher_ids.contains(&inf.id) {
@@ -464,6 +417,7 @@ fn micro_combat_screen(
         }
         if inf.is_garrisoned() {
             garrisoned_combat += 1;
+            combat_gar_refs.push(inf);
             if dist_sq(inf.x, inf.z, tank_anchor.0, tank_anchor.1) > 78.0 * 78.0 {
                 if let Some(b) = obs.civilian_buildings.iter().find(|b| {
                     b.team == obs.team_id && dist_sq(b.x, b.z, inf.x, inf.z) < 9.0 * 9.0
@@ -482,12 +436,21 @@ fn micro_combat_screen(
         }
     }
 
+    // Dedicated Anti-Air Bazooka Volley: fortify immediately & focus-fire Helicopters (5 hits = kill)!
+    let aa_busy = micro_aa_bazookas(
+        obs, mem, &combat_inf_refs, &combat_gar_refs, tank_anchor, fortify_batch, cmds,
+    );
+    let combat_inf_refs: Vec<&ObservedUnit> = combat_inf_refs
+        .into_iter()
+        .filter(|u| !aa_busy.contains(&u.id))
+        .collect();
+
     if !combat_inf_refs.is_empty() {
         let enemy_scout = obs
             .enemy_units
             .iter()
             .filter(|e| {
-                matches!(e.kind, UnitKind::Infantry | UnitKind::Engineer | UnitKind::Helicopter)
+                matches!(e.kind, UnitKind::Infantry | UnitKind::Engineer)
                     && dist_sq(e.x, e.z, tank_anchor.0, tank_anchor.1) < 34.0 * 34.0
             })
             .min_by(|a, b| {
@@ -499,6 +462,15 @@ fn micro_combat_screen(
             e.kind == UnitKind::Tank && dist_sq(e.x, e.z, tank_anchor.0, tank_anchor.1) < 34.0 * 34.0
         });
 
+        let base_aa_ids = assign_base_aa_guards(obs, mem, &combat_inf_refs, front_target, fortify_batch, cmds);
+        let combat_inf_refs: Vec<&ObservedUnit> = combat_inf_refs
+            .into_iter()
+            .filter(|u| !base_aa_ids.contains(&u.id))
+            .collect();
+        if combat_inf_refs.is_empty() {
+            return;
+        }
+
         // If taking unseen Tank shells without spotting enemy Tanks, push combat Infantry slightly
         // further forward to sweep enemy HoldFire Forest/Garrison spotters at 6.5t detect radius!
         let unseen_shells = !obs.enemy_units.iter().any(|e| e.kind == UnitKind::Tank)
@@ -507,14 +479,14 @@ fn micro_combat_screen(
                     && tick.saturating_sub(n.tick) <= 60
                     && dist_sq(n.x, n.z, tank_anchor.0, tank_anchor.1) < 62.0 * 62.0
             });
-        // Position combat Infantry +14t AHEAD of our Tank line (+22t when sweeping unseen spotters)
-        // so 31t Bazookas shred charging Tanks and 6.5t anti-stealth flushes enemy spotters!
+        // Position combat Infantry +14t AHEAD of our Tank line (+6t under air threat so Bazookas
+        // umbrella our Tanks; +22t when sweeping unseen spotters)!
         let screen_pos = if let Some(threat) = mem.base_threat {
             step_toward(threat, home, 12.0)
         } else if let Some(sc) = enemy_scout {
             step_toward((sc.x, sc.z), tank_anchor, 8.0)
         } else {
-            let offset = if mem.mode == StrategyMode::PincerAssault {
+            let offset = if mem.mode == StrategyMode::PincerAssault || mem.enemy_air_active(tick) {
                 6.0
             } else if unseen_shells {
                 22.0

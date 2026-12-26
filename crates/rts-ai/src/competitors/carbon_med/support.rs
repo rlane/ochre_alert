@@ -62,8 +62,8 @@ fn try_call_artillery(obs: &BotObservation<'_>, mem: &TacticalMemory, home_x: f3
         }
     }
 
-    let shroud_min_cnt = if distinct_allies != 0 { 2 } else { 3 };
-    let allow_shroud_arty = distinct_allies != 0 || my_active_tanks >= 12 || *avail_credits >= 1600.0;
+    let shroud_min_cnt = 2;
+    let allow_shroud_arty = distinct_allies != 0 || my_active_tanks >= 6 || *avail_credits >= 1200.0;
     if best_arty.is_none() && *avail_credits >= arty_cost && allow_shroud_arty && mem.recent_shell_shooters.len() >= shroud_min_cnt {
         for &(sx, sz, _) in &mem.recent_shell_shooters {
             let (mut cx, mut cz, mut cnt) = (0.0_f32, 0.0_f32, 0usize);
@@ -105,18 +105,21 @@ fn try_call_smoke(obs: &BotObservation<'_>, mem: &TacticalMemory, home_x: f32, h
     let retreating_under_fire: Vec<ObservedUnit> = if obs.tick < mem.regroup_until_tick {
         my_tanks.iter().copied().filter(|u| cannon_near(u.x, u.z)).collect()
     } else { Vec::new() };
+    let fac_fed = obs.my_buildings.iter().any(|b| b.kind == BuildingKind::Factory && b.is_complete() && b.queue_len >= 1) || avail_credits >= 650.0;
+    let need_retreat_smoke = (fac_fed && retreating_under_fire.len() >= 2)
+        || retreating_under_fire.iter().filter(|t| t.hp < t.max_hp * 0.62).count() >= 2;
     let crit_bldg = obs.my_buildings.iter().any(|b| b.kind.is_production() && b.is_complete() && b.hp < b.max_hp * 0.58);
     let vis_et: Vec<&ObservedUnit> = obs.enemy_units.iter().filter(|e| e.kind == UnitKind::Tank && obs.fow_at(e.x, e.z) == FowState::Visible).collect();
-    let shroud_ambush = my_tanks.len() >= 4 && mem.recent_shell_shooters.len() >= 2 && my_tanks.iter().any(|t| mem.last_hit_tick.get(&t.id).is_some_and(|&ht| obs.tick.saturating_sub(ht) <= 56));
-    let off_split = (my_tanks.len() >= 4 && vis_et.len() >= if has_teammate(obs) { 4 } else { 3 }) || shroud_ambush;
+    let shroud_ambush = !mem.committed_attackers.is_empty() && fac_fed && my_tanks.len() >= 6 && mem.recent_shell_shooters.len() >= 2 && my_tanks.iter().any(|t| mem.last_hit_tick.get(&t.id).is_some_and(|&ht| obs.tick.saturating_sub(ht) <= 56));
+    let off_split = (!mem.committed_attackers.is_empty() && fac_fed && my_tanks.len() >= if has_teammate(obs) { 6 } else { 7 } && vis_et.len() >= if has_teammate(obs) { 4 } else { 3 }) || shroud_ambush;
     if !has_t2 || mem.pending_build.is_some() || obs.economy.smoke_cooldown_sec > 0.0 || avail_credits < smoke_cost
-        || (retreating_under_fire.is_empty() && !crit_bldg && !off_split) || (banking_major_tech && !crit_bldg && avail_credits < 2250.0)
+        || (!need_retreat_smoke && !crit_bldg && !off_split) || (banking_major_tech && !crit_bldg && avail_credits < 2250.0)
         || !mem.last_smoke_strike.is_none_or(|(_, _, t)| obs.tick.saturating_sub(t) > 100)
     { return; }
 
     let already_smoked = |x: f32, z: f32| obs.smoke_clouds.iter().any(|s| s.remaining_sec > 4.0 && dist_sq(s.x, s.z, x, z) < 11.0 * 11.0);
     let mut smoke_pt: Option<(f32, f32)> = None;
-    if !retreating_under_fire.is_empty() {
+    if need_retreat_smoke {
         let w_ids: Vec<u32> = retreating_under_fire.iter().map(|t| t.id).collect();
         let (wx, wz) = unit_group_centroid(&retreating_under_fire, &w_ids, home_x, home_z);
         if let Some((ex, ez)) = obs.enemy_units.iter().filter(|e| e.kind == UnitKind::Tank).map(|e| (e.x, e.z)).chain(mem.recent_shell_shooters.iter().map(|&(sx, sz, _)| (sx, sz))).min_by(|a, b| dist_sq(wx, wz, a.0, a.1).total_cmp(&dist_sq(wx, wz, b.0, b.1))).filter(|&(ex, ez)| dist_sq(ex, ez, wx, wz) > 15.0 * 15.0) {

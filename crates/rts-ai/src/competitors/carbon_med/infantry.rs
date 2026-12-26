@@ -25,9 +25,12 @@ fn ungarrison_civilian_buildings(obs: &BotObservation<'_>, mem: &TacticalMemory,
         let inside: Vec<&ObservedUnit> = obs.my_units.iter().filter(|u| u.is_garrisoned() && dist_sq(u.x, u.z, civ.x, civ.z) < r2).collect();
         if inside.is_empty() { continue; }
         let d_home2 = dist_sq(civ.x, civ.z, home_x, home_z);
-        let enemy_near_civ = obs.enemy_units.iter().any(|e| dist_sq(e.x, e.z, civ.x, civ.z) < 48.0 * 48.0);
-        let min_civ_h = if team_role_info(obs).0 == 0 && obs.map_width.min(obs.map_height) <= 210 { 30.0_f32 } else { 50.0 };
-        let spotter_bunker = has_t2 && !real_base_attack && d_home2 >= min_civ_h * min_civ_h && inside.iter().any(|u| Some(u.id) == mem.spotter_id || Some(u.id) == mem.sweeper_2_id || Some(u.id) == mem.picket_3_id);
+        let enemy_near_civ = obs.enemy_units.iter().any(|e| dist_sq(e.x, e.z, civ.x, civ.z) < 48.0 * 48.0)
+            || mem.recent_shell_shooters.iter().any(|&(sx, sz, _)| dist_sq(sx, sz, civ.x, civ.z) < 52.0 * 52.0);
+        let tanks_near_civ = obs.my_units.iter().chain(obs.ally_units.iter()).any(|t| t.kind == UnitKind::Tank && !t.is_docked() && dist_sq(t.x, t.z, civ.x, civ.z) < 40.0 * 40.0);
+        let min_civ_h = if team_role_info(obs).0 == 0 && obs.map_width.min(obs.map_height) <= 210 { 30.0_f32 } else { 46.0 };
+        let spotter_bunker = has_t2 && !real_base_attack && d_home2 >= min_civ_h * min_civ_h && (enemy_near_civ || tanks_near_civ)
+            && inside.iter().any(|u| Some(u.id) == mem.spotter_id || Some(u.id) == mem.sweeper_2_id || Some(u.id) == mem.picket_3_id);
         let close_unscreened_tank = obs.enemy_units.iter().any(|e| e.kind == UnitKind::Tank && dist_sq(e.x, e.z, civ.x, civ.z) < 20.0 * 20.0)
             && !obs.my_units.iter().chain(obs.ally_units.iter()).any(|t| t.kind == UnitKind::Tank && !t.is_docked() && dist_sq(t.x, t.z, civ.x, civ.z) < 34.0 * 34.0);
         if civ.hp < civ.max_hp * 0.28 || (spotter_bunker && close_unscreened_tank) {
@@ -80,7 +83,7 @@ fn assign_infantry_scouts(obs: &BotObservation<'_>, mem: &mut TacticalMemory, in
     let opp_flank = if mem.spotter_flank_sign > 0 { -1 } else { 1 };
     let opp_open = pick_own_half_fow_frontier(obs, (home_x, home_z), (home_x, home_z), opp_flank).is_some();
     let has_tm = team_role_info(obs).0 >= 1;
-    let sw2_min = if has_tm { if mem.sweeper_2_id.is_some() { 2 } else { 3 } } else if mem.sweeper_2_id.is_some() { 3 } else { 4 };
+    let sw2_min = if has_tm { 2 } else if mem.sweeper_2_id.is_some() || opp_open { 2 } else { 4 };
     let need_sw2 = !recall && ((!has_t2 && infantry.len() >= 2 && own_half_d < 5 && opp_open) || (has_t2 && infantry.len() >= sw2_min));
     if !need_sw2 { mem.sweeper_2_id = None; }
     else if mem.sweeper_2_id.is_none() { mem.sweeper_2_id = pick_farthest_healthy_scout(infantry, home_x, home_z, |u| Some(u.id) != mem.spotter_id && Some(u.id) != mem.picket_3_id && Some(u.id) != mem.observer_id && !mem.is_attacker(u.id)).map(|c| c.id); }
@@ -195,7 +198,12 @@ fn try_micro_scout_or_spotter(obs: &BotObservation<'_>, mem: &mut TacticalMemory
     let keep_open_lead_1v1 = !is_2v2_spot && is_sweeper_1 && !recently_hit && !has_garrison_spotter
         && obs.my_units.iter().filter(|u| u.kind == UnitKind::Tank && !u.is_docked()).count() >= 4
         && !obs.enemy_units.iter().any(|e| e.kind == UnitKind::Infantry && dist_sq(inf.x, inf.z, e.x, e.z) <= 22.0 * 22.0);
-    if has_t2 && tank_backing && !in_forest_stealth && !in_crops_stealth && !keep_open_lead_1v1
+    let has_nearby_civ_bunker = obs.civilian_buildings.iter().any(|c| {
+        c.hp > c.max_hp * 0.45 && (c.team == NEUTRAL_ID || (c.team == obs.team_id && c.garrison_count == 0))
+            && dist_sq(c.x, c.z, inf.x, inf.z) <= 22.0 * 22.0
+            && !obs.enemy_units.iter().any(|e| e.kind == UnitKind::Tank && dist_sq(e.x, e.z, c.x, c.z) < 25.0 * 25.0)
+    });
+    if has_t2 && tank_backing && !in_forest_stealth && !in_crops_stealth && !keep_open_lead_1v1 && !has_nearby_civ_bunker
         && (obs.enemy_units.iter().any(|e| e.kind == UnitKind::Tank && dist_sq(inf.x, inf.z, e.x, e.z) <= 44.0 * 44.0)
             || mem.recent_shell_shooters.iter().any(|&(sx, sz, _)| dist_sq(inf.x, inf.z, sx, sz) <= 46.0 * 46.0))
         && find_nearby_stealth_cover(obs, inf.x, inf.z, 8, claimed_forest).is_none()
@@ -229,8 +237,10 @@ fn try_micro_scout_or_spotter(obs: &BotObservation<'_>, mem: &mut TacticalMemory
             obs.my_units.iter().chain(obs.ally_units.iter()).copied()
                 .filter(|u| u.kind == UnitKind::Tank && !u.is_docked() && dist_sq(u.x, u.z, home_x, home_z) > 22.0 * 22.0).collect()
         } else { Vec::new() };
-    let sw1_frontier = (!has_t2 || obs.tick < 2400).then(|| pick_own_half_fow_frontier(obs, (home_x, home_z), (inf.x, inf.z), if mem.spotter_flank_sign != 0 { mem.spotter_flank_sign } else { 1 })).flatten();
-    let sw2_frontier = (is_sweeper_2 && (!has_t2 || obs.tick < 2600)).then(|| pick_own_half_fow_frontier(obs, (home_x, home_z), (inf.x, inf.z), opp_flank)).flatten();
+    let armor_contact = mem.recent_enemy_tanks > 0 || !mem.recent_shell_shooters.is_empty();
+    let known_own_d = obs.oil_derricks.iter().filter(|d| dist_sq(d.x, d.z, home_x, home_z) <= dist_sq(d.x, d.z, opp_x, opp_z) * 1.15).count();
+    let sw1_frontier = (!has_t2 || (obs.tick < 3400 && forward_tanks.len() < 3 && !armor_contact)).then(|| pick_own_half_fow_frontier(obs, (home_x, home_z), (inf.x, inf.z), if mem.spotter_flank_sign != 0 { mem.spotter_flank_sign } else { 1 })).flatten();
+    let sw2_frontier = (is_sweeper_2 && (!has_t2 || (obs.tick < 5400 && (!armor_contact || known_own_d < 3)))).then(|| pick_own_half_fow_frontier(obs, (home_x, home_z), (inf.x, inf.z), opp_flank)).flatten();
     let spot_for_tanks = !forward_tanks.is_empty() && ((is_sweeper_1 && sw1_frontier.is_none()) || is_picket_3 || (is_sweeper_2 && sw2_frontier.is_none()));
     let desired_spot = compute_spotter_destination(obs, mem, inf, &forward_tanks, !attacking_tanks.is_empty(), is_sweeper_1, is_sweeper_2, is_picket_3, is_2v2_spot, spot_for_tanks, has_t2, opp_flank, home_x, home_z, opp_x, opp_z, claimed_forest);
     let spot_cell = obs.terrain.cell_at(desired_spot.0.max(0.0) as u32, desired_spot.1.max(0.0) as u32);

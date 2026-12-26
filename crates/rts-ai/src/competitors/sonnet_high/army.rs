@@ -241,13 +241,16 @@ impl Army {
             return intel.along_axis(obs, 7.0);
         }
         let home = intel.along_axis(obs, 24.0);
-        let tanks = reserve.iter().filter(|u| u.kind == UnitKind::Tank).count();
+        // Team games count both armies, so that the two bots go forward and come back together.
+        let allies = obs.ally_units.iter().filter(|u| u.kind == UnitKind::Tank).count();
+        let tanks = reserve.iter().filter(|u| u.kind == UnitKind::Tank).count() + allies;
+        let floor = if self.solo { HOLD_TANKS } else { 2 * HOLD_TANKS };
         // A forward post short of Tanks is only fed one at a time: gather at home until the
         // group matches the armor we know of. Once out, it takes a clear deficit to come back.
         let theirs = intel.seen.values().filter(|s| s.kind == UnitKind::Tank).count();
-        let mut need = theirs.max(HOLD_TANKS);
+        let mut need = theirs.max(floor);
         if self.holding {
-            need = (need * 3 / 4).max(HOLD_TANKS);
+            need = (need * 3 / 4).max(floor);
         }
         if tanks < need || obs.tick < self.regroup_until {
             return home;

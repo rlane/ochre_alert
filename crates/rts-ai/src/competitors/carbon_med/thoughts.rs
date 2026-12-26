@@ -21,6 +21,7 @@ pub struct Mind {
     saving_factory: bool,
     recalling: bool,
     raiding_derrick: bool,
+    pulling_back: bool,
 }
 
 /// Stores `now` and reports whether it differs from before.
@@ -39,6 +40,7 @@ impl Mind {
             saving_factory: false,
             recalling: false,
             raiding_derrick: false,
+            pulling_back: false,
         }
     }
 
@@ -94,6 +96,13 @@ impl Mind {
             shifts.push(Draft::new(
                 "derrick_raid",
                 format!("escorting derrick steal with {} raid tanks", mem.raid_tank_ids.len()),
+            ));
+        }
+        let in_staging_pullback = mem.committed_attackers.is_empty() && obs.tick < mem.staging_pullback_until;
+        if edge(&mut self.pulling_back, in_staging_pullback) && self.pulling_back {
+            shifts.push(Draft::new(
+                "staging_pullback",
+                format!("staging tanks {} vs enemy est {}, pulling hold back", mem.staging_prev_tanks, mem.recent_enemy_tanks),
             ));
         }
         if let Some(change) = self.wave.update(
@@ -216,6 +225,11 @@ const LINES: Script = &[
             "Foreclosing on an exposed oil well. Sending two tanks and an auditor.",
             "That derrick lacks proper security. Dispatching an armored repo team.",
             "Acquiring a neglected well on the flank. Pure arbitrage.",
+    ]),
+    ("staging_pullback", &[
+            "Unfavorable midfield spread. Consolidating our tanks closer to the plant.",
+            "We decline to fight at a discount. Pulling the line back to wait for deliveries.",
+            "Shortening the supply line until the next batch of armor clears the factory.",
     ]),
     ("early", &[
             "Groundbreaking ceremony underway. Please admire the Barracks.",

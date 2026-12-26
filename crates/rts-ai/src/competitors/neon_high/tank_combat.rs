@@ -266,83 +266,41 @@ pub fn issue_tank_formation(
             mem.last_form_anchor = Some((center, facing_rad));
         }
     }
-    let prio = if force_move {
-        CommandPriority::CriticalSurvival
-    } else {
-        CommandPriority::ArmyMovement
-    };
-    cmds.push((
-        prio,
-        PlayerCommand::FormationMove {
-            player_id: obs.player_id,
-            unit_ids: ids,
-            center_x: center.0,
-            center_z: center.1,
-            facing_rad,
-            spacing,
-            shift_queue: false,
-        },
-    ));
+    let prio = if force_move { CommandPriority::CriticalSurvival } else { CommandPriority::ArmyMovement };
+    cmds.push((prio, PlayerCommand::FormationMove {
+        player_id: obs.player_id, unit_ids: ids, center_x: center.0, center_z: center.1, facing_rad, spacing, shift_queue: false,
+    }));
 }
 
 /// Backs up threatened Tanks in short `<= 10t` reverse steps toward `retreat_goal`, keeping
 /// their `0.65x` front armor facing `threat_pt` instead of pivoting 180° into `1.65x` rear fire.
 pub fn issue_short_reverse(
-    obs: &BotObservation<'_>,
-    mem: &mut Memory,
-    tanks: &[&ObservedUnit],
-    retreat_goal: Pt,
-    threat_pt: Pt,
-    cmds: &mut CmdList,
+    obs: &BotObservation<'_>, mem: &mut Memory, tanks: &[&ObservedUnit], retreat_goal: Pt, threat_pt: Pt, cmds: &mut CmdList,
 ) {
-    if tanks.is_empty() {
-        return;
-    }
-    let tick = obs.tick;
-    let pid = obs.player_id;
-    let Some((cx, cz)) = tank_centroid(tanks) else {
-        return;
-    };
-    let urgent = tick.saturating_sub(mem.mode_since_tick) <= 12
-        && mem.last_form_tick < mem.mode_since_tick;
-    let (core, stragglers): (Vec<&ObservedUnit>, Vec<&ObservedUnit>) = tanks
-        .iter()
-        .copied()
-        .partition(|t| dist_sq(t.x, t.z, cx, cz) <= 18.0 * 18.0);
+    let Some((cx, cz)) = tank_centroid(tanks) else { return };
+    let (tick, pid) = (obs.tick, obs.player_id);
+    let urgent = tick.saturating_sub(mem.mode_since_tick) <= 12 && mem.last_form_tick < mem.mode_since_tick;
+    let (core, stragglers): (Vec<&ObservedUnit>, Vec<&ObservedUnit>) =
+        tanks.iter().copied().partition(|t| dist_sq(t.x, t.z, cx, cz) <= 18.0 * 18.0);
     if !core.is_empty() && (urgent || tick.saturating_sub(mem.last_form_tick) >= 38) {
         let raw = step_toward((cx, cz), retreat_goal, 9.5);
         let safe = obs.find_nearest_fair_passable(UnitKind::Tank, raw.0, raw.1, 3);
         let facing = angle_between(safe, threat_pt);
         mem.last_form_tick = tick;
         mem.last_form_anchor = Some((safe, facing));
-        cmds.push((
-            CommandPriority::CriticalSurvival,
-            PlayerCommand::FormationMove {
-                player_id: pid,
-                unit_ids: core.iter().map(|t| t.id).collect(),
-                center_x: safe.0,
-                center_z: safe.1,
-                facing_rad: facing,
-                spacing: 4.8,
-                shift_queue: false,
-            },
-        ));
+        cmds.push((CommandPriority::CriticalSurvival, PlayerCommand::FormationMove {
+            player_id: pid, unit_ids: core.iter().map(|t| t.id).collect(),
+            center_x: safe.0, center_z: safe.1, facing_rad: facing, spacing: 4.8, shift_queue: false,
+        }));
     }
     for t in stragglers {
         if mem.can_order(t.id, tick, 38) {
             let raw = step_toward((t.x, t.z), retreat_goal, 9.5);
             let safe = obs.find_nearest_fair_passable(UnitKind::Tank, raw.0, raw.1, 3);
             mem.mark_ordered(&[t.id], tick);
-            cmds.push((
-                CommandPriority::CriticalSurvival,
-                PlayerCommand::Move {
-                    player_id: pid,
-                    unit_ids: vec![t.id],
-                    x: safe.0,
-                    z: safe.1,
-                    shift_queue: false,
-                },
-            ));
+            cmds.push((CommandPriority::CriticalSurvival, PlayerCommand::Move {
+                player_id: pid, unit_ids: vec![t.id], x: safe.0, z: safe.1, shift_queue: false,
+            }));
         }
     }
 }
@@ -413,16 +371,22 @@ pub fn issue_focus_fire(
         }
     }
 
+    // Production buildings get top non-Tank kill priority (Factory > Helipad > Barracks) so winning
+    // armies destroy enemy production instead of wasting shells on Civilian Buildings or stray Infantry!
     let best_prod = obs
         .enemy_buildings
         .iter()
         .filter(|b| b.kind.is_production() && dist_sq(b.x, b.z, cx, cz) <= 48.0 * 48.0)
-        .min_by(|a, b| {
-            let pa = if a.kind == BuildingKind::Factory { 0.0 } else { 300.0 };
-            let pb = if b.kind == BuildingKind::Factory { 0.0 } else { 300.0 };
-            (a.hp + pa).total_cmp(&(b.hp + pb))
+        .map(|b| {
+            let base = match b.kind {
+                BuildingKind::Factory => 128.0,
+                BuildingKind::Helipad => 122.0,
+                _ => 114.0,
+            };
+            let hp_frac = (b.hp / b.max_hp.max(1.0)).clamp(0.05, 1.0);
+            (base + (1.0 - hp_frac) * 45.0, b.id, (b.x, b.z))
         })
-        .map(|b| (85.0_f32, b.id, (b.x, b.z)));
+        .max_by(|a, b| a.0.total_cmp(&b.0));
 
     // Also shell enemy-garrisoned Civilian Buildings (1.45x siege damage ejects urban ambushers!).
     let best_gar = obs

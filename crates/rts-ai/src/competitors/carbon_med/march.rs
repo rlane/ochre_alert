@@ -190,7 +190,7 @@ pub fn march_staging_tanks(obs: &BotObservation<'_>, mem: &TacticalMemory, tanks
     let shroud_outguns = no_vis_et && !mem.recent_shell_shooters.is_empty();
     for id in staging_tanks {
         let exposed = tanks.iter().find(|t| t.id == id).is_some_and(|t| {
-            let close_vis_charge = obs.tick < mem.regroup_until_tick && obs.enemy_units.iter().any(|e| e.kind == UnitKind::Tank && dist_sq(t.x, t.z, e.x, e.z) < 41.5 * 41.5);
+            let close_vis_charge = obs.tick < mem.regroup_until_tick && obs.enemy_units.iter().any(|e| e.kind == UnitKind::Tank && dist_sq(t.x, t.z, e.x, e.z) < 25.0 * 25.0);
             if close_vis_charge { return false; }
             let unseen_hit = obs.tick >= mem.regroup_until_tick && mem.last_hit_tick.get(&t.id).is_some_and(|&ht| obs.tick.saturating_sub(ht) <= 64)
                 && !obs.enemy_units.iter().any(|e| e.kind == UnitKind::Tank && dist_sq(t.x, t.z, e.x, e.z) < 49.5 * 49.5);
