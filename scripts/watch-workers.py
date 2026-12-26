@@ -29,11 +29,17 @@ def pid_alive(pid):
     return bool(stat) and stat.rsplit(")", 1)[1].split()[0] not in "ZX"
 
 
-def max_evals():
+def max_budget():
+    if os.environ.get("ARENA_MAX_GAMES"):
+        return ("games", os.environ["ARENA_MAX_GAMES"])
+    env_txt = read(f"{REPO}/ai_arena/current_leaders.env")
+    mg = re.search(r"^MAX_GAMES=(\d+)", env_txt, re.M)
+    if mg:
+        return ("games", mg.group(1))
     if os.environ.get("ARENA_MAX_EVALS"):
-        return os.environ["ARENA_MAX_EVALS"]
-    m = re.search(r"^MAX_EVALS=(\d+)", read(f"{REPO}/ai_arena/current_leaders.env"), re.M)
-    return m.group(1) if m else "8"
+        return ("evals", os.environ["ARENA_MAX_EVALS"])
+    me = re.search(r"^MAX_EVALS=(\d+)", env_txt, re.M)
+    return ("games", str(int(me.group(1)) * 64)) if me else ("games", "512")
 
 
 def find_transcript(bot):
@@ -125,15 +131,21 @@ class Worker:
         self.activity = describe_tool(calls[-1].get("name"), calls[-1].get("args")) if calls else "responding"
         return [] if seen else [event.get("thinking")]
 
-    def status(self, round_n, limit):
-        used = read(f"/tmp/rts_arena_budget_r{round_n}_{self.bot}.count").strip() or "0"
+    def status(self, round_n, budget):
+        kind, limit = budget
+        games_used = read(f"/tmp/rts_arena_budget_r{round_n}_{self.bot}.games").strip()
+        evals_used = read(f"/tmp/rts_arena_budget_r{round_n}_{self.bot}.count").strip() or "0"
+        if kind == "games" and games_used:
+            budget_str = f"games {games_used}/{limit}"
+        else:
+            budget_str = f"evals {evals_used}/{limit}"
         if self.alive:
             state, detail = "running", f"{self.activity[:70]} ({max(0, int(time.time() - self.last_event))}s ago)"
         else:
             state, detail = "exited", ""
         counts = (f"{len(self.steps):>4} steps {sum(self.tokens.values()):>8,} output tokens" if self.file
                   else f"{'(no transcript)':>33}")
-        return clean(f"  {self.bot:<12} {state:<8}{counts}  evals {used}/{limit}  {detail}".rstrip())
+        return clean(f"  {self.bot:<12} {state:<8}{counts}  {budget_str}  {detail}".rstrip())
 
 
 def event_time(event):
@@ -148,7 +160,7 @@ def clean(text):
 def main():
     args = sys.argv[1:]
     round_n, workers = args[0], [Worker(a) for a in args[1:]]
-    limit = max_evals()
+    limit = max_budget()
     launch = min(w.started for w in workers)
     next_status = 0.0
     while True:

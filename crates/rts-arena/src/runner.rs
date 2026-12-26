@@ -67,6 +67,8 @@ pub fn evolution_map(seed: u64) -> (MapId, u32) {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EvalSuite {
+    /// 16 games: 8 diverse seeds across all 3 maps & sizes (192/256/320) x 2 mirrored sides (fast screen)
+    Screen,
     /// 32 games (4 x 8): 2 diverse seeds x 8 replicas x 2 mirrored sides (ultra-fast regression smoke gate)
     Check,
     /// 64 games: 4 dev seeds x 8 replicas x 2 mirrored sides (fast iteration screening)
@@ -98,19 +100,21 @@ impl EvalSuite {
             return Ok(Self::RoundFast(n));
         }
         match s {
+            "screen" | "quick" => Ok(Self::Screen),
             "check" | "smoke" => Ok(Self::Check),
             "mini" => Ok(Self::Mini),
             "fast" => Ok(Self::Fast),
             "full" => Ok(Self::Full),
             "val" | "validation" => Ok(Self::Val),
             _ => Err(format!(
-                "Unknown suite '{s}'. Expected: check, mini, fast, full, val, round:<N>, round_fast:<N>"
+                "Unknown suite '{s}'. Expected: screen, check, mini, fast, full, val, round:<N>, round_fast:<N>"
             )),
         }
     }
 
     pub fn label(self) -> String {
         match self {
+            Self::Screen => "screen".to_string(),
             Self::Check => "check".to_string(),
             Self::Mini => "mini".to_string(),
             Self::Fast => "fast".to_string(),
@@ -125,6 +129,16 @@ impl EvalSuite {
     pub fn matchups(self) -> Vec<(u64, MapId, u32, bool)> {
         // Seeds and map scales (192, 256, 320); the maps take turns
         let cases: Vec<(u64, u32)> = match self {
+            Self::Screen => vec![
+                (101, 256),
+                (103, 192),
+                (105, 256),
+                (108, 320),
+                (111, 256),
+                (114, 192),
+                (116, 256),
+                (118, 320),
+            ],
             Self::Check => vec![(101, 256), (105, 192)],
             Self::Mini => vec![(101, 256), (105, 192), (109, 256), (114, 320)],
             Self::Fast => vec![
@@ -196,9 +210,9 @@ impl EvalSuite {
         };
         // Developer suites (check/mini/fast/full/val) are replicated `DEV_SUITE_SCALE`x with extra
         // seeds `seed + k * 100_000` (k = 0 keeps the original seeds so `trace --seed 101` still works).
-        // Official `round:N` / `round_fast:N` suites keep their size so results stay comparable.
+        // Official `round:N` / `round_fast:N` and `screen` suites keep their exact size.
         let cases: Vec<(u64, u32)> = match self {
-            Self::Round(_) | Self::RoundFast(_) => cases,
+            Self::Screen | Self::Round(_) | Self::RoundFast(_) => cases,
             _ => (0..DEV_SUITE_SCALE)
                 .flat_map(|k| {
                     cases

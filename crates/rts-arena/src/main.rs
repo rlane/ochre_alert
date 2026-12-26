@@ -1,6 +1,7 @@
 //! `rts-arena`: Headless self-play tournament, Elo ladder, telemetry analyzer, and
 //! genome evolution for Ochre Alert (`rts-ai`).
 
+mod ab;
 mod elo;
 mod evolve;
 mod policy;
@@ -16,6 +17,7 @@ use rts_ai::{BotDifficulty, CompetitorId};
 use rts_sim::types::{MapId, SIM_TICK_HZ};
 use rts_sim::vars::defaults;
 
+use crate::ab::{compare_and_print, load_snapshot, run_snapshot, save_snapshot, AbMode};
 use crate::elo::run_league;
 use crate::evolve::bench::BenchConfig;
 use crate::evolve::{Entrant, EvolveConfig, Preset};
@@ -44,7 +46,7 @@ struct CommonRunArgs {
     #[arg(long, default_value = "1v1", value_parser = MatchMode::parse)]
     mode: MatchMode,
 
-    /// Map/seed evaluation suite (`check`, `mini`, `fast`, `full`, `val`, `round:<N>`, `round_fast:<N>`)
+    /// Map/seed evaluation suite (`screen`, `check`, `mini`, `fast`, `full`, `val`, `round:<N>`, `round_fast:<N>`)
     #[arg(long, default_value = "fast", value_parser = EvalSuite::parse)]
     suite: EvalSuite,
 
@@ -91,6 +93,58 @@ enum ArenaCommand {
 
         #[command(flatten)]
         run: CommonRunArgs,
+    },
+
+    /// Paired same-seed A/B comparison against a shared opponent pool (in-process or vs saved JSON baseline)
+    Ab {
+        /// Candidate bot spec
+        #[arg(long, value_name = "SPEC")]
+        a: String,
+
+        /// Optional in-process baseline bot spec (mutually exclusive with `--baseline`)
+        #[arg(long, value_name = "SPEC")]
+        b: Option<String>,
+
+        /// Comma-separated opponent specs played by both candidate and baseline
+        #[arg(
+            long,
+            value_name = "SPEC1,SPEC2,...",
+            value_delimiter = ',',
+            required = true
+        )]
+        opponents: Vec<String>,
+
+        /// Mode (`1v1`, `2v2`, or `both`)
+        #[arg(long, default_value = "1v1", value_parser = AbMode::parse)]
+        mode: AbMode,
+
+        /// Evaluation suite (`screen`, `check`, `mini`, `fast`, `full`, `val`, `round:<N>`)
+        #[arg(long, default_value = "screen", value_parser = EvalSuite::parse)]
+        suite: EvalSuite,
+
+        /// Passive credits per second per player
+        #[arg(long, default_value_t = defaults().economy.passive_income)]
+        income: f32,
+
+        /// Match time limit in minutes
+        #[arg(long, default_value_t = 25)]
+        max_mins: u32,
+
+        /// Save candidate per-case results to this JSON file (for later `--baseline` reuse)
+        #[arg(long, value_name = "FILE")]
+        save_snapshot: Option<PathBuf>,
+
+        /// Compare candidate against a previously saved baseline JSON snapshot
+        #[arg(long, value_name = "FILE")]
+        baseline: Option<PathBuf>,
+
+        /// Standard-error threshold for IMPROVED/REGRESSED verdict (and `--fail-on-regression`)
+        #[arg(long, default_value_t = 1.25)]
+        z_threshold: f32,
+
+        /// Exit with non-zero status if candidate regresses past `-z_threshold`
+        #[arg(long, default_value_t = false)]
+        fail_on_regression: bool,
     },
 
     /// Trace a single match with chronological key events and periodic snapshots
@@ -334,6 +388,72 @@ fn main() {
                 fs::write(&out, json).expect("write json-out");
             }
         }
+        ArenaCommand::Ab {
+            a,
+            b,
+            opponents,
+            mode,
+            suite,
+            income,
+            max_mins,
+            save_snapshot: save_path,
+            baseline,
+            z_threshold,
+            fail_on_regression,
+        } => {
+            let spec_a = BotSpec::parse(&a).unwrap_or_else(|e| panic!("{e}"));
+            let opps: Vec<BotSpec> = opponents
+                .iter()
+                .map(|s| BotSpec::parse(s.trim()).unwrap_or_else(|e| panic!("{e}")))
+                .collect();
+            let base_opts = RunOptions {
+                mode: MatchMode::OneVsOne,
+                suite,
+                passive_income: income,
+                max_ticks: max_mins * 60 * SIM_TICK_HZ,
+                difficulty: BotDifficulty::Hard,
+            };
+            let cand_snap = run_snapshot(&spec_a, &opps, mode, suite, &base_opts);
+            if let Some(ref p) = save_path {
+                save_snapshot(p, &cand_snap).unwrap_or_else(|e| panic!("{e}"));
+                println!(
+                    "Saved A/B snapshot ({} games) to {}",
+                    cand_snap.results.len(),
+                    p.display()
+                );
+            }
+            let base_snap = if let Some(ref bp) = baseline {
+                Some(load_snapshot(bp).unwrap_or_else(|e| panic!("{e}")))
+            } else {
+                b.as_deref().map(|bs| {
+                    let spec_b = BotSpec::parse(bs).unwrap_or_else(|e| panic!("{e}"));
+                    run_snapshot(&spec_b, &opps, mode, suite, &base_opts)
+                })
+            };
+            if let Some(ref bsnap) = base_snap {
+                let stats = compare_and_print(bsnap, &cand_snap, z_threshold);
+                println!("Elapsed wall time: {:.2}s", t0.elapsed().as_secs_f32());
+                if fail_on_regression && stats.verdict(z_threshold) == "REGRESSED" {
+                    eprintln!(
+                        "A/B REGRESSION GATE FAILED: {:+.1}% (z={:+.2} <= -{:.2})",
+                        stats.delta * 100.0,
+                        stats.z_score,
+                        z_threshold
+                    );
+                    std::process::exit(2);
+                }
+            } else {
+                let mean = cand_snap.results.iter().map(|r| r.score).sum::<f32>()
+                    / cand_snap.results.len().max(1) as f32;
+                println!(
+                    "Snapshot {}: {} games, mean score = {:.1}% ({:.2}s)",
+                    cand_snap.label,
+                    cand_snap.results.len(),
+                    mean * 100.0,
+                    t0.elapsed().as_secs_f32()
+                );
+            }
+        }
         ArenaCommand::Trace {
             a,
             b,
@@ -540,6 +660,33 @@ mod tests {
                 },
                 ..
             }
+        ));
+
+        assert!(matches!(
+            Cli::try_parse_from([
+                "rts-arena",
+                "ab",
+                "--a",
+                "bot:neon_high",
+                "--b",
+                "hof:prev1",
+                "--opponents",
+                "bot:opus_med,bot:carbon_med",
+                "--mode",
+                "both",
+                "--suite",
+                "screen",
+                "--fail-on-regression",
+            ])
+            .unwrap()
+            .command,
+            ArenaCommand::Ab {
+                mode: AbMode::Both,
+                suite: EvalSuite::Screen,
+                fail_on_regression: true,
+                opponents,
+                ..
+            } if opponents.len() == 2
         ));
 
         assert!(matches!(

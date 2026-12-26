@@ -10,20 +10,22 @@
 #      without oversubscription, keeping evals fast (~8-20s) and avoiding KV-cache expiry.
 #   3. Touches active competitor sources and snapshots a private binary `/tmp/rts-arena-<bot_id>`
 #      to prevent cross-worktree shared `CARGO_TARGET_DIR` collisions.
-#   4. Provides `trace` (1-game chronological event/snapshot debugger; FREE, does not consume
-#      eval budget), `check` (fast 1-command 1v1 regression gate vs `hof:prev1` + league #1/#2) and
-#      `check2v2` (same gate in `--mode 2v2`). The 80 APM hard cap applies to every bot.
-#      `hof:prev1` = most recent league winner (Elo anchor, 1900.0); `hof:prev2` = the winner
-#      before it.
-#   5. Optional per-round eval budget counter when `ARENA_ROUND=<N>` is exported
-#      (defaults to `ARENA_MAX_EVALS=8` from `ai_arena/current_leaders.env`).
+#   4. Provides `trace` (1-game chronological event/snapshot debugger; FREE),
+#      `ab` (paired same-seed A/B comparison vs a git ref with paired SE & z-score; caches baseline
+#      snapshots across iterations), `final-check` (1 free reserved paired regression gate per round
+#      comparing working tree vs `ARENA_PREP_HEAD`/`HEAD` across 1v1+2v2), `check` (1v1 smoke gate),
+#      and `check2v2` (2v2 smoke gate). The 80 APM hard cap applies to every bot.
+#   5. Optional per-round game-based eval budget when `ARENA_ROUND=<N>` is exported
+#      (defaults to `ARENA_MAX_GAMES=512` = e.g. 32x 16g `screen`, 16x 32g `check`, or 8x 64g `mini`).
 #
 # Usage:
 #   scripts/arena-worker.sh <bot_id> test
 #   scripts/arena-worker.sh <bot_id> build [--with bot1,bot2]
 #   scripts/arena-worker.sh <bot_id> trace [rts-arena trace args...]
-#   scripts/arena-worker.sh <bot_id> check [--suite check|mini]      (1v1, 1 eval unit)
-#   scripts/arena-worker.sh <bot_id> check2v2 [--suite check|mini]   (2v2, 1 eval unit)
+#   scripts/arena-worker.sh <bot_id> ab [--ref <git-ref>] [--suite screen|check|mini] [--mode 1v1|2v2|both] [--opponents <s1,s2>]
+#   scripts/arena-worker.sh <bot_id> final-check [--ref <git-ref>]  (1 reserved free gate/round)
+#   scripts/arena-worker.sh <bot_id> check [--suite screen|check|mini]
+#   scripts/arena-worker.sh <bot_id> check2v2 [--suite screen|check|mini]
 #   (test audits strict FoW + 80 APM: <= 80 cmds/60s, <= 6/1s)
 #   scripts/arena-worker.sh <bot_id> eval [rts-arena eval args...]
 #   scripts/arena-worker.sh <bot_id> league [rts-arena league args...]
@@ -41,7 +43,7 @@
 set -euo pipefail
 
 if [ "$#" -lt 2 ]; then
-  echo "Usage: $0 <bot_id> <test|build|trace|check|check2v2|eval|league> [args...]" >&2
+  echo "Usage: $0 <bot_id> <test|build|trace|ab|final-check|check|check2v2|eval|league> [args...]" >&2
   exit 1
 fi
 
@@ -61,18 +63,21 @@ export RAYON_NUM_THREADS="$NPROC"
 COMPUTE_LOCK="/tmp/rts_arena_compute.lock"
 PRIVATE_BIN="/tmp/rts-arena-${BOT_ID}"
 
-# Load current league leaders & default eval cap if available
+# Load current league leaders & default eval/game budget if available
 TOP1="bot:opus_med"
 TOP2="bot:sonnet_high"
 DEFAULT_MAX_EVALS="8"
+DEFAULT_MAX_GAMES="512"
 if [ -f "ai_arena/current_leaders.env" ]; then
   # shellcheck disable=SC1091
   source "ai_arena/current_leaders.env"
   DEFAULT_MAX_EVALS="${MAX_EVALS:-8}"
+  DEFAULT_MAX_GAMES="${MAX_GAMES:-$((DEFAULT_MAX_EVALS * 64))}"
 elif [ -f "${MAIN_REPO}/ai_arena/current_leaders.env" ]; then
   # shellcheck disable=SC1091
   source "${MAIN_REPO}/ai_arena/current_leaders.env"
   DEFAULT_MAX_EVALS="${MAX_EVALS:-8}"
+  DEFAULT_MAX_GAMES="${MAX_GAMES:-$((DEFAULT_MAX_EVALS * 64))}"
 fi
 
 ALL_BOTS=(neon_high carbon_med helium_high hydrogen_high opus_med sonnet_high)
@@ -114,10 +119,16 @@ if [ "$ACTION" = "test" ]; then
   scan_token_for_features "$TOP1"
 fi
 
-if [ "$ACTION" = "check" ] || [ "$ACTION" = "check2v2" ]; then
+if [ "$ACTION" = "check" ] || [ "$ACTION" = "check2v2" ] || [ "$ACTION" = "ab" ] || [ "$ACTION" = "final-check" ]; then
   scan_token_for_features "$CHECK_RIVAL"
   NEED_HOF=1
 fi
+
+AB_REF=""
+AB_SUITE="screen"
+AB_MODE="1v1"
+AB_OPPONENTS="hof:prev1,${CHECK_RIVAL}"
+EVAL_SUITE_DETECTED="fast"
 
 EXTRA_ARGS=()
 while [ "$#" -gt 0 ]; do
@@ -134,6 +145,33 @@ while [ "$#" -gt 0 ]; do
     CHECK_SUITE="$2"
     shift 2
     continue
+  fi
+  if { [ "$ACTION" = "ab" ] || [ "$ACTION" = "final-check" ]; } && [ "$arg" = "--ref" ] && [ "$#" -ge 2 ]; then
+    AB_REF="$2"
+    shift 2
+    continue
+  fi
+  if [ "$ACTION" = "ab" ] && [ "$arg" = "--suite" ] && [ "$#" -ge 2 ]; then
+    AB_SUITE="$2"
+    shift 2
+    continue
+  fi
+  if [ "$ACTION" = "ab" ] && [ "$arg" = "--mode" ] && [ "$#" -ge 2 ]; then
+    AB_MODE="$2"
+    shift 2
+    continue
+  fi
+  if [ "$ACTION" = "ab" ] && [ "$arg" = "--opponents" ] && [ "$#" -ge 2 ]; then
+    AB_OPPONENTS="$2"
+    IFS=',' read -ra opps <<< "$2"
+    for o in "${opps[@]}"; do
+      scan_token_for_features "$o"
+    done
+    shift 2
+    continue
+  fi
+  if [ "$ACTION" = "eval" ] && [ "$arg" = "--suite" ] && [ "$#" -ge 2 ]; then
+    EVAL_SUITE_DETECTED="$2"
   fi
   scan_token_for_features "$arg"
   EXTRA_ARGS+=("$arg")
@@ -170,25 +208,107 @@ if [ "$NEED_EXPLOITERS" -eq 1 ]; then
   TOUCH_DIRS+=("crates/rts-ai/src/exploiters")
 fi
 
-# Optional per-round eval budget gate (enabled when ARENA_ROUND is set; trace/test/build are FREE)
+suite_game_count() {
+  case "$1" in
+    screen|quick) echo 16 ;;
+    check|smoke) echo 32 ;;
+    mini) echo 64 ;;
+    fast) echo 128 ;;
+    full) echo 256 ;;
+    val|validation) echo 192 ;;
+    round:*) echo 8 ;;
+    round_fast:*) echo 16 ;;
+    *) echo 64 ;;
+  esac
+}
+
+# Optional per-round game-based eval budget gate (enabled when ARENA_ROUND is set;
+# trace/test/build are FREE; final-check has 1 reserved free gate per round).
 check_and_increment_budget() {
+  local est_games="${1:-64}"
   if [ -z "${ARENA_ROUND:-}" ]; then
     return 0
   fi
-  local max_evals="${ARENA_MAX_EVALS:-$DEFAULT_MAX_EVALS}"
   local count_file="/tmp/rts_arena_budget_r${ARENA_ROUND}_${BOT_ID}.count"
-  local used=0
+  local games_file="/tmp/rts_arena_budget_r${ARENA_ROUND}_${BOT_ID}.games"
+  local used_evals=0
+  local used_games=0
   if [ -f "$count_file" ]; then
-    used="$(tr -d '[:space:]' < "$count_file" || echo 0)"
+    used_evals="$(tr -d '[:space:]' < "$count_file" || echo 0)"
   fi
-  if [ "$used" -ge "$max_evals" ]; then
-    echo "ERROR: [Budget] Round ${ARENA_ROUND} eval limit reached for ${BOT_ID} (${used}/${max_evals})." >&2
-    echo "Use \`trace\` (free) to diagnose issues or wrap up and commit your improvements." >&2
-    exit 3
+  if [ -f "$games_file" ]; then
+    used_games="$(tr -d '[:space:]' < "$games_file" || echo 0)"
   fi
-  used=$((used + 1))
-  echo "$used" > "$count_file"
-  echo "[Budget] Round ${ARENA_ROUND} eval ${used}/${max_evals} for ${BOT_ID} (action=${ACTION})" >&2
+
+  if [ "${ARENA_BUDGET_MODE:-games}" = "evals" ]; then
+    local max_evals="${ARENA_MAX_EVALS:-$DEFAULT_MAX_EVALS}"
+    if [ "$used_evals" -ge "$max_evals" ]; then
+      echo "ERROR: [Budget] Round ${ARENA_ROUND} eval limit reached for ${BOT_ID} (${used_evals}/${max_evals})." >&2
+      echo "Use \`trace\` (free) or \`final-check\` (reserved gate) before committing." >&2
+      exit 3
+    fi
+  else
+    local max_games="${ARENA_MAX_GAMES:-$DEFAULT_MAX_GAMES}"
+    if [ $((used_games + est_games)) -gt "$max_games" ]; then
+      echo "ERROR: [Budget] Round ${ARENA_ROUND} game budget exceeded for ${BOT_ID} (${used_games}+${est_games} > ${max_games})." >&2
+      echo "Try a smaller suite (\`--suite screen\`=16g, \`--suite check\`=32g), \`trace\` (free), or \`final-check\` (1 free gate/round)." >&2
+      exit 3
+    fi
+  fi
+
+  used_evals=$((used_evals + 1))
+  used_games=$((used_games + est_games))
+  echo "$used_evals" > "$count_file"
+  echo "$used_games" > "$games_file"
+  echo "[Budget] Round ${ARENA_ROUND} for ${BOT_ID}: games=${used_games}/${ARENA_MAX_GAMES:-$DEFAULT_MAX_GAMES} (+${est_games}), evals=${used_evals} (action=${ACTION})" >&2
+}
+
+run_paired_ab_locked() {
+  local mode="$1"
+  local suite="$2"
+  local opps="$3"
+  local ref="$4"
+  shift 4
+
+  if [ -z "$ref" ]; then
+    if [ -n "${ARENA_PREP_HEAD:-}" ]; then
+      ref="$ARENA_PREP_HEAD"
+    elif [ -n "$(git status --porcelain -- "$COMP_DIR")" ]; then
+      ref="HEAD"
+    else
+      ref="HEAD~1"
+    fi
+  fi
+  local ref_sha
+  ref_sha="$(git rev-parse --short "$ref")"
+  local opps_key
+  opps_key="$(printf '%s' "$opps" | tr ',:' '__' | tr -cd 'a-zA-Z0-9_-')"
+  local base_json="/tmp/rts-arena-ab-${BOT_ID}-${ref_sha}-${mode}-${suite}-${opps_key}.json"
+
+  if [ ! -f "$base_json" ]; then
+    echo "=== [A/B BASELINE] Building cached baseline for bot:${BOT_ID}@${ref_sha} (${mode}, suite=${suite}) ==="
+    local tmp_wt="/tmp/rts-arena-ab-wt-${BOT_ID}-$$"
+    git worktree add --detach "$tmp_wt" "$ref_sha" >/dev/null
+    (
+      cd "$tmp_wt"
+      touch crates/rts-ai/src/lib.rs crates/rts-ai/src/competitors/mod.rs
+      find "crates/rts-ai/src/competitors/${BOT_ID}" -name '*.rs' -exec touch {} +
+      cargo build -p rts-arena --profile arena --no-default-features --features "$FEATURES_LIST"
+      cp -f "$SHARED_TARGET/arena/rts-arena" "${PRIVATE_BIN}.base"
+      chmod +x "${PRIVATE_BIN}.base"
+      "${PRIVATE_BIN}.base" ab --a "bot:${BOT_ID}" --opponents "$opps" --mode "$mode" --suite "$suite" \
+        --save-snapshot "$base_json"
+    )
+    local rc=$?
+    git worktree remove --force "$tmp_wt" >/dev/null 2>&1 || rm -rf "$tmp_wt"
+    rm -f "${PRIVATE_BIN}.base"
+    [ "$rc" -eq 0 ] || return "$rc"
+  else
+    echo "=== [A/B BASELINE] Reusing cached baseline ${base_json} ==="
+  fi
+
+  build_private_bin_locked
+  "$PRIVATE_BIN" ab --a "bot:${BOT_ID}" --baseline "$base_json" --opponents "$opps" --mode "$mode" --suite "$suite" "$@"
 }
 
 touch_active_sources() {
@@ -233,8 +353,34 @@ case "$ACTION" in
       "$PRIVATE_BIN" trace "${EXTRA_ARGS[@]}"
     ) 9>"$COMPUTE_LOCK"
     ;;
+  ab)
+    IFS=',' read -ra _opps <<< "$AB_OPPONENTS"
+    _modes=1
+    [ "$AB_MODE" = "both" ] && _modes=2
+    _games=$(( _modes * ${#_opps[@]} * $(suite_game_count "$AB_SUITE") ))
+    check_and_increment_budget "$_games"
+    (
+      flock -x 9
+      run_paired_ab_locked "$AB_MODE" "$AB_SUITE" "$AB_OPPONENTS" "$AB_REF" "${EXTRA_ARGS[@]}"
+    ) 9>"$COMPUTE_LOCK"
+    ;;
+  final-check)
+    if [ -n "${ARENA_ROUND:-}" ]; then
+      fc_file="/tmp/rts_arena_budget_r${ARENA_ROUND}_${BOT_ID}.final_check"
+      if [ -f "$fc_file" ]; then
+        echo "ERROR: [Budget] Round ${ARENA_ROUND} reserved final-check already used for ${BOT_ID}." >&2
+        exit 3
+      fi
+      echo "1" > "$fc_file"
+      echo "[Budget] Round ${ARENA_ROUND} using reserved free final-check gate for ${BOT_ID}" >&2
+    fi
+    (
+      flock -x 9
+      run_paired_ab_locked "both" "screen" "hof:prev1,${CHECK_RIVAL}" "$AB_REF" --fail-on-regression "${EXTRA_ARGS[@]}"
+    ) 9>"$COMPUTE_LOCK"
+    ;;
   check)
-    check_and_increment_budget
+    check_and_increment_budget $(( 2 * $(suite_game_count "$CHECK_SUITE") ))
     (
       flock -x 9
       build_private_bin_locked
@@ -246,7 +392,7 @@ case "$ACTION" in
     ) 9>"$COMPUTE_LOCK"
     ;;
   check2v2)
-    check_and_increment_budget
+    check_and_increment_budget $(( 2 * $(suite_game_count "$CHECK_SUITE") ))
     (
       flock -x 9
       build_private_bin_locked
@@ -258,7 +404,7 @@ case "$ACTION" in
     ) 9>"$COMPUTE_LOCK"
     ;;
   eval|league)
-    check_and_increment_budget
+    check_and_increment_budget "$(suite_game_count "$EVAL_SUITE_DETECTED")"
     (
       flock -x 9
       build_private_bin_locked
@@ -266,7 +412,7 @@ case "$ACTION" in
     ) 9>"$COMPUTE_LOCK"
     ;;
   *)
-    echo "Unknown action '$ACTION'. Expected: test, build, trace, check, check2v2, eval, or league" >&2
+    echo "Unknown action '$ACTION'. Expected: test, build, trace, ab, final-check, check, check2v2, eval, or league" >&2
     exit 1
     ;;
 esac

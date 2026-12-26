@@ -20,8 +20,17 @@ WRAPPER="$(git rev-parse --show-toplevel)/scripts/arena-worker.sh"  # or <repo>/
 #    Prints Oil Derrick captures, building completions/deaths, unit bursts & periodic snapshots.
 "$WRAPPER" <bot_id> trace --a bot:<bot_id> --b bot:opus_med --seed 101 --interval 60
 
-# 2. Fast 1-command regression gate (~12s, 1 budget unit):
-#    Runs 32-game `--suite check` (8x replicated seeds; `mini`=64, `fast`=128, `full`=256, `val`=192 games) vs `hof:prev1` AND vs current league #1 (or #2 if you are #1).
+# 1b. Paired same-seed A/B test vs HEAD / prep_head (caches baseline across edits!):
+#     Reports paired delta, standard error, z-score, and per-opponent breakdown.
+"$WRAPPER" <bot_id> ab --suite screen --mode 1v1
+"$WRAPPER" <bot_id> ab --suite screen --mode both --opponents hof:prev1,bot:carbon_med
+
+# 1c. Reserved FREE final regression gate (1 per round; exits non-zero on >1.25 SE regression):
+#     Always run after your final edit before committing so last-minute reverts are verified.
+"$WRAPPER" <bot_id> final-check
+
+# 2. Fast 1-command regression gate (~12s):
+#    Runs `--suite check` (32g) (`screen`=16, `check`=32, `mini`=64, `fast`=128, `full`=256, `val`=192 games) vs `hof:prev1` AND vs current league #1 (or #2 if you are #1).
 "$WRAPPER" <bot_id> check
 
 # 2b. Fast 2v2 regression gate (~12-20s, 1 budget unit):
@@ -78,8 +87,9 @@ Your bot narrates its strategy. Players see the lines live, **enemies included**
   - Locate symbols with `rg -n` first and read only targeted ~100-line slices — **never** page through an entire multi-thousand-line file.
   - Batch independent reads in parallel and combine multiple edits to the same file into a single `edit_file` (`Edits`) call.
   - Keep `trace` outputs compact (`--interval 120`, or pipe through `grep`/`tail`) rather than dumping huge timelines into context.
-- **Diagnose before editing:** Run 1-2 `trace` commands on your worst losses to see *why* you lost (e.g., missed Oil Derricks, late Factory, unfortified Infantry getting crushed, zero Helicopters, or idle units) before changing code.
-- **Hard eval budget:** Respect the per-round cap of **<= 8 `check`/`eval` runs** (mechanically enforced when `ARENA_ROUND=<N>` is set; `trace`, `test`, and `build` are FREE). Aim for **<= 25 minutes** wall time.
+- **Diagnose before editing:** Check `eval`'s automatic top-3 worst-loss seed list (`fac1`, `peak_cr`, `eng_lost`, `rear%`, `lof%`, `rej`) and run 1-2 free `trace` commands on those seeds before changing code.
+- **Game-based eval budget:** Respect the per-round cap of **`512` total eval games** (mechanically enforced when `ARENA_ROUND=<N>` is set; `trace`, `test`, and `build` are FREE, plus **1 reserved free `final-check` paired gate** per round). Prefer `--suite screen` (16g) and paired `ab` for hypothesis screening, and finish with `final-check` before committing. Aim for **<= 25 minutes** wall time.
+- **Clean-slate refactor rounds:** When an active bot trails the league leader by **`> 150` Elo** or accumulates multi-round architectural debt, the coordinator may designate a clean-slate rewrite round for that bot, temporarily lifting the small-hunk / 8 KB edit limit and allowing a fresh module rewrite + gene epoch reset.
 - **Boss & exploiter sparring opponents:** `hof:boss` is always `hof:prev1` with a `+20%` base passive income multiplier (`12.0 cr/s` vs `10.0 cr/s`, matching AI difficulty scaling) — you will need to be clever (flanking, Derrick steals, stealth spotters, raids, artillery/smoke) rather than marching a frontal Tank blob to beat it. `exp:flanker` and `exp:ambush` are specialist sparring bots in `evolve-round.sh` and `scripts/arena-worker.sh <bot> eval|trace --b <spec>`.
 - **No polling:** Never poll background commands in a loop or call `sleep`.
 - **Finish cleanly:** Update `<bot_id>/NOTES.md`, run `"$WRAPPER" <bot_id> test`, `git commit` inside your worktree, and immediately report your commit hash + concise summary.
