@@ -36,113 +36,71 @@ pub fn micro_pincer_assault(
     mem.flank_sign = sign;
 
     let flank_stage = flank_point(obs, home, target, sign * params.flank_angle, 64.0);
-    let flank_wet = route_water_tiles(obs, (cx, cz), flank_stage) >= 2;
+    let flank_wet = route_water_tiles(obs, (cx, cz), flank_stage) >= 2
+        || route_water_tiles(obs, flank_stage, target) >= 2;
     let eff_flank_share = if mem.is_team_mode {
         if mem.teammate_rank % 2 == 0 {
             0.0
         } else if flank_wet {
-            0.30
+            0.25
         } else {
             (params.flank_share * 1.45).clamp(0.40, 0.58)
         }
     } else if flank_wet {
-        (params.flank_share * 0.5).min(0.22)
+        0.0
     } else {
         params.flank_share
     };
 
     let want_flank_n = if combat_tanks.len() >= 6 && eff_flank_share > 0.05 {
-        ((combat_tanks.len() as f32 * eff_flank_share).round() as usize)
-            .clamp(2, combat_tanks.len() - 3)
-    } else {
-        0
-    };
-    if want_flank_n == 0 {
-        mem.pincer_wing_ids.clear();
-    }
+        ((combat_tanks.len() as f32 * eff_flank_share).round() as usize).clamp(2, combat_tanks.len() - 3)
+    } else { 0 };
+    if want_flank_n == 0 { mem.pincer_wing_ids.clear(); }
 
-    let mut non_wing: Vec<&ObservedUnit> = combat_tanks
-        .iter()
-        .copied()
-        .filter(|t| !mem.pincer_wing_ids.contains(&t.id))
-        .collect();
-    non_wing.sort_by(|a, b| {
-        dist_sq(a.x, a.z, flank_stage.0, flank_stage.1)
-            .total_cmp(&dist_sq(b.x, b.z, flank_stage.0, flank_stage.1))
-    });
+    let mut non_wing: Vec<&ObservedUnit> = combat_tanks.iter().copied().filter(|t| !mem.pincer_wing_ids.contains(&t.id)).collect();
+    non_wing.sort_by(|a, b| dist_sq(a.x, a.z, flank_stage.0, flank_stage.1).total_cmp(&dist_sq(b.x, b.z, flank_stage.0, flank_stage.1)));
     for t in non_wing {
-        if mem.pincer_wing_ids.len() >= want_flank_n {
-            break;
-        }
+        if mem.pincer_wing_ids.len() >= want_flank_n { break; }
         mem.pincer_wing_ids.insert(t.id);
     }
 
-    let (anvil, hammer): (Vec<&ObservedUnit>, Vec<&ObservedUnit>) = combat_tanks
-        .iter()
-        .copied()
-        .partition(|t| !mem.pincer_wing_ids.contains(&t.id));
-
+    let (anvil, hammer): (Vec<&ObservedUnit>, Vec<&ObservedUnit>) =
+        combat_tanks.iter().copied().partition(|t| !mem.pincer_wing_ids.contains(&t.id));
     let anvil_in_fight = anvil.iter().any(|t| t.is_shooting());
     let anvil_grouped = tank_centroid(&anvil).is_none_or(|ac| {
-        let close_n = anvil
-            .iter()
-            .filter(|t| dist_sq(t.x, t.z, ac.0, ac.1) <= 28.0 * 28.0)
-            .count();
-        close_n * 10 >= anvil.len() * 7
+        anvil.iter().filter(|t| dist_sq(t.x, t.z, ac.0, ac.1) <= 28.0 * 28.0).count() * 10 >= anvil.len() * 7
     });
     let hammer_ready = hammer.is_empty()
-        || tank_centroid(&hammer)
-            .is_some_and(|hc| dist(hc.0, hc.1, flank_stage.0, flank_stage.1) <= 22.0);
-    let waited_long = obs.tick.saturating_sub(mem.mode_since_tick) >= 360;
-    if (hammer_ready && anvil_grouped) || anvil_in_fight || waited_long {
+        || tank_centroid(&hammer).is_some_and(|hc| dist(hc.0, hc.1, flank_stage.0, flank_stage.1) <= 22.0);
+    if (hammer_ready && anvil_grouped) || anvil_in_fight || obs.tick.saturating_sub(mem.mode_since_tick) >= 360 {
         mem.pincer_committed = true;
     }
 
-    let close_dist = (params.standoff_dist - 4.0).clamp(28.0, 38.0);
-    let has_visible_target = obs
-        .enemy_units
-        .iter()
-        .any(|e| dist_sq(e.x, e.z, target.0, target.1) < 35.0 * 35.0)
-        || obs
-            .enemy_buildings
-            .iter()
-            .any(|b| dist_sq(b.x, b.z, target.0, target.1) < 35.0 * 35.0);
+    let enemy_bazookas_at_target = obs.enemy_units.iter().filter(|e| {
+        e.kind == UnitKind::Infantry && (e.is_fortified() || e.is_garrisoned()) && dist_sq(e.x, e.z, target.0, target.1) <= 38.0 * 38.0
+    }).count();
+    let close_dist = if enemy_bazookas_at_target >= 3 { params.standoff_dist.clamp(37.0, 42.0) } else { (params.standoff_dist - 4.0).clamp(28.0, 38.0) };
+    let has_visible_target = obs.enemy_units.iter().any(|e| dist_sq(e.x, e.z, target.0, target.1) < 35.0 * 35.0)
+        || obs.enemy_buildings.iter().any(|b| dist_sq(b.x, b.z, target.0, target.1) < 35.0 * 35.0);
 
     let can_focus = obs.tick.saturating_sub(mem.last_focus_tick) >= 20;
     let mut focused_any = false;
     if !anvil.is_empty() {
-        let anvil_dest = if !mem.pincer_committed {
-            step_toward(target, home, 54.0)
-        } else if has_visible_target {
-            step_toward(target, home, close_dist)
-        } else {
-            step_toward(target, home, 16.0)
-        };
+        let anvil_dest = if !mem.pincer_committed { step_toward(target, home, 54.0) }
+            else if has_visible_target { step_toward(target, home, close_dist) }
+            else { step_toward(target, home, 16.0) };
         let anvil_ground = best_tank_ground(obs, anvil_dest.0, anvil_dest.1, 8);
-        let anvil_facing = angle_between(anvil_ground, target);
-        issue_tank_formation(obs, mem, &anvil, anvil_ground, anvil_facing, 4.8, false, false, cmds);
-        if can_focus && issue_focus_fire(obs, mem, &anvil, false, cmds) {
-            focused_any = true;
-        }
+        issue_tank_formation(obs, mem, &anvil, anvil_ground, angle_between(anvil_ground, target), 4.8, false, false, cmds);
+        if can_focus && issue_focus_fire(obs, mem, &anvil, false, cmds) { focused_any = true; }
     }
-
     if !hammer.is_empty() {
-        let hammer_dest = if !mem.pincer_committed {
-            flank_stage
-        } else {
-            let attack_r = if has_visible_target { close_dist } else { 18.0 };
-            flank_point(obs, home, target, sign * params.flank_angle, attack_r)
-        };
+        let hammer_dest = if !mem.pincer_committed { flank_stage }
+            else { flank_point(obs, home, target, sign * params.flank_angle, if has_visible_target { close_dist } else { 18.0 }) };
         let hammer_ground = best_tank_ground(obs, hammer_dest.0, hammer_dest.1, 8);
-        let hammer_facing = angle_between(hammer_ground, target);
-        issue_tank_formation(obs, mem, &hammer, hammer_ground, hammer_facing, 4.6, true, false, cmds);
-        if can_focus && issue_focus_fire(obs, mem, &hammer, false, cmds) {
-            focused_any = true;
-        }
+        issue_tank_formation(obs, mem, &hammer, hammer_ground, angle_between(hammer_ground, target), 4.6, true, false, cmds);
+        if can_focus && issue_focus_fire(obs, mem, &hammer, false, cmds) { focused_any = true; }
     }
-    if focused_any {
-        mem.last_focus_tick = obs.tick;
-    }
+    if focused_any { mem.last_focus_tick = obs.tick; }
 }
 
 /// Escorts a raid Engineer to an undefended flank Oil Derrick, facing the enemy approach.
@@ -266,83 +224,41 @@ pub fn issue_tank_formation(
             mem.last_form_anchor = Some((center, facing_rad));
         }
     }
-    let prio = if force_move {
-        CommandPriority::CriticalSurvival
-    } else {
-        CommandPriority::ArmyMovement
-    };
-    cmds.push((
-        prio,
-        PlayerCommand::FormationMove {
-            player_id: obs.player_id,
-            unit_ids: ids,
-            center_x: center.0,
-            center_z: center.1,
-            facing_rad,
-            spacing,
-            shift_queue: false,
-        },
-    ));
+    let prio = if force_move { CommandPriority::CriticalSurvival } else { CommandPriority::ArmyMovement };
+    cmds.push((prio, PlayerCommand::FormationMove {
+        player_id: obs.player_id, unit_ids: ids, center_x: center.0, center_z: center.1, facing_rad, spacing, shift_queue: false,
+    }));
 }
 
 /// Backs up threatened Tanks in short `<= 10t` reverse steps toward `retreat_goal`, keeping
 /// their `0.65x` front armor facing `threat_pt` instead of pivoting 180° into `1.65x` rear fire.
 pub fn issue_short_reverse(
-    obs: &BotObservation<'_>,
-    mem: &mut Memory,
-    tanks: &[&ObservedUnit],
-    retreat_goal: Pt,
-    threat_pt: Pt,
-    cmds: &mut CmdList,
+    obs: &BotObservation<'_>, mem: &mut Memory, tanks: &[&ObservedUnit], retreat_goal: Pt, threat_pt: Pt, cmds: &mut CmdList,
 ) {
-    if tanks.is_empty() {
-        return;
-    }
-    let tick = obs.tick;
-    let pid = obs.player_id;
-    let Some((cx, cz)) = tank_centroid(tanks) else {
-        return;
-    };
-    let urgent = tick.saturating_sub(mem.mode_since_tick) <= 12
-        && mem.last_form_tick < mem.mode_since_tick;
-    let (core, stragglers): (Vec<&ObservedUnit>, Vec<&ObservedUnit>) = tanks
-        .iter()
-        .copied()
-        .partition(|t| dist_sq(t.x, t.z, cx, cz) <= 18.0 * 18.0);
+    let Some((cx, cz)) = tank_centroid(tanks) else { return };
+    let (tick, pid) = (obs.tick, obs.player_id);
+    let urgent = tick.saturating_sub(mem.mode_since_tick) <= 12 && mem.last_form_tick < mem.mode_since_tick;
+    let (core, stragglers): (Vec<&ObservedUnit>, Vec<&ObservedUnit>) =
+        tanks.iter().copied().partition(|t| dist_sq(t.x, t.z, cx, cz) <= 18.0 * 18.0);
     if !core.is_empty() && (urgent || tick.saturating_sub(mem.last_form_tick) >= 38) {
         let raw = step_toward((cx, cz), retreat_goal, 9.5);
         let safe = obs.find_nearest_fair_passable(UnitKind::Tank, raw.0, raw.1, 3);
         let facing = angle_between(safe, threat_pt);
         mem.last_form_tick = tick;
         mem.last_form_anchor = Some((safe, facing));
-        cmds.push((
-            CommandPriority::CriticalSurvival,
-            PlayerCommand::FormationMove {
-                player_id: pid,
-                unit_ids: core.iter().map(|t| t.id).collect(),
-                center_x: safe.0,
-                center_z: safe.1,
-                facing_rad: facing,
-                spacing: 4.8,
-                shift_queue: false,
-            },
-        ));
+        cmds.push((CommandPriority::CriticalSurvival, PlayerCommand::FormationMove {
+            player_id: pid, unit_ids: core.iter().map(|t| t.id).collect(),
+            center_x: safe.0, center_z: safe.1, facing_rad: facing, spacing: 4.8, shift_queue: false,
+        }));
     }
     for t in stragglers {
         if mem.can_order(t.id, tick, 38) {
             let raw = step_toward((t.x, t.z), retreat_goal, 9.5);
             let safe = obs.find_nearest_fair_passable(UnitKind::Tank, raw.0, raw.1, 3);
             mem.mark_ordered(&[t.id], tick);
-            cmds.push((
-                CommandPriority::CriticalSurvival,
-                PlayerCommand::Move {
-                    player_id: pid,
-                    unit_ids: vec![t.id],
-                    x: safe.0,
-                    z: safe.1,
-                    shift_queue: false,
-                },
-            ));
+            cmds.push((CommandPriority::CriticalSurvival, PlayerCommand::Move {
+                player_id: pid, unit_ids: vec![t.id], x: safe.0, z: safe.1, shift_queue: false,
+            }));
         }
     }
 }
@@ -413,16 +329,22 @@ pub fn issue_focus_fire(
         }
     }
 
+    // Production buildings get top non-Tank kill priority (Factory > Helipad > Barracks) so winning
+    // armies destroy enemy production instead of wasting shells on Civilian Buildings or stray Infantry!
     let best_prod = obs
         .enemy_buildings
         .iter()
         .filter(|b| b.kind.is_production() && dist_sq(b.x, b.z, cx, cz) <= 48.0 * 48.0)
-        .min_by(|a, b| {
-            let pa = if a.kind == BuildingKind::Factory { 0.0 } else { 300.0 };
-            let pb = if b.kind == BuildingKind::Factory { 0.0 } else { 300.0 };
-            (a.hp + pa).total_cmp(&(b.hp + pb))
+        .map(|b| {
+            let base = match b.kind {
+                BuildingKind::Factory => 128.0,
+                BuildingKind::Helipad => 122.0,
+                _ => 114.0,
+            };
+            let hp_frac = (b.hp / b.max_hp.max(1.0)).clamp(0.05, 1.0);
+            (base + (1.0 - hp_frac) * 45.0, b.id, (b.x, b.z))
         })
-        .map(|b| (85.0_f32, b.id, (b.x, b.z)));
+        .max_by(|a, b| a.0.total_cmp(&b.0));
 
     // Also shell enemy-garrisoned Civilian Buildings (1.45x siege damage ejects urban ambushers!).
     let best_gar = obs
@@ -456,29 +378,16 @@ pub fn issue_focus_fire(
             (None, None) => None,
         })
         .map(|(_, id, pt)| (id, pt));
-
     if let Some((target_id, tpt)) = chosen {
-        let shooters: Vec<u32> = tanks
-            .iter()
-            .filter(|t| {
-                let eff_r = 46.5 + (height_at(obs, t.x, t.z) - 1.0).max(0.0) * 2.2;
-                !t.is_lof_blocked() && dist_sq(t.x, t.z, tpt.0, tpt.1) <= eff_r * eff_r
-            })
-            .map(|t| t.id)
-            .collect();
+        let shooters: Vec<u32> = tanks.iter().filter(|t| {
+            let eff_r = 46.5 + (height_at(obs, t.x, t.z) - 1.0).max(0.0) * 2.2;
+            !t.is_lof_blocked() && dist_sq(t.x, t.z, tpt.0, tpt.1) <= eff_r * eff_r
+        }).map(|t| t.id).collect();
         if !shooters.is_empty() {
-            if check_timer {
-                mem.last_focus_tick = tick;
-            }
-            cmds.push((
-                CommandPriority::TacticalMicro,
-                PlayerCommand::AttackEntity {
-                    player_id: obs.player_id,
-                    unit_ids: shooters,
-                    target_id,
-                    shift_queue: false,
-                },
-            ));
+            if check_timer { mem.last_focus_tick = tick; }
+            cmds.push((CommandPriority::TacticalMicro, PlayerCommand::AttackEntity {
+                player_id: obs.player_id, unit_ids: shooters, target_id, shift_queue: false,
+            }));
             return true;
         }
     }
@@ -489,119 +398,57 @@ pub fn issue_focus_fire(
 pub fn update_raid_mission(mem: &mut Memory, obs: &BotObservation<'_>, params: &Params) {
     let tick = obs.tick;
     if !matches!(mem.mode, StrategyMode::CreepAmbush) {
-        mem.raid = None;
-        mem.raid_tank_ids.clear();
-        mem.raid_eng_id = None;
+        mem.raid = None; mem.raid_tank_ids.clear(); mem.raid_eng_id = None;
         return;
     }
-
     let home = mem.home_pt(obs);
-    let my_tanks_all: Vec<_> = obs
-        .my_units
-        .iter()
-        .filter(|u| u.kind == UnitKind::Tank && !u.is_docked())
-        .collect();
+    let my_tanks_all: Vec<_> = obs.my_units.iter().filter(|u| u.kind == UnitKind::Tank && !u.is_docked()).collect();
     let main_under_fire = tank_centroid(&my_tanks_all).is_some_and(|(cx, cz)| {
         let el = local_power(obs, cx, cz, 60.0, false);
         el >= 8.0 && el > local_power(obs, cx, cz, 56.0, true) * 0.85
     });
-
     if let Some(r) = mem.raid {
-        let still_hostile = obs
-            .oil_derricks
-            .iter()
-            .find(|d| d.id == r.derrick_id)
-            .is_some_and(|d| d.team != obs.team_id);
+        let still_hostile = obs.oil_derricks.iter().find(|d| d.id == r.derrick_id).is_some_and(|d| d.team != obs.team_id);
         let expired = tick.saturating_sub(r.started_tick) > 2200;
-        let heavy_guard = mem
-            .enemy_units
-            .values()
-            .filter(|e| e.kind == UnitKind::Tank && dist_sq(e.x, e.z, r.target_x, r.target_z) < 46.0 * 46.0)
-            .count()
-            >= 2;
+        let heavy_guard = mem.enemy_units.values().filter(|e| e.kind == UnitKind::Tank && dist_sq(e.x, e.z, r.target_x, r.target_z) < 46.0 * 46.0).count() >= 2;
         let squad_wiped = mem.raid_tank_ids.len() < 2;
         if !still_hostile || expired || heavy_guard || squad_wiped || main_under_fire {
-            if still_hostile && (heavy_guard || squad_wiped || expired) {
-                mem.raid_backoff_until.insert(r.derrick_id, tick + 4000);
-            }
-            mem.raid = None;
-            mem.raid_tank_ids.clear();
-            mem.raid_eng_id = None;
+            if still_hostile && (heavy_guard || squad_wiped || expired) { mem.raid_backoff_until.insert(r.derrick_id, tick + 4000); }
+            mem.raid = None; mem.raid_tank_ids.clear(); mem.raid_eng_id = None;
         }
         return;
     }
-    if main_under_fire {
-        return;
-    }
-
-    let my_healthy_tanks: Vec<_> = obs
-        .my_units
-        .iter()
-        .filter(|u| {
-            u.kind == UnitKind::Tank
-                && !u.is_docked()
-                && u.hp >= u.max_hp * 0.65
-                && !mem.pincer_wing_ids.contains(&u.id)
-        })
-        .collect();
+    if main_under_fire { return; }
+    let my_healthy_tanks: Vec<_> = obs.my_units.iter().filter(|u| {
+        u.kind == UnitKind::Tank && !u.is_docked() && u.hp >= u.max_hp * 0.65 && !mem.pincer_wing_ids.contains(&u.id)
+    }).collect();
     let my_eng_count = obs.my_units.iter().filter(|u| u.kind == UnitKind::Engineer).count();
-    let team_tanks_now = my_healthy_tanks.len()
-        + obs.ally_units.iter().filter(|u| u.kind == UnitKind::Tank && !u.is_docked()).count();
-    if my_healthy_tanks.len() < params.raid_min_tanks
-        || my_eng_count < 2
-        || (team_tanks_now as f32) < mem.est_enemy_tanks * 0.90
-    {
+    let team_tanks_now = my_healthy_tanks.len() + obs.ally_units.iter().filter(|u| u.kind == UnitKind::Tank && !u.is_docked()).count();
+    if my_healthy_tanks.len() < params.raid_min_tanks || my_eng_count < 2 || (team_tanks_now as f32) < mem.est_enemy_tanks * 0.90 {
         return;
     }
-    if mem.is_team_mode
-        && (team_tanks_now < 18
-            || (mem.teammate_rank == 0 && my_healthy_tanks.len() < params.raid_min_tanks + 4))
-    {
+    if mem.is_team_mode && (team_tanks_now < 18 || (mem.teammate_rank == 0 && my_healthy_tanks.len() < params.raid_min_tanks + 4)) {
         return;
     }
-
     let enemy = mem.enemy_base_guess;
     let home_excl = (obs.map_width as f32 * 0.24).clamp(44.0, 68.0);
-    let best_derrick = obs
-        .oil_derricks
-        .iter()
-        .filter(|d| d.team != obs.team_id)
-        .filter(|d| mem.raid_backoff_until.get(&d.id).is_none_or(|&u| tick >= u))
+    let best_derrick = obs.oil_derricks.iter()
+        .filter(|d| d.team != obs.team_id && mem.raid_backoff_until.get(&d.id).is_none_or(|&u| tick >= u))
         .filter(|d| dist_sq(d.x, d.z, enemy.0, enemy.1) >= home_excl * home_excl)
-        .filter(|d| {
-            mem.enemy_units
-                .values()
-                .filter(|e| e.kind == UnitKind::Tank && dist_sq(e.x, e.z, d.x, d.z) < 48.0 * 48.0)
-                .count()
-                <= 1
-        })
+        .filter(|d| mem.enemy_units.values().filter(|e| e.kind == UnitKind::Tank && dist_sq(e.x, e.z, d.x, d.z) < 48.0 * 48.0).count() <= 1)
         .min_by(|a, b| {
             let score = |d: &&crate::observe::ObservedBuilding| {
-                let neutral_bonus = if d.team == NEUTRAL_ID { -35.0 } else { 0.0 };
-                dist(d.x, d.z, home.0, home.1) - dist(d.x, d.z, enemy.0, enemy.1) * 0.25 + neutral_bonus
+                dist(d.x, d.z, home.0, home.1) - dist(d.x, d.z, enemy.0, enemy.1) * 0.25 + if d.team == NEUTRAL_ID { -35.0 } else { 0.0 }
             };
             score(a).total_cmp(&score(b))
         });
-
     if let Some(d) = best_derrick {
         let raid_n = if my_healthy_tanks.len() >= 12 { 3 } else { 2 };
         let mut sorted = my_healthy_tanks;
         sorted.sort_by(|a, b| dist_sq(a.x, a.z, d.x, d.z).total_cmp(&dist_sq(b.x, b.z, d.x, d.z)));
-        for t in sorted.into_iter().take(raid_n) {
-            mem.raid_tank_ids.insert(t.id);
-        }
-        mem.raid_eng_id = obs
-            .my_units
-            .iter()
-            .filter(|u| u.kind == UnitKind::Engineer)
-            .min_by(|a, b| dist_sq(a.x, a.z, d.x, d.z).total_cmp(&dist_sq(b.x, b.z, d.x, d.z)))
-            .map(|e| e.id);
-        mem.raid = Some(RaidMission {
-            derrick_id: d.id,
-            target_x: d.x,
-            target_z: d.z,
-            flank_sign: -mem.flank_sign,
-            started_tick: tick,
-        });
+        for t in sorted.into_iter().take(raid_n) { mem.raid_tank_ids.insert(t.id); }
+        mem.raid_eng_id = obs.my_units.iter().filter(|u| u.kind == UnitKind::Engineer)
+            .min_by(|a, b| dist_sq(a.x, a.z, d.x, d.z).total_cmp(&dist_sq(b.x, b.z, d.x, d.z))).map(|e| e.id);
+        mem.raid = Some(RaidMission { derrick_id: d.id, target_x: d.x, target_z: d.z, flank_sign: -mem.flank_sign, started_tick: tick });
     }
 }

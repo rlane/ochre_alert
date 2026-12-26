@@ -14,17 +14,10 @@ pub type CmdList = Vec<(CommandPriority, PlayerCommand)>;
 
 /// Computes the next production building we want to start, if any, and whether we should
 /// reserve credits for it.
-pub fn desired_building(obs: &BotObservation<'_>, _mem: &Memory) -> Option<BuildingKind> {
-    let barracks_n = obs
-        .my_buildings
-        .iter()
-        .filter(|b| b.kind == BuildingKind::Barracks)
-        .count();
-    let factories_n = obs
-        .my_buildings
-        .iter()
-        .filter(|b| b.kind == BuildingKind::Factory)
-        .count();
+pub fn desired_building(obs: &BotObservation<'_>, mem: &Memory) -> Option<BuildingKind> {
+    let barracks_n = obs.my_buildings.iter().filter(|b| b.kind == BuildingKind::Barracks).count();
+    let factories_n = obs.my_buildings.iter().filter(|b| b.kind == BuildingKind::Factory).count();
+    let helipads_n = obs.my_buildings.iter().filter(|b| b.kind == BuildingKind::Helipad).count();
     let has_unbuilt = obs.my_buildings.iter().any(|b| !b.is_complete());
 
     if barracks_n == 0 {
@@ -36,45 +29,47 @@ pub fn desired_building(obs: &BotObservation<'_>, _mem: &Memory) -> Option<Build
     if factories_n == 0 {
         return Some(BuildingKind::Factory);
     }
+    let my_tanks = obs.my_units.iter().filter(|u| u.kind == UnitKind::Tank).count();
+    // Strictly air-reactive Helipad (1400 cr): build once Factory is pumping Tanks and enemy air
+    // is active so we counter enemy Helis, fortified Bazookas & spies without hurting Tank mirrors!
+    let want_air_counter = mem.enemy_air_active(obs.tick)
+        && my_tanks >= if mem.is_team_mode { 6 } else { 5 }
+        && obs.economy.credits >= 1400.0;
+    if helipads_n == 0 && want_air_counter && obs.remaining_supply() >= 10 {
+        return Some(BuildingKind::Helipad);
+    }
     // Second Factory ONLY when genuinely floating cash with solid army & supply headroom!
-    let my_tanks = obs
-        .my_units
-        .iter()
-        .filter(|u| u.kind == UnitKind::Tank)
-        .count();
-    if factories_n == 1
-        && my_tanks >= 6
-        && obs.economy.credits >= 2300.0
-        && obs.remaining_supply() >= 18
-    {
+    if factories_n == 1 && my_tanks >= 6 && obs.economy.credits >= 2300.0 && obs.remaining_supply() >= 18 {
         return Some(BuildingKind::Factory);
     }
     None
 }
 
+/// Counts ground combat raiders during a real pre-Factory rush (building damaged or >= 2 raiders).
+fn opening_rush_raiders(obs: &BotObservation<'_>, mem: &Memory) -> usize {
+    let Some((tx, tz)) = mem.base_threat else { return 0 };
+    let raiders = obs
+        .enemy_units
+        .iter()
+        .filter(|e| !e.kind.is_air() && e.kind != UnitKind::Engineer && (e.x - tx).hypot(e.z - tz) <= 46.0)
+        .count();
+    let bldg_hurt = obs.my_buildings.iter().any(|b| b.kind.is_production() && b.hp < b.max_hp - 1.0);
+    if bldg_hurt || raiders >= 2 { raiders } else { 0 }
+}
+
 /// Computes credits to keep reserved for the next critical building so we never stall Factory!
 pub fn building_credit_reserve(obs: &BotObservation<'_>, mem: &Memory) -> f32 {
-    let barracks_n = obs
-        .my_buildings
-        .iter()
-        .filter(|b| b.kind == BuildingKind::Barracks)
-        .count();
-    let factories_n = obs
-        .my_buildings
-        .iter()
-        .filter(|b| b.kind == BuildingKind::Factory)
-        .count();
-
+    let barracks_n = obs.my_buildings.iter().filter(|b| b.kind == BuildingKind::Barracks).count();
+    let factories_n = obs.my_buildings.iter().filter(|b| b.kind == BuildingKind::Factory).count();
     if barracks_n == 0 {
         return 1200.0;
     }
     if factories_n == 0 {
-        // Opening target: 1 starting Eng + (target_extra_eng) queued Eng + 3 queued Inf!
-        // Once queued, reserve EVERY single credit for 2200 cr Factory!
         let want_extra_eng: u8 = if mem.is_team_mode { 1 } else { 2 };
         let live_inf = obs.my_units.iter().filter(|u| u.kind == UnitKind::Infantry).count();
         if mem.opening_eng_queued >= want_extra_eng && mem.opening_inf_queued >= 3 {
-            if mem.base_threat.is_some() && mem.opening_inf_queued < 4 && live_inf < 2 && obs.economy.credits < 1500.0 {
+            let raiders = opening_rush_raiders(obs, mem);
+            if raiders > 0 && live_inf < (raiders + 2).min(6) {
                 return 0.0;
             }
             return 2200.0;
@@ -91,89 +86,74 @@ pub fn plan_production(
 ) {
     let pid = obs.player_id;
     let rem_supply = obs.remaining_supply();
-    if rem_supply == 0 {
-        return;
-    }
+    if rem_supply == 0 { return; }
 
     let reserve = building_credit_reserve(obs, mem);
     let mut credits = obs.economy.credits;
-    // Brief Artillery (850 cr) / Smoke (250 cr) save latches when high-value support calls are queued!
     if obs.tick < mem.saving_for_arty_until && obs.economy.artillery_cooldown_sec <= 4.0 {
         credits = (credits - 870.0).max(0.0);
     } else if obs.tick < mem.saving_for_smoke_until && obs.economy.smoke_cooldown_sec <= 2.5 {
         credits = (credits - 270.0).max(0.0);
     }
 
-    let factories: Vec<_> = obs
-        .my_buildings
-        .iter()
-        .filter(|b| b.kind == BuildingKind::Factory)
-        .collect();
-    let barracks: Vec<_> = obs
-        .my_buildings
-        .iter()
-        .filter(|b| b.kind == BuildingKind::Barracks)
-        .collect();
-
+    let factories: Vec<_> = obs.my_buildings.iter().filter(|b| b.kind == BuildingKind::Factory).collect();
+    let helipads: Vec<_> = obs.my_buildings.iter().filter(|b| b.kind == BuildingKind::Helipad).collect();
+    let barracks: Vec<_> = obs.my_buildings.iter().filter(|b| b.kind == BuildingKind::Barracks).collect();
     let has_any_factory = !factories.is_empty();
     let complete_factories = factories.iter().filter(|b| b.is_complete()).count();
+    let my_tanks_n = obs.my_units.iter().filter(|u| u.kind == UnitKind::Tank).count();
+    let air_active = mem.enemy_air_active(obs.tick);
+    let saving_for_helipad = !mem.is_team_mode && complete_factories >= 1 && helipads.is_empty()
+        && air_active && my_tanks_n >= 8 && mem.base_threat.is_none() && rem_supply >= 12;
 
-    // 1. TANK PRODUCTION (top priority once Factory exists — pre-queue even while under construction!)
     let mut tank_budget_rem = rem_supply;
-    let mut idle_facs_after = 0usize;
-    let mut hungry_facs_after = 0usize;
+    let live_helis = obs.my_units.iter().filter(|u| u.kind == UnitKind::Helicopter).count();
+    let mut total_helis = live_helis + helipads.iter().map(|h| h.queue_len).sum::<usize>();
+    let want_helis = if helipads.is_empty() || my_tanks_n < 3 { 0 } else if air_active { if mem.is_team_mode { 2 } else { 3 } } else { 1 };
+    let mut saving_for_heli = false;
+    if air_active && total_helis < 2.min(want_helis) {
+        if let Some(pad) = helipads.iter().min_by_key(|h| h.queue_len) {
+            if pad.queue_len < 2 && tank_budget_rem >= 4 {
+                if credits >= 550.0 {
+                    cmds.push((CommandPriority::MacroProduction, PlayerCommand::QueueUnit { player_id: pid, building_id: pad.id, kind: UnitKind::Helicopter }));
+                    credits -= 550.0; tank_budget_rem = tank_budget_rem.saturating_sub(4); total_helis += 1;
+                } else if my_tanks_n >= 4 {
+                    saving_for_heli = true;
+                }
+            }
+        }
+    }
+
+    let (mut idle_facs_after, mut hungry_facs_after) = (0usize, 0usize);
     for fac in &factories {
-        // Keep queue at 2 so Factory NEVER goes idle for even a single tick!
-        let desired_q = if fac.is_complete() { 2 } else { 1 };
+        let desired_q = if !fac.is_complete() || saving_for_helipad || saving_for_heli { 1 } else { 2 };
         let mut q_after = fac.queue_len;
-        if fac.queue_len < desired_q && credits >= 400.0 && tank_budget_rem >= 3 {
-            cmds.push((
-                CommandPriority::MacroProduction,
-                PlayerCommand::QueueUnit {
-                    player_id: pid,
-                    building_id: fac.id,
-                    kind: UnitKind::Tank,
-                },
-            ));
-            credits -= 400.0;
-            tank_budget_rem = tank_budget_rem.saturating_sub(3);
-            q_after += 1;
+        let pad_hold = (saving_for_helipad && credits < 1800.0) || (saving_for_heli && credits < 950.0);
+        if !pad_hold && fac.queue_len < desired_q && credits >= 400.0 && tank_budget_rem >= 3 {
+            cmds.push((CommandPriority::MacroProduction, PlayerCommand::QueueUnit { player_id: pid, building_id: fac.id, kind: UnitKind::Tank }));
+            credits -= 400.0; tank_budget_rem = tank_budget_rem.saturating_sub(3); q_after += 1;
         }
-        if q_after == 0 {
-            idle_facs_after += 1;
-        }
-        if q_after < desired_q {
-            hungry_facs_after += 1;
+        if q_after == 0 { idle_facs_after += 1; }
+        if q_after < desired_q { hungry_facs_after += 1; }
+    }
+    if total_helis < want_helis && credits >= 550.0 && tank_budget_rem >= 4 {
+        if let Some(pad) = helipads.iter().min_by_key(|h| h.queue_len) {
+            if pad.queue_len < if pad.is_complete() { 2 } else { 1 } {
+                cmds.push((CommandPriority::MacroProduction, PlayerCommand::QueueUnit { player_id: pid, building_id: pad.id, kind: UnitKind::Helicopter }));
+                credits -= 550.0; tank_budget_rem = tank_budget_rem.saturating_sub(4);
+            }
         }
     }
+    let reserve = reserve.max(if saving_for_helipad { 1400.0 } else { 0.0 });
+    let tank_upkeep_reserve = if has_any_factory { (hungry_facs_after as f32) * 400.0 } else { 0.0 };
+    let fac_idle_reserve = if has_any_factory { (idle_facs_after as f32) * 400.0 } else { 0.0 };
 
-    // Reserve 400 cr for any Factory that doesn't yet have its next Tank buffered (q < 2),
-    // preventing Barracks from draining Tank money into Infantry #5..#10 right after Factory finishes!
-    let tank_upkeep_reserve = if has_any_factory {
-        (hungry_facs_after as f32) * 400.0
-    } else {
-        0.0
-    };
-    let fac_idle_reserve = if has_any_factory {
-        (idle_facs_after as f32) * 400.0
-    } else {
-        0.0
-    };
-
-    // 2. BARRACKS PRODUCTION (Engineers & Infantry spotters/bazookas)
-    let Some(brk) = barracks.iter().min_by_key(|b| b.queue_len) else {
-        return;
-    };
-    if brk.queue_len >= 3 {
-        return;
-    }
+    let Some(brk) = barracks.iter().min_by_key(|b| b.queue_len) else { return };
+    if brk.queue_len >= 3 { return; }
     if !has_any_factory {
         plan_opening_barracks(obs, mem, brk, credits, tank_budget_rem, cmds);
     } else {
-        plan_post_factory_barracks(
-            obs, mem, params, brk, complete_factories, credits, reserve, tank_upkeep_reserve,
-            fac_idle_reserve, tank_budget_rem, cmds,
-        );
+        plan_post_factory_barracks(obs, mem, params, brk, complete_factories, credits, reserve, tank_upkeep_reserve, fac_idle_reserve, tank_budget_rem, cmds);
     }
 }
 
@@ -190,6 +170,14 @@ fn plan_opening_barracks(
     let live_eng = obs.my_units.iter().filter(|u| u.kind == UnitKind::Engineer).count();
     let live_inf = obs.my_units.iter().filter(|u| u.kind == UnitKind::Infantry).count();
     let want_extra_eng: u8 = if mem.is_team_mode { 1 } else { 2 };
+    let base_raiders = opening_rush_raiders(obs, mem);
+    if base_raiders > 0 && live_inf < (base_raiders + 2).min(6) && credits >= 80.0 && tank_budget_rem >= 1 {
+        cmds.push((
+            CommandPriority::MacroProduction,
+            PlayerCommand::QueueUnit { player_id: pid, building_id: brk.id, kind: UnitKind::Infantry },
+        ));
+        return;
+    }
     if mem.opening_inf_queued < 2 && live_eng >= 1 && credits >= 80.0 && tank_budget_rem >= 1 {
         cmds.push((
             CommandPriority::MacroProduction,
@@ -198,8 +186,8 @@ fn plan_opening_barracks(
         return;
     }
     let need_eng = mem.opening_eng_queued < want_extra_eng
-        || (live_eng == 0 && brk.queue_len == 0)
-        || (live_eng < 2 && credits < 1900.0 && brk.queue_len == 0);
+        || (live_eng == 0 && brk.queue_len == 0 && base_raiders == 0)
+        || (live_eng < 2 && credits < 1900.0 && brk.queue_len == 0 && base_raiders == 0);
     if need_eng && credits >= 100.0 && tank_budget_rem >= 1 {
         cmds.push((
             CommandPriority::MacroProduction,
@@ -207,12 +195,7 @@ fn plan_opening_barracks(
         ));
         return;
     }
-    let want_open_inf: u8 = if mem.base_threat.is_some() && live_inf < 2 && credits < 1500.0 {
-        4
-    } else {
-        3
-    };
-    if mem.opening_inf_queued < want_open_inf && credits >= 80.0 && tank_budget_rem >= 1 {
+    if mem.opening_inf_queued < 3 && credits >= 80.0 && tank_budget_rem >= 1 {
         cmds.push((
             CommandPriority::MacroProduction,
             PlayerCommand::QueueUnit { player_id: pid, building_id: brk.id, kind: UnitKind::Infantry },
@@ -276,22 +259,39 @@ fn plan_post_factory_barracks(
         }
     }
 
-    let max_inf = if mem.is_team_mode {
+    let air_active = mem.enemy_air_active(obs.tick);
+    let live_air_n = obs.enemy_units.iter().filter(|e| e.kind == UnitKind::Helicopter).count();
+    let base_max_inf = if mem.is_team_mode {
         params.inf_screen_target.saturating_sub(1).max(6)
     } else {
         params.inf_screen_target
     };
-    // Keep 4 spotters early so first 5 Tanks roll out with zero delay, then grow combat Bazooka /
-    // anti-spotter screen to 6-7 whenever Factories are actively training!
+    let max_inf = if air_active {
+        (base_max_inf + 4).min(if mem.is_team_mode { 11 } else { 13 })
+    } else {
+        base_max_inf
+    };
+    // Never go blind (0 Inf) or defenseless vs Helicopters: emergency floor bypasses Factory idle reserve!
+    let emergency_floor = if complete_factories == 0 {
+        0
+    } else if air_active {
+        if live_air_n >= 2 { 6 } else { 5 }
+    } else {
+        1
+    };
     let active_floor = if complete_factories == 0 {
         0
+    } else if air_active {
+        max_inf.min(9)
     } else if my_tanks_n >= 5 {
         max_inf.min(7)
     } else {
         4
     };
     if inf_total < max_inf && tank_budget_rem >= 1 {
-        let eff_reserve = if inf_total < active_floor && fac_idle_reserve <= 0.0 && credits >= 140.0 {
+        let eff_reserve = if inf_total < emergency_floor {
+            0.0
+        } else if inf_total < active_floor && fac_idle_reserve <= 0.0 && credits >= 140.0 {
             0.0
         } else {
             reserve.max(tank_upkeep_reserve)
