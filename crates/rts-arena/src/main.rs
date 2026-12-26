@@ -411,6 +411,14 @@ fn main() {
                             .unwrap_or_else(|e| panic!("{e} (or pass --include-hof=false)")),
                     );
                 }
+                if cfg!(feature = "exploiters") {
+                    for spec in ["exp:flanker", "exp:ambush"] {
+                        entrants.push(
+                            BotSpec::parse(spec)
+                                .unwrap_or_else(|e| panic!("{e} (or pass --include-hof=false)")),
+                        );
+                    }
+                }
             }
             let opts = run.to_run_options();
             let md_path = md_out

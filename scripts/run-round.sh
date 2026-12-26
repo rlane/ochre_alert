@@ -2,7 +2,7 @@
 # One-command driver for an Ochre Alert AI evolution round (no orchestrating agent needed).
 #
 #   scripts/run-round.sh <N> [--from <phase>] [--only <phase>] [--preset standard|long|overnight]
-#                        [--skip-evolve] [--no-commit]
+#                        [--evolve|--skip-evolve] [--no-commit]
 #                        [--prep-head <rev> --carbon <rev> --neon <rev> --opus <rev> --sonnet <rev>]   # manual override
 #
 # Phases (in order):  prep  launch  collect  audit  evolve  tournament  catalog
@@ -29,13 +29,13 @@ usage() { sed -n '3,6p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 1; }
 ROUND="$1"; shift
 
 PHASES=(prep launch collect audit evolve tournament catalog)
-FROM=prep; ONLY=""; PRESET="standard"; SKIP_EVOLVE=0; COMMIT=1
+FROM=prep; ONLY=""; PRESET="standard"; SKIP_EVOLVE="${SKIP_EVOLVE:-1}"; COMMIT=1
 PREP_HEAD=""; C_REV=""; N_REV=""; O_REV=""; S_REV=""
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --from) FROM="${2:?}"; shift 2 ;;  --only) ONLY="${2:?}"; shift 2 ;;
     --preset) PRESET="${2:?}"; shift 2 ;;
-    --skip-evolve) SKIP_EVOLVE=1; shift ;;  --no-commit) COMMIT=0; shift ;;
+    --evolve) SKIP_EVOLVE=0; shift ;;  --skip-evolve) SKIP_EVOLVE=1; shift ;;  --no-commit) COMMIT=0; shift ;;
     --prep-head) PREP_HEAD="${2:?}"; shift 2 ;;  --carbon) C_REV="${2:?}"; shift 2 ;;
     --neon) N_REV="${2:?}"; shift 2 ;;  --opus) O_REV="${2:?}"; shift 2 ;;  --sonnet) S_REV="${2:?}"; shift 2 ;;
     *) echo "Unknown arg: $1" >&2; usage ;;
@@ -293,7 +293,7 @@ for name in s1:
 
 rows.sort(key=lambda x: (-x[0], -x[1]))
 
-active_rows = [r for r in rows if not r[2].startswith("hof_")]
+active_rows = [r for r in rows if not r[2].startswith(("hof_", "exp_"))]
 winner = active_rows[0]
 runner_up = active_rows[1]
 
@@ -305,17 +305,26 @@ if os.path.isdir(evo_dir):
         first = open(p).readline().strip()
         if first:
             evo_bits.append(first)
-evo_line = f"- **Genetic Evolution:** `{evo_dir}/`" + (
-    f" ({len([b for b in evo_bits if 'ACCEPTED' in b])}/{len(evo_bits)} accepted)" if evo_bits else ""
+evo_line = (
+    f"- **Genetic Evolution:** `{evo_dir}/` ({len([b for b in evo_bits if 'ACCEPTED' in b])}/{len(evo_bits)} accepted)"
+    if evo_bits
+    else "- **Genetic Evolution:** skipped (temporarily disabled)"
 )
 
 games_1v1 = sum(m["games"] for m in r1["pairwise"])
 games_2v2 = sum(m["games"] for m in r2["pairwise"])
 boss_note = ", plus `hof_boss` (`hof:prev1` with +20% base income)" if "hof_boss" in s1 else ""
+exp_present = [n for n in ("exp_flanker", "exp_ambush") if n in s1]
+exp_note = (
+    f", plus {', '.join(f'`{n}`' for n in exp_present)} (+10% base income exploiters)"
+    if exp_present
+    else ""
+)
+evo_clause = "after genetic constant evolution " if evo_bits else "(evolution paused) "
 lines = [
     f"# Competitive Model League — Round {round_n} Combined Summary (`80 APM`, `suite={suite}`)",
     "",
-    f"Official Round {round_n} evaluated all 4 active competitors + dual Hall-of-Fame anchors (`{hof_prev1}` frozen at **`1900.0` Elo**, plus `{hof_prev2}`{boss_note}) after genetic constant evolution across **{games_1v1 + games_2v2} unseen-seed games**:",
+    f"Official Round {round_n} evaluated all 4 active competitors + dual Hall-of-Fame anchors (`{hof_prev1}` frozen at **`1900.0` Elo**, plus `{hof_prev2}`{boss_note}{exp_note}) {evo_clause}across **{games_1v1 + games_2v2} unseen-seed games**:",
     f"- **1v1 (`{games_1v1}` games):** [round_{round_n}_1v1.md](round_{round_n}_1v1.md) (`--mode 1v1 --suite {suite}`)",
     f"- **2v2 (`{games_2v2}` games, single bot type per team):** [round_{round_n}_2v2.md](round_{round_n}_2v2.md) (`--mode 2v2 --suite {suite}`)",
     evo_line,
@@ -327,18 +336,20 @@ lines = [
 ]
 
 for idx, (ms, me, name, rk1, d1, rk2, d2, papm, drops) in enumerate(rows, 1):
-    is_hof = name.startswith("hof_")
+    is_special = name.startswith(("hof_", "exp_"))
     if name == hof_prev1:
         disp = f"`{name}` *(R{round_n - 1} #1 anchor)*"
     elif name == hof_prev2:
         disp = f"`{name}` *(R{round_n - 2} #1 HoF)*"
     elif name == "hof_boss":
         disp = f"`{name}` *(R{round_n - 1} #1 +20% income boss)*"
+    elif name in ("exp_flanker", "exp_ambush"):
+        disp = f"`{name}` *(+10% income exploiter)*"
     else:
         disp = f"**`{name}`**"
-    ov = f"**#{idx}**" if not is_hof else f"#{idx}"
-    ms_s = f"**{ms*100:.1f}%**" if not is_hof else f"{ms*100:.1f}%"
-    me_s = f"**{me:.1f}**" if not is_hof else f"{me:.1f}"
+    ov = f"**#{idx}**" if not is_special else f"#{idx}"
+    ms_s = f"**{ms*100:.1f}%**" if not is_special else f"{ms*100:.1f}%"
+    me_s = f"**{me:.1f}**" if not is_special else f"{me:.1f}"
     r1_s = f"#{rk1} / {d1['elo']:.1f} / {d1['avg_score']*100:.1f}%"
     r2_s = f"#{rk2} / {d2['elo']:.1f} / {d2['avg_score']*100:.1f}%"
     w1_s = f"{d1['wins']}-{d1['losses']}-{d1['timeouts']}"
