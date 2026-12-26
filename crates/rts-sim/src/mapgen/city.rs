@@ -567,7 +567,9 @@ fn furnish(dice: &Dice, d: &mut Draft, blocks: Vec<Block>) -> Result<Vec<Park>, 
     }
     let share = d.scale * d.scale / d.teams as f64;
     let mut squares = ((dice.knob("squares", 2.0, 12.0) * share).round() as usize).max(1);
-    let mut parks = (dice.knob("parks", -1.5, 7.0) * share).round().max(0.0) as usize;
+    let min_parks = if d.size >= 256 { 2 } else { 1 };
+    let mut parks = ((dice.knob("parks", 2.0, 7.0) * share).round() as usize).max(min_parks);
+    let mut placed_parks = 0usize;
     let mut uses = vec![Use::Houses; blocks.len()];
     let mut order: Vec<usize> = (0..blocks.len()).collect();
     let mut rng = dice.scatter("blocks");
@@ -578,7 +580,10 @@ fn furnish(dice: &Dice, d: &mut Draft, blocks: Vec<Block>) -> Result<Vec<Park>, 
         for &i in &order {
             let b = &blocks[i];
             let wide = b.size.iter().all(|&s| s >= 31.0);
-            if uses[i] != Use::Houses || (derricks == 0 && (gap < 44.0 || squares + parks == 0)) {
+            let need_park = placed_parks < min_parks && parks > 0;
+            if uses[i] != Use::Houses
+                || (derricks == 0 && !need_park && (gap < 44.0 || squares + parks == 0))
+            {
                 continue;
             }
             if !d.in_map(b.p, 13.0)
@@ -589,6 +594,7 @@ fn furnish(dice: &Dice, d: &mut Draft, blocks: Vec<Block>) -> Result<Vec<Park>, 
             {
                 continue;
             }
+            let outer_flank = len(b.p[0], b.p[1]) >= 42.0 * d.scale;
             if derricks > 0 {
                 if !d.place(BuildingKind::OilDerrick, b.p, Placing::default()) {
                     continue;
@@ -599,12 +605,17 @@ fn furnish(dice: &Dice, d: &mut Draft, blocks: Vec<Block>) -> Result<Vec<Park>, 
                     Use::Derrick
                 };
                 derricks -= 1;
-            } else if squares > 0 && wide {
-                uses[i] = Use::Square;
-                squares -= 1;
-            } else if parks > 0 {
+            } else if need_park && (outer_flank || gap < 44.0) {
                 uses[i] = Use::Park;
                 parks -= 1;
+                placed_parks += 1;
+            } else if squares > 0 && wide && gap >= 44.0 {
+                uses[i] = Use::Square;
+                squares -= 1;
+            } else if parks > 0 && gap >= 44.0 {
+                uses[i] = Use::Park;
+                parks -= 1;
+                placed_parks += 1;
             } else {
                 continue;
             }

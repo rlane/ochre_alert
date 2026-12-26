@@ -25,7 +25,7 @@ use crate::types::{MapId, MAP_SIZES, MAP_TEAM_COUNTS};
 use kit::{Dice, Draft, Frame, Point, Rng, HILL_HEIGHT, HILL_RADIUS};
 
 /// Part of every share code. The same seed may give a different map under another version.
-pub const GENERATOR_VERSION: u8 = 3;
+pub const GENERATOR_VERSION: u8 = 4;
 
 /// Each attempt as `(structure, scatter, cautious)`: first other furniture on the same map, then other
 /// maps, and at last maps closer to the middle of every range.
@@ -447,5 +447,19 @@ mod tests {
     fn unsupported_settings_have_no_layout() {
         assert_eq!(generate(MapId::Farmland, 1, 5, 256), None);
         assert_eq!(generate(MapId::Farmland, 1, 2, 512), None);
+    }
+
+    #[test]
+    fn urban_desert_seeded_maps_include_flank_oasis_forest_cover() {
+        for &size in &[256u32, 320, 384] {
+            for seed in 1u64..=6 {
+                let layout = generate(MapId::UrbanDesert, seed, 2, size).unwrap();
+                let forest_tiles: u32 = layout.forest_runs.iter().map(|r| r[2]).sum();
+                assert!(
+                    forest_tiles >= 60,
+                    "urban_desert/2/{size} seed {seed} should include oasis park forest cover, got {forest_tiles} tiles"
+                );
+            }
+        }
     }
 }

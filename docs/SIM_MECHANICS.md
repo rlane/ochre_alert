@@ -4,7 +4,7 @@ The numbers behind the rules in [DESIGN.md](../DESIGN.md). Most are defaults of 
 
 ## 1. Core Simulation, Supply & Economy
 - **Tick rate:** `20 Hz` (`dt = 0.05s`).
-- **Weighted supply:** `Engineer = 1`, `Infantry = 1`, `Tank = 3`, `Helicopter = 4`. The per-player cap depends on team size: **`120`** (`<= 4` players per team), **`100`** (`5–8`), **`90`** (`> 8`). Bots use `obs.effective_supply_used()` and `obs.remaining_supply()`.
+- **Weighted supply:** `Engineer = 1`, `Infantry = 1`, `Tank = 3`, `Helicopter = 3`. The per-player cap depends on team size: **`120`** (`<= 4` players per team), **`100`** (`5–8`), **`90`** (`> 8`). Bots use `obs.effective_supply_used()` and `obs.remaining_supply()`.
 - **Starting state:** **`1500`** credits, **`+10.0` credits/s** base passive income per player, 1 starting Engineer. Engineers of a team start **`12`** tiles apart, or closer if the team would not fit in its spawn region.
 - **Engineer respawn:** with 0 Engineers and 0 Barracks, a new Engineer appears after **`12.0s`** at a teammate's Barracks, or **`18.0s`** at a surviving Factory/Helipad.
 - **AI difficulty (`MatchConfig::ai_income_multiplier`):** scales base income of AI slots only (`passive_income = base_passive_income + derrick_bonus`); humans always get `1.00×`.
@@ -13,12 +13,12 @@ The numbers behind the rules in [DESIGN.md](../DESIGN.md). Most are defaults of 
   - `2 = Hard` -> **`1.30×`** (`13.0 cr/s`)
   - `3 = Brutal` -> **`1.60×`** (`16.0 cr/s`, uses Hard decision cadence)
 - **Refunds:** canceled building **`75%`** of the unbuilt value (`economy.cancel_refund`), canceled queued unit `100%`. Units queued in a building that is cancelled or destroyed before it is finished: `100%`.
-- **Scrap:** dead **Tanks (`200` cr)** and **Helicopters (`325` cr)** drop **50% of their cost**. Infantry and Engineers drop none. Salvage time: **`1.5s`**. Explosive splash destroys scrap.
+- **Scrap:** dead **Tanks (`200` cr)** and **Helicopters (`275` cr)** drop **50% of their cost**. Infantry and Engineers drop none. Salvage time: **`1.5s`**. Explosive splash destroys scrap.
 - **Oil Derricks (`BuildingKind::OilDerrick`):**
   - **Indestructible** (never auto-targeted, grants **`10.0`** tile vision radius once owned).
   - **Capture bounty:** **`+$250` credits** once per capture, split across contributing owners.
-  - **Passive income per player on the owning team:** **`+3.0` cr/s** in 1v1, **`+2.0`** with 2–4 players per team, **`+1.0`** with 5 or more.
-  - **Capture time:** **`40.0s / net_engineers`** (1 Eng = 40s, 2 Eng = 20s, 3 Eng = 13.3s) via `PlayerCommand::RepairOrAssist { building_id: derrick.id, ... }`.
+  - **Passive income per player on the owning team:** **`+4.0` cr/s** in 1v1, **`+2.5`** with 2–4 players per team (`+5.0` team total in 2v2), **`+1.25`** with 5 or more.
+  - **Capture time:** **`28.0s / net_engineers`** (1 Eng = 28s, 2 Eng = 14s, 3 Eng = 9.3s) via `PlayerCommand::RepairOrAssist { building_id: derrick.id, ... }`.
   - **Contested / decay:** Equal opposing Engineers hold progress; a net majority unwinds enemy partial progress first. After Engineers leave, progress holds **`5.0s`** (`100` ticks), then decays at **`1/30` per second**.
   - **Observation (`obs.oil_derricks`):** Reports `team` (`NEUTRAL_ID=255` when neutral), `is_capturing()`, `garrison_count` (= capturing team when visible & capturing, else `255`), and `build_progress` (`0..1` during capture, else `1.0`). **Neutral Oil Derricks are hidden under `FowState::Unexplored`** until scouted — opening scouts must sweep unexplored sectors to reveal them before Engineers can be dispatched.
 
@@ -34,31 +34,31 @@ The numbers behind the rules in [DESIGN.md](../DESIGN.md). Most are defaults of 
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---|
 | **Engineer** | 100 | 1 | 6.0s | 60 | 3.6 | 21.6 | 0.37 | 0 | Open, Crops, Road (`1.2×`), Bridge (`1.2×`), Forest (`0.85×`) |
 | **Infantry** | 80 | 1 | 4.0s | 80 | 4.0 | 27.0 | 0.37 | 0 | Open, Crops, Road (`1.2×`), Bridge (`1.2×`), Forest (`0.85×`) |
-| **Tank** | 400 | 3 | 12.0s | 550 | 5.4 | 30.0 | 0.84 | 200 | Open, Crops, Road (`1.28×`), Bridge (`1.28×`) only |
-| **Helicopter** | 650 | 4 | 16.0s | 260 | 10.5 | 39.0 | 0.80 | 325 | Air (ignores terrain; strafe/reverse speed `0.55×`/`0.45×`) |
+| **Tank** | 400 | 3 | 16.0s | 550 | 5.4 | 30.0 | 0.84 | 200 | Open, Crops, Road (`1.28×`), Bridge (`1.28×`) only |
+| **Helicopter** | 550 | 3 | 14.0s | 310 | 10.5 | 39.0 | 0.80 | 275 | Air (ignores terrain; strafe/reverse speed `0.55×`/`0.45×`) |
 
-> **High ground:** Each tile that a ground unit stands above height `1.0` adds **`2.0`** tiles of vision (`fog.high_ground_vision`) and **`5%`** range to all its weapons (`fog.high_ground_range`). The highest hilltops (`4.8`) give `+7.6` vision and `+19%` range: rifle `19.0`, bazooka `33.3`, cannon `64.3`. Low ground costs nothing, and helicopters gain nothing. Hills exist on the desert maps and on some farmland maps.
+> **High ground:** Each tile that a ground unit stands above height `1.0` adds **`2.0`** tiles of vision (`fog.high_ground_vision`) and **`5%`** range to all its weapons (`fog.high_ground_range`). The highest hilltops (`4.8`) give `+7.6` vision and `+19%` range: rifle `19.0`, bazooka `36.9`, cannon `57.1`. Low ground costs nothing, and helicopters gain nothing. Hills exist on the desert maps and on some farmland maps.
 >
-> Tank cannon range (`54.0`) exceeds Tank vision (`30.0`) by `24.0` tiles, so Tanks need Infantry or Helicopter spotters to use it.
+> Tank cannon range (`48.0`) exceeds Tank vision (`30.0`) by `18.0` tiles, so Tanks still need Infantry or Helicopter spotters to use their full reach.
 
 ## 3. Weapons & Combat (`combat/`; the weapon numbers are under `weapons` in `game_vars.toml`)
 | Unit / Weapon | Targets | Range | Damage | Cooldown | Splash | Siege Mult | Notes |
 |---|---|---:|---:|---:|---:|---:|---|
-| **Infantry Rifle** | Ground Inf/Eng only | 16.0 | 13.0 | 0.45s | 0 | — | |
-| **Infantry Bazooka** | Tank, Bldg, Air | 28.0 | 68.0 | 2.20s | 1.35 | 0.70× | Needs Fortified/Garrisoned, or stationary `>= 3.0s`. Rocket speed `26` t/s vs ground, `34` t/s vs air with a `1.8`t proximity fuze |
-| **Tank Cannon** | Ground / Bldg | **54.0** | 98.0 | 2.40s* | 2.00 | 1.45× | Shell speed `88` t/s; turret turns at `1.2 rad/s`; `*`see Ready Rack below. A standing Tank hits another one half of the time at full range, and nearly always within `40` tiles |
-| **Heli Chin Gun** | Ground only | 17.0 | 15.0 | 0.35s | 0 | — | Unlimited ammo; requires nose within `±22.5°` |
-| **Heli Rockets (8 max)** | Air, Armor, Bldg | 21.0 | 90.0 | 1.05s | 2.05 | 1.15× | Auto-fires only at Air/Armor/Bldg (or explicit `AttackEntity`); nose within `±9°`; `1.8`t air prox-fuze; manual `HelipadReload` (4.0s) |
+| **Infantry Rifle** | Ground Inf/Eng/Bldg | 16.0 | 13.0 | 0.45s | 0 | 0.75× | Fires at buildings while unfortified Bazookas are readying |
+| **Infantry Bazooka** | Tank, Bldg, Air | **31.0** | 74.0 | 2.20s | 1.35 | 1.00× | Needs Fortified/Garrisoned, or stationary `>= 1.5s`. Leads moving ground vehicles (`lead = 6.0`); rocket speed `26` t/s vs ground, `34` t/s vs air with a `1.8`t proximity fuze |
+| **Tank Cannon** | Ground / Bldg | **48.0** | 98.0 | 2.40s* | 2.00 | 1.45× | Shell speed `88` t/s; turret turns at `1.2 rad/s`; `*`see Ready Rack below. A standing Tank hits another one half of the time at full range, and nearly always within `40` tiles |
+| **Heli Chin Gun** | Ground only | **21.0** | 17.0 | 0.35s | 0 | — | Unlimited ammo; requires nose within `±22.5°` |
+| **Heli Rockets (12 max)** | Air, Armor, Bldg | **25.0** | 90.0 | 1.05s | 2.05 | 1.15× | Auto-fires only at Air/Armor/Bldg (or explicit `AttackEntity`); nose within `±9°`; `1.8`t air prox-fuze; manual `HelipadReload` (`2.5s`) |
 
-- **Directional Tank Armor & No-Reverse Motion (`motion.rs`):** damage taken is **`0.65×`** from the front (`|angle| <= 45°`), **`1.15×`** from the sides (`45° < |angle| <= 135°`) and **`1.65×`** from the rear. **Tanks cannot drive in reverse** — ordering a Tank backward while inside enemy cannon range forces a 180° hull turn that exposes `1.65×` rear armor. Keep engaged Tanks stationary facing threats and only disengage/dock when out of combat or critically wounded.
+- **Directional Tank Armor & Short-Range Reverse (`motion.rs`):** damage taken is **`0.65×`** from the front (`|angle| <= 45°`), **`1.15×`** from the sides (`45° < |angle| <= 135°`) and **`1.65×`** from the rear. Ordering a Tank to a move waypoint **`<= 12.0` tiles directly behind its hull** (`tank.reverse_max_dist`) makes it **reverse at `40%` forward speed** (`tank.reverse_speed_mult`) while keeping its `0.65×` front armor toward the enemy. Longer retreats (`> 12` tiles) still pivot 180° and expose `1.65×` rear armor — use short `<= 12t` pullbacks or smoke to disengage damaged Tanks safely.
 - **Tank Ready Rack:** Holds **`4` shells** at `2.4s` reload. Once empty, reload slows to `80%` speed (**`3.0s`**). Refills 1 shell per **`3.5s`** of idle non-firing time.
 - **Tank Shells vs Fortified Infantry:** an extra **`0.28×`** on top of `cover.fortified_mult` (`0.34 × 0.28 ≈ 0.095×` raw damage).
 - **Suppression:** Nearby shots/impacts within `5.5` tiles build suppression (`0.10` bullet, `0.24` rocket, `0.32` tank shell; `UNIT_FLAG_SUPPRESSED` at `>= 0.45`; decays in `4.5s` after `0.5s` hold). Full suppression applies `-20%` Inf/Eng speed, `+30%` spread, and `+25%` Tank reload cooldown. A hit for more than **`10%`** of the health that the unit had left (after armor and cover) suppresses it fully at once, also when fortified or garrisoned.
 - **Fortify:** `0.34×` dmg, crush-immune, instant Bazookas, tighter aim (`0.72×` rifle spread, `0.75×` bazooka), `3.5s` dig-in / `2.0s` pack-up (cannot shoot while doing either). `Move`, `FormationMove`, `AttackMove` and `Garrison` orders pack up automatically, including mid dig-in or queued behind `Fortify`, so a separate unfortify order is wasted.
-- **Forest and garrison cover:** `0.60×` dmg (combined with Fortify, floored at **`0.28×`**) and stealth (`3.2`t detect / `2.5s` fire reveal). Forest blocks Tanks. **Biome note:** `urban_desert` maps contain **zero Forests and zero Crops**, making `HoldFire` Infantry garrisoned in unoccupied Civilian Buildings the only stealth spotter cover there.
+- **Forest and garrison cover:** `0.60×` dmg (combined with Fortify, floored at **`0.28×`**) and stealth (`2.5s` fire reveal). **Role-specific anti-stealth detection:** Tanks & Engineers reveal Forest/Garrison stealth at **`3.2`t**, **Infantry reveal it at `6.5`t**, and **Helicopters reveal it at `8.0`t**. Forest blocks Tanks. **Biome note:** seeded `urban_desert` maps include symmetric outer-flank oasis parks (`TerrainCell::Forest`) in addition to dense central Civilian Buildings.
 - **Shots into garrisons:** An explosion that damages a civilian building also has a **`15%`** chance to hit each unit inside; a bullet has a `15%` chance to hit one of them. The garrison cover above applies, and the building takes its normal damage too.
 - **Garrison reach:** Units inside see and shoot **`5%`** further from a CivilianSmall, `10%` from a CivilianLarge, `15%` from a CivilianBlock and `20%` from a CivilianTower.
-- **Crop cover:** `0.80×` dmg for Infantry and stealth that enemies break within **`12`** tiles (or for `2.5s` after firing). No speed change for any unit, buildable. Garrisoning beside a field still gives full garrison cover.
+- **Crop cover:** `0.80×` dmg for Infantry and stealth that ground units break within **`12.0`** tiles and **Helicopters break within `18.0` tiles** (or for `2.5s` after firing). No speed change for any unit, buildable. Garrisoning beside a field still gives full garrison cover.
 - **Infantry Passive Healing:** After **`10.0s`** out of combat, Infantry regenerate **`1.0 HP/s`** up to **`65%` max HP**, on the ground and garrisoned.
 - **Noise:** A team hears enemy gunfire near any of its ground units, through smoke, forests and buildings: rifle and chin gun within **`27`** tiles, bazooka and rockets **`40`**, tank cannon **`65`** (`weapons.*.noise`). It learns the weapon and the shooter's exact position, but not whose it is. A noise lasts `1.5 s`, and a unit that keeps firing makes only one. Shooters that the team can see make none.
 - **Full Friendly Fire & Splash (`friendly_fire.rs`):** Non-direct AoE splash deals `0.75×` damage. Units hold fire if an ally is in the firing corridor (`UNIT_FLAG_LOF_BLOCKED`). **Crucial exception:** Tank cannon shells **fly cleanly over friendly Infantry and Engineers** — Tanks are only `LOF_BLOCKED` by other allied Tanks or friendly-garrisoned Civilian Buildings, so Infantry spotter/bazooka screens can stand safely in front of Tank concaves.
@@ -68,7 +68,7 @@ The numbers behind the rules in [DESIGN.md](../DESIGN.md). Most are defaults of 
 |---|---:|---:|---:|---:|---:|---|
 | **Barracks** | 1200 | 25.0s | 2000 | 4×4 | 18.0 | Engineer, Infantry |
 | **Factory** | 2200 | 40.0s | 3000 | 5×5 | 18.0 | Tank |
-| **Helipad** | 2000 | 35.0s | 2500 | 4×4 | 20.0 | Helicopter (reloads rockets) |
+| **Helipad** | 1500 | 25.0s | 2500 | 4×4 | 20.0 | Helicopter (reloads rockets) |
 | **CivilianSmall** | — | — | 900 | 3×3 | 14.0 | 6 Infantry or Engineers; ejects them at `<= 25%` HP |
 | **CivilianLarge** | — | — | 1800 | 5×4 | 14.0 | 12 Infantry or Engineers; ejects them at `<= 25%` HP |
 | **CivilianBlock** | — | — | 2800 | 6×6 | 14.0 | 16 Infantry or Engineers; ejects them at `<= 25%` HP |
@@ -84,27 +84,27 @@ Civilian footprints are those of the plain models. On standard and seeded maps e
   - **`6`-tile edge-to-edge Chebyshev keep-out** between same-team production buildings (`Barracks`, `Factory`, `Helipad`).
   - Bots can use `crate::planner::is_valid_build_site_with_spacing` and shared FoW-safe geometry helpers in `crate::geo` (`align_build_center`, `find_build_site`, `find_nearest_stealth_cover`, `best_tank_ground`, `nearest_unexplored_in_sector`, `nearest_bridge_between`, `flank_waypoint`).
 - **Construction** speeds up linearly with Engineers: `1.0 + 0.7 * (n - 1)`.
-- **Building repair:** **`35.0 HP/s`** with diminishing returns **`2 - 0.5^(n-1)`** (1 Eng = `35`, 2 Eng = `52.5`, 3 Eng = `61.25` HP/s).
-- **Repair cost:** a full HP bar costs **`18%`** of the building/unit cost; with `< 50` credits, repair continues at **`50%` speed for free**.
-- **Garrisoned civilian repair:** Engineers can repair friendly-garrisoned Civilian buildings up to **`2/3` max HP**. Auto-repair prioritizes Production -> Garrisoned Civilian -> Damaged Tank.
+- **Building repair:** **`35.0 HP/s`** with diminishing returns **`2 - 0.5^(n-1)`** (1 Eng = `35`, 2 Eng = `52.5`, 3 Eng = `61.25` HP/s). **Combat-repair throttle:** structures damaged within the last **`3.0s`** (`repair.under_fire_delay`) repair at **`40%` speed** (`repair.under_fire_mult`), preventing Engineers from indefinitely out-repairing a siege under active fire.
+- **Repair cost:** a full HP bar costs **`18%`** of the building/unit cost (`25%` for Factory-docked Tank repair via `repair.factory_cost`); with `< 50` credits, repair continues at **`50%` speed for free**.
+- **Garrisoned civilian repair:** Engineers can repair friendly-garrisoned Civilian buildings up to **`2/3` max HP** (subject to the combat-repair throttle). Auto-repair prioritizes Production -> Garrisoned Civilian -> Damaged Tank.
 - **Repair from inside:** Engineers can `Garrison` like Infantry, one slot each. Together they repair their building for free at **`8 HP/s`** with the same diminishing returns (3 Eng = `14` HP/s) up to **`2/3` max HP**, once it has not been hit for **`5 s`**. They carry out no other orders until they leave.
 - **Tank field repair:** **`28 HP/s`** up to **`50%` max HP**, also done automatically by Engineers with `auto_repair = true` (`EngineerAutoMode`).
-- **Docked repair:** Factory `70 HP/s`, Helipad `50 HP/s`, both to `100%` HP, then the unit leaves for the rally point; rocket reload takes `4.0s`.
+- **Docked repair:** Factory **`50 HP/s`** (at `25%` unit cost per full bar), Helipad `50 HP/s`, both to `100%` HP, then the unit leaves for the rally point; rocket reload takes **`2.5s`**.
 
 ### Helicopter transport
 - A Helicopter carries up to **`6`** Infantry and Engineers in any mix (`helicopter.passengers`). `LoadTransport` sends it to the middle of its passengers, or to the nearest spot where a Tank could stand on open ground, crops or road (not a bridge). The closest units get the free seats.
-- Touching down takes **`2.0 s`**, each passenger **`0.5 s`** in or out, and taking off **`1.0 s`**. It waits for everyone who is on the way to it, then takes off by itself. Any other order cancels the loading.
+- Touching down takes **`1.0 s`**, each passenger **`0.25 s`** in or out, and taking off **`0.5 s`**. It waits for everyone who is on the way to it, then takes off by itself. Any other order cancels the loading.
 - From the start of its descent until it is up again it cannot shoot, and ground weapons hit it like a vehicle: rifles, bazookas, tank cannons and splash. In the air it fights as usual.
-- Passengers count for supply, have `UNIT_FLAG_DOCKED`, take no orders, see and hear nothing, and **all die** with the Helicopter. Enemies never learn how many are aboard.
+- Passengers count for supply, have `UNIT_FLAG_DOCKED`, take no orders, see and hear nothing. **Crash survival:** if the Helicopter is shot down over passable land, passengers are ejected nearby at **`35%` HP** (`helicopter.crash_survivor_hp`); over water/impassable terrain they are lost. Enemies never learn how many are aboard.
 
 ## 5. `PlayerCommand`, `BotObservation` & Full Player-Ability Parity
 - **Available `PlayerCommand` variants (100% human/AI parity — all 25 commands):**
   - **Movement & Combat:** `Move`, `FormationMove`, `AttackMove`, `AttackEntity`, `Stop`, `Fortify`, `HoldFire { player_id, unit_ids, enable: Option<bool> }` (toggles/sets `UNIT_FLAG_HOLD_FIRE` on owned Infantry, including garrisoned Infantry or owned garrisoned Civilian Building IDs).
   - **Garrison & Buildings:** `Garrison` (Infantry and Engineers), `Ungarrison`, `BuildOrder`, `QueueUnit`, `CancelQueue`, `SetRally`. All but `Garrison` and `Ungarrison` also work on a building under construction: units are paid for when queued and trained once it is finished. `CancelQueue` with a slot of `8` or more cancels the unfinished building itself.
-  - **Engineer & Vehicle Service:** `RepairOrAssist` (builds/repairs structures or captures Oil Derricks), `CollectScrap` (`scrap_id = 0` performs automatic **area-reclaim** within `radius`, clamped `6..=64` tiles around `(x, z)`), `EngineerAutoMode`, `HelipadReload`, `RepairUnit { player_id, engineer_ids, unit_id, shift_queue }` (Engineer field-repairs friendly Tank at `28 HP/s` up to `50%` HP), `LoadTransport { player_id, unit_ids, target_id, shift_queue }` and `UnloadTransport { player_id, unit_ids, here, x, z, shift_queue }` (see Helicopter transport), `RepairAtBuilding { player_id, unit_ids, building_id, shift_queue }` (docks Tank in Factory [`70 HP/s`] or Helicopter in Helipad [`50 HP/s` + reload] to `100%` HP; `building_id = 0` picks nearest free matching building), `EjectDocked { player_id, building_id }` (immediately ejects docked vehicle at current HP).
+  - **Engineer & Vehicle Service:** `RepairOrAssist` (builds/repairs structures or captures Oil Derricks), `CollectScrap` (`scrap_id = 0` performs automatic **area-reclaim** within `radius`, clamped `6..=64` tiles around `(x, z)`), `EngineerAutoMode`, `HelipadReload`, `RepairUnit { player_id, engineer_ids, unit_id, shift_queue }` (Engineer field-repairs friendly Tank at `28 HP/s` up to `50%` HP), `LoadTransport { player_id, unit_ids, target_id, shift_queue }` and `UnloadTransport { player_id, unit_ids, here, x, z, shift_queue }` (see Helicopter transport), `RepairAtBuilding { player_id, unit_ids, building_id, shift_queue }` (docks Tank in Factory [`50 HP/s` @ `25%` cost] or Helicopter in Helipad [`50 HP/s` + `2.5s` reload] to `100%` HP; `building_id = 0` picks nearest free matching building), `EjectDocked { player_id, building_id }` (immediately ejects docked vehicle at current HP).
   - **Off-Map Support & Team Comms:**
-    - `ArtilleryCall { player_id, x, z }`: **`$1,000`**, **`60 s`** cooldown, requires Explored/Visible FoW (`15.0 s` warning, `6` heavy shells at `260` core dmg with `8.0`t splash, `11.25`t Visible / `27.0`t Shroud scatter, `0.75×` vs fortified Infantry).
-    - `SmokeCall { player_id, x, z }`: **`$500`**, **`30 s`** cooldown, requires Explored/Visible FoW (`6.0 s` impact, `4` smoke shells spawning `7.0`t clouds lasting `25.0 s`, blocking FoW sight lines & clamping combat/vision in smoke to `3.5`t).
+    - `ArtilleryCall { player_id, x, z }`: **`$850`**, **`50 s`** cooldown, requires Explored/Visible FoW (`8.0 s` warning, `6` heavy shells at `260` core dmg with `8.0`t splash, `8.5`t Visible / `22.0`t Shroud scatter, `0.75×` vs fortified Infantry).
+    - `SmokeCall { player_id, x, z }`: **`$250`**, **`25 s`** cooldown, requires Explored/Visible FoW (`3.5 s` impact, `4` smoke shells spawning `7.0`t clouds lasting `25.0 s`, blocking FoW sight lines & clamping combat/vision in smoke to `3.5`t).
     - `MapPing { player_id, kind: MapPingKind, x, z }`: **`Attack (0)` / `Defend (1)` / `Scrap (2)` / `Repair (3)`**, clamped to map bounds, rate-limited **`40` ticks (`2.0 s`)** per player, retained **`300` ticks (`15.0 s`)**, max `32`/team, strictly isolated to own team.
 - **Full `BotObservation` Fields & Helpers (`crates/rts-ai/src/observe.rs`):**
   - `economy`: `credits`, `unit_count`, `unit_cap`, `engineer_respawn_timer`, `artillery_cooldown_sec`, `smoke_cooldown_sec`, `passive_income_per_sec`.
@@ -114,4 +114,4 @@ Civilian footprints are those of the plain models. On standard and seeded maps e
   - `obs.smoke_clouds: Vec<SmokeCloud>`: active battlefield smoke clouds FoW-filtered to explored/visible cells (`!= FowState::Unexplored`).
   - `obs.team_pings: Vec<ObservedMapPing>`: active team map pings (`player_id`, `kind`, `x`, `z`, `tick`, `age_ticks`) strictly filtered to `p.team_id == obs.team_id` (NEVER leaks enemy pings!).
 - **Strict Fog of War & Hard 80 APM (Round 10+; was 100 in Round 9, 120 before):** `<= 80` commands / rolling 60s (`1200` ticks) AND `<= 6` commands / rolling 1s (`20` ticks) (`crate::apm::MAX_APM`). Verified by `scripts/arena-worker.sh <bot_id> test`.
-- **Official 2v2 mode (Round 9+):** Tournaments evaluate both `1v1` and `2v2` (`--mode 2v2`, each team = 2 instances of the same bot). Each teammate has its own independent 80 APM budget. Shared Oil Derricks pay `+2.0` cr/s to EACH teammate (`+4.0` team total). Use `obs.ally_units`, `obs.ally_buildings`, `obs.team_pings` / `MapPing` to coordinate, and respect the 6-tile same-team production-building keep-out. Quick gate: `scripts/arena-worker.sh <bot_id> check2v2`.
+- **Official 2v2 mode (Round 9+):** Tournaments evaluate both `1v1` and `2v2` (`--mode 2v2`, each team = 2 instances of the same bot). Each teammate has its own independent 80 APM budget. Shared Oil Derricks pay `+2.5` cr/s to EACH teammate (`+5.0` team total). Use `obs.ally_units`, `obs.ally_buildings`, `obs.team_pings` / `MapPing` to coordinate, and respect the 6-tile same-team production-building keep-out. Quick gate: `scripts/arena-worker.sh <bot_id> check2v2`.
