@@ -58,11 +58,11 @@ fn triage_tanks(
             continue;
         }
         let hp_frac = tank.hp / tank.max_hp.max(1.0);
-        // Check visible enemies (`50t` covers high-ground Tanks) — NOT soft 1.8 far-away splash threat!
+        let close_threat = nearest_enemy_combat(obs, tank.x, tank.z, 32.0).is_some();
         let vis_engaged = nearest_enemy_combat(obs, tank.x, tank.z, 50.0).is_some();
         let under_threat = vis_engaged || field.threat_at(tank.x, tank.z) > 4.2;
 
-        if has_fac && hp_frac < params.tank_dock_hp && !under_threat && mem.ready(tank.id, tick, 36) {
+        if has_fac && hp_frac < params.tank_dock_hp && (!close_threat || hp_frac < 0.30) && mem.ready(tank.id, tick, 36) {
             queue.push_sub(
                 CommandPriority::CriticalSurvival, 20, CmdEffect::TankDock(tank.id),
                 PlayerCommand::RepairAtBuilding { player_id: obs.player_id, unit_ids: vec![tank.id], building_id: 0, shift_queue: false },
@@ -132,18 +132,21 @@ fn micro_engaged_tanks(obs: &BotObservation<'_>, mem: &TacticalMemory, engaged: 
         return false;
     }
     let blocked: Vec<ObservedUnit> = engaged.iter().filter(|t| t.is_lof_blocked()).copied().collect();
-    if blocked.len() >= 2 && obs.tick.saturating_sub(mem.last_tank_group_tick) >= 38 {
+    if !blocked.is_empty() && obs.tick.saturating_sub(mem.last_tank_group_tick) >= 44 {
         let cx = engaged.iter().map(|t| t.x).sum::<f32>() / engaged.len() as f32;
         let cz = engaged.iter().map(|t| t.z).sum::<f32>() / engaged.len() as f32;
         let aim = nearest_enemy_combat(obs, cx, cz, 56.0).map_or(enemy, |(e, _)| (e.x, e.z));
-        let facing = (aim.1 - cz).atan2(aim.0 - cx);
-        let ids: Vec<u32> = engaged.iter().map(|t| t.id).collect();
-        let (fx, fz) = obs.find_nearest_fair_passable(UnitKind::Tank, cx, cz, 8);
-        queue.push_sub(
-            CommandPriority::TacticalMicro, 46, CmdEffect::TankGroupMove(ids.clone(), None),
-            PlayerCommand::FormationMove { player_id: obs.player_id, unit_ids: ids, center_x: fx, center_z: fz, facing_rad: facing, spacing: 5.4, shift_queue: false },
-        );
-        return true;
+        let (dx, dz) = dir_norm(cx, cz, aim.0, aim.1);
+        let (px, pz) = (-dz, dx);
+        for (i, bt) in blocked.iter().take(2).enumerate() {
+            let sign = if i % 2 == 0 { 1.0 } else { -1.0 };
+            let (sx, sz) = obs.find_nearest_fair_passable(UnitKind::Tank, bt.x + px * sign * 5.2, bt.z + pz * sign * 5.2, 6);
+            queue.push_sub(
+                CommandPriority::TacticalMicro, 46, CmdEffect::TankOrders(vec![bt.id], None),
+                PlayerCommand::Move { player_id: obs.player_id, unit_ids: vec![bt.id], x: sx, z: sz, shift_queue: false },
+            );
+        }
+        return false;
     }
     if obs.tick.saturating_sub(mem.last_focus_tick) < 42 {
         return false;

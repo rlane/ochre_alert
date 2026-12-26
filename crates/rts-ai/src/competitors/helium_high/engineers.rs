@@ -140,14 +140,15 @@ fn try_retreat_engineer(obs: &BotObservation<'_>, mem: &mut TacticalMemory, fiel
 /// Recalls one non-capping Engineer home at `$1650` pre-Factory using `EngRole::AutoMode`
 /// so `pick_builder_engineer` picks it immediately without any penalty!
 fn try_prefactory_recall(obs: &BotObservation<'_>, mem: &TacticalMemory, eng: ObservedUnit, ctx: &mut EngCtx, queue: &mut CmdQueue) -> bool {
-    let is_mech_slot = mem.is_2v2 && obs.player_id % 2 == 0;
-    let first_tech_done = if is_mech_slot {
-        obs.my_buildings.iter().any(|b| b.kind == BuildingKind::Factory)
+    let is_mech_slot = mem.is_mech_slot();
+    let need_tech = if is_mech_slot {
+        !obs.my_buildings.iter().any(|b| b.kind == BuildingKind::Factory)
     } else {
-        obs.my_buildings.iter().any(|b| matches!(b.kind, BuildingKind::Factory | BuildingKind::Helipad))
+        !obs.my_buildings.iter().any(|b| matches!(b.kind, BuildingKind::Factory | BuildingKind::Helipad))
+            || (mem.opener_helis_done && !obs.my_buildings.iter().any(|b| b.kind == BuildingKind::Factory))
     };
-    let recall_cr = if is_mech_slot { 1650.0 } else { 1050.0 };
-    if first_tech_done || obs.economy.credits < recall_cr
+    let recall_cr = if is_mech_slot || obs.my_buildings.iter().any(|b| b.kind == BuildingKind::Helipad) { 1550.0 } else { 1050.0 };
+    if !need_tech || obs.economy.credits < recall_cr
         || ctx.unfinished.is_some()
         || ctx.builders_assigned > 0
         || (eng.x - ctx.home.0).hypot(eng.z - ctx.home.1) <= 20.0
@@ -324,7 +325,7 @@ fn enable_auto_mode(obs: &BotObservation<'_>, eng: ObservedUnit, ctx: &EngCtx, q
     if eng.auto_mode_enabled || eng.is_busy {
         return;
     }
-    let (rcx, rcz) = ctx.tank_center.map_or(ctx.home, |(tx, tz)| (0.68 * ctx.home.0 + 0.32 * tx, 0.68 * ctx.home.1 + 0.32 * tz));
+    let (rcx, rcz) = ctx.tank_center.map_or(ctx.home, |(tx, tz)| (0.50 * ctx.home.0 + 0.50 * tx, 0.50 * ctx.home.1 + 0.50 * tz));
     queue.push_sub(
         CommandPriority::Housekeeping,
         190,
@@ -336,7 +337,7 @@ fn enable_auto_mode(obs: &BotObservation<'_>, eng: ObservedUnit, ctx: &EngCtx, q
             auto_reclaim: true,
             reclaim_center_x: rcx,
             reclaim_center_z: rcz,
-            reclaim_radius: 38.0,
+            reclaim_radius: 52.0,
         },
     );
 }
@@ -346,11 +347,11 @@ fn best_scrap_for_engineer(obs: &BotObservation<'_>, mem: &TacticalMemory, field
         .iter()
         .filter(|s| !claimed.contains(&s.id))
         .filter(|s| {
-            let safe = field.threat_at(s.x, s.z) < 1.5 || field.safety_at(s.x, s.z) > 6.0;
-            safe && (!mem.in_danger_zone(s.x, s.z, obs.tick, 32.0) || field.safety_at(s.x, s.z) > 8.0)
+            let safe = field.threat_at(s.x, s.z) < 2.8 || field.safety_at(s.x, s.z) > 2.5;
+            safe && (!mem.in_danger_zone(s.x, s.z, obs.tick, 28.0) || field.safety_at(s.x, s.z) > 6.0)
         })
         .min_by(|a, b| {
-            let score = |s: &ObservedScrap| (s.x - eng.x).hypot(s.z - eng.z) - (s.credit_value as f32) * 0.14;
+            let score = |s: &ObservedScrap| (s.x - eng.x).hypot(s.z - eng.z) - (s.credit_value as f32) * 0.20;
             score(a).total_cmp(&score(b))
         })
         .copied()

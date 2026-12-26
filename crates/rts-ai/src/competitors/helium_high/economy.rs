@@ -35,7 +35,7 @@ pub fn update_strategic_mode(
     let (my_pow, team_pow, enemy_pow, my_tanks, my_helis, enemy_tanks) = assess_forces(obs);
     let (hx, hz) = mem.home(obs);
     let has_fac = obs.my_buildings.iter().any(|b| b.kind == BuildingKind::Factory && b.is_complete());
-    let is_mech_slot = is_2v2 && obs.player_id % 2 == 0;
+    let is_mech_slot = mem.is_mech_slot();
     let has_any_fac = if is_mech_slot {
         obs.my_buildings.iter().any(|b| b.kind == BuildingKind::Factory)
     } else {
@@ -181,7 +181,7 @@ fn plan_buildings(
         && (if is_2v2 { team_pow } else { my_pow }) >= enemy_pow * 0.90;
     let fac1_done = obs.my_buildings.iter().any(|b| b.kind == BuildingKind::Factory && b.is_complete());
 
-    let is_mech_slot = is_2v2 && obs.player_id % 2 == 0;
+    let is_mech_slot = mem.is_mech_slot();
     let want = if eff_bar == 0 {
         Some((BuildingKind::Barracks, COST_BARRACKS, true))
     } else if is_mech_slot {
@@ -195,10 +195,10 @@ fn plan_buildings(
         } else {
             None
         }
-    } else if eff_heli == 0 {
+    } else if eff_heli == 0 && !mem.opener_helis_done {
         // M7 Air-First meta doctrine: $1400 Helipad (24s!) before $2200 Factory (40s)!
         Some((BuildingKind::Helipad, COST_HELIPAD, true))
-    } else if eff_fac == 0 && (eff_heli >= 1 && (count_live(obs, UnitKind::Helicopter) >= 2 || *budget >= 1800.0)) {
+    } else if eff_fac == 0 && (mem.opener_helis_done || (eff_heli >= 1 && (count_live(obs, UnitKind::Helicopter) >= 2 || *budget >= 1800.0))) {
         Some((BuildingKind::Factory, COST_FACTORY, true))
     } else if eff_fac == 1 && fac1_done && safe_to_tech && ((is_2v2 && income >= 14.5) || (my_derricks >= 3 && income >= 18.0) || *budget >= 1800.0) && *budget >= 1150.0 {
         Some((BuildingKind::Factory, COST_FACTORY, false))
@@ -217,7 +217,11 @@ fn plan_buildings(
             let (hx, hz) = mem.home(obs);
             let (ex, ez) = mem.enemy_anchor(obs);
             let site = crate::geo::find_build_site(obs, kind, hx, hz, ex, ez, 48.0, 2.55)
-                .or_else(|| crate::geo::find_build_site(obs, kind, hx, hz, ex, ez, 72.0, 2.0));
+                .filter(|&(bx, bz)| (bx - hx).hypot(bz - hz) <= 54.0)
+                .or_else(|| {
+                    crate::geo::find_build_site(obs, kind, hx, hz, ex, ez, 72.0, 2.0)
+                        .filter(|&(bx, bz)| (bx - hx).hypot(bz - hz) <= 78.0)
+                });
             if let Some((bx, bz)) = site {
                 let pb = PendingBuild { kind, x: bx, z: bz, eng_id: eng.id, issued_tick: obs.tick };
                 queue.push_sub(
@@ -245,7 +249,7 @@ fn plan_buildings(
     if must_save {
         if (kind == BuildingKind::Helipad || (is_mech_slot && kind == BuildingKind::Factory)) && count_live(obs, UnitKind::Infantry) < 3 {
             0.0
-        } else if !is_mech_slot && kind == BuildingKind::Factory && count_live(obs, UnitKind::Helicopter) < 2 {
+        } else if !is_mech_slot && !mem.opener_helis_done && kind == BuildingKind::Factory && count_live(obs, UnitKind::Helicopter) < 2 {
             0.0
         } else {
             cost
@@ -348,11 +352,21 @@ fn plan_production(
     let mut prod_budget = (*budget - reserve - repair_buf).max(0.0);
 
     let queued_helis: usize = obs.my_buildings.iter().filter(|b| b.kind == BuildingKind::Helipad).map(|b| b.queue_len).sum();
-    let target_helis: usize = if eff_heli == 0 { 0 } else if *budget >= 1100.0 || !fac_complete { 4 } else { 3 };
+    let target_helis: usize = if eff_heli == 0 {
+        0
+    } else if !fac_complete {
+        // Cap pre-Factory Helis at 2 so losses never stall Factory #1 savings (`seed=105`!).
+        2
+    } else if *budget >= 1100.0 {
+        4
+    } else {
+        3
+    };
     let mut need_helis = target_helis.saturating_sub(live_helis + queued_helis);
 
-    // Air-First priority: pump 2-4 Tank-immune Helicopters immediately once Helipad finishes!
-    if eff_heli >= 1 && need_helis > 0 {
+    // Air-First priority: pump 2 Tank-immune Helicopters immediately once Helipad finishes,
+    // then hold credits for Factory #1 once `opener_helis_done` latches!
+    if eff_heli >= 1 && need_helis > 0 && (!mem.opener_helis_done || fac_complete) {
         let (qh, _) = queue_building_units(obs, BuildingKind::Helipad, UnitKind::Helicopter, need_helis, COST_HELI, 4, 9, true, &mut prod_budget, budget, rem_sup, queue);
         need_helis = need_helis.saturating_sub(qh);
     }

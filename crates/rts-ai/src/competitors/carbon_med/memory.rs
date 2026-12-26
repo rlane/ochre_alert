@@ -382,7 +382,8 @@ impl TacticalMemory {
             let live_et = vis_et + shroud_et;
             let hit_tanks = obs.my_units.iter().filter(|u| u.kind == UnitKind::Tank && !u.is_docked() && self.last_hit_tick.get(&u.id).is_some_and(|&t| obs.tick.saturating_sub(t) <= 56)).count();
             let lost_tank = team_tanks < self.staging_prev_tanks && (live_et > 0 || hit_tanks > 0);
-            let unanswered_spotter = vis_et == 0 && self.recent_shell_shooters.len() >= 2 && hit_tanks >= 2 && team_tanks < 8 * tm_n;
+            let unanswered_spotter = vis_et == 0 && self.recent_shell_shooters.len() >= 2 && hit_tanks >= 2
+                && team_tanks < 6 * tm_n && team_tanks <= self.recent_shell_shooters.len().max(self.recent_enemy_tanks) + tm_n;
             let outgunned = (live_et > 0 || hit_tanks > 0)
                 && (live_et >= team_tanks + 2 * tm_n || self.recent_enemy_tanks >= team_tanks + 2 * tm_n || (lost_tank && team_tanks + tm_n <= live_et.max(self.recent_enemy_tanks)));
             if unanswered_spotter || outgunned {
@@ -400,7 +401,7 @@ impl TacticalMemory {
         let own_engs = obs.my_units.iter().filter(|u| u.kind == UnitKind::Engineer).count();
         let home_clear = da >= 1 || (!obs.enemy_units.iter().any(|e| e.kind == UnitKind::Tank && dist_sq(e.x, e.z, hx, hz) < 78.0 * 78.0)
             && !obs.enemy_units.iter().any(|e| e.kind != UnitKind::Engineer && dist_sq(e.x, e.z, hx, hz) < 48.0 * 48.0));
-        if has_t2 && obs.tick >= self.base_attack_until && own_tanks.len() >= 2 && home_clear {
+        if has_t2 && obs.tick >= self.base_attack_until && own_tanks.len() >= 1 && home_clear {
             let owned_d_cnt = obs.oil_derricks.iter().filter(|d| d.team == obs.team_id).count();
             let enemy_d_cnt = obs.oil_derricks.iter().filter(|d| d.team != obs.team_id && d.team != NEUTRAL_ID).count();
             if let Some((d, need_t)) = obs.oil_derricks.iter().filter_map(|d| {
@@ -415,7 +416,7 @@ impl TacticalMemory {
                 let et = obs.enemy_units.iter().filter(|e| e.kind == UnitKind::Tank && dist_sq(e.x, e.z, d.x, d.z) < et_r * et_r).count()
                     + self.recent_shell_shooters.iter().filter(|&&(sx, sz, _)| dist_sq(sx, sz, d.x, d.z) < 50.5 * 50.5).count();
                 let ei = obs.enemy_units.iter().filter(|e| e.kind == UnitKind::Infantry && dist_sq(e.x, e.z, d.x, d.z) < 31.0 * 31.0).count();
-                let min_t = if da >= 1 || (live_owned_steal && et == 0 && ei <= 2) { 2 } else { 5 };
+                let min_t = if live_owned_steal && da >= 1 && et == 0 && ei <= 2 { 1 } else if da >= 1 || (live_owned_steal && et == 0 && ei <= 2) { 2 } else { 5 };
                 let can_spare = (et == 0 && own_tanks.len() >= min_t)
                     || (et <= 1 && own_tanks.len() >= et + 4)
                     || (live_owned_steal && et <= 2 && own_tanks.len() >= et + 3);

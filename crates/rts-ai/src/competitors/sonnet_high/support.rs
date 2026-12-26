@@ -2,13 +2,17 @@
 
 use rts_sim::types::{BuildingKind, FowState, UnitKind};
 
+use crate::apm::CommandPriority;
 use crate::observe::{BotObservation, ObservedUnit};
 
 use super::army::Army;
+use super::micro::{nearest, step};
 use super::orders::{dist, Orders};
 
 /// Tanks below this HP fraction dock in a Factory.
 const DOCK_HP: f32 = 0.45;
+/// A Tank due for repair reverses, rather than turns, while an enemy Tank is this close.
+const BACK_OFF: f32 = 34.0;
 
 impl Army {
     /// Hurt Tanks dock in an idle Factory (50 HP/s) and rejoin the strike once healed.
@@ -62,7 +66,11 @@ impl Army {
         }
         for t in &tanks {
             if self.healing.contains(&t.id) && !t.is_docked() {
-                if let Some(f) = factories
+                // Turning for home in front of their guns shows the rear: back off first.
+                if let Some((a, _)) = nearest(obs, t.x, t.z, BACK_OFF, |e| e.kind == UnitKind::Tank) {
+                    let (x, z) = step(t.x, t.z, a.x, a.z, -11.0);
+                    orders.move_to(obs, CommandPriority::CriticalSurvival, &[*t], x, z);
+                } else if let Some(f) = factories
                     .iter()
                     .min_by(|a, b| dist(a.x, a.z, t.x, t.z).total_cmp(&dist(b.x, b.z, t.x, t.z)))
                 {

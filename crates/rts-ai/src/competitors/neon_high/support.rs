@@ -40,8 +40,14 @@ pub fn micro_support(
     }
 
     // 2. ARTILLERY CALL (850 cr, 50s cd, 8s delay, 6 x 260 dmg shells, 8.5t visible scatter!).
-    let saving_pad = !mem.is_team_mode && mem.enemy_air_active(tick)
-        && !obs.my_buildings.iter().any(|b| b.kind == BuildingKind::Helipad) && my_tanks_n >= 8;
+    let ally_pads = obs.ally_buildings.iter().filter(|b| b.kind == BuildingKind::Helipad).count();
+    let want_pad = if mem.is_team_mode {
+        mem.teammate_rank == 0 && ally_pads == 0 && my_tanks_n >= 6
+    } else {
+        my_tanks_n >= 8
+    };
+    let saving_pad = want_pad && mem.enemy_air_active(tick)
+        && !obs.my_buildings.iter().any(|b| b.kind == BuildingKind::Helipad);
     let arty_min_tanks = if mem.is_team_mode { 7 } else { 8 };
     if !saving_pad && obs.economy.artillery_cooldown_sec <= 3.0 {
         if let Some((x, z)) = find_artillery_target(obs, mem, params.arty_min_value) {

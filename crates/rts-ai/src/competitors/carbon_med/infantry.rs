@@ -106,11 +106,9 @@ fn compute_spotter_destination(obs: &BotObservation<'_>, mem: &mut TacticalMemor
         let t_ids: Vec<u32> = forward_tanks.iter().map(|t| t.id).collect();
         let (obj_x, obj_z) = pick_ground_combat_target(obs, mem, true, is_att_wave);
         let (tcx, tcz) = vanguard_tank_centroid(forward_tanks, &t_ids, if is_att_wave { obj_x } else { opp_x }, if is_att_wave { obj_z } else { opp_z }, home_x, home_z);
-        let shroud_gun = (is_sweeper_2 || is_picket_3).then(|| {
-            mem.recent_shell_shooters.iter().copied()
-                .filter(|&(sx, sz, _)| dist_sq(sx, sz, tcx, tcz) < 62.0 * 62.0)
-                .min_by(|a, b| dist_sq(a.0, a.1, tcx, tcz).total_cmp(&dist_sq(b.0, b.1, tcx, tcz)))
-        }).flatten();
+        let shroud_gun = mem.recent_shell_shooters.iter().copied()
+            .filter(|&(sx, sz, _)| dist_sq(sx, sz, tcx, tcz) < 62.0 * 62.0)
+            .min_by(|a, b| dist_sq(a.0, a.1, tcx, tcz).total_cmp(&dist_sq(b.0, b.1, tcx, tcz)));
         let (aim_x, aim_z) = shroud_gun.map(|(sx, sz, _)| (sx, sz)).unwrap_or_else(|| {
             obs.enemy_units.iter().filter(|e| e.kind == UnitKind::Tank).map(|e| (e.x, e.z))
                 .chain(mem.recent_shell_shooters.iter().map(|&(sx, sz, _)| (sx, sz)))
@@ -120,7 +118,8 @@ fn compute_spotter_destination(obs: &BotObservation<'_>, mem: &mut TacticalMemor
         });
         let lane_sign = if mem.spotter_flank_sign != 0 { mem.spotter_flank_sign as f32 } else { 1.0 };
         let (fan, lead_d) = if shroud_gun.is_some() {
-            (if is_picket_3 { 0.16 * lane_sign } else { -0.16 * lane_sign }, 19.5)
+            let f = if is_picket_3 { 0.0 } else if is_sweeper_2 { -0.20 * lane_sign } else { 0.20 * lane_sign };
+            (f, 21.5)
         } else if is_2v2_spot {
             if is_picket_3 { (0.0, 19.5) } else if is_sweeper_2 { (-0.56 * lane_sign, 22.5) } else { (0.56 * lane_sign, 22.5) }
         } else if is_picket_3 { (0.0, 19.5) }
@@ -422,10 +421,21 @@ fn march_infantry_groups(obs: &BotObservation<'_>, mem: &TacticalMemory, infantr
         if !base_under_threat && attacking_tanks.is_empty() && staging_group.len() >= 3 {
             let sentry_id = staging_group.pop().unwrap();
             if let Some(sentry) = infantry.iter().find(|u| u.id == sentry_id) {
-                let sec = (((obs.tick / 110) as usize) + (obs.player_id as usize * 3)) % 8;
-                let ang = (sec as f32) * (std::f32::consts::TAU / 8.0);
-                let (anc_x, anc_z) = if sec.is_multiple_of(2) { (base_tx, base_tz) } else { (home_x, home_z) };
-                let (sx, sz) = clamp_map(obs, anc_x + ang.cos() * 25.0, anc_z + ang.sin() * 25.0, 7.0);
+                let shroud_sh = (!obs.enemy_units.iter().any(|e| e.kind == UnitKind::Tank)).then(|| {
+                    mem.recent_shell_shooters.iter().copied()
+                        .filter(|&(sx, sz, _)| dist_sq(sx, sz, base_tx, base_tz) < 66.0 * 66.0)
+                        .min_by(|a, b| dist_sq(a.0, a.1, base_tx, base_tz).total_cmp(&dist_sq(b.0, b.1, base_tx, base_tz)))
+                }).flatten();
+                let (sx, sz) = if let Some((sh_x, sh_z, _)) = shroud_sh {
+                    let fan = ((((obs.tick / 90) as i32 + obs.player_id as i32) % 3) - 1) as f32 * 0.34;
+                    let ang = (sh_z - base_tz).atan2(sh_x - base_tx) + fan;
+                    clamp_map(obs, base_tx + ang.cos() * 17.5, base_tz + ang.sin() * 17.5, 7.0)
+                } else {
+                    let sec = (((obs.tick / 110) as usize) + (obs.player_id as usize * 3)) % 8;
+                    let ang = (sec as f32) * (std::f32::consts::TAU / 8.0);
+                    let (anc_x, anc_z) = if sec.is_multiple_of(2) { (base_tx, base_tz) } else { (home_x, home_z) };
+                    clamp_map(obs, anc_x + ang.cos() * 25.0, anc_z + ang.sin() * 25.0, 7.0)
+                };
                 let (px, pz) = find_nearby_stealth_cover(obs, sx, sz, 11, claimed_forest).unwrap_or_else(|| obs.find_nearest_fair_passable(UnitKind::Infantry, sx, sz, 6));
                 mem.push_move(obs, out_cmds, CommandPriority::TacticalMicro, sentry, px, pz, 48, 3.5);
             }

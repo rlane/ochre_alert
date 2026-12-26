@@ -180,9 +180,10 @@ pub fn micro_support_abilities(obs: &BotObservation<'_>, mem: &mut TacticalMemor
     let just_fired_arty = try_call_artillery(obs, mem, home_x, home_z, has_t2, my_active_tanks, banking_major_tech, distinct_allies_sup, team_slot_sup, &mut avail_credits, out_cmds);
     try_call_smoke(obs, mem, home_x, home_z, has_t2, banking_major_tech, avail_credits, out_cmds);
 
-    let just_retreated = obs.tick < mem.regroup_until_tick && obs.tick.saturating_sub(mem.wave_state_tick) <= 24;
-    let just_launched = !mem.committed_attackers.is_empty() && obs.tick.saturating_sub(mem.wave_state_tick) <= 24;
-    let ping_cd = if just_fired_arty.is_some() || just_retreated || just_launched { 42 } else { 420 };
+    let ping_pending_for_wave = mem.wave_state_tick > 0 && !mem.last_ping_tick.is_some_and(|t| t >= mem.wave_state_tick);
+    let just_retreated = obs.tick < mem.regroup_until_tick && obs.tick.saturating_sub(mem.wave_state_tick) <= 68 && ping_pending_for_wave;
+    let just_launched = !mem.committed_attackers.is_empty() && obs.tick.saturating_sub(mem.wave_state_tick) <= 68 && ping_pending_for_wave;
+    let ping_cd = if just_fired_arty.is_some() || just_retreated || just_launched { 40 } else { 420 };
     if has_teammate(obs) && mem.last_ping_tick.is_none_or(|t| obs.tick.saturating_sub(t) >= ping_cd) {
         let base_att = obs.enemy_units.iter().find(|e| e.kind != UnitKind::Engineer && obs.my_buildings.iter().any(|b| b.kind.is_production() && dist_sq(e.x, e.z, b.x, b.z) < 34.0 * 34.0));
         let ping_choice = if just_retreated { Some((MapPingKind::Repair, home_x, home_z)) }

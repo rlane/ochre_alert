@@ -206,7 +206,7 @@ fn try_tank_fire_or_siege(ctx: &TankCtx<'_>, mem: &TacticalMemory, tank: &Observ
         let cos_a = fx * ((sx - e.x) / d) + fz * ((sz - e.z) / d);
         if cos_a < -0.707 { -22.0 } else if cos_a < 0.707 { -11.0 } else { 0.0 }
     };
-    let ally_engaged = ctx.team_tanks.iter().any(|o| o.id != tank.id && dist_sq(o.x, o.z, tank.x, tank.z) < 25.0 * 25.0 && obs.enemy_units.iter().any(|et| et.kind == UnitKind::Tank && dist_sq(o.x, o.z, et.x, et.z) <= 48.8 * 48.8));
+    let ally_engaged = ctx.team_tanks.iter().any(|o| o.id != tank.id && dist_sq(o.x, o.z, tank.x, tank.z) < 44.0 * 44.0 && obs.enemy_units.iter().any(|et| et.kind == UnitKind::Tank && dist_sq(o.x, o.z, et.x, et.z) <= 48.8 * 48.8));
     let prio_unit = obs.enemy_units.iter().filter(|e| {
         let d2 = dist_sq(tank.x, tank.z, e.x, e.z);
         let max_r = if e.kind == UnitKind::Tank && !enemy_prod_in_range && (is_attacker || defending_own_bldg || ally_engaged) { (my_cr + 8.5).max(56.5) } else { my_cr };

@@ -217,7 +217,7 @@ impl Army {
                 && o.hp > o.max_hp * 0.55
                 && dist(o.x, o.z, u.x, u.z) < 16.0
         });
-        if hp < 0.35 && covered {
+        if hp < 0.55 && covered {
             if let Some((a, _)) = armor {
                 let (x, z) = step(u.x, u.z, a.x, a.z, -9.0);
                 let (x, z) = obs.find_nearest_fair_passable(UnitKind::Tank, x, z, 6);

@@ -77,9 +77,12 @@ pub fn micro_pincer_assault(
     }
 
     let enemy_bazookas_at_target = obs.enemy_units.iter().filter(|e| {
-        e.kind == UnitKind::Infantry && (e.is_fortified() || e.is_garrisoned()) && dist_sq(e.x, e.z, target.0, target.1) <= 38.0 * 38.0
+        e.kind == UnitKind::Infantry
+            && (e.is_fortified() || e.is_garrisoned() || !e.is_moving())
+            && (dist_sq(e.x, e.z, target.0, target.1) <= 38.0 * 38.0
+                || dist_sq(e.x, e.z, cx, cz) <= 36.0 * 36.0)
     }).count();
-    let close_dist = if enemy_bazookas_at_target >= 3 { params.standoff_dist.clamp(37.0, 42.0) } else { (params.standoff_dist - 4.0).clamp(28.0, 38.0) };
+    let close_dist = if enemy_bazookas_at_target >= 2 { params.standoff_dist.clamp(37.0, 42.0) } else { (params.standoff_dist - 4.0).clamp(28.0, 38.0) };
     let has_visible_target = obs.enemy_units.iter().any(|e| dist_sq(e.x, e.z, target.0, target.1) < 35.0 * 35.0)
         || obs.enemy_buildings.iter().any(|b| dist_sq(b.x, b.z, target.0, target.1) < 35.0 * 35.0);
 

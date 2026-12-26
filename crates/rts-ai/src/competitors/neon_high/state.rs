@@ -129,6 +129,8 @@ pub struct Memory {
     /// Air-threat memory: last tick an enemy Helicopter or Helipad was spotted.
     pub enemy_air_seen_tick: u32,
     pub enemy_helipad_seen: bool,
+    /// Last tick we observed heavy enemy Infantry/Bazooka mass (>= 5 Infantry tracked).
+    pub enemy_inf_heavy_tick: u32,
 }
 
 impl Memory {
@@ -136,6 +138,11 @@ impl Memory {
     #[inline]
     pub fn enemy_air_active(&self, tick: u32) -> bool {
         self.enemy_air_seen_tick > 0 && tick.saturating_sub(self.enemy_air_seen_tick) <= 4800
+    }
+    /// Returns true if heavy enemy Infantry/Bazooka mass was observed within the last 150s.
+    #[inline]
+    pub fn enemy_inf_heavy(&self, tick: u32) -> bool {
+        self.enemy_inf_heavy_tick > 0 && tick.saturating_sub(self.enemy_inf_heavy_tick) <= 3000
     }
     pub fn record_admitted(&mut self, cmds: &[rts_sim::PlayerCommand], tick: u32) {
         for cmd in cmds {
@@ -247,6 +254,10 @@ impl Memory {
                 || (tick.saturating_sub(tr.last_seen_tick) <= 240
                     && obs.fow_at(tr.x, tr.z) != rts_sim::types::FowState::Visible)
         });
+        let tracked_inf = self.enemy_units.values().filter(|e| e.kind == UnitKind::Infantry).count();
+        if tracked_inf >= if self.is_team_mode { 6 } else { 5 } {
+            self.enemy_inf_heavy_tick = tick;
+        }
 
         let live_eb_ids: BTreeSet<u32> = obs.enemy_buildings.iter().map(|b| b.id).collect();
         for eb in &obs.enemy_buildings {

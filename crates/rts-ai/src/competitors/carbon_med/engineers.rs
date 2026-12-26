@@ -11,14 +11,19 @@ use super::placement::{desired_next_building, find_build_site_with_fallback, tea
 use super::recon::{clamp_map, dist_sq, has_complete_t2, opp_base, pick_own_half_fow_frontier, step_clamped, vanguard_tank_centroid};
 
 /// Checks whether a point is outside enemy rifle/bazooka threat and screened from enemy Tank cannons.
-pub fn is_point_safe_for_field_medic(obs: &BotObservation<'_>, px: f32, pz: f32) -> bool {
+pub fn is_point_safe_for_field_medic(obs: &BotObservation<'_>, mem: &TacticalMemory, px: f32, pz: f32) -> bool {
+    let tank_screened = |ex: f32, ez: f32, d2: f32| obs.my_units.iter().chain(obs.ally_units.iter())
+        .any(|t| t.kind == UnitKind::Tank && !t.is_docked() && t.hp > t.max_hp * 0.50 && dist_sq(t.x, t.z, ex, ez) + 20.0 < d2);
     !obs.enemy_units.iter().any(|e| match e.kind {
         UnitKind::Engineer => false,
         UnitKind::Tank => {
             let d2 = dist_sq(e.x, e.z, px, pz);
-            d2 < 35.5 * 35.5 || (d2 < 48.8 * 48.8 && !obs.my_units.iter().chain(obs.ally_units.iter()).any(|t| t.kind == UnitKind::Tank && !t.is_docked() && t.hp > t.max_hp * 0.50 && dist_sq(t.x, t.z, e.x, e.z) + 20.0 < d2))
+            d2 < 35.5 * 35.5 || (d2 < 48.8 * 48.8 && !tank_screened(e.x, e.z, d2))
         }
         _ => dist_sq(e.x, e.z, px, pz) < 23.5 * 23.5,
+    }) && !mem.recent_shell_shooters.iter().any(|&(sx, sz, _)| {
+        let d2 = dist_sq(sx, sz, px, pz);
+        d2 < 35.5 * 35.5 || (d2 < 49.2 * 49.2 && !tank_screened(sx, sz, d2))
     })
 }
 
@@ -29,6 +34,8 @@ fn enemy_blocks_eng_path(obs: &BotObservation<'_>, mem: &TacticalMemory, px: f32
         UnitKind::Tank => dist_sq(e.x, e.z, px, pz) < tr * tr || dist_sq(e.x, e.z, mx, mz) < mtr * mtr,
         UnitKind::Engineer => false,
         _ => dist_sq(e.x, e.z, px, pz) < or_r * or_r || dist_sq(e.x, e.z, mx, mz) < mor_r * mor_r,
+    }) || mem.recent_shell_shooters.iter().any(|&(sx, sz, _)| {
+        dist_sq(sx, sz, px, pz) < tr * tr || dist_sq(sx, sz, mx, mz) < mtr * mtr
     }) || mem.pending_noises.iter().any(|n| {
         let r = if n.kind == ProjectileKind::TankShell { tr } else { or_r };
         dist_sq(n.x, n.z, px, pz) < r * r || dist_sq(n.x, n.z, mx, mz) < (r * 0.85).powi(2)
@@ -38,7 +45,7 @@ fn enemy_blocks_eng_path(obs: &BotObservation<'_>, mem: &TacticalMemory, px: f32
 /// Picks the highest-priority wounded friendly or allied Tank safe for field repair.
 fn pick_medic_tank<'a>(obs: &'a BotObservation<'_>, mem: &TacticalMemory, eng: &ObservedUnit, prev_work_t: Option<u32>, hp_mul: f32, own_pen: f32, in_range: impl Fn(&ObservedUnit) -> bool) -> Option<&'a ObservedUnit> {
     obs.my_units.iter().chain(obs.ally_units.iter())
-        .filter(|t| t.kind == UnitKind::Tank && !t.is_docked() && !mem.docking_vehicles.contains_key(&t.id) && t.hp < t.max_hp * hp_mul && in_range(t) && is_point_safe_for_field_medic(obs, t.x, t.z))
+        .filter(|t| t.kind == UnitKind::Tank && !t.is_docked() && !mem.docking_vehicles.contains_key(&t.id) && t.hp < t.max_hp * hp_mul && in_range(t) && is_point_safe_for_field_medic(obs, mem, t.x, t.z))
         .min_by(|a, b| {
             let sc = |u: &ObservedUnit| (u.hp / u.max_hp.max(1.0)) * 25.0 + dist_sq(eng.x, eng.z, u.x, u.z).sqrt() * 0.4
                 + if u.owner == obs.player_id { 0.0 } else { own_pen } + if prev_work_t == Some(u.id) { -18.0 } else { 0.0 };
@@ -70,6 +77,8 @@ fn handle_survival_and_base_builds(obs: &BotObservation<'_>, mem: &TacticalMemor
             UnitKind::Tank => dist_sq(e.x, e.z, eng.x, eng.z) < 50.0 * 50.0 && !screened_from(e.x, e.z),
             UnitKind::Engineer => false,
             _ => dist_sq(e.x, e.z, eng.x, eng.z) < 21.0 * 21.0,
+        }) || mem.recent_shell_shooters.iter().any(|&(sx, sz, _)| {
+            dist_sq(sx, sz, eng.x, eng.z) < 50.2 * 50.2 && !screened_from(sx, sz)
         }) || mem.pending_noises.iter().any(|n| {
             let lim = if n.kind == ProjectileKind::TankShell { 50.5_f32 } else { 20.5 };
             dist_sq(n.x, n.z, eng.x, eng.z) < lim * lim && (n.kind != ProjectileKind::TankShell || !screened_from(n.x, n.z))
@@ -162,6 +171,9 @@ fn try_assign_scrap_or_derrick(obs: &BotObservation<'_>, mem: &TacticalMemory, e
                     ds2 < 33.5 * 33.5 || dm2 < 33.5 * 33.5 || ((ds2 < 48.8 * 48.8 || dm2 < 46.5 * 46.5) && !tank_screened(e.x, e.z, ds2.min(dm2)))
                 }
                 _ => dist_sq(e.x, e.z, s.x, s.z) < 22.0 * 22.0 || dist_sq(e.x, e.z, mx, mz) < 18.0 * 18.0,
+            }) || mem.recent_shell_shooters.iter().any(|&(sx, sz, _)| {
+                let (ds2, dm2) = (dist_sq(sx, sz, s.x, s.z), dist_sq(sx, sz, mx, mz));
+                ds2 < 34.5 * 34.5 || dm2 < 34.5 * 34.5 || ((ds2 < 49.0 * 49.0 || dm2 < 47.0 * 47.0) && !tank_screened(sx, sz, ds2.min(dm2)))
             }) || obs.enemy_buildings.iter().any(|b| b.kind.is_production() && dist_sq(b.x, b.z, s.x, s.z) < 24.0 * 24.0);
             if (is_home_guard && dh2 > 56.0 * 56.0) || scrap_blocked { return false; }
             if obs.ally_units.iter().any(|a| a.kind == UnitKind::Engineer && dist_sq(a.x, a.z, s.x, s.z) < (24.0 * 24.0_f32).min(dist_sq(eng.x, eng.z, s.x, s.z) * 0.72)) { return false; }
@@ -257,7 +269,7 @@ fn micro_medic_escort_or_idle(obs: &BotObservation<'_>, mem: &TacticalMemory, en
             (raw_x, raw_z) = clamp_map(obs, raw_x + ux * 7.5, raw_z + uz * 7.5, 8.0);
         }
         let (fx, fz) = obs.find_nearest_fair_passable(UnitKind::Engineer, raw_x, raw_z, 6);
-        if is_point_safe_for_field_medic(obs, fx, fz) && mem.last_artillery_strike.is_none_or(|(ax, az, _)| dist_sq(fx, fz, ax, az) >= 18.0 * 18.0) {
+        if is_point_safe_for_field_medic(obs, mem, fx, fz) && mem.last_artillery_strike.is_none_or(|(ax, az, _)| dist_sq(fx, fz, ax, az) >= 18.0 * 18.0) {
             if !eng.auto_mode_enabled { out_cmds.push(PrioritizedCmd::auto_mode(obs.player_id, eng.id, true, fx, fz, 18.0)); }
             else { mem.push_move(obs, out_cmds, CommandPriority::ArmyMovement, eng, fx, fz, 76, 7.2); }
             assigned.insert(eng.id);

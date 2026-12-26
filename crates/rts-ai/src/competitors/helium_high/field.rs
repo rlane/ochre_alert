@@ -270,7 +270,7 @@ pub fn assign_no_overkill_targets(
             let hp_frac = (r_hp.max(1.0) / e.max_hp.max(1.0)).clamp(0.05, 1.0);
             let type_score = match e.kind {
                 UnitKind::Tank => if prefer_armor { 28.0 } else { 14.0 },
-                UnitKind::Helicopter => if prefer_armor { 18.0 } else { 24.0 },
+                UnitKind::Helicopter => continue, // Tank cannons cannot hit airborne Helicopters!
                 UnitKind::Engineer => 15.0,
                 UnitKind::Infantry => {
                     if e.is_fortified() || e.is_garrisoned() {

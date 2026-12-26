@@ -149,14 +149,18 @@ fn queue_heavy_vehicles(st: &mut PlanState<'_>, mem: &TacticalMemory, out_cmds: 
 fn queue_barracks_units(st: &mut PlanState<'_>, mem: &TacticalMemory, need_reserve_heli: bool, need_reserve_tank: bool, out_cmds: &mut Vec<PrioritizedCmd>) {
     let obs = st.obs;
     let opening_armor = !mem.seen_own_tank_ids.is_empty() || (st.tank_count + st.factory_queued >= 1) || st.heli_count >= 2;
-    let base_inf_cap = if st.is_2v2 {
+    let armor_war_tempo = !st.enemy_air && mem.recent_enemy_inf < 12 && st.bc.complete_factories < 2 && st.budget < 720.0
+        && (st.is_2v2 || mem.recent_enemy_tanks >= 1 || !mem.recent_shell_shooters.is_empty());
+    let base_inf_cap = if armor_war_tempo {
+        6
+    } else if st.is_2v2 {
         if st.tank_count >= 10 { st.params.infantry_screen_cap.min(11).max(8) } else { st.params.infantry_screen_cap.min(9).max(7) }
     } else if st.tank_count >= 12 { (st.params.infantry_screen_cap + 2).min(14).max(11) } else { st.params.infantry_screen_cap.max(9) };
     let max_mode_cap = (if st.is_2v2 { 11 } else { 15 }).max(base_inf_cap);
     let mode_inf_cap = if mem.recent_enemy_inf >= 14 { (mem.recent_enemy_inf * 3 / 5).clamp(base_inf_cap, max_mode_cap) } else { base_inf_cap };
     let aa_extra = if st.enemy_air { (mem.peak_enemy_air_seen + 1).clamp(2, 4) } else { 0 };
     let emergency_inf_floor = if st.enemy_air && mem.recent_enemy_tanks == 0 { (mem.peak_enemy_air_seen * 2 + 4).clamp(7, 11) }
-        else if st.has_factory && opening_armor { (if st.is_2v2 { 6 } else { 7 }) + aa_extra.min(2) }
+        else if st.has_factory && opening_armor { (if armor_war_tempo { 4 } else if st.is_2v2 { 6 } else { 7 }) + aa_extra.min(2) }
         else if st.enemy_air { 6 } else { 3 };
     let desired_inf_screen = if st.enemy_air && mem.recent_enemy_tanks == 0 && st.tank_count < 6 { (mem.peak_enemy_air_seen * 2 + 4).clamp(7, 12) }
         else if st.has_factory && opening_armor {
@@ -169,16 +173,17 @@ fn queue_barracks_units(st: &mut PlanState<'_>, mem: &TacticalMemory, need_reser
     let empty_fac_prio = st.has_factory && st.factory_queued == 0 && need_reserve_tank;
     let screen_exempt_cap = desired_inf_screen;
     let min_inf_heavy = if empty_fac_prio {
-        if (st.serious_emergency && st.tank_count == 0) || st.enemy_air { 3 }
+        if (st.serious_emergency && st.tank_count == 0) || st.enemy_air || armor_war_tempo { 3 }
         else if st.is_2v2 { if st.tank_count >= 8 { 7 } else if st.tank_count >= 3 { 6 } else if st.tank_count >= 1 { 5 } else { 3 } }
         else if st.tank_count >= 8 { 6 } else if st.tank_count >= 2 { 5 } else { 2 }
     } else if !st.is_2v2 && st.has_factory && opening_armor && !st.enemy_air && st.tank_count <= 1 {
         2
     } else { emergency_inf_floor };
-    let pipe_inf_goal = 5.min(screen_exempt_cap.min(desired_inf_screen));
+    let pipe_inf_goal = (if armor_war_tempo { 4 } else { 5 }).min(screen_exempt_cap.min(desired_inf_screen));
+    let low_pipe_income = armor_war_tempo && obs.economy.passive_income_per_sec < 24.5;
     let heavy_reserve = if st.allow_heavy && eff_inf_now >= min_inf_heavy {
         if need_reserve_heli && (st.heli_count == 0 || st.factory_queued > 0) { UnitKind::Helicopter.credit_cost() as f32 }
-        else if need_reserve_tank { if st.factory_queued == 0 { UnitKind::Tank.credit_cost() as f32 } else if opening_armor && eff_inf_now < pipe_inf_goal { 0.0 } else { 350.0 } }
+        else if need_reserve_tank { if st.factory_queued == 0 || low_pipe_income { UnitKind::Tank.credit_cost() as f32 } else if opening_armor && eff_inf_now < pipe_inf_goal { 0.0 } else { 350.0 } }
         else if need_reserve_heli { UnitKind::Helicopter.credit_cost() as f32 } else { 0.0 }
     } else { 0.0 };
 
@@ -232,7 +237,7 @@ fn queue_barracks_units(st: &mut PlanState<'_>, mem: &TacticalMemory, need_reser
         let can_afford_eng = if free_respawn { false }
             else if st.effective_eng == 0 || (st.has_t2 && st.effective_eng < 2) { st.budget >= eng_cost }
             else if st.has_t2 && st.effective_eng < desired_engs && st.support_reserve <= 0.0 && (capturable_derricks >= 1 || !obs.visible_scrap.is_empty() || st.tank_count >= 5 || st.bc.factories >= 2) {
-                st.budget >= eng_cost && ((st.factory_queued >= 1 && (st.effective_eng < 3 || st.budget >= eng_cost + 40.0)) || st.budget >= UnitKind::Tank.credit_cost() as f32 + eng_cost)
+                st.budget >= eng_cost && ((st.factory_queued >= 1 && (!low_pipe_income || st.factory_queued >= 2 || st.budget >= 360.0) && (st.effective_eng < 3 || st.budget >= eng_cost + 40.0)) || st.budget >= UnitKind::Tank.credit_cost() as f32 + eng_cost)
             } else if empty_fac_prio { (st.avail - heavy_reserve - st.support_reserve).max(0.0) >= eng_cost }
             else if !st.has_t2 && st.effective_eng < desired_engs { st.budget >= eng_cost && (st.saving_for_tech <= 0.0 || st.budget < 1800.0) }
             else { (st.avail - heavy_reserve - st.support_reserve).max(0.0) >= eng_cost };

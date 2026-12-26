@@ -24,6 +24,8 @@ pub struct Economy {
     pub(super) params: Params,
     pub(super) job: Option<Job>,
     pub(super) failed_sites: Vec<(f32, f32)>,
+    /// Engineers already told to repair on their own.
+    pub(super) auto: std::collections::BTreeSet<u32>,
 }
 
 pub(super) fn count(obs: &BotObservation<'_>, kind: BuildingKind) -> usize {
@@ -62,6 +64,7 @@ impl Economy {
             params,
             job: None,
             failed_sites: Vec::new(),
+            auto: Default::default(),
         }
     }
 

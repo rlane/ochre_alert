@@ -149,7 +149,7 @@ fn step_spotter(
             PlayerCommand::HoldFire { player_id: obs.player_id, unit_ids: vec![inf.id], enable: Some(want_hf) },
         );
     }
-    if armor_threat <= 50.0 && !inf.is_fortified() && !inf.is_fortifying() {
+    if armor_threat <= 36.0 && !inf.is_fortified() && !inf.is_fortifying() {
         fortify_batch.push(inf.id);
         return;
     }
@@ -167,8 +167,8 @@ fn step_spotter(
 }
 
 fn step_screen_unit(obs: &BotObservation<'_>, mem: &TacticalMemory, field: &InfluenceField, inf: ObservedUnit, fortify_batch: &mut Vec<u32>, screen_group: &mut Vec<u32>, queue: &mut CmdQueue) {
-    let armor_close = nearest_enemy_combat(obs, inf.x, inf.z, 51.0).is_some_and(|(e, _)| matches!(e.kind, UnitKind::Tank | UnitKind::Helicopter));
-    if !inf.is_fortified() && !inf.is_fortifying() && mem.ready(inf.id, obs.tick, 22) && (armor_close || field.threat_at(inf.x, inf.z) >= 2.2) {
+    let armor_close = nearest_enemy_combat(obs, inf.x, inf.z, 38.0).is_some_and(|(e, _)| matches!(e.kind, UnitKind::Tank | UnitKind::Helicopter));
+    if !inf.is_fortified() && !inf.is_fortifying() && mem.ready(inf.id, obs.tick, 22) && (armor_close || field.threat_at(inf.x, inf.z) >= 3.2) {
         fortify_batch.push(inf.id);
         return;
     }

@@ -14,7 +14,7 @@
 - `picket.rs` — `HoldFire` spotters ahead of the holding line; `pickets`, `post`, `cover_near`
 - `army.rs` — reserve post (`rally`), strike, retreat; `run`, `decide`, `objective`
 - `micro.rs` — per-unit combat, waiting Tanks form a line facing the enemy; `control`, `tank`, `sidestep`
-- `support.rs` — Tank dock repair and artillery; `docking`, `artillery`
+- `support.rs` — Tank dock repair (reverses out of enemy reach first) and artillery; `docking`, `artillery`
 - `thoughts.rs` — what the bot says about its strategy (reads state only); `Mind::reflect`, `LINES`
 
 ## History (R17-R21, `mini` 64 games)
@@ -68,12 +68,23 @@ Rejected (2v2): ignore lone enemy Engineers as intruders (opus -17, chasing them
 Derricks); `DOCK_HP` 0.0 / 0.3 (-8) and 0.6 (+1); dock only when near and unchased (-8); team
 `forward_hold` 0.38 (-3).
 
-## Next (Round 25)
-- Most lost Tanks die on the way to repair (debug print of last position); a safer repair trip
-  (reverse first, or Engineer field repair) may pay, but plain distance limits did not.
-- In the t=300-480 window 2v2 Tank counts stall at 3-5 per bot: the post still flips between home
-  and midfield when the known enemy Tank count crosses `need`. Try a minimum dwell time.
-- Test `TEAM_SCREEN` against the boss's 28 Infantry.
+## Round 25 (paired `ab --suite screen`; boss + prev1, 32 games per mode)
+Trace: most Tanks died on the way to repair with an enemy Tank 26-31 tiles away, rear turned.
+| Shipped (2v2, cumulative) | Result |
+| :--- | :--- |
+| Due for repair and enemy Tank within 34: reverse 11 tiles instead of docking | 13.3% -> 20.0% |
+| `EngineerAutoMode` auto_repair on every Engineer (field repair to 50%) | -> 25.4% (boss 4 -> 19) |
+| Tanks below 55% (was 35%) back behind a healthier one | -> 31.3% |
+
+Together in 1v1: 25.0% -> 33.0%. Against opus + flanker: 2v2 +4.8, 1v1 -0.6 (opus line -10).
+Rejected (2v2): early joint strike at t=270-420 s when 2:1 on Tanks (-8); `TEAM_SCREEN` 3 (-6);
+team `forward_hold` 0.40 (-15) / 0.52 (-7); `BACK_OFF` 46 (-2); `DOCK_HP` 0.35 (-11) / 0.6 (-14);
+pull-back below 70% (-13); lower hold-post hysteresis (no effect at all).
+
+## Next (Round 26)
+- The opus line in 1v1 lost ground: trace `hof:prev2` 1v1 first.
+- Enemy still ends with far more Tanks: measure Factory idle time and Infantry/Engineer spend.
+- A second Factory in 1v1 once Derricks are held; test `TEAM_SCREEN` against mass Infantry.
 
 ## Older findings (R6-R16)
 - Flank sweepers replaced without limit cost ~50 Infantry a game; now 3 losses with growing delay.

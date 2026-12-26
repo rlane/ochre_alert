@@ -154,7 +154,7 @@ pub fn march_attack_tanks(obs: &BotObservation<'_>, mem: &TacticalMemory, tanks:
     let mut facing = facing;
     if distinct_allies >= 1 && obs.ally_units.iter().any(|a| a.kind == UnitKind::Tank && dist_sq(a.x, a.z, fx, fz) < 68.0 * 68.0) {
         let wing_side = if team_slot.is_multiple_of(2) { -1.0 } else { 1.0 };
-        let (wx, wz) = clamp_map(obs, fx - facing.sin() * wing_side * 24.5, fz + facing.cos() * wing_side * 24.5, 5.0);
+        let (wx, wz) = clamp_map(obs, fx - facing.sin() * wing_side * 16.0, fz + facing.cos() * wing_side * 16.0, 5.0);
         let (pwx, pwz) = obs.find_nearest_fair_passable(UnitKind::Tank, wx, wz, 6);
         if obs.is_fair_passable(UnitKind::Tank, pwx, pwz) {
             (fx, fz) = (pwx, pwz);

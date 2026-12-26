@@ -183,12 +183,12 @@ fn pick_defensive_or_staging_target(obs: &BotObservation<'_>, mem: &TacticalMemo
         }
     }
     let team_tanks_now = obs.my_units.iter().chain(obs.ally_units.iter()).filter(|u| u.kind == UnitKind::Tank && !u.is_docked()).count();
-    let inf_raider_cap = if has_teammate(obs) { 2 } else { 5 };
+    let inf_raider_cap = 5;
     if !prefer_buildings && !mem.enemy_rush_detected && team_tanks_now < inf_raider_cap {
         if let Some(raider) = obs.enemy_units.iter().filter(|e| {
             (mem.recent_enemy_inf < 8 || e.kind == UnitKind::Engineer) && obs.oil_derricks.iter().any(|d| {
                 (d.team == obs.team_id || (d.is_capturing() && d.garrison_count == obs.team_id) || d.team == NEUTRAL_ID)
-                    && dist_sq(d.x, d.z, home_x, home_z) <= 105.0 * 105.0 && dist_sq(e.x, e.z, d.x, d.z) <= 29.0 * 29.0
+                    && dist_sq(d.x, d.z, home_x, home_z) <= 118.0 * 118.0 && dist_sq(e.x, e.z, d.x, d.z) <= 29.0 * 29.0
                     && obs.enemy_units.iter().filter(|o| dist_sq(o.x, o.z, d.x, d.z) <= 30.0 * 30.0).count() <= 3
             })
         }).min_by(|a, b| dist_sq(a.x, a.z, home_x, home_z).total_cmp(&dist_sq(b.x, b.z, home_x, home_z))) {

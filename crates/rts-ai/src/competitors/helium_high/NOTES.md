@@ -4,9 +4,9 @@
 - `genome.json` — Clean epoch-1 genome file (`round: 0, epoch: 1, genes: {}`; never hand-tuned).
 - `cmd.rs` — Priority-sorted `CmdQueue` applying deferred `CmdEffect`s only to APM-admitted commands (clears `arty_save_until` on sent Artillery).
 - `field.rs` — `16x16` FoW-safe `InfluenceField`, Bayesian unseen-enemy power prior, asymmetric Lanchester combat math, `nok_nc` overkill-preventing Tank focus fire, `off_axis_flanker` & `threat_facing_from`.
-- `memory.rs` — `TacticalMemory`, unit roles, `PendingBuild`, gunfire noise log, `danger_zones`, Tank facing inference, `peak_enemy_power`, `is_2v2` latch, mode hysteresis.
+- `memory.rs` — `TacticalMemory`, unit roles, `PendingBuild`, gunfire noise log, `danger_zones`, Tank facing inference, `peak_enemy_power`, `is_2v2`/`is_mech_anchor` latch, `opener_helis_done`, mode hysteresis.
 - `intel.rs` — FoW-safe `assess_forces` (2v2 ally weight), `is_safe_for_engineer`, armor-first `pick_focus_target`, Artillery clustering, Derrick/scout pickers.
-- `economy.rs` — Strategic mode state machine, **Air-First 1v1** (`Barracks -> $1400 Helipad -> 2+ Helis -> Factory`) and **2v2 `Mech+Air` role split** (`player_id % 2 == 0` anchors `Factory`, odd opens `Helipad`), `pending_build` + sticky `arty_save_until` reserves.
+- `economy.rs` — Strategic mode state machine, **Air-First 1v1** (`Barracks -> $1400 Helipad -> 2 Helis -> Factory` via `opener_helis_done`) and **2v2 `Mech+Air` role split** (lowest team `player_id` anchors `Factory`), distance-guarded `find_build_site`, `pending_build` + sticky `arty_save_until` reserves.
 - `engineers.rs` — Retreat (`danger_zones`), role-aware pre-tech recall (`$1050` Air / `$1650` Mech), build assist, repair, combat medic, scrap-first salvage, Derricks, auto-mode.
 - `infantry.rs` — Lateral-first scouts, corner-scout recall, forward garrisons, `2` `HoldFire` stealth spotters, batched `49t` armor `Fortify`, anti-stealth sweeps.
 - `armor.rs` — `motion.rs`-verified `<= 10.8t` Tank reverse cone, `48t`-safe Factory dock, `FormationMove` concave unblocking, range-safe focus-fire, `2`-Tank oil raids.
@@ -14,52 +14,34 @@
 - `thoughts.rs` — Aerospace/recon commander persona (`Mind`) powered by `crate::narrator`.
 - `META_STRATEGY.md` — **Read first:** timeless meta-learning loop, verified `rts-sim` mechanics, architectural principles, and guardrails.
 
-## Active State (Round 22, HEAD `6c0f672`, `3,231` lines excl. `thoughts.rs`, max file `455`)
-- **PFSP A/B baseline command:** `scripts/arena-worker.sh helium_high ab --ref 6c0f672 --suite screen --mode 1v1 --opponents hof:prev1,bot:opus_med,bot:sonnet_high,exp:flanker,exp:ambush` *(Round 22 used `--ref 5c3ea2e`, baseline **`15.8%`**).*
-- **Progression:**
-  - `13e0175` -> `22b7f56` clean-slate rewrite: `1.8% -> 17.0% (+15.2%, z=+3.48)`.
-  - `5c3ea2e` (**v26**): `final-check` `17.0% -> 24.0% (+7.0%, z=+1.60)`; 80g 1v1 PFSP baseline **`15.8%`**.
-  - `963fb95` (**M2**): `field.rs` + 8 audit fixes (`-1,019L`): PFSP **`28.4% (+12.5%, z=+3.04)`** (`hof:prev1 41.1%`, `2v2 38.1%`).
-  - `b3004af` (**M6**): `42t` Tank focus cadence: PFSP `25.8% (+10.0%, z=+2.24)` — best Mech-First vs `hof:prev1` (**`47.9%`**, `opus_med 28.1%`).
-  - `f0aacd0` (**M7**): **Air-First `$1400` Helipad opener**: PFSP **`45.6% (+29.8% ± 5.6%, z=+5.28, +12 wins)`**.
-  - `6c0f672` (**M14**): Clean `M7` (1v1 byte-identical) + minimal 2v2 `Mech+Air` slot split (`+29/-6L` in `economy.rs`/`engineers.rs`).
+## Active State (Round 25, base `44630ef`, total well under cap, `0` warnings)
+- **Round 25 baseline (`check` / `check2v2`, 32g each vs `hof_r24_neon` / `neon_high`):**
+  - 1v1 vs `hof_r24_neon`: **`23.8%`** (7-23-2, Elo `-202.4`, `fac1=333.5s` vs `157.2s`, `scrap=1378` vs `3617`, `spot=5538d` vs `11011d`).
+  - 2v2 vs `hof_r24_neon`: **`15.6%`** (5-27-0, Elo `-293.0`, `BldFail=11`, `scrap=1603` vs `3940`); vs `neon_high`: `21.9%` (7-25-0).
+  - FREE `drill` vs `hof_r24_neon`: **`28.9–29.3%`** (`tank_concave 33–40%`, `urban_skirmish 13–17%`).
+- **Root causes found in Round 25 traces (`seed=105` 1v1, `seed=200101` 2v2):**
+  1. **2v2 role-split parity bug:** Team 0 is `player_id 0, 2` (both even) and Team 1 is `1, 3` (both odd), so `player_id % 2 == 0` gave BOTH teammates the same role (`H=0` double Factory on Team 0; double Air on Team 1).
+  2. **R25 `crate::geo::find_build_site` fallback:** returns up to 120t away with 0 spacing if `max_radius` misses; added distance guards (`<=54t` / `<=78t`).
+  3. **Tank-vs-Heli bug:** `field.rs::assign_no_overkill_targets` ranked airborne `Helicopter`s as Tank targets (`18.0`).
+  4. **Helipad-first Factory stall (`seed=105` `fac1=none`):** when a Heli died to `neon_high`'s Bazookas, `count_live(Helicopter) < 2` dropped `must_save` back to `0.0`, endlessly buying replacement Helis instead of saving `$2200` for Factory #1.
+  5. **Combat micro:** Infantry fortified at `50–51t` (too far for `31t` Bazooka / `27t` vision); engaged `LOF_BLOCKED` sent `FormationMove` dragging the whole line; Tank dock required no enemy within `50t`; Engineer scrap reclaim was overly cautious (`1378` vs `3617 cr`).
 
-### Round 22 Reverted Dead Ends (Do Not Repeat Blindly)
-- **M3** (`48t` auto-reclaim / relaxed scrap safety): `26.4%` — hurt Engineer survival.
-- **M4** (`inf_target_cap=10`, floor `6`): `23.0%` — Artillery punished Inf clumps (`hof:prev1 41.1% -> 22.2%`).
-- **M5** (late Helipad at `5T`): `19.1%` — paused `Fac1`, army credits `-$3,087` for `0.2H`.
-- **M8** (pre-`Fac1` `Helipad #2` + `68%` reload): `40.8%` — stalled `Fac1` past `358s`/`none`.
-- **M9** (2v2 double Air-First): `2v2 hof:prev1 12.5%` — donated `$5,366` scrap with no ground shield.
-- **M10–M11** (`3–4H` pre-`Fac1` gate, `target_helis=5`, extra AA Inf): `36.4–40.2%` (`2v2 34.6%`) — delayed Tank/Arty transition.
-- **M12–M13** (Heli `nok_nc` salvo split, `aa_near>=4`, `58%/48%` reload): `31.2–35.6%` (`2v2 22.5–26.9%`) — prevented bursting down targets.
+### Round 25 Experiments (`ab --suite screen --mode both --opponents hof:prev1,hof:prev2`, 64g vs cached `44630ef` `14.5%`)
+- **Iter 1 (3 bug fixes: `is_mech_slot` via ally ID, `find_build_site` guard, skip air in Tank focus):**
+  - Overall `14.5% -> 23.6% (+9.1% ± 4.9%, z=+1.86, wins +4)` | 1v1 `20.2% -> 21.9%` | **2v2 `8.7% -> 25.2% (+16.4%, z=+2.41)`** (`opus 36.2%`, `neon 14.1%`).
+- **Iter 2 (KEPT — Iter 1 + `opener_helis_done`/2-Heli pre-Fac cap + unblocked Tank dock + per-unit LOF sidestep + Inf fortify `36–38t` + Engineer scrap radius `52t`):**
+  - FREE `drill`: **`28.9% -> 50.0%` (+21.1%!)** (`tank_concave#101 swp=true 36.2%->91.5%`, `#109 swp=true 33.1%->82.5%`, `urban#105 13.1%->40.4%`, `17.3%->27.7%`).
+  - Overall `14.5% -> 23.2% (+8.7% ± 6.1%, z=+1.41, wins +5)` | **2v2 `8.7% -> 30.7% (+22.0% ± 7.4%, z=+2.97, wins +5)`** (`opus 17.5%->40.6%`, `neon 0.0%->20.8%`).
+  - 1v1: `hof_r24_neon 18.8%->25.0% (+6.2%)`, `hof_r23_opus 21.7%->6.2% (-15.5% ± 11.8%, z=-1.31)`.
+  - **`final-check` (64g vs `44630ef`, `hof:prev1` + `neon_high`):** **`13.1% -> 25.6% (+12.4% ± 5.6%, z=+2.21, wins +9)`** (`1v1 23.1%->31.2% [+8.1%, +4W]`, `2v2 3.1%->19.9% [+16.7%, z=+2.56, +5W]`).
+- **Iter 3 (REVERTED — pure Factory-first in 1v1):**
+  - Overall `14.5% -> 17.8% (+3.3%, z=+0.50)` | 1v1 `20.2% -> 12.5% (-7.7%)` (`opus 0.0%, z=-2.39`) | 2v2 `8.7% -> 23.0%`.
 
-### Fixed `M2` Audit Bugs (Regression Checklist)
-1. Same-tick Artillery raid on `BuildOrder` budget (keep `pending_cost` reserved).
-2. `try_prefactory_recall` `+45t` penalty (keep `EngRole::AutoMode`).
-3. `flank_wing` popping engaged Tanks (`vis_engaged || field.threat_at > 4.2`).
-4. `bridge - signum()*10` diagonal snap.
-5. `manage_garrisoned_hold_fire` dropping stealth at `27–48t`.
-6. `enable_auto_mode` `64t` suicide radius.
-7. 2v2 `team_pow` `1.9x vs 1.55x` mismatch (compare vs 2-player Bayesian prior).
-8. `LoadTransport` pushing `heli.id` instead of passengers.
+## Prior History (Round 22, base `6c0f672`)
+- `13e0175` -> `22b7f56` rewrite: `1.8% -> 17.0%`; `5c3ea2e` (**v26**): `24.0%`; `963fb95` (**M2**): `28.4%`; `b3004af` (**M6** Mech-First): `47.9%` vs `r21_carbon`; `f0aacd0` (**M7** Air-First): `45.6%`; `6c0f672` (**M14**): 2v2 role split.
+- **Reverted R22 dead ends:** M3 `48t` auto-reclaim (`26.4%`), M4 `inf_target_cap=10` (`23.0%`), M5 late Helipad at 5T (`19.1%`), M8 double Helipad (`40.8%`), M9 double Air 2v2 (`12.5%`), M10–M11 3–4H gate (`36–40%`), M12–M13 Heli salvo split (`31–36%`).
 
-## Current `M14` League Matrix (`screen`, 16g each, strict FoW, 80 APM, 0 warnings)
-| Opponent | 1v1 Score (W-L-T) | vs `v26` | 2v2 Score (W-L-T) | Notes |
-|---|---:|---:|---:|---|
-| `bot:sonnet_high` | **`87.1%`** (`M7` PFSP) | `+65.6%` (`z=+5.98`) | **`73.9%`** (10-2-4, dec `83.3%`) | `urban 80.9%`, `alpine 77.3%` |
-| `exp:rush` | **`75.0%`** (12-4-0) | `+7.7%` | — | `alpine 83.3%`, `urban 83.3%`, `BldFail=0` |
-| `exp:urban` | **`62.5%`** (10-6-0) | `-9.1%` | — | `alpine 83.3%`, `farmland 75.0%`, `BldFail=0` |
-| `exp:ambush` | **`56.7%`** (`M7` PFSP) | `+38.6%` (`z=+3.18`) | — | Bayesian prior + Air scout |
-| `exp:greed` | **`50.0%`** (8-8-0) | `+6.2%` | — | `farmland 75.0%`, `BldFail=0` |
-| `bot:neon_high` | **`37.5%`** (6-10-0) | `+6.3%` | **`54.9%`** (8-6-2, dec `57.1%`) | 1v1 `alpine 66.7%`, `urban 0.0%`; 2v2 `farmland 75.0%` |
-| `hof:prev2` (`r20_opus`) | **`37.1%`** (2-6-8) | `+13.6%` | **`39.3%`** (2-6-8, Edge 5-2) | 1v1 `alpine 43.8%`; 2v2 `farmland 47.4%` |
-| `exp:flanker` | **`36.5%`** (`M7` PFSP) | `+29.5%` (`z=+2.98`) | — | `field.rs` flanking + Air response |
-| `bot:opus_med` | **`28.9%`** (`M7` PFSP) | `+16.4%` (`z=+1.48`) | **`40.9%`** (3-6-7) | `-63.8` Elo in 2v2 |
-| `hof:prev1` (`r21_carbon`) | `18.9%` (`M7` PFSP) | `-1.1%` | `22.3%` (3-11-2) | `M6` Mech-First hit **`47.9%`** 1v1 |
-| `hof:boss` (+20% cr) | `3.1%` (0-15-1) | `-16.7%` | — | `+20%` cr answers Air w/ Helipad+AA |
-
-## Next-Round Priorities (Toward `>= 60%` Across All League Leaders)
-1. **Fix 2v2 `BldFail=6–7` (`0` in 1v1!):** trace overlapping `Mech`/`Air` ally build footprints and add keep-out / retry offsets.
-2. **Adaptive Air vs Mech opener:** pivot dynamically from `M7` Air-First to `M6` Mech-First (`47.9%` vs `hof:prev1`) on `urban_desert` (`0%` vs `neon_high`) or early enemy Helipad/AA sighting.
-3. **Tighter 2v2 `Mech+Air` coordination:** faster `Mech` AA/Tank escort for the `Air` Helipad + shared air-threat `MapPing`.
-4. **Evolve `genes.rs`:** run `rts-arena evolve` on clean epoch-1 `genome.json` after resolving the opener switch and 2v2 `BldFail`.
+## Next-Round Priorities
+1. **Re-check 1v1 vs `hof:prev2` (`opus_med`) with a softer pre-Factory Heli cap:** `opener_helis_done` improved `drill` (+21.1%), 2v2 (+22.0%), and 1v1 `neon_high` (+6.2%), while 1v1 `opus_med` dipped (`21.7%->6.2%`, 16g noise or needing 3 Helis vs low-AA foes). Test conditional Factory-first only on `urban_desert` or once enemy Bazookas/AA are seen.
+2. **Audit remaining 2v2 `BldFail` and Factory timing:** verify `check2v2` `BldFail` dropped after the `find_build_site` distance guard, and consider keeping one Engineer home specifically for Factory #1 post-Helipad.
+3. **Evolve `genes.rs`:** run `rts-arena evolve` on epoch-1 `genome.json` once the 1v1 opener balance vs `neon_high` and `opus_med` stabilizes.
