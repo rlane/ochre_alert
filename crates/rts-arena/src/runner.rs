@@ -6,14 +6,16 @@ use rts_ai::{
 };
 use rts_sim::types::{
     BuildingKind, MapId, MatchConfig, UnitKind, BLDG_FLAG_ALIVE, BLDG_FLAG_UNDER_CONSTRUCTION,
-    NEUTRAL_ID, SIM_TICK_DT, SIM_TICK_HZ, UNIT_FLAG_ALIVE,
+    NEUTRAL_ID, SCRAP_FLAG_ACTIVE, SIM_TICK_DT, SIM_TICK_HZ, UNIT_FLAG_ALIVE, UNIT_FLAG_FORTIFIED,
+    UNIT_FLAG_FORTIFYING, UNIT_FLAG_HOLD_FIRE,
 };
 use rts_sim::vars::{defaults, DefaultStats};
-use rts_sim::World;
+use rts_sim::{PlayerCommand, World};
 
 use crate::policy::BotSpec;
 use crate::telemetry::{
-    CommandBreakdown, EvalSummary, LoggedThought, MatchReport, TeamMetrics, TimelinePoint,
+    CommandBreakdown, CommandRejections, EvalSummary, LoggedThought, MatchReport, TeamMetrics,
+    TimelinePoint,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -318,6 +320,7 @@ pub fn run_single_match(
     // Independent Arena-level 80 APM enforcer per player slot!
     let mut apm_enforcers: Vec<ApmLimiter> = vec![ApmLimiter::default(); cfg.players.len()];
     let mut cmds_team: [CommandBreakdown; 2] = Default::default();
+    let mut rejs_team: [CommandRejections; 2] = Default::default();
 
     // Macro & combat telemetry accumulators (indexed by team_id 0/1)
     let mut samples: u32 = 0;
@@ -371,35 +374,13 @@ pub fn run_single_match(
                         // Track queued units (upper bound; refined on actual spawns via unit counts below)
                         let _ = kind;
                     }
-                    all_admitted.push(cmd);
+                    all_admitted.push((tid as usize, cmd));
                 }
             }
         }
-        for cmd in all_admitted {
-            // Track units actually paid for when QueueUnit succeeds
-            if let rts_sim::PlayerCommand::QueueUnit {
-                player_id,
-                building_id,
-                kind,
-            } = cmd
-            {
-                let prev_q = world
-                    .buildings
-                    .index_of(building_id)
-                    .map_or(0, |bi| world.buildings.queue[bi].items.len());
-                world.apply_player_command(cmd);
-                let new_q = world
-                    .buildings
-                    .index_of(building_id)
-                    .map_or(0, |bi| world.buildings.queue[bi].items.len());
-                if new_q > prev_q {
-                    if let Some(ps) = world.player_state(player_id) {
-                        units_trained[ps.team_id as usize][kind as usize] += 1;
-                    }
-                }
-            } else {
-                world.apply_player_command(cmd);
-            }
+        for (tid, cmd) in all_admitted {
+            let rej = &mut rejs_team[tid.min(1)];
+            audit_and_apply_command(&mut world, cmd, rej, Some(&mut units_trained));
         }
 
         world.step();
@@ -620,6 +601,13 @@ pub fn run_single_match(
             ],
             spotter_assisted_hits: world.counters.spotter_assisted_hits[t],
             spotter_assisted_dmg: world.counters.spotter_assisted_dmg[t],
+            tank_engaged_secs: world.counters.tank_engaged_ticks[t] as f32 * SIM_TICK_DT,
+            tank_lof_blocked_secs: world.counters.tank_lof_blocked_ticks[t] as f32 * SIM_TICK_DT,
+            rejected_cmds: {
+                let mut r = rejs_team[t].clone();
+                r.build_site_failed = world.counters.build_placements_failed[t];
+                r
+            },
             mean_apm: mean_apm_sum / n_p,
             peak_apm,
             peak_burst,
@@ -961,6 +949,7 @@ pub fn run_trace_match(
     let mut apm_enforcers: Vec<ApmLimiter> = vec![ApmLimiter::default(); cfg.players.len()];
     let mut thought_filters = vec![ThoughtFilter::default(); cfg.players.len()];
     let mut cmds_team: [CommandBreakdown; 2] = Default::default();
+    let mut rejs_team: [CommandRejections; 2] = Default::default();
 
     let home = team_spawn_anchors(&world);
     let mut territory_presence_sum = [0.0_f32; 2];
@@ -1025,7 +1014,7 @@ pub fn run_trace_match(
                             _ => {}
                         }
                     }
-                    all_admitted.push(cmd);
+                    all_admitted.push((bot.team_id() as usize, cmd));
                 }
             }
             let thought = bot.take_thought();
@@ -1048,8 +1037,8 @@ pub fn run_trace_match(
                 ));
             }
         }
-        for cmd in all_admitted {
-            world.apply_player_command(cmd);
+        for (tid, cmd) in all_admitted {
+            audit_and_apply_command(&mut world, cmd, &mut rejs_team[tid.min(1)], None);
         }
         world.step();
 
@@ -1235,19 +1224,51 @@ pub fn run_trace_match(
         let tot = world.counters.tank_dmg_front[t] + world.counters.tank_dmg_side[t] + world.counters.tank_dmg_rear[t];
         if tot > 0.0 { (world.counters.tank_dmg_side[t] + world.counters.tank_dmg_rear[t]) * 100.0 / tot } else { 0.0 }
     };
+    let rear_pct = |t: usize| {
+        let tot = world.counters.tank_dmg_front[t] + world.counters.tank_dmg_side[t] + world.counters.tank_dmg_rear[t];
+        if tot > 0.0 { world.counters.tank_dmg_rear[t] * 100.0 / tot } else { 0.0 }
+    };
+    let lof_stats = |t: usize| {
+        let eng = world.counters.tank_engaged_ticks[t] as f32 * SIM_TICK_DT;
+        let lof = world.counters.tank_lof_blocked_ticks[t] as f32 * SIM_TICK_DT;
+        let pct = if eng > 0.0 { lof * 100.0 / eng } else { 0.0 };
+        (lof, pct)
+    };
+    let mut ra = rejs_team[ta_idx].clone();
+    ra.build_site_failed = world.counters.build_placements_failed[ta_idx];
+    let mut rb = rejs_team[tb_idx].clone();
+    rb.build_site_failed = world.counters.build_placements_failed[tb_idx];
+    let (lof_a, lof_pa) = lof_stats(ta_idx);
+    let (lof_b, lof_pb) = lof_stats(tb_idx);
     println!("--------------------------------------------------------------------------------");
     println!("SPATIAL & COMBAT:");
     println!("  Derricks stolen: A={} B={}", derricks_stolen[ta_idx], derricks_stolen[tb_idx]);
     println!("  Avg territory presence (fwd): A={:.0} cr | B={:.0} cr", avg_terr(ta_idx), avg_terr(tb_idx));
     println!(
-        "  Tank dmg taken F/S/R: A={:.0}/{:.0}/{:.0} ({:.1}% flank/rear) | B={:.0}/{:.0}/{:.0} ({:.1}% flank/rear)",
-        world.counters.tank_dmg_front[ta_idx], world.counters.tank_dmg_side[ta_idx], world.counters.tank_dmg_rear[ta_idx], flank_pct(ta_idx),
-        world.counters.tank_dmg_front[tb_idx], world.counters.tank_dmg_side[tb_idx], world.counters.tank_dmg_rear[tb_idx], flank_pct(tb_idx),
+        "  Tank dmg taken F/S/R: A={:.0}/{:.0}/{:.0} ({:.1}% flank / {:.1}% rear) | B={:.0}/{:.0}/{:.0} ({:.1}% flank / {:.1}% rear)",
+        world.counters.tank_dmg_front[ta_idx], world.counters.tank_dmg_side[ta_idx], world.counters.tank_dmg_rear[ta_idx], flank_pct(ta_idx), rear_pct(ta_idx),
+        world.counters.tank_dmg_front[tb_idx], world.counters.tank_dmg_side[tb_idx], world.counters.tank_dmg_rear[tb_idx], flank_pct(tb_idx), rear_pct(tb_idx),
+    );
+    println!(
+        "  Tank LOF blocked: A={:.1}s ({:.1}% engaged) | B={:.1}s ({:.1}% engaged)",
+        lof_a, lof_pa, lof_b, lof_pb
     );
     println!(
         "  Spotter-assisted fire (>vision): A={} hits ({:.0} dmg) | B={} hits ({:.0} dmg)",
         world.counters.spotter_assisted_hits[ta_idx], world.counters.spotter_assisted_dmg[ta_idx],
         world.counters.spotter_assisted_hits[tb_idx], world.counters.spotter_assisted_dmg[tb_idx],
+    );
+    println!(
+        "  Rejected A (tot={}): BldInv={} BldFail={} Q={} Bar={} Scr={} Tgt={} Tog={} NoU={} Png={}",
+        ra.total(), ra.build_invalid, ra.build_site_failed, ra.queue_failed,
+        ra.barrage_rejected, ra.scrap_missing, ra.target_invalid,
+        ra.redundant_toggle, ra.no_valid_units, ra.ping_rate_limited
+    );
+    println!(
+        "  Rejected B (tot={}): BldInv={} BldFail={} Q={} Bar={} Scr={} Tgt={} Tog={} NoU={} Png={}",
+        rb.total(), rb.build_invalid, rb.build_site_failed, rb.queue_failed,
+        rb.barrage_rejected, rb.scrap_missing, rb.target_invalid,
+        rb.redundant_toggle, rb.no_valid_units, rb.ping_rate_limited
     );
     println!("--------------------------------------------------------------------------------");
     println!("KEY EVENTS ({}):", events.len());
@@ -1255,6 +1276,295 @@ pub fn run_trace_match(
         println!("{ev}");
     }
     println!("================================================================================");
+}
+
+/// Applies `cmd` identically to `World::apply_player_command` while classifying rejected or
+/// wasted commands (commands that consumed APM without taking effect).
+pub(crate) fn audit_and_apply_command(
+    world: &mut World,
+    cmd: PlayerCommand,
+    rej: &mut CommandRejections,
+    units_trained: Option<&mut [[u32; 4]; 2]>,
+) {
+    let owned_alive = |w: &World, pid: u8, ids: &[u32], kind: Option<UnitKind>| -> usize {
+        ids.iter()
+            .filter_map(|&uid| w.units.index_of(uid))
+            .filter(|&ui| {
+                (w.units.flags[ui] & UNIT_FLAG_ALIVE) != 0
+                    && w.units.owner[ui] == pid
+                    && kind.is_none_or(|k| w.units.kind[ui] == k as u8)
+            })
+            .count()
+    };
+
+    match &cmd {
+        PlayerCommand::QueueUnit {
+            player_id,
+            building_id,
+            kind,
+        } => {
+            let pid = *player_id;
+            let bid = *building_id;
+            let ukind = *kind;
+            let prev_q = world
+                .buildings
+                .index_of(bid)
+                .map_or(0, |bi| world.buildings.queue[bi].items.len());
+            world.apply_player_command(cmd);
+            let new_q = world
+                .buildings
+                .index_of(bid)
+                .map_or(0, |bi| world.buildings.queue[bi].items.len());
+            if new_q > prev_q {
+                if let (Some(trained), Some(ps)) = (units_trained, world.player_state(pid)) {
+                    let t = ps.team_id as usize;
+                    if t < 2 {
+                        trained[t][ukind as usize] += 1;
+                    }
+                }
+            } else {
+                rej.queue_failed += 1;
+            }
+            return;
+        }
+        PlayerCommand::ArtilleryCall { .. } | PlayerCommand::SmokeCall { .. } => {
+            let prev = world.pending_artillery.len();
+            world.apply_player_command(cmd);
+            if world.pending_artillery.len() == prev {
+                rej.barrage_rejected += 1;
+            }
+            return;
+        }
+        PlayerCommand::MapPing {
+            player_id,
+            kind,
+            x,
+            z,
+        } => {
+            if !world.push_map_ping(*player_id, *kind, *x, *z) {
+                rej.ping_rate_limited += 1;
+            }
+            return;
+        }
+        PlayerCommand::BuildOrder {
+            player_id,
+            engineer_id,
+            kind,
+            x,
+            z,
+            ..
+        } => {
+            if owned_alive(world, *player_id, &[*engineer_id], Some(UnitKind::Engineer)) == 0 {
+                rej.no_valid_units += 1;
+            } else {
+                let team = world.player_state(*player_id).map_or(0, |p| p.team_id);
+                let cx = x.clamp(4.0, world.terrain.width as f32 - 4.0);
+                let cz = z.clamp(4.0, world.terrain.height as f32 - 4.0);
+                if !kind.is_production() || !world.can_place_building_at_for_team(*kind, cx, cz, team)
+                {
+                    rej.build_invalid += 1;
+                }
+            }
+        }
+        PlayerCommand::CollectScrap {
+            player_id,
+            engineer_ids,
+            scrap_id,
+            ..
+        } => {
+            if owned_alive(world, *player_id, engineer_ids, Some(UnitKind::Engineer)) == 0 {
+                rej.no_valid_units += 1;
+            } else if *scrap_id != 0 {
+                let active = world
+                    .scrap
+                    .index_of(*scrap_id)
+                    .is_some_and(|si| (world.scrap.flags[si] & SCRAP_FLAG_ACTIVE) != 0);
+                if !active {
+                    rej.scrap_missing += 1;
+                }
+            }
+        }
+        PlayerCommand::AttackEntity {
+            player_id,
+            unit_ids,
+            target_id,
+            ..
+        } => {
+            let valid_unit = world
+                .units
+                .index_of(*target_id)
+                .is_some_and(|ui| (world.units.flags[ui] & UNIT_FLAG_ALIVE) != 0);
+            let valid_bldg = world.buildings.index_of(*target_id).is_some_and(|bi| {
+                (world.buildings.flags[bi] & BLDG_FLAG_ALIVE) != 0
+                    && !BuildingKind::from_u8(world.buildings.kind[bi])
+                        .is_some_and(BuildingKind::is_indestructible)
+            });
+            if !valid_unit && !valid_bldg {
+                rej.target_invalid += 1;
+            } else if owned_alive(world, *player_id, unit_ids, None) == 0 {
+                rej.no_valid_units += 1;
+            }
+        }
+        PlayerCommand::HoldFire {
+            player_id,
+            unit_ids,
+            enable,
+        } => {
+            let mut inf_idx = Vec::new();
+            for &id in unit_ids {
+                if let Some(bi) = world.buildings.index_of(id) {
+                    for &gid in &world.buildings.garrison_units[bi] {
+                        if let Some(ui) = world.units.index_of(gid) {
+                            if (world.units.flags[ui] & UNIT_FLAG_ALIVE) != 0
+                                && world.units.owner[ui] == *player_id
+                                && world.units.kind[ui] == UnitKind::Infantry as u8
+                            {
+                                inf_idx.push(ui);
+                            }
+                        }
+                    }
+                } else if let Some(ui) = world.units.index_of(id) {
+                    if (world.units.flags[ui] & UNIT_FLAG_ALIVE) != 0
+                        && world.units.owner[ui] == *player_id
+                        && world.units.kind[ui] == UnitKind::Infantry as u8
+                    {
+                        inf_idx.push(ui);
+                    }
+                }
+            }
+            if inf_idx.is_empty() {
+                rej.no_valid_units += 1;
+            } else if let Some(want) = enable {
+                if inf_idx
+                    .iter()
+                    .all(|&ui| ((world.units.flags[ui] & UNIT_FLAG_HOLD_FIRE) != 0) == *want)
+                {
+                    rej.redundant_toggle += 1;
+                }
+            }
+        }
+        PlayerCommand::Fortify {
+            player_id,
+            unit_ids,
+            enable,
+            ..
+        } => {
+            let inf_idx: Vec<usize> = unit_ids
+                .iter()
+                .filter_map(|&uid| world.units.index_of(uid))
+                .filter(|&ui| {
+                    (world.units.flags[ui] & UNIT_FLAG_ALIVE) != 0
+                        && world.units.owner[ui] == *player_id
+                        && world.units.kind[ui] == UnitKind::Infantry as u8
+                })
+                .collect();
+            if inf_idx.is_empty() {
+                rej.no_valid_units += 1;
+            } else if let Some(want) = enable {
+                let all_match = inf_idx.iter().all(|&ui| {
+                    let is_fort = if (world.units.flags[ui] & UNIT_FLAG_FORTIFYING) != 0 {
+                        world.units.fortify_target[ui] == 1
+                    } else {
+                        (world.units.flags[ui] & UNIT_FLAG_FORTIFIED) != 0
+                    };
+                    is_fort == *want
+                });
+                if all_match {
+                    rej.redundant_toggle += 1;
+                }
+            }
+        }
+        PlayerCommand::Move {
+            player_id,
+            unit_ids,
+            ..
+        }
+        | PlayerCommand::AttackMove {
+            player_id,
+            unit_ids,
+            ..
+        }
+        | PlayerCommand::FormationMove {
+            player_id,
+            unit_ids,
+            ..
+        }
+        | PlayerCommand::Stop {
+            player_id,
+            unit_ids,
+        }
+        | PlayerCommand::RepairAtBuilding {
+            player_id,
+            unit_ids,
+            ..
+        }
+        | PlayerCommand::LoadTransport {
+            player_id,
+            unit_ids,
+            ..
+        }
+        | PlayerCommand::UnloadTransport {
+            player_id,
+            unit_ids,
+            ..
+        } => {
+            if owned_alive(world, *player_id, unit_ids, None) == 0 {
+                rej.no_valid_units += 1;
+            }
+        }
+        PlayerCommand::Garrison {
+            player_id,
+            unit_ids,
+            ..
+        } => {
+            let valid = unit_ids
+                .iter()
+                .filter_map(|&uid| world.units.index_of(uid))
+                .any(|ui| {
+                    (world.units.flags[ui] & UNIT_FLAG_ALIVE) != 0
+                        && world.units.owner[ui] == *player_id
+                        && UnitKind::from_u8(world.units.kind[ui])
+                            .is_some_and(UnitKind::can_garrison)
+                });
+            if !valid {
+                rej.no_valid_units += 1;
+            }
+        }
+        PlayerCommand::RepairOrAssist {
+            player_id,
+            engineer_ids,
+            ..
+        }
+        | PlayerCommand::EngineerAutoMode {
+            player_id,
+            engineer_ids,
+            ..
+        }
+        | PlayerCommand::RepairUnit {
+            player_id,
+            engineer_ids,
+            ..
+        } => {
+            if owned_alive(world, *player_id, engineer_ids, Some(UnitKind::Engineer)) == 0 {
+                rej.no_valid_units += 1;
+            }
+        }
+        PlayerCommand::HelipadReload {
+            player_id,
+            heli_ids,
+            ..
+        } => {
+            if owned_alive(world, *player_id, heli_ids, Some(UnitKind::Helicopter)) == 0 {
+                rej.no_valid_units += 1;
+            }
+        }
+        PlayerCommand::Ungarrison { .. }
+        | PlayerCommand::CancelQueue { .. }
+        | PlayerCommand::SetRally { .. }
+        | PlayerCommand::EjectDocked { .. } => {}
+    }
+
+    world.apply_player_command(cmd);
 }
 
 /// Applies per-spec base passive income multipliers (e.g., `hof:boss` = `1.20x`, matching AI difficulty scaling).
@@ -1282,6 +1592,122 @@ fn apply_spec_income_multipliers(
 #[cfg(test)]
 mod tests {
     use super::territory_weight;
+
+    #[test]
+    fn audit_and_apply_command_classifies_rejected_and_wasted_commands() {
+        use super::{audit_and_apply_command, CommandRejections, MapId, MatchConfig, PlayerCommand, World};
+        use rts_sim::types::{BuildingKind, UnitKind};
+
+        let mut cfg = MatchConfig::symmetric_sized(101, 2, 2, 256, 256);
+        cfg.map = MapId::AlpineVillage;
+        let mut world = World::new_match(cfg);
+        let mut rej = CommandRejections::default();
+
+        // 1. QueueUnit on nonexistent building -> queue_failed
+        audit_and_apply_command(
+            &mut world,
+            PlayerCommand::QueueUnit {
+                player_id: 0,
+                building_id: 999_999,
+                kind: UnitKind::Infantry,
+            },
+            &mut rej,
+            None,
+        );
+        assert_eq!(rej.queue_failed, 1);
+
+        // 2. ArtilleryCall in unexplored fog -> barrage_rejected
+        audit_and_apply_command(
+            &mut world,
+            PlayerCommand::ArtilleryCall {
+                player_id: 0,
+                x: 240.0,
+                z: 240.0,
+            },
+            &mut rej,
+            None,
+        );
+        assert_eq!(rej.barrage_rejected, 1);
+
+        // 3. CollectScrap on missing scrap_id -> scrap_missing
+        let eng_id = (0..world.units.len())
+            .find(|&i| world.units.owner[i] == 0 && world.units.kind[i] == UnitKind::Engineer as u8)
+            .map(|i| world.units.ids[i])
+            .unwrap();
+        audit_and_apply_command(
+            &mut world,
+            PlayerCommand::CollectScrap {
+                player_id: 0,
+                engineer_ids: vec![eng_id],
+                scrap_id: 888_888,
+                x: 0.0,
+                z: 0.0,
+                radius: 16.0,
+                shift_queue: false,
+            },
+            &mut rej,
+            None,
+        );
+        assert_eq!(rej.scrap_missing, 1);
+
+        // 4. AttackEntity on indestructible Oil Derrick -> target_invalid
+        let derrick_id = (0..world.buildings.len())
+            .find(|&bi| world.buildings.kind[bi] == BuildingKind::OilDerrick as u8)
+            .map(|bi| world.buildings.ids[bi])
+            .unwrap();
+        audit_and_apply_command(
+            &mut world,
+            PlayerCommand::AttackEntity {
+                player_id: 0,
+                unit_ids: vec![eng_id],
+                target_id: derrick_id,
+                shift_queue: false,
+            },
+            &mut rej,
+            None,
+        );
+        assert_eq!(rej.target_invalid, 1);
+
+        // 5. Redundant HoldFire toggle -> redundant_toggle
+        let inf_id = world.spawn_match_unit(UnitKind::Infantry, 0, 0, 40.0, 40.0, 0.0);
+        audit_and_apply_command(
+            &mut world,
+            PlayerCommand::HoldFire {
+                player_id: 0,
+                unit_ids: vec![inf_id],
+                enable: Some(true),
+            },
+            &mut rej,
+            None,
+        );
+        assert_eq!(rej.redundant_toggle, 0);
+        audit_and_apply_command(
+            &mut world,
+            PlayerCommand::HoldFire {
+                player_id: 0,
+                unit_ids: vec![inf_id],
+                enable: Some(true),
+            },
+            &mut rej,
+            None,
+        );
+        assert_eq!(rej.redundant_toggle, 1);
+
+        // 6. Move with dead/nonexistent unit -> no_valid_units
+        audit_and_apply_command(
+            &mut world,
+            PlayerCommand::Move {
+                player_id: 0,
+                unit_ids: vec![777_777],
+                x: 50.0,
+                z: 50.0,
+                shift_queue: false,
+            },
+            &mut rej,
+            None,
+        );
+        assert_eq!(rej.no_valid_units, 1);
+    }
 
     #[test]
     fn territory_weight_zeroes_home_and_rewards_midline_and_beyond() {

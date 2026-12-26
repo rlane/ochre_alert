@@ -180,6 +180,15 @@ impl World {
             } else {
                 self.units.flags[i] &= !UNIT_FLAG_LOF_BLOCKED;
             }
+            if kind == UnitKind::Tank {
+                let t = self.units.team[i] as usize;
+                if t < 2 {
+                    self.counters.tank_engaged_ticks[t] += 1;
+                    if plan.lof_blocked {
+                        self.counters.tank_lof_blocked_ticks[t] += 1;
+                    }
+                }
+            }
             self.units.last_combat_aim[i] = plan.aim_angle;
             self.aim_at(i, kind, plan.aim_angle);
             if self.has_reacted(i) {

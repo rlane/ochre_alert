@@ -114,6 +114,55 @@ impl CommandBreakdown {
     }
 }
 
+/// Breakdown of commands rejected or wasted by the simulation (still consumed APM).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct CommandRejections {
+    /// `BuildOrder` issued for an invalid site or non-production kind.
+    pub build_invalid: u64,
+    /// Engineer arrived at a `BuildOrder` site and failed placement (blocked or unaffordable).
+    pub build_site_failed: u64,
+    /// `QueueUnit` rejected (insufficient credits, supply cap, full queue, or dead/wrong building).
+    pub queue_failed: u64,
+    /// `ArtilleryCall` or `SmokeCall` rejected (unexplored FoW, cooldown, low credits, or OOB).
+    pub barrage_rejected: u64,
+    /// `CollectScrap` with explicit `scrap_id != 0` targeting vanished/inactive scrap.
+    pub scrap_missing: u64,
+    /// `AttackEntity` targeting a dead, missing, or indestructible entity (e.g. Oil Derrick).
+    pub target_invalid: u64,
+    /// `HoldFire` or `Fortify` where every targeted unit was already in the requested state.
+    pub redundant_toggle: u64,
+    /// Unit command whose `unit_ids` contained zero alive owned units of the required kind.
+    pub no_valid_units: u64,
+    /// `MapPing` rejected by rate limit or invalid coordinates.
+    pub ping_rate_limited: u64,
+}
+
+impl CommandRejections {
+    pub fn add_assign(&mut self, o: &Self) {
+        self.build_invalid += o.build_invalid;
+        self.build_site_failed += o.build_site_failed;
+        self.queue_failed += o.queue_failed;
+        self.barrage_rejected += o.barrage_rejected;
+        self.scrap_missing += o.scrap_missing;
+        self.target_invalid += o.target_invalid;
+        self.redundant_toggle += o.redundant_toggle;
+        self.no_valid_units += o.no_valid_units;
+        self.ping_rate_limited += o.ping_rate_limited;
+    }
+
+    pub fn total(&self) -> u64 {
+        self.build_invalid
+            + self.build_site_failed
+            + self.queue_failed
+            + self.barrage_rejected
+            + self.scrap_missing
+            + self.target_invalid
+            + self.redundant_toggle
+            + self.no_valid_units
+            + self.ping_rate_limited
+    }
+}
+
 /// Periodic match snapshot for diagnosing why a bot won or lost.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct TimelinePoint {
@@ -202,6 +251,15 @@ pub struct TeamMetrics {
     /// Damage landed beyond the shooter's own vision radius (spotter-assisted fire).
     #[serde(default)]
     pub spotter_assisted_dmg: f32,
+    /// Tank-seconds spent aiming at a combat target (`UNIT_FLAG_LOF_BLOCKED` denominator).
+    #[serde(default)]
+    pub tank_engaged_secs: f32,
+    /// Tank-seconds spent holding fire due to an allied Tank in the firing corridor.
+    #[serde(default)]
+    pub tank_lof_blocked_secs: f32,
+    /// Commands rejected or wasted by the simulation (counted separately from Arena APM drops).
+    #[serde(default)]
+    pub rejected_cmds: CommandRejections,
     /// Average APM per player on this team.
     pub mean_apm: f32,
     /// Max rolling 60-second APM observed across all players on this team (MUST be <= 100.0).
@@ -466,6 +524,23 @@ impl EvalSummary {
                 0.0
             }
         };
+        let rear_pct = |fsr: [f32; 3]| -> f32 {
+            let tot = fsr[0] + fsr[1] + fsr[2];
+            if tot > 0.0 {
+                fsr[2] * 100.0 / tot
+            } else {
+                0.0
+            }
+        };
+        let (eng_s_a, eng_s_b) = avg_f(|t| t.tank_engaged_secs);
+        let (lof_s_a, lof_s_b) = avg_f(|t| t.tank_lof_blocked_secs);
+        let lof_pct = |lof: f32, eng: f32| -> f32 {
+            if eng > 0.0 {
+                lof * 100.0 / eng
+            } else {
+                0.0
+            }
+        };
         let (spn_a, spn_b) = avg_f(|t| t.army_credits_spent);
         let (lst_a, lst_b) = avg_f(|t| t.total_units_lost as f32);
         let (bhp_a, bhp_b) = avg_f(|t| t.final_bldg_hp);
@@ -478,6 +553,8 @@ impl EvalSummary {
         let mut tr_b = [0.0_f32; 4];
         let mut cmd_a = CommandBreakdown::default();
         let mut cmd_b = CommandBreakdown::default();
+        let mut rej_a = CommandRejections::default();
+        let mut rej_b = CommandRejections::default();
         let mut ff_sum = 0.0_f32;
         let mut cr_sum = 0.0_f32;
         let mut rl_sum = 0.0_f32;
@@ -490,6 +567,8 @@ impl EvalSummary {
             }
             cmd_a.add_assign(&r.team_a.cmds);
             cmd_b.add_assign(&r.team_b.cmds);
+            rej_a.add_assign(&r.team_a.rejected_cmds);
+            rej_b.add_assign(&r.team_b.rejected_cmds);
             ff_sum += r.friendly_fire_hits as f32;
             cr_sum += r.tank_crushes as f32;
             rl_sum += r.heli_reloads as f32;
@@ -526,9 +605,13 @@ impl EvalSummary {
             terr_a, terr_b
         );
         println!(
-            "  Tank Dmg Taken F/S/R (Flank%) | {:4.0}/{:4.0}/{:4.0} ({:4.1}%) | {:4.0}/{:4.0}/{:4.0} ({:4.1}%)",
-            fsr_a[0], fsr_a[1], fsr_a[2], flank_pct(fsr_a),
-            fsr_b[0], fsr_b[1], fsr_b[2], flank_pct(fsr_b)
+            "  Tank Dmg Taken F/S/R (Flk/Rr) | {:4.0}/{:4.0}/{:4.0} ({:4.1}/{:4.1}%) | {:4.0}/{:4.0}/{:4.0} ({:4.1}/{:4.1}%)",
+            fsr_a[0], fsr_a[1], fsr_a[2], flank_pct(fsr_a), rear_pct(fsr_a),
+            fsr_b[0], fsr_b[1], fsr_b[2], flank_pct(fsr_b), rear_pct(fsr_b)
+        );
+        println!(
+            "  Tank LOF Blocked (s / %eng)   | {:5.1}s ({:4.1}%)    | {:5.1}s ({:4.1}%)",
+            lof_s_a, lof_pct(lof_s_a, eng_s_a), lof_s_b, lof_pct(lof_s_b, eng_s_b)
         );
         println!(
             "  Spotter Fire (>vision)        | {:4.1}h / {:6.0}d | {:4.1}h / {:6.0}d",
@@ -567,6 +650,18 @@ impl EvalSummary {
             cmd_b.build_order, cmd_b.repair_assist, cmd_b.collect_scrap, cmd_b.fortify, cmd_b.garrison, cmd_b.heli_reload,
             cmd_b.artillery_call, cmd_b.smoke_call, cmd_b.repair_at_building, cmd_b.repair_unit, cmd_b.hold_fire, cmd_b.map_ping
         );
+        println!(
+            "  Rejected A (tot={}): BldInv={} BldFail={} Q={} Bar={} Scr={} Tgt={} Tog={} NoU={} Png={}",
+            rej_a.total(), rej_a.build_invalid, rej_a.build_site_failed, rej_a.queue_failed,
+            rej_a.barrage_rejected, rej_a.scrap_missing, rej_a.target_invalid,
+            rej_a.redundant_toggle, rej_a.no_valid_units, rej_a.ping_rate_limited
+        );
+        println!(
+            "  Rejected B (tot={}): BldInv={} BldFail={} Q={} Bar={} Scr={} Tgt={} Tog={} NoU={} Png={}",
+            rej_b.total(), rej_b.build_invalid, rej_b.build_site_failed, rej_b.queue_failed,
+            rej_b.barrage_rejected, rej_b.scrap_missing, rej_b.target_invalid,
+            rej_b.redundant_toggle, rej_b.no_valid_units, rej_b.ping_rate_limited
+        );
 
         println!(
             "  Strategy shifts A (avg/match): {}",
@@ -600,20 +695,56 @@ impl EvalSummary {
             );
         }
 
-        // Optional loss post-mortem timelines
-        if dump_losses > 0 {
-            let mut losses: Vec<&MatchReport> = self
-                .reports
-                .iter()
-                .filter(|r| {
-                    r.side_a_won == Some(false) || (r.side_a_won.is_none() && r.score_a < 0.5)
-                })
-                .collect();
-            losses.sort_by(|a, b| a.score_a.total_cmp(&b.score_a));
-            if !losses.is_empty() {
-                println!("--------------------------------------------------------------------------------");
+        // Automatic top-3 worst/fastest loss triage + optional full loss post-mortem timelines
+        let mut losses: Vec<&MatchReport> = self
+            .reports
+            .iter()
+            .filter(|r| {
+                r.side_a_won == Some(false) || (r.side_a_won.is_none() && r.score_a < 0.5)
+            })
+            .collect();
+        losses.sort_by(|a, b| {
+            a.score_a
+                .total_cmp(&b.score_a)
+                .then_with(|| a.duration_sec.total_cmp(&b.duration_sec))
+        });
+        if !losses.is_empty() {
+            println!("--------------------------------------------------------------------------------");
+            println!("WORST / FASTEST LOSSES FOR SIDE A (top 3 seeds for `trace --seed <S>`):");
+            for r in losses.iter().take(3) {
+                let fac = r
+                    .team_a
+                    .first_factory_sec
+                    .map_or_else(|| "none".to_string(), |s| format!("{s:.0}s"));
+                let players_per_team = match r.mode.as_str() {
+                    "2v2" => 2u32,
+                    "4v4" => 4u32,
+                    _ => 1u32,
+                };
+                let eng_lost = (players_per_team + r.team_a.units_trained[0])
+                    .saturating_sub(r.team_a.units_alive_end[0]);
+                let rp = rear_pct(r.team_a.tank_dmg_taken_fsr);
+                let lp = lof_pct(r.team_a.tank_lof_blocked_secs, r.team_a.tank_engaged_secs);
                 println!(
-                    "WORST LOSSES / DEFICITS FOR SIDE A (up to {}):",
+                    "  seed={:<7} {:14} {}x{} swp={:<5} dur={:4.0}s sc={:.2} | fac1={:<5} peak_cr={:4.0} eng_lost={:<2} rear={:4.1}% lof={:4.1}% rej={}",
+                    r.seed,
+                    r.map,
+                    r.map_size,
+                    r.map_size,
+                    r.swapped,
+                    r.duration_sec,
+                    r.score_a,
+                    fac,
+                    r.team_a.peak_credit_float,
+                    eng_lost,
+                    rp,
+                    lp,
+                    r.team_a.rejected_cmds.total()
+                );
+            }
+            if dump_losses > 0 {
+                println!(
+                    "WORST LOSS TIMELINES FOR SIDE A (up to {}):",
                     dump_losses
                 );
                 for r in losses.into_iter().take(dump_losses) {

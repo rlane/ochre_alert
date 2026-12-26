@@ -252,6 +252,9 @@ impl World {
             .get(owner as usize)
             .is_some_and(|p| p.credits >= cost);
         if !can_afford || !self.can_place_building_at_for_team(bkind, x, z, team) {
+            if (team as usize) < 2 {
+                self.counters.build_placements_failed[team as usize] += 1;
+            }
             return;
         }
         self.players[owner as usize].credits -= cost;

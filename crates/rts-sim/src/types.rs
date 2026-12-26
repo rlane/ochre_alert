@@ -1218,6 +1218,12 @@ pub struct MechanicsCounters {
     pub spotter_assisted_hits: [u64; 2],
     #[serde(default)]
     pub spotter_assisted_dmg: [f32; 2],
+    #[serde(default)]
+    pub tank_engaged_ticks: [u64; 2],
+    #[serde(default)]
+    pub tank_lof_blocked_ticks: [u64; 2],
+    #[serde(default)]
+    pub build_placements_failed: [u64; 2],
 }
 
 // ---------------------------------------------------------------------------
