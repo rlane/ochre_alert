@@ -1217,7 +1217,7 @@ mod tests {
     #[cfg(feature = "exploiters")]
     #[test]
     fn exploiter_bots_obey_fow_apm_and_reproducibility() {
-        let bots: [(&str, fn(u8, u8, BotDifficulty) -> Box<dyn CompetitorBot>, fn(u8, u8, BotDifficulty, &[f32]) -> Box<dyn CompetitorBot>, usize); 2] = [
+        let bots: [(&str, fn(u8, u8, BotDifficulty) -> Box<dyn CompetitorBot>, fn(u8, u8, BotDifficulty, &[f32]) -> Box<dyn CompetitorBot>, usize); 5] = [
             (
                 "exp_flanker",
                 |p, t, d| Box::new(crate::exploiters::flanker::Competitor::new(p, t, d)),
@@ -1229,6 +1229,24 @@ mod tests {
                 |p, t, d| Box::new(crate::exploiters::ambush::Competitor::new(p, t, d)),
                 |p, t, d, g| Box::new(crate::exploiters::ambush::Competitor::from_genome(p, t, d, g)),
                 crate::exploiters::ambush::Competitor::genes().len(),
+            ),
+            (
+                "exp_rush",
+                |p, t, d| Box::new(crate::exploiters::rush::Competitor::new(p, t, d)),
+                |p, t, d, g| Box::new(crate::exploiters::rush::Competitor::from_genome(p, t, d, g)),
+                crate::exploiters::rush::Competitor::genes().len(),
+            ),
+            (
+                "exp_urban",
+                |p, t, d| Box::new(crate::exploiters::urban::Competitor::new(p, t, d)),
+                |p, t, d, g| Box::new(crate::exploiters::urban::Competitor::from_genome(p, t, d, g)),
+                crate::exploiters::urban::Competitor::genes().len(),
+            ),
+            (
+                "exp_greed",
+                |p, t, d| Box::new(crate::exploiters::greed::Competitor::new(p, t, d)),
+                |p, t, d, g| Box::new(crate::exploiters::greed::Competitor::from_genome(p, t, d, g)),
+                crate::exploiters::greed::Competitor::genes().len(),
             ),
         ];
         for (name, ctor, from_g, n_genes) in bots {
