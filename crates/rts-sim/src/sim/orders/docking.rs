@@ -2,7 +2,7 @@
 //!
 //! `buildings.reloading_heli_id` is the unit in the service bay: a tank, if the building is a factory.
 
-use super::engineers::paid_repair_hp;
+use super::engineers::paid_repair_hp_with_rate;
 use super::Goal;
 use crate::sim::World;
 use crate::types::{
@@ -473,11 +473,17 @@ impl World {
     fn repair_in_bay(&mut self, i: usize, bi: usize, kind: UnitKind, nominal_hp: f32) {
         self.buildings.flags[bi] |= BLDG_FLAG_REPAIRING_UNIT;
         let max_hp = self.units.max_hp[i];
-        let gain = paid_repair_hp(
+        let cost_share = if kind == UnitKind::Tank {
+            self.vars.repair.factory_cost
+        } else {
+            self.vars.repair.cost
+        };
+        let gain = paid_repair_hp_with_rate(
             &self.vars.repair,
             &mut self.players,
             self.units.owner[i],
             self.vars.unit(kind).cost,
+            cost_share,
             max_hp,
             nominal_hp,
             (max_hp - self.units.hp[i]).max(0.0),

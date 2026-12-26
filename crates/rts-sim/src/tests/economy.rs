@@ -71,7 +71,7 @@ fn only_tanks_and_helicopters_drop_scrap_zero_for_infantry_and_engineers() {
     assert_eq!(defaults().unit(UnitKind::Engineer).scrap_value(), 0);
     assert_eq!(defaults().unit(UnitKind::Infantry).scrap_value(), 0);
     assert_eq!(defaults().unit(UnitKind::Tank).scrap_value(), 200);
-    assert_eq!(defaults().unit(UnitKind::Helicopter).scrap_value(), 325);
+    assert_eq!(defaults().unit(UnitKind::Helicopter).scrap_value(), 275);
 
     let mut w = new_open_arena();
     let eng = w.spawn_match_unit(UnitKind::Engineer, 0, 0, 120.0, 128.0, 0.0);
@@ -103,7 +103,7 @@ fn only_tanks_and_helicopters_drop_scrap_zero_for_infantry_and_engineers() {
     assert_eq!(w.counters.scrap_spawned, 2);
     let mut vals: Vec<u16> = w.scrap.credit_value.clone();
     vals.sort_unstable();
-    assert_eq!(vals, vec![200, 325]);
+    assert_eq!(vals, vec![200, 275]);
 }
 
 #[test]
@@ -233,15 +233,17 @@ fn oil_derrick_60s_solo_and_20s_coop_capture_hold_decay_and_abi_packing() {
         shift_queue: false,
     });
 
-    // Step 400 ticks (20.0 s) -> ~50% progress of 40s solo capture, BLDG_FLAG_CAPTURING set, capture_team=0 in meta>>>24
-    for _ in 0..400 {
+    // Step half of capture_time (14.0s = 280 ticks) -> ~50% progress of 28s solo capture
+    let solo_ticks = (defaults().oil_derrick.capture_time * SIM_TICK_HZ as f32).round() as usize;
+    let half_ticks = solo_ticks / 2;
+    for _ in 0..half_ticks {
         w.step();
     }
     let bi = w.buildings.index_of(did).unwrap();
     assert_eq!(w.buildings.team[bi], NEUTRAL_ID);
     assert!(
         (w.buildings.capture_progress[bi] - 0.5).abs() < 0.02,
-        "expected ~0.50 at 20s solo, got {}",
+        "expected ~0.50 at half solo capture, got {}",
         w.buildings.capture_progress[bi]
     );
     assert_ne!(w.buildings.flags[bi] & BLDG_FLAG_CAPTURING, 0);
@@ -298,29 +300,32 @@ fn oil_derrick_60s_solo_and_20s_coop_capture_hold_decay_and_abi_packing() {
     assert_eq!(w.buildings.capture_team[bi], NEUTRAL_ID);
     assert_eq!(w.buildings.flags[bi] & BLDG_FLAG_CAPTURING, 0);
 
-    // Resume solo capture from 0.0 -> verify exact 800 ticks (40.0s) completion
+    // Resume solo capture from 0.0 -> verify exact capture_time (28.0s = 560 ticks) completion
     w.apply_player_command(PlayerCommand::RepairOrAssist {
         player_id: 0,
         engineer_ids: vec![eng],
         building_id: did,
         shift_queue: false,
     });
-    for _ in 0..799 {
+    for _ in 0..(solo_ticks - 1) {
         w.step();
     }
     assert_eq!(
         w.buildings.team[bi], NEUTRAL_ID,
-        "solo capture must not finish before 40.0s (tick 799)"
+        "solo capture must not finish before capture_time"
     );
     w.step();
+    if w.buildings.team[bi] == NEUTRAL_ID {
+        w.step(); // allow 1 tick for f32 accumulation on non-power-of-two capture_time (e.g. 28.0s)
+    }
     assert_eq!(
         w.buildings.team[bi], 0,
-        "solo capture must complete at exact 40.0s (tick 800)"
+        "solo capture must complete at capture_time"
     );
     assert_eq!(w.counters.derricks_captured, 1);
     assert_eq!(w.buildings.flags[bi] & BLDG_FLAG_CAPTURING, 0);
 
-    // 2. 2-Engineer cooperative capture -> exact 20.0s (400 ticks)!
+    // 2. 2-Engineer cooperative capture -> exact half capture_time (14.0s = 280 ticks)!
     let mut w2 = World::new_match(MatchConfig::on_proving_ground(2));
     let did2 = (0..w2.buildings.len())
         .find(|&bi| w2.buildings.kind[bi] == BuildingKind::OilDerrick as u8)
@@ -345,17 +350,20 @@ fn oil_derrick_60s_solo_and_20s_coop_capture_hold_decay_and_abi_packing() {
         building_id: did2,
         shift_queue: false,
     });
-    for _ in 0..399 {
+    for _ in 0..(half_ticks - 1) {
         w2.step();
     }
     assert_eq!(
         w2.buildings.team[bi2], NEUTRAL_ID,
-        "2-Engineer capture must not finish before 20.0s (tick 399)"
+        "2-Engineer capture must not finish before half capture_time"
     );
     w2.step();
+    if w2.buildings.team[bi2] == NEUTRAL_ID {
+        w2.step();
+    }
     assert_eq!(
         w2.buildings.team[bi2], 0,
-        "2-Engineer capture must finish at exact 20.0s (tick 400)"
+        "2-Engineer capture must finish at half capture_time"
     );
 }
 
@@ -407,17 +415,18 @@ fn oil_derrick_team_income_bonus_transfers_to_all_teammates_and_grants_vision() 
         w.step();
     }
     assert_eq!(w.buildings.team[bi], 0);
-    // 2v2 (`players_per_team == 2 <= 4`): EVERY player on Team 0 gets +2 credit/s; Team 1 stays at +10/s
-    assert!((w.players[0].passive_income_per_sec - 12.0).abs() < 1e-4);
-    assert!((w.players[2].passive_income_per_sec - 12.0).abs() < 1e-4);
+    // 2v2 (`players_per_team == 2 <= 4`): EVERY player on Team 0 gets +2.5 credit/s; Team 1 stays at +10/s
+    let boosted = defaults().economy.passive_income + defaults().oil_derrick.income_small_team;
+    assert!((w.players[0].passive_income_per_sec - boosted).abs() < 1e-4);
+    assert!((w.players[2].passive_income_per_sec - boosted).abs() < 1e-4);
     assert!((w.players[1].passive_income_per_sec - 10.0).abs() < 1e-4);
     assert!((w.players[3].passive_income_per_sec - 10.0).abs() < 1e-4);
 
-    // HUD buffer publishes live +12/s
+    // HUD buffer publishes live boosted income
     let mut snaps = DoubleBufferedSnapshots::new(256, 128, 64, 64);
     snaps.publish(&w, 0.0);
     let hud_inc = f32::from_bits(snaps.front().hud[HUD_INCOME_PER_SEC]);
-    assert!((hud_inc - 12.0).abs() < 1e-4);
+    assert!((hud_inc - boosted).abs() < 1e-4);
 
     // Move Team 0 Engineers away -> owned Oil Derrick still grants Team 0 local ~10-tile vision!
     w.apply_player_command(PlayerCommand::Move {
@@ -459,8 +468,8 @@ fn oil_derrick_team_income_bonus_transfers_to_all_teammates_and_grants_vision() 
     assert_eq!(w.buildings.team[bi], 1);
     assert!((w.players[0].passive_income_per_sec - 10.0).abs() < 1e-4);
     assert!((w.players[2].passive_income_per_sec - 10.0).abs() < 1e-4);
-    assert!((w.players[1].passive_income_per_sec - 12.0).abs() < 1e-4);
-    assert!((w.players[3].passive_income_per_sec - 12.0).abs() < 1e-4);
+    assert!((w.players[1].passive_income_per_sec - boosted).abs() < 1e-4);
+    assert!((w.players[3].passive_income_per_sec - boosted).abs() < 1e-4);
 }
 
 #[test]
@@ -590,9 +599,9 @@ fn oil_derrick_sublinear_scaling_bounty_split_and_scrap_credit_popup_events() {
     use crate::abi::{FX_END_X, FX_EVENT_STRIDE_WORDS, FX_META_PACKED, HUD_FX_EVENT_COUNT};
 
     // 1. Sub-linear team-size scaling constants
-    assert_eq!(defaults().derrick_income_per_player(1), 3.0);
-    assert_eq!(defaults().derrick_income_per_player(2), 2.0);
-    assert_eq!(defaults().derrick_income_per_player(4), 2.0);
+    assert_eq!(defaults().derrick_income_per_player(1), 4.0);
+    assert_eq!(defaults().derrick_income_per_player(2), 2.5);
+    assert_eq!(defaults().derrick_income_per_player(4), 2.5);
     assert_eq!(defaults().derrick_income_per_player(5), 1.0);
     assert_eq!(defaults().derrick_income_per_player(16), 1.0);
 
@@ -668,7 +677,8 @@ fn oil_derrick_sublinear_scaling_bounty_split_and_scrap_credit_popup_events() {
         saw_derrick_alert,
         "Derrick capture must emit tactical alert"
     );
-    assert!((w.players[0].passive_income_per_sec - 12.0).abs() < 1e-4);
+    let expected_2v2 = defaults().economy.passive_income + defaults().oil_derrick.income_small_team;
+    assert!((w.players[0].passive_income_per_sec - expected_2v2).abs() < 1e-4);
 
     // 3. Scrap salvage emits FX_KIND_CREDIT_POPUP in RenderSnapshotBuffer!
     let mut ws = new_open_arena();
@@ -890,13 +900,14 @@ fn ai_difficulty_base_income_scales_ai_only_and_survives_oil_derrick_capture_and
         w.buildings.owner[derrick_bi] = 1;
         w.refresh_team_derrick_incomes();
 
+        let solo_bonus = defaults().oil_derrick.income_solo;
         assert!(
             (w.players[0].passive_income_per_sec - 10.0).abs() < 1e-4,
             "Human income unchanged when AI captures Derrick"
         );
         assert!(
-            (w.players[1].passive_income_per_sec - (expected_ai_base + 3.0)).abs() < 1e-4,
-            "AI income after Derrick capture must be {expected_ai_base} + 3.0, got {}",
+            (w.players[1].passive_income_per_sec - (expected_ai_base + solo_bonus)).abs() < 1e-4,
+            "AI income after Derrick capture must be {expected_ai_base} + {solo_bonus}, got {}",
             w.players[1].passive_income_per_sec
         );
 
@@ -905,7 +916,8 @@ fn ai_difficulty_base_income_scales_ai_only_and_survives_oil_derrick_capture_and
         let mut restored = World::from_checkpoint_bytes(&cp).unwrap();
         restored.refresh_team_derrick_incomes();
         assert!(
-            (restored.players[1].passive_income_per_sec - (expected_ai_base + 3.0)).abs() < 1e-4
+            (restored.players[1].passive_income_per_sec - (expected_ai_base + solo_bonus)).abs()
+                < 1e-4
         );
 
         // Flip Oil Derrick away from Team 1 to Team 0 -> AI drops cleanly back to expected_ai_base!
@@ -913,8 +925,9 @@ fn ai_difficulty_base_income_scales_ai_only_and_survives_oil_derrick_capture_and
         restored.buildings.owner[derrick_bi] = 0;
         restored.refresh_team_derrick_incomes();
         assert!(
-            (restored.players[0].passive_income_per_sec - 13.0).abs() < 1e-4,
-            "Human income after capturing Derrick must be 13.0"
+            (restored.players[0].passive_income_per_sec - (10.0 + solo_bonus)).abs() < 1e-4,
+            "Human income after capturing Derrick must be {}",
+            10.0 + solo_bonus
         );
         assert!(
             (restored.players[1].passive_income_per_sec - expected_ai_base).abs() < 1e-4,

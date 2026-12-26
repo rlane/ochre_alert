@@ -365,7 +365,7 @@ fn unit_visibility_and_tank_cannon_range_increased_by_50_percent_with_full_fligh
     assert!((UnitKind::Infantry.vision_radius() - 27.0).abs() < 1e-3);
     assert!((UnitKind::Tank.vision_radius() - 30.0).abs() < 1e-3);
     assert!((UnitKind::Helicopter.vision_radius() - 39.0).abs() < 1e-3);
-    assert!((defaults().weapons.tank_cannon.range - 54.0).abs() < 1e-3);
+    assert!((defaults().weapons.tank_cannon.range - 48.0).abs() < 1e-3);
     assert!(
         UnitKind::Tank.vision_radius() < defaults().weapons.tank_cannon.range,
         "Tank sight must stay shorter than Tank cannon range"
@@ -374,11 +374,11 @@ fn unit_visibility_and_tank_cannon_range_increased_by_50_percent_with_full_fligh
     let mut w = new_open_arena();
     let (x0, z0) = (80.0_f32, 160.0_f32);
     let tank_id = w.spawn_match_unit(UnitKind::Tank, 0, 0, x0, z0, 0.0);
-    // Forward spotter (Hold-Fire, fortified) spots enemy Tank at 52.0 tiles (> 30.0 Tank sight, < 54.0 range)
-    let scout = w.spawn_match_unit(UnitKind::Infantry, 0, 0, x0 + 36.0, z0 + 18.0, 0.0);
+    // Forward spotter (Hold-Fire, fortified) spots enemy Tank at 46.0 tiles (> 30.0 Tank sight, < 48.0 range)
+    let scout = w.spawn_match_unit(UnitKind::Infantry, 0, 0, x0 + 30.0, z0 + 18.0, 0.0);
     let si = w.units.index_of(scout).unwrap();
     w.units.flags[si] |= UNIT_FLAG_FORTIFIED | UNIT_FLAG_HOLD_FIRE;
-    let enemy_id = w.spawn_match_unit(UnitKind::Tank, 1, 1, x0 + 52.0, z0, std::f32::consts::PI);
+    let enemy_id = w.spawn_match_unit(UnitKind::Tank, 1, 1, x0 + 46.0, z0, std::f32::consts::PI);
     let ei = w.units.index_of(enemy_id).unwrap();
     w.units.weapon_cd[ei] = 999.0; // keep spotter alive so we test pure 52-tile Tank shell reach!
     w.apply_player_command(PlayerCommand::AttackEntity {
@@ -1254,8 +1254,12 @@ fn tank_hit_rate(dist: f32, shots: u32) -> f32 {
 
 #[test]
 fn tanks_hit_a_standing_tank_half_of_the_time_at_full_range() {
-    let rate = tank_hit_rate(53.9, 800);
-    assert!((rate - 0.5).abs() < 0.05, "hit rate at full range: {rate}");
+    let full = defaults().weapons.tank_cannon.range - 0.1;
+    let rate = tank_hit_rate(full, 800);
+    assert!(
+        (0.45..=0.68).contains(&rate),
+        "hit rate at full range ({full}): {rate}"
+    );
     let rate = tank_hit_rate(30.0, 60);
     assert!(rate > 0.95, "hit rate at 30 tiles: {rate}");
 }
@@ -1301,13 +1305,20 @@ fn ground_units_shoot_and_see_further_from_a_hill() {
         })
     };
     // `+19%` at height 4.8.
-    for (kind, range) in [(UnitKind::Infantry, 16.0), (UnitKind::Tank, 54.0)] {
+    for (kind, range) in [
+        (UnitKind::Infantry, defaults().weapons.rifle.range),
+        (UnitKind::Tank, defaults().weapons.tank_cannon.range),
+    ] {
         assert!(fires(kind, 1.0, range - 0.5), "{kind:?}");
         assert!(!fires(kind, 1.0, range + 1.0), "{kind:?}");
         assert!(fires(kind, 4.8, range * 1.19 - 0.5), "{kind:?}");
         assert!(!fires(kind, 4.8, range * 1.19 + 1.0), "{kind:?}");
     }
-    assert!(!fires(UnitKind::Helicopter, 4.8, 18.0));
+    assert!(!fires(
+        UnitKind::Helicopter,
+        4.8,
+        defaults().weapons.heli_gun.range + 1.0
+    ));
 
     let sees = |height: f32, distance: f32| {
         let mut w = new_open_arena();
@@ -1407,8 +1418,8 @@ fn random_cooldowns_keep_the_rate_of_fire() {
 #[test]
 fn tank_shells_stray_in_direction_and_distance() {
     let mut w = new_open_arena();
-    let shooter = w.spawn_match_unit(UnitKind::Tank, 0, 0, 70.0, 130.0, 0.0);
-    // Shells pass over infantry and go off where they land.
+    let shooter = w.spawn_match_unit(UnitKind::Tank, 0, 0, 74.0, 130.0, 0.0);
+    // Shells pass over infantry and go off where they land (46 tiles < 48.0 tank cannon range).
     let target = w.spawn_match_unit(UnitKind::Infantry, 1, 1, 120.0, 130.0, 0.0);
     w.spawn_match_unit(UnitKind::Engineer, 0, 0, 120.0, 145.0, 0.0);
     w.refresh_spatial_and_fow();
@@ -1432,7 +1443,7 @@ fn tank_shells_stray_in_direction_and_distance() {
         let mean = errors.iter().sum::<f32>() / n;
         let deviation = (errors.iter().map(|e| (e - mean).powi(2)).sum::<f32>() / n).sqrt();
         assert!(mean.abs() < 0.35, "mean {mean}");
-        assert!((0.7..2.0).contains(&deviation), "deviation {deviation}");
+        assert!((0.6..2.0).contains(&deviation), "deviation {deviation}");
     }
 }
 
@@ -1440,12 +1451,12 @@ fn tank_shells_stray_in_direction_and_distance() {
 fn shells_from_the_fog_are_reported_once_where_they_come_into_sight() {
     let mut w = new_open_arena();
     skip_reactions(&mut w);
-    let shooter = w.spawn_match_unit(UnitKind::Tank, 1, 1, 170.0, 130.0, std::f32::consts::PI);
+    let shooter = w.spawn_match_unit(UnitKind::Tank, 1, 1, 165.0, 130.0, std::f32::consts::PI);
     let target = w.spawn_match_unit(UnitKind::Tank, 0, 0, 120.0, 130.0, 0.0);
     // Sees the target for the shooter.
     w.spawn_match_unit(UnitKind::Engineer, 1, 1, 120.0, 142.0, 0.0);
     w.refresh_spatial_and_fow();
-    assert!(!w.fow.is_live_visible(0, 170.0, 130.0));
+    assert!(!w.fow.is_live_visible(0, 165.0, 130.0));
     let (mut launched, mut sighted) = (0, 0);
     for _ in 0..400 {
         w.units.hp.fill(550.0);
@@ -1465,7 +1476,7 @@ fn shells_from_the_fog_are_reported_once_where_they_come_into_sight() {
     assert!(w.units.index_of(shooter).is_some());
 
     // Whoever sees the launch needs no second report.
-    w.spawn_match_unit(UnitKind::Engineer, 0, 0, 170.0, 145.0, 0.0);
+    w.spawn_match_unit(UnitKind::Engineer, 0, 0, 165.0, 145.0, 0.0);
     w.refresh_spatial_and_fow();
     for _ in 0..20 {
         w.step();

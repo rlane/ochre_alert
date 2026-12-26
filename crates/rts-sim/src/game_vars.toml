@@ -20,10 +20,10 @@ unit_cap = 120               # supply that each player's units may use; teams of
 cancel_refund = 0.75         # share of the price of the unbuilt part, for a cancelled building
 
 [oil_derrick]
-income_solo = 3.0            # credits per second per player and derrick, in teams of 1
-income_small_team = 2.0      # ... in teams of 2 to 4
+income_solo = 4.0            # credits per second per player and derrick, in teams of 1
+income_small_team = 2.5      # ... in teams of 2 to 4
 income_large_team = 1.0      # ... in teams of 5 or more
-capture_time = 40.0          # for one engineer. Two are twice as fast
+capture_time = 28.0          # for one engineer. Two are twice as fast
 capture_bounty = 250.0       # credits for a capture, shared by the players who took part
 capture_hold_time = 5.0      # how long an abandoned capture keeps its progress
 capture_decay_time = 30.0    # then, how long a full capture would take to decay to nothing
@@ -58,15 +58,15 @@ scrap = 0.0
 max_hp = 550.0
 cost = 400
 supply = 3
-build_time = 12.0
+build_time = 16.0
 speed = 5.4
 turn_rate = 2.4
 vision = 30.0                # less than the range of the cannon, so tanks need scouts
 scrap = 0.5
 
 [units.helicopter]
-max_hp = 260.0
-cost = 650
+max_hp = 340.0
+cost = 550
 supply = 4
 build_time = 16.0
 speed = 10.5
@@ -94,8 +94,8 @@ vision = 18.0
 
 [buildings.helipad]
 max_hp = 2500.0
-cost = 2000
-build_time = 35.0
+cost = 1400
+build_time = 24.0
 vision = 20.0
 
 [buildings.civilian_small]
@@ -150,7 +150,7 @@ range = 16.0
 noise = 27.0
 damage = 13.0
 cooldown = 0.45
-siege_mult = 0.5
+siege_mult = 0.75
 spread.base = 0.02
 spread.at_range = 0.08
 spread.curve = 1.4
@@ -158,11 +158,11 @@ spread.moving = 0.06
 spread.fortified_mult = 0.72
 
 [weapons.bazooka]            # infantry against tanks, buildings and helicopters
-range = 28.0
+range = 31.0
 noise = 40.0
 damage = 68.0
 cooldown = 2.2
-siege_mult = 0.7
+siege_mult = 1.0
 splash_radius = 1.35
 spread.base = 0.025
 spread.at_range = 0.09
@@ -170,7 +170,7 @@ spread.curve = 1.5
 spread.moving = 0.05         # only widens the lane that must be clear of allies
 spread.fortified_mult = 0.75
 flight.speed = 26.0
-flight.max_lead = 0.0
+flight.max_lead = 6.0
 flight.min_time = 0.08
 flight.max_time = 1.8
 flight.extra_time = 0.45
@@ -185,7 +185,7 @@ flight.max_time = 1.6
 flight.extra_time = 0.45
 
 [weapons.tank_cannon]        # tanks against everything on the ground
-range = 54.0
+range = 48.0
 noise = 65.0
 damage = 98.0
 cooldown = 2.4               # longer with an empty ready rack, and under suppression
@@ -204,7 +204,7 @@ flight.max_time = 1.1
 flight.extra_time = 0.3
 
 [weapons.heli_rocket]        # helicopters against tanks, buildings and helicopters
-range = 21.0
+range = 30.0
 noise = 40.0
 damage = 90.0
 cooldown = 1.05
@@ -222,7 +222,7 @@ flight.max_time = 1.0
 flight.extra_time = 0.3
 
 [weapons.heli_gun]           # helicopters against infantry and engineers
-range = 17.0
+range = 24.0
 noise = 27.0
 damage = 15.0
 cooldown = 0.35
@@ -252,7 +252,7 @@ cooldown_variation = 0.1     # share by which each cooldown may be longer or sho
 [infantry]
 fortify_time = 3.5           # to dig in
 unfortify_time = 2.0         # to pack up again
-bazooka_wait = 3.0           # how long infantry in the open must stand still to use bazookas
+bazooka_wait = 1.5           # how long infantry in the open must stand still to use bazookas
 regen_per_sec = 1.0          # health regained out of combat
 regen_delay = 10.0           # how long after the last damage that starts
 regen_max = 0.65             # share of full health that it stops at
@@ -273,8 +273,8 @@ armor_side = 1.15
 armor_rear = 1.65
 
 [helicopter]
-max_rockets = 8
-rearm_time = 4.0             # on a helipad
+max_rockets = 12
+rearm_time = 2.5             # on a helipad
 rocket_aim_degrees = 9.0     # how well the nose must point at the target to fire rockets
 gun_aim_degrees = 22.5       # ... and the gun
 fuze_radius = 1.8            # rockets go off this close to an enemy helicopter
@@ -282,9 +282,9 @@ fuze_radius = 1.8            # rockets go off this close to an enemy helicopter
 
 # --- Protection ---
 passengers = 6               # infantry and engineers, at most 7
-land_time = 2.0
-takeoff_time = 1.0
-board_time = 0.5             # for each passenger to get in or out
+land_time = 1.0
+takeoff_time = 0.5
+board_time = 0.25            # for each passenger to get in or out
 
 [cover]
 fortified_mult = 0.34        # damage taken by fortified infantry
@@ -327,9 +327,10 @@ tank_max = 0.5               # share of full health that field repair stops at
 garrison_max = 0.6666667     # ... that repair of a civilian building stops at
 inside_per_sec = 8.0         # ... for an engineer inside a civilian building, for free
 inside_delay = 5.0           # seconds without damage before that starts
-factory_per_sec = 70.0       # for a tank in a factory
+factory_per_sec = 50.0       # for a tank in a factory
 helipad_per_sec = 50.0       # for a helicopter on a helipad
 cost = 0.18                  # price of repairing all health, as a share of what the thing costs
+factory_cost = 0.25          # price of docked factory tank repair, as a share of tank cost
 broke_credits = 50.0         # players with less than this repair for free, but slower
 broke_mult = 0.5             # how much slower
 
@@ -339,12 +340,12 @@ broke_mult = 0.5             # how much slower
 # scatter_visible, scatter_shroud: how far off shells may land, for a target in sight or not.
 
 [artillery]
-cost = 1000.0
-cooldown = 60.0
-delay = 15.0
+cost = 850.0
+cooldown = 50.0
+delay = 8.0
 shells = 6
 shell_interval = 0.5
-scatter_visible = 11.25
+scatter_visible = 8.5
 scatter_shroud = 27.0
 damage = 260.0
 splash_radius = 8.0
@@ -352,9 +353,9 @@ suppression = 0.65
 suppression_radius = 11.0
 
 [smoke]
-cost = 500.0
-cooldown = 30.0
-delay = 6.0
+cost = 250.0
+cooldown = 25.0
+delay = 3.5
 shells = 4
 shell_interval = 0.5
 scatter_visible = 11.25

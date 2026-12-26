@@ -499,13 +499,13 @@ fn helipad_damaged_heli_dock_repair_even_with_full_rockets_reload_and_destroy_ej
         0,
         "Damaged Helicopter with 8/8 rockets must dock inside Helipad"
     );
-    // Step 80 ticks (4.0s; 150 HP @ 50 HP/s = 3.0s) -> fully repaired & auto-exited!
-    for _ in 0..80 {
+    // Step 110 ticks (5.5s; 230 HP @ 50 HP/s = 4.6s) -> fully repaired & auto-exited!
+    for _ in 0..110 {
         w.step();
     }
     let hi2 = w.units.index_of(heli).unwrap();
     assert!(
-        (w.units.hp[hi2] - 260.0).abs() < 0.1,
+        (w.units.hp[hi2] - defaults().units.helicopter.max_hp).abs() < 0.1,
         "Helipad should repair Helicopter to 100% HP"
     );
     assert_eq!(

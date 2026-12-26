@@ -497,8 +497,9 @@ fn bigger_buildings_let_infantry_see_and_shoot_further() {
         (BuildingKind::CivilianBlock, 1.15),
         (BuildingKind::CivilianTower, 1.20),
     ];
+    let baz = defaults().weapons.bazooka.range;
     for (kind, mult) in kinds {
-        for (dist, reaches) in [(28.0 * mult - 0.3, true), (28.0 * mult + 0.3, false)] {
+        for (dist, reaches) in [(baz * mult - 0.3, true), (baz * mult + 0.3, false)] {
             let (mut w, id) = big_building_arena(kind);
             skip_reactions(&mut w);
             fill_building(&mut w, id, 1);

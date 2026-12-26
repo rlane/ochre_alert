@@ -181,6 +181,7 @@ var_structs! {
         factory_per_sec: f32,
         helipad_per_sec: f32,
         cost: f32,
+        factory_cost: f32,
         broke_credits: f32,
         broke_mult: f32,
     }
@@ -531,6 +532,7 @@ pub(crate) fn limits(path: &str) -> (f64, f64) {
         | "garrison_max"
         | "regen_max"
         | "collapse_hp"
+        | "factory_cost"
         | "bullet_garrison_chance"
         | "blast_garrison_chance" => (0.0, 1.0),
         "move_slow" => (0.0, 0.95),

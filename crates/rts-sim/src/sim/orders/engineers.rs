@@ -568,6 +568,29 @@ pub(super) fn paid_repair_hp(
     nominal_hp: f32,
     missing_hp: f32,
 ) -> f32 {
+    paid_repair_hp_with_rate(
+        vars,
+        players,
+        owner,
+        credit_cost,
+        vars.cost,
+        max_hp,
+        nominal_hp,
+        missing_hp,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn paid_repair_hp_with_rate(
+    vars: &RepairVars,
+    players: &mut [PlayerState],
+    owner: u8,
+    credit_cost: u16,
+    cost_share: f32,
+    max_hp: f32,
+    nominal_hp: f32,
+    missing_hp: f32,
+) -> f32 {
     if missing_hp <= 0.0 || nominal_hp <= 0.0 {
         return 0.0;
     }
@@ -575,7 +598,7 @@ pub(super) fn paid_repair_hp(
     if credit_cost == 0 {
         return full_gain;
     }
-    let cost_per_hp = vars.cost * (credit_cost as f32) / max_hp.max(1.0);
+    let cost_per_hp = cost_share * (credit_cost as f32) / max_hp.max(1.0);
     let tick_cost = full_gain * cost_per_hp;
     if let Some(ps) = players.get_mut(owner as usize) {
         if ps.credits >= vars.broke_credits && ps.credits >= tick_cost {

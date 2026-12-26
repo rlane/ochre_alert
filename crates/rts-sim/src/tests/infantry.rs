@@ -602,7 +602,8 @@ fn fortified_only_bazooka_unfortified_ground_infantry_never_fire_bazookas() {
 
         let mut baz_shots = 0usize;
         let mut rifle_shots = 0usize;
-        for _ in 0..50 {
+        let wait_ticks = ((defaults().infantry.bazooka_wait * SIM_TICK_HZ as f32) as usize).saturating_sub(2);
+        for _ in 0..wait_ticks {
             w.step();
             baz_shots +=
                 w.fx.ballistics
@@ -893,10 +894,10 @@ fn bazooka_range_28_and_unfortified_3s_wait_vs_fortified_0s() {
         assert!(defaults().weapons.bazooka.range < defaults().weapons.tank_cannon.range);
         assert!(defaults().weapons.bazooka.range > UnitKind::Infantry.vision_radius());
     }
-    assert!((defaults().weapons.bazooka.range - 28.0).abs() < 1e-4);
+    assert!((defaults().weapons.bazooka.range - 31.0).abs() < 1e-4);
 
-    // 1. Unfortified ground Infantry at 25 tiles: 0 Bazookas during < 3.0s (first 58 ticks),
-    //    then automatically fires Bazookas at >= 3.0s and hits the Tank at 25 tiles!
+    // 1. Unfortified ground Infantry at 25 tiles: 0 Bazookas during < bazooka_wait (1.5s = 30 ticks),
+    //    then automatically fires Bazookas at >= bazooka_wait and hits the Tank at 25 tiles!
     let mut w = new_open_arena();
     skip_reactions(&mut w);
     let inf = w.spawn_match_unit(UnitKind::Infantry, 0, 0, 100.0, 128.0, 0.0);
@@ -907,7 +908,8 @@ fn bazooka_range_28_and_unfortified_3s_wait_vs_fortified_0s() {
     w.refresh_spatial_and_fow();
 
     let mut early_baz = 0usize;
-    for _ in 0..58 {
+    let wait_ticks = ((defaults().infantry.bazooka_wait * SIM_TICK_HZ as f32) as usize).saturating_sub(2);
+    for _ in 0..wait_ticks {
         w.step();
         early_baz +=
             w.fx.ballistics

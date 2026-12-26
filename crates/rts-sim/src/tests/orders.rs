@@ -227,7 +227,7 @@ fn all_seven_new_player_commands_apply_cleanly_with_full_parity() {
         x: 130.0,
         z: 130.0,
     });
-    assert!(w.players[0].artillery_cooldown_sec > 59.0);
+    assert!(w.players[0].artillery_cooldown_sec > defaults().artillery.cooldown - 1.0);
     assert_eq!(w.pending_artillery.len(), 1);
     assert!(!w.pending_artillery[0].is_smoke);
 
@@ -236,7 +236,7 @@ fn all_seven_new_player_commands_apply_cleanly_with_full_parity() {
         x: 135.0,
         z: 130.0,
     });
-    assert!(w.players[0].smoke_cooldown_sec > 29.0);
+    assert!(w.players[0].smoke_cooldown_sec > defaults().smoke.cooldown - 1.0);
     assert_eq!(w.pending_artillery.len(), 2);
     assert!(w.pending_artillery[1].is_smoke);
 

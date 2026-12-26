@@ -13,13 +13,13 @@ fn artillery_call_validation_fow_flare_scatter_damage_suppression_and_checkpoint
     };
 
     let mut w = new_open_arena();
-    w.players[0].credits = 950.0;
+    w.players[0].credits = defaults().artillery.cost - 50.0;
     w.players[1].credits = 5000.0;
     // Put a Team 0 scout at (100, 128) -> (100, 128) is Visible, (200, 200) is Unexplored
     w.spawn_match_unit(UnitKind::Infantry, 0, 0, 100.0, 128.0, 0.0);
     w.refresh_spatial_and_fow();
 
-    // 1. Rejects insufficient credits (< $1,000)
+    // 1. Rejects insufficient credits (< artillery.cost)
     assert!(!w.call_artillery(0, 100.0, 128.0));
     w.players[0].credits = 4500.0;
 
@@ -42,7 +42,7 @@ fn artillery_call_validation_fow_flare_scatter_damage_suppression_and_checkpoint
 
     let call_tick = w.tick;
     assert!(w.call_artillery(0, 112.0, 128.0));
-    assert!((w.players[0].credits - 3500.0).abs() < 1e-3);
+    assert!((w.players[0].credits - (4500.0 - defaults().artillery.cost)).abs() < 1e-3);
     assert!((w.players[0].artillery_cooldown_sec - defaults().artillery.cooldown).abs() < 1e-3);
     // Rejects second call while on cooldown
     assert!(!w.call_artillery(0, 112.0, 128.0));
@@ -54,8 +54,12 @@ fn artillery_call_validation_fow_flare_scatter_damage_suppression_and_checkpoint
     snap.write_from_world(&w, 1.0);
     assert_eq!(snap.hud.len(), PLAYER_HUD_WORDS);
     assert_eq!(PLAYER_HUD_WORDS, 20);
-    assert!((f32::from_bits(snap.hud[HUD_ARTILLERY_COOLDOWN_SEC]) - 60.0).abs() < 1e-3);
-    assert_eq!(snap.hud[HUD_ARTILLERY_COST], 1000);
+    assert!(
+        (f32::from_bits(snap.hud[HUD_ARTILLERY_COOLDOWN_SEC]) - defaults().artillery.cooldown)
+            .abs()
+            < 1e-3
+    );
+    assert_eq!(snap.hud[HUD_ARTILLERY_COST], defaults().artillery.cost as u32);
     assert!((f32::from_bits(snap.hud[HUD_SMOKE_COOLDOWN_SEC]) - 0.0).abs() < 1e-6);
     assert_eq!(snap.hud[HUD_SMOKE_CLOUD_COUNT], 0);
     assert!(snap.hud[HUD_FX_EVENT_COUNT] >= 1);
@@ -140,15 +144,17 @@ fn artillery_call_validation_fow_flare_scatter_damage_suppression_and_checkpoint
         defaults().artillery.shells as usize,
         "All 6 Artillery shells must land and emit ImpactExplosion"
     );
+    let arty_delay_ticks = ticks(defaults().artillery.delay) as u32;
+    let arty_spawn_ticks = ticks(defaults().artillery.delay - ARTILLERY_FLIGHT_SEC) as u32 + 1;
     assert_eq!(
         first_spawn_tick,
-        Some(call_tick + 286),
-        "1st Artillery shell must spawn right after 285-tick (14.25s) pre-spawn wait"
+        Some(call_tick + arty_spawn_ticks),
+        "1st Artillery shell must spawn right after pre-spawn wait"
     );
     assert_eq!(
         impact_ticks[0],
-        call_tick + 300,
-        "1st Artillery shell must impact at EXACT 15.0s (300 ticks after call)"
+        call_tick + arty_delay_ticks,
+        "1st Artillery shell must impact at exact artillery.delay"
     );
     for pair in impact_ticks.windows(2) {
         assert_eq!(
@@ -282,7 +288,7 @@ fn smoke_barrage_cost_cooldown_fow_scatter_timing_zero_damage_duration_and_cap()
     };
 
     let mut w = new_open_arena();
-    w.players[0].credits = 450.0;
+    w.players[0].credits = defaults().smoke.cost - 50.0;
     let scout = w.spawn_match_unit(UnitKind::Infantry, 0, 0, 100.0, 128.0, 0.0);
     let victim_inf =
         w.spawn_match_unit(UnitKind::Infantry, 1, 1, 112.0, 128.0, std::f32::consts::PI);
@@ -303,27 +309,27 @@ fn smoke_barrage_cost_cooldown_fow_scatter_timing_zero_damage_duration_and_cap()
     assert!(!w.call_smoke(0, 210.0, 210.0));
     assert!((w.players[0].credits - 1500.0).abs() < 1e-3);
 
-    // 3. Call smoke on Visible target (112, 128) -> deducts $500, sets 30s cooldown, emits sub_kind=1 flare
+    // 3. Call smoke on Visible target (112, 128) -> deducts smoke.cost, sets smoke.cooldown, emits sub_kind=1 flare
     let call_tick = w.tick;
     assert!(w.call_smoke(0, 112.0, 128.0));
-    assert!((w.players[0].credits - 1000.0).abs() < 1e-3);
+    assert!((w.players[0].credits - (1500.0 - defaults().smoke.cost)).abs() < 1e-3);
     assert!((w.players[0].smoke_cooldown_sec - defaults().smoke.cooldown).abs() < 1e-3);
     // Rejects second smoke call while on cooldown
     assert!(!w.call_smoke(0, 112.0, 128.0));
 
-    // Verify ABI HUD words 18..19 and flare sub_kind=1, end_y=6.0
+    // Verify ABI HUD words 18..19 and flare sub_kind=1, end_y=smoke.delay
     let mut snap = RenderSnapshotBuffer::new(256, 64, 64, 128);
     w.local_player_id = 0;
     w.local_team_id = 0;
     snap.write_from_world(&w, 1.0);
-    assert!((f32::from_bits(snap.hud[HUD_SMOKE_COOLDOWN_SEC]) - 30.0).abs() < 1e-3);
+    assert!((f32::from_bits(snap.hud[HUD_SMOKE_COOLDOWN_SEC]) - defaults().smoke.cooldown).abs() < 1e-3);
     assert_eq!(snap.hud[HUD_SMOKE_CLOUD_COUNT], 0);
     assert!(snap.hud[HUD_FX_EVENT_COUNT] >= 1);
     let meta = snap.fx_events[FX_META_PACKED];
     assert_eq!((meta & 0xFF) as u8, FX_KIND_ARTILLERY_FLARE);
     assert_eq!(((meta >> 8) & 0xFF) as u8, 1); // sub_kind = 1 (Smoke)
     assert!(
-        (f32::from_bits(snap.fx_events[FX_END_X]) - defaults().artillery.scatter_visible).abs()
+        (f32::from_bits(snap.fx_events[FX_END_X]) - defaults().smoke.scatter_visible).abs()
             < 1e-3
     );
     assert!((f32::from_bits(snap.fx_events[FX_END_Y]) - defaults().smoke.delay).abs() < 1e-3);
@@ -355,25 +361,27 @@ fn smoke_barrage_cost_cooldown_fow_scatter_timing_zero_damage_duration_and_cap()
         }
     }
     assert_eq!(impact_ticks.len(), defaults().smoke.shells as usize);
+    let smoke_delay_ticks = ticks(defaults().smoke.delay) as u32;
+    let smoke_spawn_ticks = ticks(defaults().smoke.delay - ARTILLERY_FLIGHT_SEC) as u32 + 1;
     assert_eq!(
         first_spawn_tick,
-        Some(call_tick + 106),
-        "1st smoke shell spawns after 105-tick (5.25s) wait"
+        Some(call_tick + smoke_spawn_ticks),
+        "1st smoke shell spawns right after pre-spawn wait"
     );
     assert_eq!(
         impact_ticks[0],
-        call_tick + 120,
-        "1st smoke shell impacts at EXACT 6.0s (120 ticks)"
+        call_tick + smoke_delay_ticks,
+        "1st smoke shell impacts at exact smoke.delay"
     );
     for pair in impact_ticks.windows(2) {
         assert_eq!(
             pair[1] - pair[0],
-            ticks(defaults().artillery.shell_interval) as u32
+            ticks(defaults().smoke.shell_interval) as u32
         );
     }
     assert!(
-        max_dist <= defaults().artillery.scatter_visible + 2.25 + 0.05,
-        "Visible smoke scatter must match artillery bounds (<= 13.5), got {max_dist:.2}"
+        max_dist <= defaults().smoke.scatter_visible + 2.25 + 0.05,
+        "Visible smoke scatter must stay within bounds, got {max_dist:.2}"
     );
     assert_eq!(w.active_smoke_clouds().len(), 4);
 
