@@ -269,7 +269,7 @@ impl Default for RunOptions {
             mode: MatchMode::OneVsOne,
             suite: EvalSuite::Fast,
             passive_income: defaults().economy.passive_income,
-            max_ticks: 18 * 60 * SIM_TICK_HZ, // 18 minutes game time at 20 Hz = 21600 ticks
+            max_ticks: 25 * 60 * SIM_TICK_HZ, // 25 minutes game time at 20 Hz = 30000 ticks
             difficulty: BotDifficulty::Hard,
         }
     }
@@ -327,8 +327,12 @@ pub fn run_single_match(
     let mut first_bldg_sec: [[Option<f32>; 3]; 2] = [[None; 3]; 2];
     let mut units_trained = [[0u32; 4]; 2];
     let mut derricks_captured = [0u32; 2];
+    let mut derricks_stolen = [0u32; 2];
     let mut derrick_held_secs = [0.0_f32; 2];
     let mut derrick_bonus_credits = [0.0_f32; 2];
+    let home = team_spawn_anchors(&world);
+    let mut territory_presence_sum = [0.0_f32; 2];
+    let mut territory_samples: u32 = 0;
     let players_per_team = (cfg.players.len() / 2).max(1) as f32;
     let mut derrick_prev_team: std::collections::BTreeMap<u32, u8> = (0..world.buildings.len())
         .filter(|&bi| world.buildings.kind[bi] == BuildingKind::OilDerrick as u8)
@@ -437,6 +441,9 @@ pub fn run_single_match(
                     let prev = derrick_prev_team.insert(bid, t as u8).unwrap_or(NEUTRAL_ID);
                     if prev != t as u8 {
                         derricks_captured[t] += 1;
+                        if prev != NEUTRAL_ID {
+                            derricks_stolen[t] += 1;
+                        }
                         derrick_bonus_credits[t] += defaults().oil_derrick.capture_bounty;
                     }
                     derrick_held_secs[t] += 1.0;
@@ -475,6 +482,14 @@ pub fn run_single_match(
                     if idle_b[t] {
                         prod_idle_samples[t] += 1;
                     }
+                }
+            }
+
+            if sec_u.is_multiple_of(10) {
+                territory_samples += 1;
+                for t in 0..2 {
+                    territory_presence_sum[t] +=
+                        territory_unit_value(&world, t as u8, home[t], home[1 - t]);
                 }
             }
 
@@ -586,6 +601,24 @@ pub fn run_single_match(
             derricks_captured: derricks_captured[t],
             derrick_held_secs: derrick_held_secs[t],
             derrick_bonus_credits: derrick_bonus_credits[t],
+            derricks_stolen: derricks_stolen[t],
+            avg_territory_presence: if territory_samples > 0 {
+                territory_presence_sum[t] / territory_samples as f32
+            } else {
+                0.0
+            },
+            tank_hits_taken_fsr: [
+                world.counters.tank_hits_front[t],
+                world.counters.tank_hits_side[t],
+                world.counters.tank_hits_rear[t],
+            ],
+            tank_dmg_taken_fsr: [
+                world.counters.tank_dmg_front[t],
+                world.counters.tank_dmg_side[t],
+                world.counters.tank_dmg_rear[t],
+            ],
+            spotter_assisted_hits: world.counters.spotter_assisted_hits[t],
+            spotter_assisted_dmg: world.counters.spotter_assisted_dmg[t],
             mean_apm: mean_apm_sum / n_p,
             peak_apm,
             peak_burst,
@@ -606,7 +639,8 @@ pub fn run_single_match(
         None => {
             // Smooth tie-break score in [0.10, 0.90]:
             // 50% material (buildings HP + army value + scrap)
-            // + 50% midfield control (derrick hold time + alive unit value near map center).
+            // + 25% derrick hold time
+            // + 25% time-integrated forward territory presence (sampled every 10s).
             let pow_a = team_a.final_bldg_hp * 0.45
                 + team_a.final_army_value * 1.4
                 + team_a.scrap_collected as f32 * 0.3;
@@ -615,16 +649,19 @@ pub fn run_single_match(
                 + team_b.scrap_collected as f32 * 0.3;
             let mat_frac = (pow_a / (pow_a + pow_b).max(1.0)).clamp(0.0, 1.0);
 
-            let ctrl_a =
-                team_a.derrick_held_secs * 10.0 + midfield_unit_value(&world, team_a_id);
-            let ctrl_b =
-                team_b.derrick_held_secs * 10.0 + midfield_unit_value(&world, team_b_id);
-            let ctrl_total = ctrl_a + ctrl_b;
-            let ctrl_frac = if ctrl_total > 0.0 {
-                (ctrl_a / ctrl_total).clamp(0.0, 1.0)
+            let derr_total = team_a.derrick_held_secs + team_b.derrick_held_secs;
+            let derr_frac = if derr_total > 0.0 {
+                (team_a.derrick_held_secs / derr_total).clamp(0.0, 1.0)
             } else {
                 0.5
             };
+            let pres_total = team_a.avg_territory_presence + team_b.avg_territory_presence;
+            let pres_frac = if pres_total > 0.0 {
+                (team_a.avg_territory_presence / pres_total).clamp(0.0, 1.0)
+            } else {
+                0.5
+            };
+            let ctrl_frac = 0.50 * derr_frac + 0.50 * pres_frac;
 
             let frac = (0.50 * mat_frac + 0.50 * ctrl_frac).clamp(0.0, 1.0);
             0.10 + 0.80 * frac
@@ -653,41 +690,161 @@ pub fn run_single_match(
     }
 }
 
-/// Computes the midfield-control weight in `[0.0, 1.0]` for a unit position relative to map center.
+/// Computes each team's spawn anchor as the centroid of its alive starting units.
+fn team_spawn_anchors(world: &World) -> [(f32, f32); 2] {
+    let w = world.terrain.width as f32;
+    let h = world.terrain.height as f32;
+    let mut sum = [(0.0_f32, 0.0_f32); 2];
+    let mut cnt = [0u32; 2];
+    for ui in 0..world.units.len() {
+        if (world.units.flags[ui] & UNIT_FLAG_ALIVE) == 0 {
+            continue;
+        }
+        let t = world.units.team[ui] as usize;
+        if t < 2 {
+            sum[t].0 += world.units.pos_x[ui];
+            sum[t].1 += world.units.pos_z[ui];
+            cnt[t] += 1;
+        }
+    }
+    [
+        if cnt[0] > 0 { (sum[0].0 / cnt[0] as f32, sum[0].1 / cnt[0] as f32) } else { (0.0, 0.0) },
+        if cnt[1] > 0 { (sum[1].0 / cnt[1] as f32, sum[1].1 / cnt[1] as f32) } else { (w, h) },
+    ]
+}
+
+/// Forward territory-control weight in `[0.0, 1.0]` along the own-home to enemy-home axis.
 ///
-/// Full credit (`1.0`) inside `0.25 * span` of center, tapering linearly to `0.0` at `0.40 * span`
-/// so passive armies camped inside a home base earn zero midfield presence.
-fn midfield_weight(pos_x: f32, pos_z: f32, width: f32, height: f32) -> f32 {
-    let cx = width * 0.5;
-    let cz = height * 0.5;
-    let span = width.min(height).max(1.0);
-    let dist = (pos_x - cx).hypot(pos_z - cz);
-    let inner = 0.25 * span;
-    let outer = 0.40 * span;
-    if dist <= inner {
-        1.0
-    } else if dist >= outer {
+/// Home base / Factory-dock zone (`prog <= 0.30`) scores `0.0`, linearly ramping to `1.0`
+/// at midline (`prog >= 0.50`) and staying `1.0` inside the enemy half.
+fn territory_weight(pos_x: f32, pos_z: f32, own_home: (f32, f32), enemy_home: (f32, f32)) -> f32 {
+    let dx = enemy_home.0 - own_home.0;
+    let dz = enemy_home.1 - own_home.1;
+    let span_sq = (dx * dx + dz * dz).max(1.0);
+    let prog = ((pos_x - own_home.0) * dx + (pos_z - own_home.1) * dz) / span_sq;
+    if prog <= 0.30 {
         0.0
+    } else if prog >= 0.50 {
+        1.0
     } else {
-        1.0 - (dist - inner) / (outer - inner)
+        (prog - 0.30) / 0.20
     }
 }
 
-/// Sums the credit value of a team's alive units weighted by their proximity to the map center.
-fn midfield_unit_value(world: &World, team_id: u8) -> f32 {
-    let w = world.terrain.width as f32;
-    let h = world.terrain.height as f32;
+/// Sums the credit value of a team's alive units weighted by forward territory progress.
+fn territory_unit_value(
+    world: &World,
+    team_id: u8,
+    own_home: (f32, f32),
+    enemy_home: (f32, f32),
+) -> f32 {
     let mut sum = 0.0_f32;
     for ui in 0..world.units.len() {
         if (world.units.flags[ui] & UNIT_FLAG_ALIVE) == 0 || world.units.team[ui] != team_id {
             continue;
         }
         if let Some(uk) = UnitKind::from_u8(world.units.kind[ui]) {
-            let wt = midfield_weight(world.units.pos_x[ui], world.units.pos_z[ui], w, h);
+            let wt = territory_weight(world.units.pos_x[ui], world.units.pos_z[ui], own_home, enemy_home);
             sum += wt * uk.credit_cost() as f32;
         }
     }
     sum
+}
+
+/// Prints a compact 16x16 ASCII tactical minimap (uppercase = Side A, lowercase = Side B).
+fn print_ascii_minimap(world: &World, team_a_id: u8, team_b_id: u8) {
+    const N: usize = 16;
+    let w = world.terrain.width as usize;
+    let h = world.terrain.height as usize;
+    if w == 0 || h == 0 {
+        return;
+    }
+    let cell_of = |x: f32, z: f32| -> (usize, usize) {
+        let cx = ((x / w as f32) * N as f32).clamp(0.0, (N - 1) as f32) as usize;
+        let cz = ((z / h as f32) * N as f32).clamp(0.0, (N - 1) as f32) as usize;
+        (cx, cz)
+    };
+
+    // Per-cell precedence: X (mixed combat) > T/t > H/h > I/i > F/f B/b P/p > D/d/o > E/e > terrain
+    let mut grid = [['.'; N]; N];
+    let mut prio = [[0u8; N]; N];
+    let mut combat_teams = [[0u8; N]; N];
+
+    for cz in 0..N {
+        for cx in 0..N {
+            let tx = (cx * w + w / 2) / N;
+            let tz = (cz * h + h / 2) / N;
+            let cell = world.terrain.cell_at(tx.min(w - 1) as u32, tz.min(h - 1) as u32);
+            grid[cz][cx] = match cell {
+                rts_sim::types::TerrainCell::Water => '~',
+                rts_sim::types::TerrainCell::Forest => '^',
+                rts_sim::types::TerrainCell::Crops => ',',
+                _ => '.',
+            };
+        }
+    }
+    let set = |grid: &mut [[char; N]; N], prio: &mut [[u8; N]; N], cx: usize, cz: usize, p: u8, ch: char| {
+        if p > prio[cz][cx] {
+            prio[cz][cx] = p;
+            grid[cz][cx] = ch;
+        }
+    };
+    for bi in 0..world.buildings.len() {
+        if (world.buildings.flags[bi] & BLDG_FLAG_ALIVE) == 0 {
+            continue;
+        }
+        let Some(bk) = BuildingKind::from_u8(world.buildings.kind[bi]) else {
+            continue;
+        };
+        let (cx, cz) = cell_of(world.buildings.pos_x[bi], world.buildings.pos_z[bi]);
+        let t = world.buildings.team[bi];
+        let (p, ch) = match bk {
+            BuildingKind::OilDerrick => {
+                let c = if t == team_a_id { 'D' } else if t == team_b_id { 'd' } else { 'o' };
+                (2, c)
+            }
+            BuildingKind::Factory => (3, if t == team_a_id { 'F' } else { 'f' }),
+            BuildingKind::Barracks => (3, if t == team_a_id { 'B' } else { 'b' }),
+            BuildingKind::Helipad => (3, if t == team_a_id { 'P' } else { 'p' }),
+            _ => continue,
+        };
+        set(&mut grid, &mut prio, cx, cz, p, ch);
+    }
+    for ui in 0..world.units.len() {
+        if (world.units.flags[ui] & UNIT_FLAG_ALIVE) == 0 {
+            continue;
+        }
+        let Some(uk) = UnitKind::from_u8(world.units.kind[ui]) else {
+            continue;
+        };
+        let t = world.units.team[ui];
+        let is_a = t == team_a_id;
+        let is_b = t == team_b_id;
+        if !is_a && !is_b {
+            continue;
+        }
+        let (cx, cz) = cell_of(world.units.pos_x[ui], world.units.pos_z[ui]);
+        let (p, ch, is_combat) = match uk {
+            UnitKind::Engineer => (1, if is_a { 'E' } else { 'e' }, false),
+            UnitKind::Infantry => (4, if is_a { 'I' } else { 'i' }, true),
+            UnitKind::Helicopter => (5, if is_a { 'H' } else { 'h' }, true),
+            UnitKind::Tank => (6, if is_a { 'T' } else { 't' }, true),
+        };
+        if is_combat {
+            combat_teams[cz][cx] |= if is_a { 1 } else { 2 };
+        }
+        if combat_teams[cz][cx] == 3 {
+            set(&mut grid, &mut prio, cx, cz, 7, 'X');
+        } else {
+            set(&mut grid, &mut prio, cx, cz, p, ch);
+        }
+    }
+    println!("    +----------------+");
+    for row in &grid {
+        let s: String = row.iter().collect();
+        println!("    |{s}|");
+    }
+    println!("    +----------------+");
 }
 
 fn capture_timeline(world: &World, team_id: u8, sec: u32) -> TimelinePoint {
@@ -759,6 +916,7 @@ pub fn run_trace_match(
     map_size: u32,
     swapped: bool,
     interval_sec: u32,
+    show_map: bool,
     opts: &RunOptions,
 ) {
     let mut cfg =
@@ -802,6 +960,10 @@ pub fn run_trace_match(
     let mut thought_filters = vec![ThoughtFilter::default(); cfg.players.len()];
     let mut cmds_team: [CommandBreakdown; 2] = Default::default();
 
+    let home = team_spawn_anchors(&world);
+    let mut territory_presence_sum = [0.0_f32; 2];
+    let mut territory_samples: u32 = 0;
+    let mut derricks_stolen = [0u32; 2];
     let mut derrick_prev: std::collections::BTreeMap<u32, u8> = (0..world.buildings.len())
         .filter(|&bi| world.buildings.kind[bi] == BuildingKind::OilDerrick as u8)
         .map(|bi| (world.buildings.ids[bi], world.buildings.team[bi]))
@@ -824,6 +986,9 @@ pub fn run_trace_match(
         map_size,
         opts.mode.label()
     );
+    if show_map {
+        println!("MINIMAP LEGEND: upper=A lower=B | T/t=Tank H/h=Heli I/i=Inf E/e=Eng X=combat F=Fac B=Brk P=Helipad D/d/o=Derrick ~water ^forest ,crops");
+    }
     println!("--------------------------------------------------------------------------------");
 
     for _ in 0..opts.max_ticks {
@@ -901,14 +1066,21 @@ pub fn run_trace_match(
                 if bk == BuildingKind::OilDerrick {
                     let prev = derrick_prev.insert(bid, t).unwrap_or(NEUTRAL_ID);
                     if prev != t && t < 2 {
+                        let stolen_tag = if prev != NEUTRAL_ID {
+                            derricks_stolen[t as usize] += 1;
+                            " [STOLEN]"
+                        } else {
+                            ""
+                        };
                         events.push(format!(
-                            "  t={:4}s | [DERRICK] {} ({}) captured Derrick #{} at ({:.0},{:.0})",
+                            "  t={:4}s | [DERRICK] {} ({}) captured Derrick #{} at ({:.0},{:.0}){}",
                             sec_u,
                             side_tag(t),
                             side_name(t),
                             bid,
                             world.buildings.pos_x[bi],
-                            world.buildings.pos_z[bi]
+                            world.buildings.pos_z[bi],
+                            stolen_tag
                         ));
                     }
                 } else if bk.is_production() && t < 2 {
@@ -963,9 +1135,37 @@ pub fn run_trace_match(
                 }
             }
 
+            if sec_u.is_multiple_of(10) {
+                territory_samples += 1;
+                for t in 0..2 {
+                    territory_presence_sum[t] +=
+                        territory_unit_value(&world, t as u8, home[t], home[1 - t]);
+                }
+            }
+
             if sec_u > 0 && sec_u.is_multiple_of(step_sec) {
                 let pa = capture_timeline(&world, team_a_id, sec_u);
                 let pb = capture_timeline(&world, team_b_id, sec_u);
+                let ta_pres = territory_unit_value(&world, team_a_id, home[team_a_id as usize], home[team_b_id as usize]);
+                let tb_pres = territory_unit_value(&world, team_b_id, home[team_b_id as usize], home[team_a_id as usize]);
+                let spread = |tid: u8| -> f32 {
+                    let pts: Vec<(f32, f32)> = (0..world.units.len())
+                        .filter(|&ui| {
+                            (world.units.flags[ui] & UNIT_FLAG_ALIVE) != 0
+                                && world.units.team[ui] == tid
+                                && world.units.kind[ui] != UnitKind::Engineer as u8
+                        })
+                        .map(|ui| (world.units.pos_x[ui], world.units.pos_z[ui]))
+                        .collect();
+                    if pts.len() < 2 {
+                        return 0.0;
+                    }
+                    let cx = pts.iter().map(|p| p.0).sum::<f32>() / pts.len() as f32;
+                    let cz = pts.iter().map(|p| p.1).sum::<f32>() / pts.len() as f32;
+                    pts.iter().map(|p| (p.0 - cx).hypot(p.1 - cz)).sum::<f32>() / pts.len() as f32
+                };
+                let sp_a = spread(team_a_id);
+                let sp_b = spread(team_b_id);
                 let apm_a = apm_enforcers
                     .iter()
                     .enumerate()
@@ -981,11 +1181,14 @@ pub fn run_trace_match(
                     .sum::<f32>()
                     / (cfg.players.len() / 2).max(1) as f32;
                 println!(
-                    "  t={:4}s | A: cr={:5.0} b={}({:5.0}hp) E/I/T/H={}/{}/{}/{} d={} scr={:4} apm={:4.0} | B: cr={:5.0} b={}({:5.0}hp) E/I/T/H={}/{}/{}/{} d={} scr={:4} apm={:4.0}",
+                    "  t={:4}s | A: cr={:5.0} b={}({:5.0}hp) E/I/T/H={}/{}/{}/{} d={} scr={:4} apm={:4.0} terr={:4.0} spr={:2.0} | B: cr={:5.0} b={}({:5.0}hp) E/I/T/H={}/{}/{}/{} d={} scr={:4} apm={:4.0} terr={:4.0} spr={:2.0}",
                     sec_u,
-                    pa.credits, pa.prod_bldgs, pa.prod_hp, pa.eng, pa.inf, pa.tank, pa.heli, pa.derricks, pa.scrap_collected, apm_a,
-                    pb.credits, pb.prod_bldgs, pb.prod_hp, pb.eng, pb.inf, pb.tank, pb.heli, pb.derricks, pb.scrap_collected, apm_b,
+                    pa.credits, pa.prod_bldgs, pa.prod_hp, pa.eng, pa.inf, pa.tank, pa.heli, pa.derricks, pa.scrap_collected, apm_a, ta_pres, sp_a,
+                    pb.credits, pb.prod_bldgs, pb.prod_hp, pb.eng, pb.inf, pb.tank, pb.heli, pb.derricks, pb.scrap_collected, apm_b, tb_pres, sp_b,
                 );
+                if show_map {
+                    print_ascii_minimap(&world, team_a_id, team_b_id);
+                }
             }
         }
 
@@ -1023,6 +1226,27 @@ pub fn run_trace_match(
         cb.build_order, cb.repair_assist, cb.collect_scrap, cb.fortify, cb.garrison, cb.heli_reload,
         cb.artillery_call, cb.smoke_call, cb.repair_at_building, cb.repair_unit, cb.hold_fire, cb.map_ping
     );
+    let ta_idx = team_a_id as usize;
+    let tb_idx = team_b_id as usize;
+    let avg_terr = |t: usize| if territory_samples > 0 { territory_presence_sum[t] / territory_samples as f32 } else { 0.0 };
+    let flank_pct = |t: usize| {
+        let tot = world.counters.tank_dmg_front[t] + world.counters.tank_dmg_side[t] + world.counters.tank_dmg_rear[t];
+        if tot > 0.0 { (world.counters.tank_dmg_side[t] + world.counters.tank_dmg_rear[t]) * 100.0 / tot } else { 0.0 }
+    };
+    println!("--------------------------------------------------------------------------------");
+    println!("SPATIAL & COMBAT:");
+    println!("  Derricks stolen: A={} B={}", derricks_stolen[ta_idx], derricks_stolen[tb_idx]);
+    println!("  Avg territory presence (fwd): A={:.0} cr | B={:.0} cr", avg_terr(ta_idx), avg_terr(tb_idx));
+    println!(
+        "  Tank dmg taken F/S/R: A={:.0}/{:.0}/{:.0} ({:.1}% flank/rear) | B={:.0}/{:.0}/{:.0} ({:.1}% flank/rear)",
+        world.counters.tank_dmg_front[ta_idx], world.counters.tank_dmg_side[ta_idx], world.counters.tank_dmg_rear[ta_idx], flank_pct(ta_idx),
+        world.counters.tank_dmg_front[tb_idx], world.counters.tank_dmg_side[tb_idx], world.counters.tank_dmg_rear[tb_idx], flank_pct(tb_idx),
+    );
+    println!(
+        "  Spotter-assisted fire (>vision): A={} hits ({:.0} dmg) | B={} hits ({:.0} dmg)",
+        world.counters.spotter_assisted_hits[ta_idx], world.counters.spotter_assisted_dmg[ta_idx],
+        world.counters.spotter_assisted_hits[tb_idx], world.counters.spotter_assisted_dmg[tb_idx],
+    );
     println!("--------------------------------------------------------------------------------");
     println!("KEY EVENTS ({}):", events.len());
     for ev in &events {
@@ -1033,16 +1257,17 @@ pub fn run_trace_match(
 
 #[cfg(test)]
 mod tests {
-    use super::midfield_weight;
+    use super::territory_weight;
 
     #[test]
-    fn midfield_weight_rewards_center_and_zeroes_home_base() {
-        let (w, h) = (100.0, 100.0);
-        assert_eq!(midfield_weight(50.0, 50.0, w, h), 1.0);
-        assert_eq!(midfield_weight(75.0, 50.0, w, h), 1.0); // 0.25 * span
-        let mid = midfield_weight(82.5, 50.0, w, h); // halfway between 0.25 and 0.40
+    fn territory_weight_zeroes_home_and_rewards_midline_and_beyond() {
+        let own = (20.0, 20.0);
+        let enemy = (220.0, 220.0);
+        assert_eq!(territory_weight(20.0, 20.0, own, enemy), 0.0); // own home
+        assert_eq!(territory_weight(80.0, 80.0, own, enemy), 0.0); // prog = 0.30
+        let mid = territory_weight(100.0, 100.0, own, enemy); // prog = 0.40
         assert!((mid - 0.5).abs() < 1e-4, "expected 0.5, got {mid}");
-        assert_eq!(midfield_weight(90.0, 50.0, w, h), 0.0); // 0.40 * span
-        assert_eq!(midfield_weight(5.0, 5.0, w, h), 0.0); // corner / home base
+        assert_eq!(territory_weight(120.0, 120.0, own, enemy), 1.0); // prog = 0.50 (midline)
+        assert_eq!(territory_weight(220.0, 220.0, own, enemy), 1.0); // enemy home
     }
 }

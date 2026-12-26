@@ -1202,6 +1202,22 @@ pub struct MechanicsCounters {
     pub buildings_destroyed: u64,
     #[serde(default)]
     pub derricks_captured: u64,
+    #[serde(default)]
+    pub tank_hits_front: [u64; 2],
+    #[serde(default)]
+    pub tank_hits_side: [u64; 2],
+    #[serde(default)]
+    pub tank_hits_rear: [u64; 2],
+    #[serde(default)]
+    pub tank_dmg_front: [f32; 2],
+    #[serde(default)]
+    pub tank_dmg_side: [f32; 2],
+    #[serde(default)]
+    pub tank_dmg_rear: [f32; 2],
+    #[serde(default)]
+    pub spotter_assisted_hits: [u64; 2],
+    #[serde(default)]
+    pub spotter_assisted_dmg: [f32; 2],
 }
 
 // ---------------------------------------------------------------------------

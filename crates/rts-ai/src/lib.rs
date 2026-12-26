@@ -13,6 +13,8 @@ pub mod genome;
 pub mod hof_prev1;
 #[cfg(feature = "hof_anchors")]
 pub mod hof_prev2;
+#[cfg(feature = "exploiters")]
+pub mod exploiters;
 pub mod narrator;
 pub mod observe;
 pub mod planner;
@@ -1209,5 +1211,38 @@ mod tests {
             runs.into_iter().filter_map(|r| r.join().unwrap()).collect()
         });
         assert!(differences.is_empty(), "bots differ between runs: {differences:?}");
+    }
+
+    #[cfg(feature = "exploiters")]
+    #[test]
+    fn exploiter_bots_obey_fow_apm_and_reproducibility() {
+        let bots: [(&str, fn(u8, u8, BotDifficulty) -> Box<dyn CompetitorBot>); 2] = [
+            ("exp_flanker", |p, t, d| Box::new(crate::exploiters::flanker::Competitor::new(p, t, d))),
+            ("exp_ambush", |p, t, d| Box::new(crate::exploiters::ambush::Competitor::new(p, t, d))),
+        ];
+        for (name, ctor) in bots {
+            let mut cfg = MatchConfig::skirmish_1v1(101);
+            cfg.passive_income_per_sec = 20.0;
+            let mut world = World::new_match(cfg);
+            let mut a = [ctor(0, 0, BotDifficulty::Hard), ctor(1, 1, BotDifficulty::Hard)];
+            let mut b = [ctor(0, 0, BotDifficulty::Hard), ctor(1, 1, BotDifficulty::Hard)];
+            let mut apm = [ApmLimiter::default(), ApmLimiter::default()];
+            while world.tick < 6000 && world.winner_team().is_none() {
+                for i in 0..2 {
+                    let obs = BotObservation::from_world(&world, i as u8, i as u8);
+                    let noises = ObservedNoise::all_from_world(&world, i as u8);
+                    a[i].hear(&noises);
+                    b[i].hear(&noises);
+                    let cmds_a = a[i].think_observation(&obs);
+                    let cmds_b = b[i].think_observation(&obs);
+                    assert_eq!(cmds_a, cmds_b, "{name} non-deterministic at tick {}", world.tick);
+                    for cmd in cmds_a {
+                        assert!(apm[i].try_consume(world.tick), "{name} exceeded 80 APM at tick {}", world.tick);
+                        world.apply_player_command(cmd);
+                    }
+                }
+                world.step();
+            }
+        }
     }
 }

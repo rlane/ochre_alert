@@ -24,7 +24,7 @@ use crate::runner::{
     evaluate_head_to_head, parse_map, run_trace_match, EvalSuite, MatchMode, RunOptions,
 };
 
-const SPECS_HELP: &str = "Specs:\n  hof:prev1 | hof:prev2 | bot:<neon_high|carbon_med|helium_high|hydrogen_high|opus_med|sonnet_high>[@defaults|@<genome.json>]";
+const SPECS_HELP: &str = "Specs:\n  hof:prev1 | hof:prev2 | exp:flanker | exp:ambush | bot:<neon_high|carbon_med|helium_high|hydrogen_high|opus_med|sonnet_high>[@defaults|@<genome.json>]";
 
 #[derive(Debug, Parser)]
 #[command(
@@ -53,7 +53,7 @@ struct CommonRunArgs {
     income: f32,
 
     /// Match time limit in minutes
-    #[arg(long, default_value_t = 18)]
+    #[arg(long, default_value_t = 25)]
     max_mins: u32,
 }
 
@@ -140,6 +140,10 @@ enum ArenaCommand {
         /// Periodic snapshot interval in seconds
         #[arg(long, value_name = "SECS", default_value_t = 30)]
         interval: u32,
+
+        /// Omit the 16x16 ASCII tactical minimap at each trace snapshot
+        #[arg(long, default_value_t = false)]
+        no_map: bool,
     },
 
     /// Run a round-robin Elo league across comma-separated bot specs
@@ -342,6 +346,7 @@ fn main() {
             max_mins,
             swapped,
             interval,
+            no_map,
         } => {
             let spec_a = BotSpec::parse(&a).unwrap_or_else(|e| panic!("{e}"));
             let spec_b = BotSpec::parse(&b).unwrap_or_else(|e| panic!("{e}"));
@@ -357,7 +362,7 @@ fn main() {
                 difficulty: BotDifficulty::Hard,
             };
             run_trace_match(
-                &spec_a, &spec_b, seed, eff_map, eff_size, swapped, interval, &opts,
+                &spec_a, &spec_b, seed, eff_map, eff_size, swapped, interval, !no_map, &opts,
             );
             println!("Elapsed wall time: {:.2}s", t0.elapsed().as_secs_f32());
         }

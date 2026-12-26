@@ -1,6 +1,6 @@
 //! Shells and rockets in flight, and what happens when they go off.
 
-use super::damage::{apply_ordnance_unit_damage, damage_building};
+use super::damage::{apply_ordnance_unit_damage, damage_building, tank_armor_zone};
 use super::geometry::{longest_side, ray_circle_2d, seg_building_hit_2d, seg_circle_hit_2d};
 use super::weapons::TANK_SHELL_GRAVITY;
 use super::Battlefield;
@@ -9,8 +9,8 @@ use crate::spatial::SpatialHash;
 use crate::terrain::TerrainGrid;
 use crate::types::{
     BuildingKind, ImpactEvent, MechanicsCounters, ProjectileKind, SmokeCloud, UnitKind,
-    WorldFxQueue, BLDG_FLAG_ALIVE, MAX_BUILDING_HALF_EXTENT, MAX_SMOKE_CLOUDS, SCRAP_FLAG_ACTIVE,
-    SIM_TICK_DT, UNIT_FLAG_ALIVE,
+    WorldFxQueue, BLDG_FLAG_ALIVE, MAX_BUILDING_HALF_EXTENT, MAX_SMOKE_CLOUDS, NEUTRAL_ID,
+    SCRAP_FLAG_ACTIVE, SIM_TICK_DT, UNIT_FLAG_ALIVE,
 };
 use crate::vars::{GameVars, SmokeVars};
 
@@ -438,8 +438,56 @@ impl Battlefield<'_> {
             };
             self.report_unit_hit(ui, round.team, round.source_id);
             let (dx, dz) = round.incoming_direction(self.units, ui, at, is_direct);
+            let target_team = self.units.team[ui];
+            let target_kind = self.units.kind[ui];
+            let target_heading = self.units.hull_heading[ui];
+            let target_x = self.units.pos_x[ui];
+            let target_z = self.units.pos_z[ui];
             let damage = round.damage * falloff;
-            apply_ordnance_unit_damage(self.vars, self.units, ui, damage, round.kind, dx, dz);
+            let applied =
+                apply_ordnance_unit_damage(self.vars, self.units, ui, damage, round.kind, dx, dz);
+            if applied > 0.0 && round.team != target_team && target_team != NEUTRAL_ID {
+                let tt = target_team as usize;
+                if tt < 2
+                    && target_kind == UnitKind::Tank as u8
+                    && matches!(
+                        round.kind,
+                        ProjectileKind::TankShell
+                            | ProjectileKind::Bazooka
+                            | ProjectileKind::HeliRocket
+                    )
+                {
+                    match tank_armor_zone(target_heading, dx, dz) {
+                        Some(0) => {
+                            self.counters.tank_hits_front[tt] += 1;
+                            self.counters.tank_dmg_front[tt] += applied;
+                        }
+                        Some(1) => {
+                            self.counters.tank_hits_side[tt] += 1;
+                            self.counters.tank_dmg_side[tt] += applied;
+                        }
+                        Some(2) => {
+                            self.counters.tank_hits_rear[tt] += 1;
+                            self.counters.tank_dmg_rear[tt] += applied;
+                        }
+                        _ => {}
+                    }
+                }
+                let at_team = round.team as usize;
+                if at_team < 2 {
+                    if let Some(si) = self.units.index_of(round.source_id) {
+                        let sx = self.units.pos_x[si];
+                        let sz = self.units.pos_z[si];
+                        let shot_dist = (target_x - sx).hypot(target_z - sz);
+                        let vision = UnitKind::from_u8(self.units.kind[si])
+                            .map_or(30.0, |k| self.vars.unit(k).vision);
+                        if shot_dist > vision + 1.0 {
+                            self.counters.spotter_assisted_hits[at_team] += 1;
+                            self.counters.spotter_assisted_dmg[at_team] += applied;
+                        }
+                    }
+                }
+            }
         };
         if round.hits_air {
             spatial.for_each_air_unit(at[0], at[2], splash + 1.5, hit_unit);

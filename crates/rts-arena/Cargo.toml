@@ -14,6 +14,7 @@ bot_hydrogen_high = ["rts-ai/bot_hydrogen_high"]
 bot_opus_med = ["rts-ai/bot_opus_med"]
 bot_sonnet_high = ["rts-ai/bot_sonnet_high"]
 hof_anchors = ["rts-ai/hof_anchors"]
+exploiters = ["rts-ai/exploiters"]
 
 [dependencies]
 clap = { workspace = true }

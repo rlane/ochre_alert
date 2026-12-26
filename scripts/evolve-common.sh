@@ -11,7 +11,7 @@ export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$PWD/target}"
 # Sets FEATURES for the active bots, the previous winners and the bots in $1 (comma-separated).
 set_features() {
   local b
-  FEATURES="hof_anchors"
+  FEATURES="hof_anchors,exploiters"
   for b in ${ACTIVE_BOTS//,/ } ${1//,/ }; do
     if [ ! -d "crates/rts-ai/src/competitors/$b" ]; then
       echo "Error: unknown bot '$b'" >&2
@@ -31,7 +31,7 @@ build_arena() {
 # Prints everyone in the official tournament. The arena leaves a bot out of its own opponents.
 # The order decides which maps an opponent gets, so changing it changes the results.
 opponents() {
-  local b list="hof:prev1,hof:prev2"
+  local b list="hof:prev1,hof:prev2,exp:flanker,exp:ambush"
   for b in ${ACTIVE_BOTS//,/ }; do
     list="bot:$b,$list"
   done

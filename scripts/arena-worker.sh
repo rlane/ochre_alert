@@ -34,6 +34,8 @@
 #   scripts/arena-worker.sh carbon_med check
 #   scripts/arena-worker.sh carbon_med eval --a bot:carbon_med --b hof:prev2 --mode 2v2 --suite check
 #   scripts/arena-worker.sh opus_med eval --a bot:opus_med --b bot:carbon_med --mode 1v1 --suite mini
+#   scripts/arena-worker.sh opus_med eval --a bot:opus_med --b exp:flanker --mode 1v1 --suite mini
+#   scripts/arena-worker.sh opus_med trace --a bot:opus_med --b exp:ambush --seed 101 --interval 120
 
 set -euo pipefail
 
@@ -84,6 +86,7 @@ fi
 declare -A NEEDED_BOTS
 NEEDED_BOTS["$BOT_ID"]=1
 NEED_HOF=0
+NEED_EXPLOITERS=0
 
 CHECK_SUITE="check"
 CHECK_RIVAL="$TOP1"
@@ -100,6 +103,9 @@ scan_token_for_features() {
   done
   if [[ "$tok" == *"hof:"* || "$tok" == *"hof_prev"* || "$tok" == *"hof_r"* ]]; then
     NEED_HOF=1
+  fi
+  if [[ "$tok" == *"exp:"* || "$tok" == *"exploiter:"* || "$tok" == *"exp_"* || "$tok" == *"exploiter_"* ]]; then
+    NEED_EXPLOITERS=1
   fi
 }
 
@@ -152,6 +158,15 @@ if [ "$NEED_HOF" -eq 1 ]; then
   else
     FEATURES_LIST="hof_anchors"
   fi
+fi
+
+if [ "$NEED_EXPLOITERS" -eq 1 ]; then
+  if [ -n "$FEATURES_LIST" ]; then
+    FEATURES_LIST="${FEATURES_LIST},exploiters"
+  else
+    FEATURES_LIST="exploiters"
+  fi
+  TOUCH_DIRS+=("crates/rts-ai/src/exploiters")
 fi
 
 # Optional per-round eval budget gate (enabled when ARENA_ROUND is set; trace/test/build are FREE)

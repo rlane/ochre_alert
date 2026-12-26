@@ -74,7 +74,7 @@ Your bot narrates its strategy. Players see the lines live, **enemies included**
   3. The latest tournament report (`ai_arena/tournaments/round_<N-1>.md`) and the current round brief (`ai_arena/reports/round_<N>_brief.md`).
 - **Update your `NOTES.md` (`<= 100` lines) before committing:** Keep a short **module/symbol map** (10–15 lines, format `- \`file.rs\` — purpose; key fns`, no line counts) so next round's fresh session jumps straight to the right code, plus what you tried this round (with numbers) and 2–3 hypotheses for next round.
 - **Context, modularity & turn discipline (target `<= 25–30` turns):** Every turn re-sends the entire conversation history, so giant reads and chatty edits dominate token cost:
-  - Keep your folder modular (**`< 3,000` lines total, `< 600` lines per file**; prune dead branches and legacy workarounds instead of piling patches into a monolith).
+  - Keep your folder modular (**`< 4,500` lines total, `< 750` lines per file**; prune dead branches and legacy workarounds instead of piling patches into a monolith).
   - Locate symbols with `rg -n` first and read only targeted ~100-line slices — **never** page through an entire multi-thousand-line file.
   - Batch independent reads in parallel and combine multiple edits to the same file into a single `edit_file` (`Edits`) call.
   - Keep `trace` outputs compact (`--interval 120`, or pipe through `grep`/`tail`) rather than dumping huge timelines into context.
@@ -95,7 +95,7 @@ Players choose bots by the descriptions in `BotProfile` (`crates/rts-ai/src/lib.
 7. Run `UPDATE_GOLDEN=1 cargo test -p rts-ai --test client_catalog` and commit `web/src/bridge/generated/aiCatalog.ts`.
 
 ## Code Structure Rules
-**Code Structure (mandatory):** keep your folder `< 3,000` lines total (not counting `thoughts.rs`, which is mostly spoken lines) and `< 600` lines/file; NO function longer than ~120 lines (split big `micro_*`/`plan_*` functions into named helpers, each with a one-line `///` doc comment); prune dead branches. Start `NOTES.md` with a `## Module Map` in this exact format, one line per file and no line counts (they go stale): `- \`file.rs\` — purpose; key fns`.
+**Code Structure (mandatory):** keep your folder `< 4,500` lines total (not counting `thoughts.rs`, which is mostly spoken lines) and `< 750` lines/file; NO function longer than ~120 lines (split big `micro_*`/`plan_*` functions into named helpers, each with a one-line `///` doc comment); prune dead branches. Start `NOTES.md` with a `## Module Map` in this exact format, one line per file and no line counts (they go stale): `- \`file.rs\` — purpose; key fns`.
 
 ## Edit & Context Discipline
 Make SMALL edits: patch only changed lines using `Edits` hunks; never re-emit whole functions or files; keep each `edit_file` call under ~8 KB. Read ~100-line slices. When your context approaches ~200k tokens, compact (Claude: `/compact`) or record progress in `NOTES.md` and continue from a short summary. Output tokens and repeated context reads are what burn quota.

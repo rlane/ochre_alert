@@ -23,6 +23,12 @@ pub enum BotSpec {
     /// Winner of the round before that (Round 10 `sonnet_high` @ `b9ed198`).
     #[cfg_attr(not(feature = "hof_anchors"), allow(dead_code))]
     HofPrev2,
+    /// Specialist sparring exploiter: two-wing flanker & derrick raider (`exp:flanker`).
+    #[cfg_attr(not(feature = "exploiters"), allow(dead_code))]
+    ExploiterFlanker,
+    /// Specialist sparring exploiter: stealth-spotter ambusher & territorial creeper (`exp:ambush`).
+    #[cfg_attr(not(feature = "exploiters"), allow(dead_code))]
+    ExploiterAmbush,
 }
 
 impl BotSpec {
@@ -33,6 +39,12 @@ impl BotSpec {
             }
             "hof:prev2" | "hof:r12_carbon" | "hof_prev2" | "hof_r12_carbon" => {
                 Self::require_hof(spec, Self::HofPrev2)
+            }
+            "exp:flanker" | "exploiter:flanker" | "exp_flanker" | "exploiter_flanker" => {
+                Self::require_exploiters(spec, Self::ExploiterFlanker)
+            }
+            "exp:ambush" | "exploiter:ambush" | "exp_ambush" | "exploiter_ambush" => {
+                Self::require_exploiters(spec, Self::ExploiterAmbush)
             }
             s if s.starts_with("bot:") => {
                 Self::parse_competitor(&s[4..])
@@ -92,12 +104,25 @@ impl BotSpec {
         }
     }
 
+    /// Rejects an exploiter spec when `exploiters` is not compiled in.
+    fn require_exploiters(spec: &str, bot: Self) -> Result<Self, String> {
+        if cfg!(feature = "exploiters") {
+            Ok(bot)
+        } else {
+            Err(format!(
+                "Exploiter bot '{spec}' not compiled into this binary; rebuild with --features exploiters"
+            ))
+        }
+    }
+
     pub fn label(&self) -> String {
         match self {
             Self::Competitor(cid) => cid.as_str().to_string(),
             Self::Evolved { label, .. } => label.clone(),
             Self::HofPrev1 => "hof_r14_opus".to_string(),
             Self::HofPrev2 => "hof_r12_carbon".to_string(),
+            Self::ExploiterFlanker => "exp_flanker".to_string(),
+            Self::ExploiterAmbush => "exp_ambush".to_string(),
         }
     }
 
@@ -123,6 +148,18 @@ impl BotSpec {
             #[cfg(not(feature = "hof_anchors"))]
             Self::HofPrev1 | Self::HofPrev2 => {
                 panic!("{} requires --features hof_anchors", self.label())
+            }
+            #[cfg(feature = "exploiters")]
+            Self::ExploiterFlanker => Box::new(rts_ai::exploiters::flanker::Competitor::new(
+                player_id, team_id, difficulty,
+            )),
+            #[cfg(feature = "exploiters")]
+            Self::ExploiterAmbush => Box::new(rts_ai::exploiters::ambush::Competitor::new(
+                player_id, team_id, difficulty,
+            )),
+            #[cfg(not(feature = "exploiters"))]
+            Self::ExploiterFlanker | Self::ExploiterAmbush => {
+                panic!("{} requires --features exploiters", self.label())
             }
         }
     }
@@ -167,6 +204,21 @@ mod tests {
     fn retired_specs_are_rejected() {
         for spec in ["hof:r5_opus", "hof:r8_neon", "baseline", "current"] {
             assert!(BotSpec::parse(spec).is_err());
+        }
+    }
+
+    #[cfg(feature = "exploiters")]
+    #[test]
+    fn exploiter_specs_parse_and_labels_match_bot_ids() {
+        for (specs, label) in [
+            (["exp:flanker", "exploiter:flanker", "exp_flanker"], "exp_flanker"),
+            (["exp:ambush", "exploiter:ambush", "exp_ambush"], "exp_ambush"),
+        ] {
+            for spec in specs {
+                let parsed = BotSpec::parse(spec).unwrap();
+                assert_eq!(parsed.label(), label);
+                assert_eq!(parsed.instantiate(0, 0, BotDifficulty::Hard).id(), label);
+            }
         }
     }
 

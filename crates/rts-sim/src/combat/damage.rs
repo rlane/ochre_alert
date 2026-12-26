@@ -36,6 +36,24 @@ pub fn is_friendly_building(
 ///
 /// Computes the damage multiplier for an incoming hit vector `(incoming_dx, incoming_dz)`
 /// pointing from target Tank center toward the projectile's incoming direction, relative to `hull_heading`.
+/// Classifies an incoming hit vector relative to a Tank's `hull_heading`:
+/// `Some(0)` = front (`<= 45°`), `Some(1)` = side (`<= 135°`), `Some(2)` = rear (`> 135°`).
+#[inline]
+pub fn tank_armor_zone(hull_heading: f32, incoming_dx: f32, incoming_dz: f32) -> Option<u8> {
+    if incoming_dx * incoming_dx + incoming_dz * incoming_dz < 1e-6 {
+        return None;
+    }
+    let incoming_ang = incoming_dz.atan2(incoming_dx);
+    let abs_ang = crate::types::wrap_angle(incoming_ang - hull_heading).abs();
+    if abs_ang <= std::f32::consts::FRAC_PI_4 {
+        Some(0)
+    } else if abs_ang <= 3.0 * std::f32::consts::FRAC_PI_4 {
+        Some(1)
+    } else {
+        Some(2)
+    }
+}
+
 #[inline]
 pub fn tank_directional_armor_mult(
     armor: &TankVars,
@@ -43,17 +61,11 @@ pub fn tank_directional_armor_mult(
     incoming_dx: f32,
     incoming_dz: f32,
 ) -> f32 {
-    if incoming_dx * incoming_dx + incoming_dz * incoming_dz < 1e-6 {
-        return 1.0;
-    }
-    let incoming_ang = incoming_dz.atan2(incoming_dx);
-    let abs_ang = crate::types::wrap_angle(incoming_ang - hull_heading).abs();
-    if abs_ang <= std::f32::consts::FRAC_PI_4 {
-        armor.armor_front
-    } else if abs_ang <= 3.0 * std::f32::consts::FRAC_PI_4 {
-        armor.armor_side
-    } else {
-        armor.armor_rear
+    match tank_armor_zone(hull_heading, incoming_dx, incoming_dz) {
+        Some(0) => armor.armor_front,
+        Some(1) => armor.armor_side,
+        Some(2) => armor.armor_rear,
+        _ => 1.0,
     }
 }
 
@@ -77,6 +89,7 @@ pub fn apply_unit_damage(vars: &GameVars, units: &mut UnitStore, ui: usize, raw_
 /// - Base fortify & cover multipliers (`apply_unit_damage` semantics)
 /// - Extra `0.28x` anti-fortified resistance when `ProjectileKind::TankShell` hits fortified Infantry (~`0.10x` raw!)
 /// - Directional Tank armor (`0.65x` front <= 45°, `1.15x` side, `1.65x` rear > 135°) for TankShell, Bazooka, and HeliRocket.
+/// Returns the final damage actually applied (`0.0` if the unit is already dead).
 #[inline]
 pub fn apply_ordnance_unit_damage(
     vars: &GameVars,
@@ -86,10 +99,10 @@ pub fn apply_ordnance_unit_damage(
     proj_kind: ProjectileKind,
     incoming_dx: f32,
     incoming_dz: f32,
-) {
+) -> f32 {
     let flags = units.flags[ui];
     if (flags & UNIT_FLAG_ALIVE) == 0 {
-        return;
+        return 0.0;
     }
     let mut mult = if proj_kind == ProjectileKind::ArtilleryShell {
         // Artillery punishes entrenched blobs (0.75x vs fortified Infantry instead of 0.34x * 0.28x!)
@@ -119,7 +132,9 @@ pub fn apply_ordnance_unit_damage(
         );
     }
 
-    lose_hp(&vars.suppression, units, ui, raw_damage * mult);
+    let final_dmg = raw_damage * mult;
+    lose_hp(&vars.suppression, units, ui, final_dmg);
+    final_dmg.max(0.0)
 }
 
 fn cover_mult(vars: &GameVars, flags: u32, fortified_mult: f32) -> f32 {

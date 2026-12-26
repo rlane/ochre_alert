@@ -46,7 +46,7 @@ cd "$(dirname "${BASH_SOURCE[0]}")/.."
 MAIN_REPO="$PWD"
 export PATH="$HOME/.local/bin:$HOME/.cargo/bin:$PATH"
 export CARGO_INCREMENTAL=0
-FEATURES="bot_neon_high,bot_carbon_med,bot_opus_med,bot_sonnet_high,hof_anchors"
+FEATURES="bot_neon_high,bot_carbon_med,bot_opus_med,bot_sonnet_high,hof_anchors,exploiters"
 SUITE="round:$((ROUND + 1))"
 RDIR="ai_arena/rounds/round_${ROUND}"; mkdir -p "$RDIR"
 STATE="$RDIR/state.env"
@@ -341,9 +341,11 @@ for idx, (ms, me, name, rk1, d1, rk2, d2, papm, drops) in enumerate(rows, 1):
     lines.append(f"| {ov} | {disp} | {ms_s} | {me_s} | {r1_s} | {r2_s} | {w1_s} | {w2_s} | {papm:.1f} | {drops} |")
 
 prev1_short = hof_prev1.split("_", 2)[-1]
+winner_short = winner[2].split("_")[0]
+next_prev2 = f"`{hof_prev2}` *(kept for distinct bot lines)*" if winner_short == prev1_short else f"R{round_n - 1} `{prev1_short}`"
 lines += [
     "",
-    f"> **Round {round_n} Overall Champion:** **`{winner[2]}`** (`{winner[0]*100:.1f}%` Mean Score, `{winner[1]:.1f}` Mean Elo). For Round {round_n + 1}, the dual Hall-of-Fame rotates to **`hof:prev1` = R{round_n} `{winner[2]}` (`1900.0` Elo anchor)** and **`hof:prev2` = R{round_n - 1} `{prev1_short}`**.",
+    f"> **Round {round_n} Overall Champion:** **`{winner[2]}`** (`{winner[0]*100:.1f}%` Mean Score, `{winner[1]:.1f}` Mean Elo). For Round {round_n + 1}, the dual Hall-of-Fame rotates to **`hof:prev1` = R{round_n} `{winner[2]}` (`1900.0` Elo anchor)** and **`hof:prev2` = {next_prev2}**.",
     "",
 ]
 
