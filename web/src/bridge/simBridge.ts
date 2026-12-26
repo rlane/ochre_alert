@@ -22,7 +22,13 @@ import { pushRingCommand, toRingCommand, type RingCommand } from './commandRing'
 import { Commands } from './commands';
 import { FormationPreview } from './formationPreview';
 import type { CommandSink, GameCommand } from './gameCommand';
-import { emptyMapFeatures, parseMapFeaturesJson, type MapFeatures } from './mapFeatures';
+import {
+  emptyMapFeatures,
+  parseMapBuildingsJson,
+  parseMapFeaturesJson,
+  type MapBuilding,
+  type MapFeatures,
+} from './mapFeatures';
 import { OrderChains } from './orderChains';
 import { BuildingPlacement } from './placement';
 import type { ProductionQueueItem } from './production';
@@ -155,6 +161,7 @@ export class SimBridge extends SnapshotReader {
   private viewCache: [SnapshotViews | null, SnapshotViews | null] = [null, null];
 
   private cachedMapFeatures: MapFeatures = emptyMapFeatures();
+  private cachedMapBuildings: MapBuilding[] = [];
   private cachedAiCatalog: AiProfileInfo[] = [...DEFAULT_AI_CATALOG];
   private cachedActiveBotProfiles: ActiveBotProfileInfo[] = [];
   private cachedCheatsAllowed = false;
@@ -300,6 +307,7 @@ export class SimBridge extends SnapshotReader {
     this.cachedPlayerIncomes = playerIncomes;
     if (world) {
       this.cachedMapFeatures = parseMapFeaturesJson(world.mapFeaturesJson) ?? emptyMapFeatures();
+      this.cachedMapBuildings = parseMapBuildingsJson(world.mapBuildingsJson);
       this.cachedActiveBotProfiles = parseActiveBotProfilesJson(world.activeBotProfilesJson);
       this.cachedCheatsAllowed = world.cheatsAllowed;
       setGameVars(JSON.parse(world.gameVarsJson) as GameVars);
@@ -594,6 +602,10 @@ export class SimBridge extends SnapshotReader {
 
   public getMapFeatures(): MapFeatures {
     return this.cachedMapFeatures;
+  }
+
+  public getMapBuildings(): readonly MapBuilding[] {
+    return this.cachedMapBuildings;
   }
 
   public getGitCommit(): string | null {

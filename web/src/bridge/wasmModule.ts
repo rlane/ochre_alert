@@ -69,6 +69,7 @@ export interface WasmSim {
   game_vars_json(): string;
 
   map_features_json(): string;
+  map_buildings_json(): string;
   active_bot_profiles_json(): string;
   /** `BotThought[]`, or an empty string if there are none since the last call. */
   take_bot_thoughts_json(): string;

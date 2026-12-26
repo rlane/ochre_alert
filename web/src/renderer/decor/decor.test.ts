@@ -193,7 +193,7 @@ describe('spots of decorations', () => {
 describe('ground decorations', () => {
   const everything: DecorView = { showWorld: true, isOnScreen: () => true, isVisible: () => true, isExplored: () => true };
   const build = (biome: BiomeKind = 'Temperate') => {
-    const decor = new GroundDecor(makeMap(biome), TEMPERATE_BIOME);
+    const decor = new GroundDecor(makeMap(biome), TEMPERATE_BIOME, HOUSES);
     decor.clearUnder(HOUSES);
     decor.update(everything);
     const solids = decor.group.children.filter((mesh) => mesh instanceof THREE.InstancedMesh);
@@ -202,12 +202,18 @@ describe('ground decorations', () => {
     return { decor, count, wear };
   };
 
-  it('wait for the buildings, so that they can stand around them', () => {
-    const decor = new GroundDecor(makeMap('Temperate'), TEMPERATE_BIOME);
-    decor.clearUnder([]);
-    expect(decor.items).toHaveLength(0);
-    decor.clearUnder(HOUSES);
-    expect(decor.items.length).toBeGreaterThan(40);
+  it('are placed and visible right away, even before any building is seen', () => {
+    const withHouses = new GroundDecor(makeMap('Temperate'), TEMPERATE_BIOME, HOUSES);
+    expect(withHouses.items.length).toBeGreaterThan(40);
+    expect(withHouses.items.some(({ design }) => design.id === 'pumpkins')).toBe(true);
+    withHouses.update(everything);
+    const solids = withHouses.group.children.filter((mesh) => mesh instanceof THREE.InstancedMesh);
+    expect(solids.reduce((sum, mesh) => sum + (mesh.visible ? mesh.count : 0), 0)).toBeGreaterThan(0);
+
+    const withoutHouses = new GroundDecor(makeMap('Temperate'), TEMPERATE_BIOME);
+    expect(withoutHouses.items.length).toBeGreaterThan(40);
+    withoutHouses.clearUnder([]);
+    expect(withoutHouses.items.length).toBeGreaterThan(40);
   });
 
   it('are drawn only where the camera looks, and not at all from far away except trees', () => {

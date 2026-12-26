@@ -1,7 +1,5 @@
 import * as THREE from 'three';
 import type { SfxEngine } from '../audio/sfxEngine';
-import { BuildingKind } from '../bridge/abi';
-import { designNameOf } from '../bridge/looks';
 import type { SimBridge } from '../bridge/simBridge';
 import { biomePalette, type BiomePalette } from './biomes';
 import { StrategicIsoCamera } from './camera';
@@ -319,12 +317,11 @@ export class SceneRenderer {
     if (this.groundClearedFor === watch.version) return;
     this.groundClearedFor = watch.version;
     this.terrainVisuals.clearUnder(
-      Array.from(watch.standing, ({ kind, look, x, z, sizeX, sizeZ }) => ({
+      Array.from(watch.standing, ({ x, z, sizeX, sizeZ }) => ({
         x,
         z,
         halfX: sizeX / 2,
         halfZ: sizeZ / 2,
-        design: kind === BuildingKind.OilDerrick ? 'oil-derrick' : designNameOf(look),
       }))
     );
   }
@@ -358,7 +355,8 @@ export class SceneRenderer {
       sim.getMapFeatures(),
       this.textures,
       this.geometries.tree,
-      this.palette
+      this.palette,
+      sim.getMapBuildings()
     );
     this.timePass(terrain.terrainMesh, 'terrain');
     if (terrain.waterMesh) this.timePass(terrain.waterMesh, 'water');

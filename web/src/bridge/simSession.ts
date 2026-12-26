@@ -78,6 +78,7 @@ export interface SimUpdate {
   /** Set when the match or map was replaced. */
   world?: {
     mapFeaturesJson: string;
+    mapBuildingsJson: string;
     activeBotProfilesJson: string;
     gameVarsJson: string;
     cheatsAllowed: boolean;
@@ -194,6 +195,7 @@ export class SimSession {
     const world = includeWorld
       ? {
           mapFeaturesJson: this.sim.map_features_json(),
+          mapBuildingsJson: this.sim.map_buildings_json(),
           activeBotProfilesJson: this.sim.active_bot_profiles_json(),
           gameVarsJson: this.sim.game_vars_json(),
           cheatsAllowed: this.sim.cheats_allowed(),

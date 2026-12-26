@@ -1292,6 +1292,45 @@ impl SimBridge {
             .unwrap_or_else(|_| "{}".to_string())
     }
 
+    /// Initial neutral buildings on the map (civilian buildings and oil derricks), as JSON for
+    /// placing client-side ground decorations before those buildings are scouted.
+    pub fn map_buildings_json(&self) -> String {
+        let buildings: Vec<serde_json::Value> = self
+            .world
+            .map_metadata
+            .as_ref()
+            .map(|meta| {
+                meta.civilian_buildings
+                    .iter()
+                    .map(|b| {
+                        let (fx, fz) = b.footprint();
+                        let design = if b.kind.is_oil_derrick() {
+                            Some("oil-derrick")
+                        } else {
+                            b.look.design().map(|d| d.id)
+                        };
+                        match design {
+                            Some(design) => serde_json::json!({
+                                "x": b.x,
+                                "z": b.z,
+                                "half_x": fx as f32 * 0.5,
+                                "half_z": fz as f32 * 0.5,
+                                "design": design,
+                            }),
+                            None => serde_json::json!({
+                                "x": b.x,
+                                "z": b.z,
+                                "half_x": fx as f32 * 0.5,
+                                "half_z": fz as f32 * 0.5,
+                            }),
+                        }
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        serde_json::Value::Array(buildings).to_string()
+    }
+
     /// Weighted supply currently used by `player_id` (live units + queued production).
     pub fn player_supply_used(&self, player_id: u8) -> u32 {
         self.world.player_supply_used(player_id)
@@ -2354,6 +2393,15 @@ mod tests {
             bridge.map_features_json(),
             alpine.map_features.to_json().unwrap()
         );
+
+        // Sanity check: map_buildings_json() exposes all neutral map buildings even before any are scouted.
+        let map_buildings: Vec<serde_json::Value> =
+            serde_json::from_str(&bridge.map_buildings_json()).expect("valid map_buildings JSON");
+        assert_eq!(
+            map_buildings.len(),
+            alpine.map_metadata.as_ref().unwrap().civilian_buildings.len()
+        );
+        assert!(!map_buildings.is_empty());
 
         // Local tick() stays paused at tick 0
         bridge.tick();

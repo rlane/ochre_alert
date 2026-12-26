@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { TerrainKind } from '../bridge/abi';
 import { computeFallbackRiverSdf, emptyMapFeatures, type MapFeatures } from '../bridge/mapFeatures';
 import { GroundDecor } from './decor/groundDecor';
-import { buildFoliagePropsVisuals, type FoliagePropsVisuals } from './foliageProps';
+import { buildFoliagePropsVisuals, type FoliagePropsVisuals, type Footprint } from './foliageProps';
 import type { BiomePalette, Rgb } from './biomes';
 import type { ProceduralTextureSuite } from './proceduralTextures';
 import { buildRoadBridgeVisuals } from './roadBridgeMesh';
@@ -131,7 +131,8 @@ export function buildTerrainVisuals(
   featuresInput: MapFeatures | null,
   textures: ProceduralTextureSuite,
   coniferGeo: THREE.BufferGeometry,
-  palette: BiomePalette
+  palette: BiomePalette,
+  buildings: readonly Footprint[] = []
 ): TerrainVisuals {
   const group = new THREE.Group();
   const ownedGeos: THREE.BufferGeometry[] = [];
@@ -610,7 +611,8 @@ vec3 tTriW = vec3(0.0);
       heightAt: (x, z) => ground.interpolate(surfaceHeights, { x, z }),
       occupied: foliage.occupied,
     },
-    palette
+    palette,
+    buildings
   );
   group.add(decor.group);
 

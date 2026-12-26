@@ -61,7 +61,6 @@ interface Standing extends DecorItem {
  */
 export class GroundDecor {
   public readonly group = new THREE.Group();
-  /** Empty until the buildings are known. */
   public items: readonly DecorItem[] = [];
   private readonly wear: WearMap;
   private readonly heights: THREE.DataTexture;
@@ -70,11 +69,11 @@ export class GroundDecor {
   private readonly solidMaterial = new THREE.MeshLambertMaterial({ vertexColors: true });
   private readonly shadowMaterial = new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking });
   private readonly patchMaterial = new THREE.MeshLambertMaterial(PATCH_MATERIAL);
-  private isPlaced = false;
 
   constructor(
     private readonly map: DecorMap,
-    private readonly palette: BiomePalette
+    private readonly palette: BiomePalette,
+    buildings: readonly Footprint[] = []
   ) {
     const { width, height, heightAt } = map;
     this.wear = new WearMap(width, height);
@@ -115,15 +114,11 @@ export class GroundDecor {
         );
     };
     this.patchMaterial.customProgramCacheKey = () => 'ground-decor-patch';
+    this.build(placeDecor(DECOR[BIOMES[map.features.biome]], map, buildings));
   }
 
-  /** Leaves free what buildings stand on. The first call also chooses the places of everything. */
+  /** Leaves free what buildings stand on. */
   public clearUnder(buildings: readonly Footprint[]): void {
-    if (!this.isPlaced) {
-      if (buildings.length === 0) return;
-      this.isPlaced = true;
-      this.build(placeDecor(DECOR[BIOMES[this.map.features.biome]], this.map, buildings));
-    }
     this.wear.clearBuilt();
     for (const b of buildings) {
       const [halfX, halfZ] = [b.halfX + BUILDING_MARGIN, b.halfZ + BUILDING_MARGIN];
