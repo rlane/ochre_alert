@@ -12,6 +12,7 @@
 - `armor.rs` — `motion.rs`-verified `<= 10.8t` Tank reverse cone, `48t`-safe Factory dock, `FormationMove` concave unblocking, range-safe focus-fire, `2`-Tank oil raids.
 - `air_support.rs` — Wolfpack Helicopter helpers (reload `56%/44%`, Bazooka evasion, fast transport drops, anti-stealth sweeps), Smoke (`$250`), Artillery (`$850`), 2v2 `MapPing`.
 - `thoughts.rs` — Aerospace/recon commander persona (`Mind`) powered by `crate::narrator`.
+- `META_STRATEGY.md` — **Read first:** meta-learning loop, PFSP workflow, verified `rts-sim` mechanics, Round 22 dead-end log (`M3–M13`), and path to `>= 60%`.
 
 ## Meta-Strategy Progression (`helium_high`, `3,231` lines excl. `thoughts.rs`, max file `455`)
 - `13e0175` baseline -> `22b7f56` clean-slate rewrite: `1.8% -> 17.0% (+15.2%, z=+3.48)`.
