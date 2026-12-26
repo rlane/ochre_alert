@@ -254,6 +254,25 @@ export class Selection {
     return groupOf(survivingIds, sumX, sumZ);
   }
 
+  /** Narrows the current unit selection to `kind`, or removes `kind` when `exclude` is true. */
+  public filterByKind(kind: UnitKind, exclude = false): void {
+    const u32 = this.sim.views.unitsU32;
+    const kept: number[] = [];
+    for (let i = 0; i < this.count; i++) {
+      const base = this.indices[i] * UNIT_STRIDE_WORDS;
+      const matches = (u32[base + UnitWord.MetaPacked] & 0xff) === kind;
+      if (exclude ? !matches : matches) {
+        const id = u32[base + UnitWord.EntityId];
+        if (id > 0) kept.push(id);
+      }
+    }
+    if (kept.length === 0) {
+      this.clear();
+    } else {
+      this.selectUnits(kept);
+    }
+  }
+
   /** Call every frame: finds the selected units again, and drops buildings that are gone. */
   public refresh(): void {
     const u32 = this.sim.views.unitsU32;

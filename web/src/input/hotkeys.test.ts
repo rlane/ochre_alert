@@ -173,6 +173,19 @@ test('shift changes some keys', () => {
   ]);
   expect(press({}, 'Slash', { shiftKey: true })).toEqual(['help']);
   expect(press({}, 'Slash')).toEqual([]);
+  // Shift + Z/X/C/V queues 5 units in selected production buildings
+  expect(press({ buildings: [Barracks] }, 'KeyZ', { shiftKey: true })).toEqual([
+    `queueUnitInSelected ${Infantry} 5`,
+  ]);
+  expect(press({ buildings: [Barracks] }, 'KeyX', { shiftKey: true })).toEqual([
+    `queueUnitInSelected ${Engineer} 5`,
+  ]);
+  expect(press({ buildings: [Factory, Helipad, Barracks] }, 'KeyC', { shiftKey: true })).toEqual([
+    `queueUnitInSelected ${Tank} 5`,
+  ]);
+  expect(press({ buildings: [Factory, Helipad, Barracks] }, 'KeyV', { shiftKey: true })).toEqual([
+    `queueUnitInSelected ${Helicopter} 5`,
+  ]);
 });
 
 test('? opens the help on every keyboard layout', () => {

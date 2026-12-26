@@ -15,6 +15,7 @@ import {
   isCivilian,
 } from '../bridge/abi';
 import { buildingCost, vars } from '../bridge/gameVars';
+import { selectedFormationBounds } from '../bridge/formationMemory';
 import { footprintOf, roofHeightOf } from '../bridge/looks';
 import { isProductionBuilding } from '../bridge/production';
 import { heliPassengers } from '../bridge/records';
@@ -88,6 +89,7 @@ export class InputController {
     x1: 0,
     z1: 0,
     unitCount: 0,
+    depth: 0,
   };
 
   public readonly buildGhost: BuildGhostState = {
@@ -527,6 +529,16 @@ export class InputController {
   private readonly onWheel = (e: WheelEvent): void => {
     if (this.callbacks.isModalOpen?.()) return;
     e.preventDefault();
+    if (this.isRightDragging && this.formationPreview.active) {
+      const { maxGroup, defaultDepth } = selectedFormationBounds(this.sim);
+      const cur = this.formationPreview.depth > 0 ? this.formationPreview.depth : defaultDepth;
+      if (e.deltaY < 0) {
+        this.formationPreview.depth = Math.min(maxGroup, cur + 1);
+      } else if (e.deltaY > 0) {
+        this.formationPreview.depth = Math.max(1, cur - 1);
+      }
+      return;
+    }
     const rect = this.canvas.getBoundingClientRect();
     this.isoCamera.zoomAtCursor(e.deltaY, e.clientX, e.clientY, rect);
   };
@@ -654,6 +666,13 @@ export class InputController {
         return;
       }
 
+      const unitIds = this.sim.selection.unitIds();
+      const { maxGroup, defaultDepth } = selectedFormationBounds(this.sim);
+      const remembered = this.sim.commands.formationMemory.lookup(unitIds);
+      const initialDepth = remembered
+        ? Math.max(1, Math.min(maxGroup, remembered.depth))
+        : defaultDepth;
+
       this.isRightDragging = true;
       this.rightShiftQueued = e.shiftKey;
       this.formationPreview.active = true;
@@ -662,6 +681,7 @@ export class InputController {
       this.formationPreview.x1 = this.groundHit.x;
       this.formationPreview.z1 = this.groundHit.z;
       this.formationPreview.unitCount = this.sim.selection.count;
+      this.formationPreview.depth = initialDepth;
     }
   };
 
@@ -767,7 +787,7 @@ export class InputController {
       this.isRightDragging = false;
       const p = this.formationPreview;
       if (p.active) {
-        this.sim.commands.formationLine(p.x0, p.z0, p.x1, p.z1, this.rightShiftQueued);
+        this.sim.commands.formationLine(p.x0, p.z0, p.x1, p.z1, this.rightShiftQueued, p.depth);
         this.callbacks.onOrderRipple?.(p.x0, p.z0, false);
         p.active = false;
       }

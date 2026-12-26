@@ -1048,10 +1048,17 @@ impl SimBridge {
 
     /// Computes the exact multi-row, radius-aware, terrain-snapped formation preview slots
     /// (`Float32Array` of `[x0, z0, x1, z1, ...]`) for the local player's currently selected units
-    /// along reversed-axis right-drag vector `(x0, z0) -> (x1, z1)`.
-    pub fn preview_formation_slots(&self, x0: f32, z0: f32, x1: f32, z1: f32) -> Vec<f32> {
+    /// along right-drag vector `(x0, z0) -> (x1, z1)` with optional row `depth` (`0` = ~square).
+    pub fn preview_formation_slots(
+        &self,
+        x0: f32,
+        z0: f32,
+        x1: f32,
+        z1: f32,
+        depth: u32,
+    ) -> Vec<f32> {
         self.world
-            .preview_formation_slots(self.world.local_player_id, x0, z0, x1, z1)
+            .preview_formation_slots(self.world.local_player_id, x0, z0, x1, z1, depth)
     }
 
     /// Why `team_id` can't place a building with its center at `(gx, gz)`, or `undefined` if it can.
@@ -1724,7 +1731,7 @@ mod tests {
         let sel = bridge.select_entity_ids(&team0_ids);
         assert_eq!(sel, 12);
 
-        let slots = bridge.preview_formation_slots(92.0, 146.0, 114.0, 146.0);
+        let slots = bridge.preview_formation_slots(92.0, 146.0, 114.0, 146.0, 0);
         assert_eq!(slots.len(), 24, "expected 12 * 2 f32 coordinates");
         for pair in slots.as_chunks::<2>().0 {
             assert!(pair[0].is_finite() && pair[1].is_finite());

@@ -273,6 +273,7 @@ export class SimBridge extends SnapshotReader {
     this.selection.reset();
     this.orders.reset();
     this.formationPreview.reset();
+    this.commands.formationMemory.clear();
     this.placement.reset();
     this.buildingQueues.clear();
     this.buildingRallyPoints.clear();
@@ -568,15 +569,21 @@ export class SimBridge extends SnapshotReader {
     this.telemetry.winnerTeam = winTeam === 255 ? null : winTeam;
 
     const selBldgId = hu[HudWord.SelectedBuildingId];
-    const qLen = Math.min(8, hu[HudWord.SelectedBuildingQueueLen]);
+    const qLen = Math.min(20, hu[HudWord.SelectedBuildingQueueLen]);
     if (selBldgId > 0) {
       const prog = hf[HudWord.SelectedBuildingProgress];
       const p0 = hu[HudWord.SelectedBuildingQueuePacked0];
       const p1 = hu[HudWord.SelectedBuildingQueuePacked1];
+      const prevQueue = this.buildingQueues.get(selBldgId);
       const items: ProductionQueueItem[] = [];
       for (let i = 0; i < qLen; i++) {
-        const word = i < 4 ? p0 : p1;
-        const kind = ((word >>> ((i & 3) * 8)) & 0xff) as UnitKind;
+        let kind: UnitKind;
+        if (i < 8) {
+          const word = i < 4 ? p0 : p1;
+          kind = (word >>> ((i & 3) * 8)) & 0xff;
+        } else {
+          kind = prevQueue?.[i]?.unitKind ?? (p0 & 0xff);
+        }
         items.push({ unitKind: kind, progress: i === 0 ? prog : 0 });
       }
       this.buildingQueues.set(selBldgId, items);

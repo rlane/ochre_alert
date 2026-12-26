@@ -1052,3 +1052,31 @@ fn losing_an_unfinished_building_refunds_its_queue() {
     assert!(w.buildings.index_of(id).is_some());
     assert!((w.players[0].credits - 5000.0).abs() < 0.01);
 }
+
+#[test]
+fn production_building_queue_limit_is_twenty() {
+    let mut w = World::new_match(MatchConfig::on_proving_ground(2));
+    w.players[0].credits = 50_000.0;
+    w.players[0].unit_cap = 200;
+    let bid = w.spawn_match_building(BuildingKind::Barracks, 0, 0, 40.0, 40.0, 1.0);
+    let bi = w.buildings.index_of(bid).expect("spawned barracks");
+
+    for _ in 0..25 {
+        w.apply_player_command(PlayerCommand::QueueUnit {
+            player_id: 0,
+            building_id: bid,
+            kind: UnitKind::Infantry,
+        });
+    }
+    assert_eq!(w.buildings.queue[bi].items.len(), 20);
+
+    // Slot 19 is valid and cancels only that queued unit.
+    let credits_before = w.players[0].credits;
+    w.apply_player_command(PlayerCommand::CancelQueue {
+        player_id: 0,
+        building_id: bid,
+        slot: 19,
+    });
+    assert_eq!(w.buildings.queue[bi].items.len(), 19);
+    assert!(w.players[0].credits > credits_before);
+}

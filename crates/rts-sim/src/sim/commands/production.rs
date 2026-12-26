@@ -6,7 +6,7 @@ use crate::types::{
 };
 
 /// How many units fit in the queue of one building.
-const MAX_QUEUE: usize = 8;
+const MAX_QUEUE: usize = 20;
 
 impl World {
     /// Also works while the building is under construction; training starts once it is finished.
