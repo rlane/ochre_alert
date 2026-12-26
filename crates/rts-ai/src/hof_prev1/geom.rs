@@ -168,11 +168,7 @@ pub fn siege_arc_point(
 }
 
 /// Enemy production building within `r` tiles of `u` that friendly armor or air is shelling.
-pub fn blast_zone<'a>(
-    obs: &'a BotObservation<'_>,
-    u: &ObservedUnit,
-    r: f32,
-) -> Option<&'a ObservedBuilding> {
+pub fn blast_zone<'a>(obs: &'a BotObservation<'_>, u: &ObservedUnit, r: f32) -> Option<&'a ObservedBuilding> {
     let shells = |a: &ObservedUnit, b: &ObservedBuilding| {
         a.id != u.id && matches!(a.kind, UnitKind::Tank | UnitKind::Helicopter) && within(a, b, 28.0)
     };

@@ -144,15 +144,9 @@ fn salvage(
     claimed.insert(scrap.id);
     let since = mem.since(obs, eng.id);
     if (!eng.is_busy && since >= 35) || since >= 65 {
-        let order = PlayerCommand::CollectScrap {
-            player_id: obs.player_id,
-            engineer_ids: vec![eng.id],
-            scrap_id: scrap.id,
-            x: scrap.x,
-            z: scrap.z,
-            radius: 44.0,
-            shift_queue: false,
-        };
+        let (player_id, engineer_ids, scrap_id) = (obs.player_id, vec![eng.id], scrap.id);
+        let (x, z, radius, shift_queue) = (scrap.x, scrap.z, 44.0, false);
+        let order = PlayerCommand::CollectScrap { player_id, engineer_ids, scrap_id, x, z, radius, shift_queue };
         mem.issue(obs, out, order);
     }
     true
@@ -165,14 +159,10 @@ fn auto_mode(obs: &BotObservation<'_>, engineer_id: u32, home: (f32, f32)) -> Pl
         home.1 * 0.80 + (obs.map_height as f32 * 0.5) * 0.20,
     );
     let (reclaim_center_x, reclaim_center_z) = clamp_map(obs, center, 8.0);
+    let (player_id, engineer_ids, reclaim_radius) = (obs.player_id, vec![engineer_id], 42.0);
     PlayerCommand::EngineerAutoMode {
-        player_id: obs.player_id,
-        engineer_ids: vec![engineer_id],
-        auto_repair: true,
-        auto_reclaim: true,
-        reclaim_center_x,
-        reclaim_center_z,
-        reclaim_radius: 42.0,
+        player_id, engineer_ids, auto_repair: true, auto_reclaim: true,
+        reclaim_center_x, reclaim_center_z, reclaim_radius,
     }
 }
 
@@ -229,10 +219,7 @@ fn construct(
 /// Runs from hostile units bearing down, unless our local force clearly dominates. Returns whether
 /// the Engineer is in danger.
 fn flee(
-    obs: &BotObservation<'_>,
-    mem: &mut TacticalMemory,
-    eng: &ObservedUnit,
-    out: &mut Vec<PlayerCommand>,
+    obs: &BotObservation<'_>, mem: &mut TacticalMemory, eng: &ObservedUnit, out: &mut Vec<PlayerCommand>,
 ) -> bool {
     let home = mem.home(obs);
     let hostile: Vec<&ObservedUnit> = enemy_fighters(obs)

@@ -42,7 +42,7 @@ WRAPPER="$(git rev-parse --show-toplevel)/scripts/arena-worker.sh"  # or <repo>/
 ```
 
 - **Why use the wrapper?** It auto-enables ONLY the Cargo features needed (`bot_<id>`, referenced opponents, and `hof_anchors` for `check`/`check2v2` or when a `hof:` spec is referenced), serializes builds/evals on a global compute lock so every `rts-arena` run gets all **4 CPU cores**, and writes a private `/tmp/rts-arena-<bot_id>` binary with zero cross-worktree collisions.
-- **Hall of Fame = the previous two winners.** `hof:prev1` is the most recent winner (`hof_r14_opus`, Round 14 #1 `opus_med`) and anchors Elo at **`1900.0`**; `hof:prev2` is the winner before it (`hof_r12_carbon`, Round 12 #1 `carbon_med`, with its evolved genome) and its Elo floats. Both are frozen, enter every official tournament and play under the 80 APM cap. Older benchmarks (`baseline`, `current`, `hof:r5_opus`) are gone, and the anchor changes every round, so Elo is not comparable between rounds.
+- **Hall of Fame = the previous two winners.** `hof:prev1` is the most recent winner (`hof_r15_opus`, Round 15 #1 `opus_med`) and anchors Elo at **`1900.0`**; `hof:prev2` is the winner before it (`hof_r12_carbon`, Round 12 #1 `carbon_med`, with its evolved genome) and its Elo floats. Both are frozen, enter every official tournament and play under the 80 APM cap. Older benchmarks (`baseline`, `current`, `hof:r5_opus`) are gone, and the anchor changes every round, so Elo is not comparable between rounds.
 - **Do NOT** run raw `cargo build` or `rts-arena` outside the wrapper.
 
 ## 2b. Tunable Constants (`genes.rs`)

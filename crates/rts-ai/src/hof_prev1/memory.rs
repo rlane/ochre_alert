@@ -7,6 +7,7 @@ use rts_sim::types::{BuildingKind, FowState, PlayerCommand, UnitKind};
 use super::geom::*;
 use super::orders::command_unit_ids;
 use super::targets::pick_exploration_target;
+use super::waves::{base_raided, closing};
 use crate::narrator::WaveCall;
 use crate::observe::BotObservation;
 
@@ -61,6 +62,8 @@ pub struct TacticalMemory {
     pub enemy_seen: BTreeMap<u32, SeenEnemy>,
     /// No new assault wave before this tick (after a retreat).
     pub retreat_until: u32,
+    /// The home army waits at the forward line.
+    pub forward: bool,
     /// Retreats so far (raises the next wave's required power margin).
     pub retreats: u32,
     /// Numbers behind the latest attack or fall-back decision (for `thoughts.rs` only).
@@ -87,6 +90,8 @@ pub struct TacticalMemory {
     pub tank_targets: BTreeMap<u32, u32>,
     /// Engineer -> Oil Derrick capture assignments.
     pub derrick_jobs: BTreeMap<u32, u32>,
+    /// No Engineer raids an enemy Derrick before this tick (after one was lost on a job).
+    pub raid_after: u32,
     /// Enemy cannons heard firing out of the fog.
     pub guns: Vec<super::guns::Gun>,
     /// Latest charge at unseen guns: tick, our healthy Tanks, their guns (for `thoughts.rs` only).
@@ -178,12 +183,21 @@ impl TacticalMemory {
         nearest(seen, center).map(|s| s.pos())
     }
 
-    /// Forward staging point toward the map center.
+    /// Where the army waits: close to home, or toward the midfield while `forward`.
     pub fn staging_point(&self, obs: &BotObservation<'_>) -> (f32, f32) {
         let home = self.home(obs);
+        let edge = obs.map_width.min(obs.map_height) as f32 * 0.22;
         let dir = (obs.map_width as f32 * 0.5 - home.0, obs.map_height as f32 * 0.5 - home.1);
         let d = dist(dir, (0.0, 0.0)).max(1.0);
-        passable(obs, UnitKind::Tank, clamp_map(obs, along(home, dir, d, 20.0), 8.0), 10)
+        let lead = if self.forward { (d - edge).max(20.0) } else { 20.0 };
+        passable(obs, UnitKind::Tank, clamp_map(obs, along(home, dir, d, lead), 8.0), 10)
+    }
+
+    /// Moves the waiting army to the midfield when time runs out, since units near the center count
+    /// then, unless the base needs it. Standing there earlier lost more battles than it won ground.
+    fn update_line(&mut self, obs: &BotObservation<'_>) {
+        let hurt = production(&obs.my_buildings).any(|b| b.is_complete() && hp_frac(b) < 0.9);
+        self.forward = closing(obs) && !hurt && !base_raided(obs);
     }
 
     /// Updates everything above from the current observation, then decides on waves.
@@ -211,7 +225,11 @@ impl TacticalMemory {
             }
         }
 
+        let jobs = self.derrick_jobs.len();
         self.derrick_jobs.retain(|id, _| obs.my_units.iter().any(|u| u.id == *id));
+        if self.derrick_jobs.len() < jobs {
+            self.raid_after = obs.tick + 1200;
+        }
         if obs.tick.is_multiple_of(100) {
             let alive: BTreeSet<u32> = obs.my_units.iter().map(|u| u.id).collect();
             self.last_order_tick.retain(|id, _| alive.contains(id));
@@ -222,6 +240,7 @@ impl TacticalMemory {
         self.track_buildings(obs);
         self.track_sector(obs);
         self.update_wave(obs);
+        self.update_line(obs);
     }
 
     /// Enemy sightings, kill detection and both sides' losses.

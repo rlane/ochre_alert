@@ -8,6 +8,19 @@ use super::targets::pick_ground_combat_target;
 use crate::narrator::WaveCall;
 use crate::observe::{BotObservation, ObservedUnit};
 
+/// Combat power floor for a wave (Infantry = 1, Tank = 4.2).
+const LAUNCH_POWER: f32 = 16.0;
+
+/// Enemy fighters stand next to our production.
+pub fn base_raided(obs: &BotObservation<'_>) -> bool {
+    enemy_fighters(obs).any(|e| production(&obs.my_buildings).any(|b| within(e, b, 40.0)))
+}
+
+/// The last 75 seconds of a match with the official limit of 25 minutes.
+pub fn closing(obs: &BotObservation<'_>) -> bool {
+    (28500..30000).contains(&obs.tick)
+}
+
 /// Tanks lose fighting power with their health.
 fn scaled_power(u: &ObservedUnit) -> f32 {
     unit_power(u.kind) * (0.4 + 0.6 * (u.hp / u.max_hp.max(1.0)).clamp(0.0, 1.0))
@@ -35,6 +48,11 @@ impl TacticalMemory {
     /// position, and pulls a losing wave back home.
     pub fn update_wave(&mut self, obs: &BotObservation<'_>) {
         self.committed_attackers.retain(|id| obs.my_units.iter().any(|u| u.id == *id));
+        // Too late to arrive and win: whoever is not at the enemy base yet goes to hold the center.
+        if closing(obs) && production(&obs.enemy_buildings).next().is_none() {
+            self.committed_attackers.clear();
+            return;
+        }
         let f = self.muster(obs);
         let need = self.launch_need(obs);
         if self.break_off(obs, &f, need) || obs.tick < self.retreat_until || f.reserve_ids.is_empty() {
@@ -99,7 +117,7 @@ impl TacticalMemory {
             let floor = prior * if obs.tick > parity { 0.9 } else { 1.2 };
             prior_need = prior_need.min((self.enemy_power_est(obs.tick) * 1.6 + 8.0).max(floor));
         }
-        let base_need = if has_complete(obs, BuildingKind::Factory) { self.params.launch_power } else { 12.0 };
+        let base_need = if has_complete(obs, BuildingKind::Factory) { LAUNCH_POWER } else { 12.0 };
         let team_scale = if has_team(obs) { self.params.team_power_scale } else { 1.0 };
         self.seen_need(obs).max(base_need * team_scale).max(prior_need)
     }
@@ -125,7 +143,7 @@ impl TacticalMemory {
         }
         let outgunned = local_enemy > local_mine * tolerance + 1.0;
         let remaining = f.wave_power + f.reserve_power * 0.5 + f.ally_power;
-        let depleted = remaining < need * 0.55;
+        let depleted = remaining < need * self.params.give_up;
         if !outgunned && !depleted {
             return false;
         }
@@ -136,7 +154,7 @@ impl TacticalMemory {
             let reason = "outgunned at the front";
             WaveCall { reason, ours: local_mine, against: Some(local_enemy) }
         } else {
-            WaveCall { reason: "wave depleted", ours: remaining, against: Some(need * 0.55) }
+            WaveCall { reason: "wave depleted", ours: remaining, against: Some(need * self.params.give_up) }
         };
         let routed = outgunned && far_from_home;
         self.retreat_until = obs.tick + if routed { 400 } else { 200 };
@@ -153,9 +171,7 @@ impl TacticalMemory {
             return total >= need * 0.8 && f.reserve_power >= 9.0;
         }
         // Never launch a new wave while our own base is still being raided: defend first.
-        let base_raided =
-            enemy_fighters(obs).any(|e| production(&obs.my_buildings).any(|b| within(e, b, 40.0)));
-        if base_raided || !has_complete(obs, BuildingKind::Factory) {
+        if base_raided(obs) || !has_complete(obs, BuildingKind::Factory) {
             return false;
         }
         let tanks = of_kind(&obs.my_units, UnitKind::Tank).filter(|u| !self.is_attacker(u.id)).count();

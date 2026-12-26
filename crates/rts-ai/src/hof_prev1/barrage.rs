@@ -10,6 +10,8 @@ use crate::observe::BotObservation;
 const COST: f32 = 1000.0;
 /// Scatter of a visible target plus most of the splash.
 const REACH: f32 = 16.0;
+/// Standing enemy Tanks in one cluster that are worth a barrage.
+const WORTH: f32 = 4.0;
 /// Our own Tanks stay out of this circle, or the call is off.
 const DANGER: f32 = 24.0;
 
@@ -21,7 +23,7 @@ pub fn war_chest(obs: &BotObservation<'_>, mem: &TacticalMemory, tanks: usize) -
 
 /// Calls a barrage on the densest visible cluster of standing Tanks and production buildings.
 /// Returns the credits spent.
-pub fn call_barrage(obs: &BotObservation<'_>, mem: &TacticalMemory, out: &mut Vec<PlayerCommand>) -> f32 {
+pub fn call_barrage(obs: &BotObservation<'_>, out: &mut Vec<PlayerCommand>) -> f32 {
     if !has_team(obs) || obs.economy.credits < COST || obs.economy.artillery_cooldown_sec > 0.0 {
         return 0.0;
     }
@@ -40,7 +42,7 @@ pub fn call_barrage(obs: &BotObservation<'_>, mem: &TacticalMemory, out: &mut Ve
     let Some(at) = best(marks.iter().map(|m| m.0).filter(|p| clear(*p)), |p| -worth(*p)) else {
         return 0.0;
     };
-    if worth(at) < mem.params.barrage_worth {
+    if worth(at) < WORTH {
         return 0.0;
     }
     out.push(PlayerCommand::ArtilleryCall { player_id: obs.player_id, x: at.0, z: at.1 });

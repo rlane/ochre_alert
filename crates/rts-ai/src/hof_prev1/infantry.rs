@@ -7,7 +7,7 @@ use rts_sim::vars::DefaultStats;
 
 use super::geom::*;
 use super::memory::TacticalMemory;
-use super::orders::{attack, formation, fortify, move_to};
+use super::orders::{attack, formation, fortify, group_move, move_to};
 use super::targets::{drop_settled, pick_ground_combat_target};
 use crate::observe::{BotObservation, ObservedUnit};
 
@@ -93,9 +93,9 @@ pub fn micro_infantry(obs: &BotObservation<'_>, mem: &mut TacticalMemory, out: &
     let stage = pick_ground_combat_target(obs, mem, false, false);
     drop_settled(obs, &mut mem.last_inf_group_cmd_tick, &mut groups.staging, stage, 9.0);
     if !groups.staging.is_empty() {
-        let order = if groups.staging.len() >= 3 && obs.enemy_units.is_empty() {
-            let facing = (stage.1 - home.1).atan2(stage.0 - home.0);
-            formation(obs, groups.staging, stage, facing, SPACING)
+        let facing = (stage.1 - home.1).atan2(stage.0 - home.0);
+        let order = if obs.enemy_units.is_empty() {
+            group_move(obs, groups.staging, stage, facing, SPACING)
         } else {
             move_to(obs, groups.staging, stage)
         };
@@ -172,7 +172,10 @@ fn assign(
 /// Dug-in units only leave to follow a wave or when stranded far from home; the next move order
 /// packs them up by itself.
 fn stays_dug_in(obs: &BotObservation<'_>, mem: &TacticalMemory, inf: &ObservedUnit) -> bool {
-    let leaves = || mem.is_attacker(inf.id) || d2(inf, mem.home(obs)) > 50.0 * 50.0;
+    let away = || !within(inf, mem.staging_point(obs), 20.0);
+    let leaves = || {
+        mem.is_attacker(inf.id) || ((mem.forward || !within(inf, mem.home(obs), 50.0)) && away())
+    };
     let enemy_nearby = || obs.enemy_units.iter().any(|e| d2(inf, e) < 30.0 * 30.0);
     inf.is_fortifying() || (inf.is_fortified() && (enemy_nearby() || !leaves()))
 }
@@ -214,7 +217,7 @@ fn wants_to_dig(
         && enemy_fighters(obs).count() >= 3;
     let guard = (!team || (fortified < 2 && inf.id % 4 == 0))
         && d2(inf, home) > 12.0 * 12.0
-        && within(inf, home, 42.0)
+        && ((within(inf, home, 42.0) && !mem.forward) || within(inf, mem.staging_point(obs), 16.0))
         && !inf.is_moving();
     frontline_hold || guard
 }
@@ -244,12 +247,7 @@ fn enter_house(
 
 /// Picks a target worth an explicit attack order: the weakest close Helicopter, or (attackers)
 /// production that no friendly Tank shells, since we would stand in its splash and line of fire.
-fn pick_shot(
-    obs: &BotObservation<'_>,
-    mem: &TacticalMemory,
-    inf: &ObservedUnit,
-    groups: &mut Groups,
-) -> bool {
+fn pick_shot(obs: &BotObservation<'_>, mem: &TacticalMemory, inf: &ObservedUnit, groups: &mut Groups) -> bool {
     let since = mem.since(obs, inf.id);
     let helis = of_kind(&obs.enemy_units, UnitKind::Helicopter).filter(|e| within(inf, e, 26.0));
     if let Some(heli) = best(helis, |e| e.hp + dist(inf, e) * 4.0) {

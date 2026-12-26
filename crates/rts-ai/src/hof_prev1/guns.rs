@@ -5,7 +5,7 @@ use rts_sim::types::{PlayerCommand, ProjectileKind, UnitKind};
 
 use super::geom::*;
 use super::memory::TacticalMemory;
-use super::orders::{formation, move_to};
+use super::orders::group_move;
 use crate::observe::{BotObservation, ObservedNoise, ObservedUnit};
 
 /// A cannon fires at least every 3 seconds, so older reports are out of date.
@@ -68,12 +68,7 @@ pub fn storm_guns(
     let dir = (line.0 - from.0, line.1 - from.1);
     let goal = passable(obs, UnitKind::Tank, along(line, dir, d, -CLOSE_IN), 8);
     if ready.len() * 2 >= ids.len() {
-        let order = if ids.len() >= 3 {
-            formation(obs, ids.clone(), goal, dir.1.atan2(dir.0), 4.2)
-        } else {
-            move_to(obs, ids.clone(), goal)
-        };
-        mem.issue(obs, out, order);
+        mem.issue(obs, out, group_move(obs, ids.clone(), goal, dir.1.atan2(dir.0), 4.2));
         mem.charge = Some((obs.tick, ours, unseen + seen));
     }
     ids
