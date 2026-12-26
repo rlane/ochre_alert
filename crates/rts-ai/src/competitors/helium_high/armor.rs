@@ -145,11 +145,11 @@ fn micro_engaged_tanks(obs: &BotObservation<'_>, mem: &TacticalMemory, engaged: 
         );
         return true;
     }
-    if obs.tick.saturating_sub(mem.last_focus_tick) < 22 {
+    if obs.tick.saturating_sub(mem.last_focus_tick) < 42 {
         return false;
     }
     let groups = assign_no_overkill_targets(obs, engaged, true, 48.0);
-    for (tid, ids) in groups {
+    for (tid, ids) in groups.into_iter().take(2) {
         queue.push_sub(
             CommandPriority::TacticalMicro, 50, CmdEffect::TankFocus(ids.clone()),
             PlayerCommand::AttackEntity { player_id: obs.player_id, unit_ids: ids, target_id: tid, shift_queue: false },
