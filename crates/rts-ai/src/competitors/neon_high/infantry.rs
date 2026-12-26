@@ -89,72 +89,10 @@ pub fn micro_infantry(
         .filter(|u| u.kind == UnitKind::Tank && !u.is_docked())
         .collect();
     if my_tanks.is_empty() && tick < 2800 && mem.base_threat.is_none() {
-        let mut hold_fire_batch = Vec::new();
-        for (idx, inf) in all_inf.iter().enumerate() {
-            if !inf.is_hold_fire() && mem.can_order(inf.id, tick, 40) {
-                hold_fire_batch.push(inf.id);
-            }
-            if inf.is_garrisoned() {
-                continue;
-            }
-            // Evade enemy infantry only if very close.
-            if let Some(danger) = closest_inf_danger(obs, inf, 14.0) {
-                if mem.can_order(inf.id, tick, 16) {
-                    let away = step_toward((danger.x, danger.z), (inf.x, inf.z), 26.0);
-                    let safe = obs.find_nearest_fair_passable(UnitKind::Infantry, away.0, away.1, 8);
-                    mem.mark_ordered(&[inf.id], tick);
-                    cmds.push((
-                        CommandPriority::CriticalSurvival,
-                        PlayerCommand::Move {
-                            player_id: pid,
-                            unit_ids: vec![inf.id],
-                            x: safe.0,
-                            z: safe.1,
-                            shift_queue: false,
-                        },
-                    ));
-                }
-                continue;
-            }
-            let sector = idx + (mem.teammate_rank as usize);
-            let wp = next_unexplored_in_sector(obs, (inf.x, inf.z), home, enemy, sector)
-                .unwrap_or_else(|| {
-                    // Own half 100% explored -> advance to forward stealth cover!
-                    let fwd_pt = lerp_pt(home, enemy, 0.55);
-                    find_stealth_cover(obs, fwd_pt.0, fwd_pt.1, 14)
-                });
-            if (!inf.is_busy || dist_sq(inf.x, inf.z, wp.0, wp.1) < 12.0 * 12.0)
-                && dist_sq(inf.x, inf.z, wp.0, wp.1) > 6.0 * 6.0
-                && mem.can_order(inf.id, tick, 24)
-            {
-                mem.mark_ordered(&[inf.id], tick);
-                cmds.push((
-                    CommandPriority::ArmyMovement,
-                    PlayerCommand::Move {
-                        player_id: pid,
-                        unit_ids: vec![inf.id],
-                        x: wp.0,
-                        z: wp.1,
-                        shift_queue: false,
-                    },
-                ));
-            }
-        }
-        if !hold_fire_batch.is_empty() {
-            mem.mark_ordered(&hold_fire_batch, tick);
-            cmds.push((
-                CommandPriority::TacticalMicro,
-                PlayerCommand::HoldFire {
-                    player_id: pid,
-                    unit_ids: hold_fire_batch,
-                    enable: Some(true),
-                },
-            ));
-        }
+        micro_opening_recon(obs, mem, &all_inf, cmds);
         return;
     }
 
-    // 2. POST-OPENING: Compute our anchor front line and direction toward enemy!
     let tank_anchor = tank_centroid(&my_tanks).unwrap_or_else(|| lerp_pt(home, enemy, mem.hold_frac));
     let front_target = mem.pincer_target.unwrap_or(enemy);
     let dx = front_target.0 - tank_anchor.0;
@@ -166,20 +104,127 @@ pub fn micro_infantry(
     let mut enable_hold_fire: Vec<u32> = Vec::new();
     let mut disable_hold_fire: Vec<u32> = Vec::new();
     let mut fortify_batch: Vec<u32> = Vec::new();
-    let mut combat_inf_ids: Vec<u32> = Vec::new();
-    let mut combat_inf_refs: Vec<&ObservedUnit> = Vec::new();
+
+    micro_front_spotters(
+        obs, mem, params, &all_inf, tank_anchor, fwd, right, &mut enable_hold_fire, &mut fortify_batch, cmds,
+    );
+    micro_flank_watchers(
+        obs, mem, &all_inf, right, &mut enable_hold_fire, &mut fortify_batch, cmds,
+    );
+    micro_combat_screen(
+        obs, mem, &all_inf, tank_anchor, front_target, fwd, &mut disable_hold_fire, &mut fortify_batch, cmds,
+    );
+
+    // Emit batched HoldFire & Fortify commands.
+    if !enable_hold_fire.is_empty() {
+        for &id in &enable_hold_fire {
+            mem.last_hf_tick.insert(id, tick);
+        }
+        cmds.push((
+            CommandPriority::TacticalMicro,
+            PlayerCommand::HoldFire { player_id: pid, unit_ids: enable_hold_fire, enable: Some(true) },
+        ));
+    }
+    if !disable_hold_fire.is_empty() {
+        for &id in &disable_hold_fire {
+            mem.last_hf_tick.insert(id, tick);
+        }
+        cmds.push((
+            CommandPriority::TacticalMicro,
+            PlayerCommand::HoldFire { player_id: pid, unit_ids: disable_hold_fire, enable: Some(false) },
+        ));
+    }
+    for inf in &all_inf {
+        mem.prev_inf_hp.insert(inf.id, inf.hp);
+    }
+    if !fortify_batch.is_empty() {
+        mem.mark_ordered(&fortify_batch, tick);
+        cmds.push((
+            CommandPriority::CriticalSurvival,
+            PlayerCommand::Fortify {
+                player_id: pid,
+                unit_ids: fortify_batch,
+                enable: Some(true),
+                shift_queue: false,
+            },
+        ));
+    }
+}
+
+/// Opening 3-sector unexplored recon sweep to uncover all friendly-half Oil Derricks quickly.
+fn micro_opening_recon(
+    obs: &BotObservation<'_>,
+    mem: &mut Memory,
+    all_inf: &[&ObservedUnit],
+    cmds: &mut CmdList,
+) {
+    let tick = obs.tick;
+    let pid = obs.player_id;
+    let home = mem.home_pt(obs);
+    let enemy = mem.enemy_base_guess;
+    let mut hold_fire_batch = Vec::new();
+    for (idx, inf) in all_inf.iter().enumerate() {
+        if !inf.is_hold_fire() && mem.can_order(inf.id, tick, 40) {
+            hold_fire_batch.push(inf.id);
+        }
+        if inf.is_garrisoned() {
+            continue;
+        }
+        if let Some(danger) = closest_inf_danger(obs, inf, 14.0) {
+            if mem.can_order(inf.id, tick, 16) {
+                let away = step_toward((danger.x, danger.z), (inf.x, inf.z), 26.0);
+                let safe = obs.find_nearest_fair_passable(UnitKind::Infantry, away.0, away.1, 8);
+                mem.mark_ordered(&[inf.id], tick);
+                cmds.push((
+                    CommandPriority::CriticalSurvival,
+                    PlayerCommand::Move { player_id: pid, unit_ids: vec![inf.id], x: safe.0, z: safe.1, shift_queue: false },
+                ));
+            }
+            continue;
+        }
+        let sector = (idx + 1) + (mem.teammate_rank as usize);
+        let wp = next_unexplored_in_sector(obs, (inf.x, inf.z), home, enemy, sector)
+            .unwrap_or_else(|| {
+                let fwd_pt = lerp_pt(home, enemy, 0.55);
+                find_stealth_cover(obs, fwd_pt.0, fwd_pt.1, 14)
+            });
+        if (!inf.is_busy || dist_sq(inf.x, inf.z, wp.0, wp.1) < 12.0 * 12.0)
+            && dist_sq(inf.x, inf.z, wp.0, wp.1) > 6.0 * 6.0
+            && mem.can_order(inf.id, tick, 24)
+        {
+            mem.mark_ordered(&[inf.id], tick);
+            cmds.push((
+                CommandPriority::ArmyMovement,
+                PlayerCommand::Move { player_id: pid, unit_ids: vec![inf.id], x: wp.0, z: wp.1, shift_queue: false },
+            ));
+        }
+    }
+    if !hold_fire_batch.is_empty() {
+        mem.mark_ordered(&hold_fire_batch, tick);
+        cmds.push((
+            CommandPriority::TacticalMicro,
+            PlayerCommand::HoldFire { player_id: pid, unit_ids: hold_fire_batch, enable: Some(true) },
+        ));
+    }
+}
+
+/// Positions dedicated HoldFire stealth spotters in Forest, urban garrisons, or Crops ahead of Tanks.
+#[allow(clippy::too_many_arguments)]
+fn micro_front_spotters(
+    obs: &BotObservation<'_>,
+    mem: &mut Memory,
+    params: &Params,
+    all_inf: &[&ObservedUnit],
+    tank_anchor: (f32, f32),
+    fwd: (f32, f32),
+    right: (f32, f32),
+    enable_hold_fire: &mut Vec<u32>,
+    fortify_batch: &mut Vec<u32>,
+    cmds: &mut CmdList,
+) {
+    let tick = obs.tick;
+    let pid = obs.player_id;
     let mut claimed_garrisons: BTreeSet<u32> = BTreeSet::new();
-
-    // Helper: check whether unit took damage since last tick (don't spam HoldFire if being shot!).
-    let taking_dmg = |u: &ObservedUnit, prev_map: &std::collections::BTreeMap<u32, f32>| -> bool {
-        prev_map.get(&u.id).is_some_and(|&prev| u.hp + 0.5 < prev)
-    };
-    let can_hf = |id: u32, last_hf: &std::collections::BTreeMap<u32, u32>| -> bool {
-        last_hf.get(&id).is_none_or(|&t| tick.saturating_sub(t) >= 80)
-    };
-
-    // 3. FRONT STEALTH SPOTTERS: Forest (3.2t stealth), or on urban maps without Forest ->
-    //    garrisoned HoldFire Civilian Building (3.2t stealth + 5-20% vision!), else Crops!
     let spotter_list: Vec<&ObservedUnit> = all_inf
         .iter()
         .copied()
@@ -188,16 +233,22 @@ pub fn micro_infantry(
     let lateral_offsets = [0.0_f32, -26.0, 26.0];
 
     for (idx, inf) in spotter_list.iter().enumerate() {
-        let hurt = taking_dmg(inf, &mem.prev_inf_hp);
-        if !inf.is_hold_fire() && !hurt && can_hf(inf.id, &mem.last_hf_tick) {
+        let hurt = mem.prev_inf_hp.get(&inf.id).is_some_and(|&prev| inf.hp + 0.5 < prev);
+        let can_hf = mem.last_hf_tick.get(&inf.id).is_none_or(|&t| tick.saturating_sub(t) >= 80);
+        if !inf.is_hold_fire() && !hurt && can_hf {
             enable_hold_fire.push(inf.id);
         }
 
         let lat = lateral_offsets[idx % lateral_offsets.len()];
+        let eff_lead = if mem.mode == StrategyMode::PincerAssault {
+            (params.spotter_lead + 12.0).min(42.0)
+        } else {
+            params.spotter_lead
+        };
         let desired_raw = clamp_map(
             obs,
-            tank_anchor.0 + fwd.0 * params.spotter_lead + right.0 * lat,
-            tank_anchor.1 + fwd.1 * params.spotter_lead + right.1 * lat,
+            tank_anchor.0 + fwd.0 * eff_lead + right.0 * lat,
+            tank_anchor.1 + fwd.1 * eff_lead + right.1 * lat,
             10.0,
         );
 
@@ -305,8 +356,22 @@ pub fn micro_infantry(
             ));
         }
     }
+}
 
-    // 4. FLANK & ENEMY-DERRICK WATCHERS: watch lateral lanes & enemy Oil Derricks from Forest/Crops!
+/// Positions stealth flank & enemy-Derrick watchers in lateral Forest/Crops cover.
+fn micro_flank_watchers(
+    obs: &BotObservation<'_>,
+    mem: &mut Memory,
+    all_inf: &[&ObservedUnit],
+    right: (f32, f32),
+    enable_hold_fire: &mut Vec<u32>,
+    fortify_batch: &mut Vec<u32>,
+    cmds: &mut CmdList,
+) {
+    let tick = obs.tick;
+    let pid = obs.player_id;
+    let home = mem.home_pt(obs);
+    let enemy = mem.enemy_base_guess;
     let watcher_list: Vec<&ObservedUnit> = all_inf
         .iter()
         .copied()
@@ -319,8 +384,9 @@ pub fn micro_infantry(
         .collect();
 
     for (idx, inf) in watcher_list.iter().enumerate() {
-        let hurt = taking_dmg(inf, &mem.prev_inf_hp);
-        if !inf.is_hold_fire() && !hurt && can_hf(inf.id, &mem.last_hf_tick) {
+        let hurt = mem.prev_inf_hp.get(&inf.id).is_some_and(|&prev| inf.hp + 0.5 < prev);
+        let can_hf = mem.last_hf_tick.get(&inf.id).is_none_or(|&t| tick.saturating_sub(t) >= 80);
+        if !inf.is_hold_fire() && !hurt && can_hf {
             enable_hold_fire.push(inf.id);
         }
         if inf.is_garrisoned() {
@@ -373,9 +439,27 @@ pub fn micro_infantry(
             ));
         }
     }
+}
 
-    // 5. COMBAT INFANTRY SCREEN (Anti-Scout Sweeper + Fortified Bazooka Screen beside/behind Tanks!):
-    for inf in &all_inf {
+/// Manages combat Infantry (fortified Bazooka ambush screen + anti-scout sweepers).
+#[allow(clippy::too_many_arguments)]
+fn micro_combat_screen(
+    obs: &BotObservation<'_>,
+    mem: &mut Memory,
+    all_inf: &[&ObservedUnit],
+    tank_anchor: (f32, f32),
+    front_target: (f32, f32),
+    fwd: (f32, f32),
+    disable_hold_fire: &mut Vec<u32>,
+    fortify_batch: &mut Vec<u32>,
+    cmds: &mut CmdList,
+) {
+    let tick = obs.tick;
+    let pid = obs.player_id;
+    let home = mem.home_pt(obs);
+    let mut combat_inf_ids: Vec<u32> = Vec::new();
+    let mut combat_inf_refs: Vec<&ObservedUnit> = Vec::new();
+    for inf in all_inf {
         if mem.spotter_ids.contains(&inf.id) || mem.flank_watcher_ids.contains(&inf.id) {
             continue;
         }
@@ -405,16 +489,16 @@ pub fn micro_infantry(
             e.kind == UnitKind::Tank && dist_sq(e.x, e.z, tank_anchor.0, tank_anchor.1) < 32.0 * 32.0
         });
 
-        // Position combat Infantry slightly BEHIND or AT our Tank line (NOT charging into enemy cannons!),
-        // fortified in cover to shred pushing enemy Tanks with Bazookas and sweep enemy scouts!
+        // Position combat Infantry +13t AHEAD of our Tank line in cover so their 28t Bazookas
+        // shred charging enemy Tanks (while taking 0.095x fortified vs Tank shells!) and sweep scouts!
         let screen_pos = if let Some(threat) = mem.base_threat {
             step_toward(threat, home, 12.0)
         } else if let Some(sc) = enemy_scout {
             step_toward((sc.x, sc.z), tank_anchor, 8.0)
         } else {
-            let offset = if mem.mode == StrategyMode::PincerAssault { -4.0 } else { 2.0 };
+            let offset = if mem.mode == StrategyMode::PincerAssault { 6.0 } else { 13.0 };
             let raw = clamp_map(obs, tank_anchor.0 + fwd.0 * offset, tank_anchor.1 + fwd.1 * offset, 8.0);
-            find_stealth_cover(obs, raw.0, raw.1, 10)
+            find_stealth_cover(obs, raw.0, raw.1, 12)
         };
 
         let mut need_move = Vec::new();
@@ -449,50 +533,6 @@ pub fn micro_infantry(
                 },
             ));
         }
-    }
-
-    // 6. Emit batched HoldFire & Fortify commands (dedicated HoldFire cooldown kills HF=2478 spam!).
-    if !enable_hold_fire.is_empty() {
-        for &id in &enable_hold_fire {
-            mem.last_hf_tick.insert(id, tick);
-        }
-        cmds.push((
-            CommandPriority::TacticalMicro,
-            PlayerCommand::HoldFire {
-                player_id: pid,
-                unit_ids: enable_hold_fire,
-                enable: Some(true),
-            },
-        ));
-    }
-    if !disable_hold_fire.is_empty() {
-        for &id in &disable_hold_fire {
-            mem.last_hf_tick.insert(id, tick);
-        }
-        cmds.push((
-            CommandPriority::TacticalMicro,
-            PlayerCommand::HoldFire {
-                player_id: pid,
-                unit_ids: disable_hold_fire,
-                enable: Some(false),
-            },
-        ));
-    }
-    // Snapshot current Infantry HP for next tick's damage-detection check.
-    for inf in &all_inf {
-        mem.prev_inf_hp.insert(inf.id, inf.hp);
-    }
-    if !fortify_batch.is_empty() {
-        mem.mark_ordered(&fortify_batch, tick);
-        cmds.push((
-            CommandPriority::CriticalSurvival,
-            PlayerCommand::Fortify {
-                player_id: pid,
-                unit_ids: fortify_batch,
-                enable: Some(true),
-                shift_queue: false,
-            },
-        ));
     }
 }
 

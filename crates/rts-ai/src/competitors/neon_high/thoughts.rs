@@ -74,12 +74,6 @@ impl Mind {
                         format!("outnumbered locally, regrouping ({})", report.mine),
                     ));
                 }
-                StrategyMode::BaseDefense => {
-                    shifts.push(Draft::new(
-                        "base_raided",
-                        format!("defending home buildings ({})", report.mine),
-                    ));
-                }
                 _ => {}
             }
         }

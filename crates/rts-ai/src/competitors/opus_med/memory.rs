@@ -14,6 +14,13 @@ use crate::observe::BotObservation;
 /// A wave only turns aside for enemies this close to it.
 pub const WAVE_REACH: f32 = 70.0;
 
+/// Where the creeping army stands: share of the way to the map center.
+const CREEP: f32 = 0.82;
+/// It keeps this far from the enemy base, whose Tanks park 20 tiles in front and reach 54.
+const CAMP_GAP: f32 = 118.0;
+/// Own Tanks from which on it leaves the base: rivals who attack at all have come by then.
+const CREEP_TANKS: usize = 30;
+
 /// An in-flight `BuildOrder` (the site is not reserved until the Engineer arrives).
 #[derive(Debug, Clone, Copy)]
 pub struct PendingBuild {
@@ -64,6 +71,8 @@ pub struct TacticalMemory {
     pub retreat_until: u32,
     /// The home army waits at the forward line.
     pub forward: bool,
+    /// A lone player's waiting army stands just short of the midfield.
+    pub creeping: bool,
     /// Retreats so far (raises the next wave's required power margin).
     pub retreats: u32,
     /// Numbers behind the latest attack or fall-back decision (for `thoughts.rs` only).
@@ -86,6 +95,12 @@ pub struct TacticalMemory {
     pub scout_goals: BTreeMap<u32, (f32, f32)>,
     /// Dug-in lookouts ahead of the home Tank line.
     pub pickets: [super::pickets::Picket; super::pickets::SLOTS],
+    /// Hidden lookout beside the enemy camp.
+    pub spy: super::spy::Spy,
+    /// Where our lookouts last saw the enemy army parked.
+    pub camp_mark: Option<(f32, f32)>,
+    /// Last tick with a parked enemy army in view of nobody but our lookouts.
+    pub siege_seen: Option<u32>,
     /// Last focus-fire target ordered per Tank.
     pub tank_targets: BTreeMap<u32, u32>,
     /// Engineer -> Oil Derrick capture assignments.
@@ -121,7 +136,7 @@ impl TacticalMemory {
 
     /// On scout or picket duty, so not part of the army.
     pub fn is_detached(&self, unit_id: u32) -> bool {
-        self.scouts.contains(&Some(unit_id)) || self.pickets.iter().any(|p| p.unit == Some(unit_id))
+        self.scouts.contains(&Some(unit_id)) || self.spy.unit == Some(unit_id) || self.pickets.iter().any(|p| p.unit == Some(unit_id))
     }
 
     /// Ticks since the unit's last order.
@@ -193,7 +208,13 @@ impl TacticalMemory {
         let edge = obs.map_width.min(obs.map_height) as f32 * 0.22;
         let dir = (obs.map_width as f32 * 0.5 - home.0, obs.map_height as f32 * 0.5 - home.1);
         let d = dist(dir, (0.0, 0.0)).max(1.0);
-        let lead = if self.forward { (d - edge).max(20.0) } else { 20.0 };
+        let lead = if self.creeping {
+            (d * CREEP).min(d * 2.0 - CAMP_GAP).max(20.0)
+        } else if self.forward {
+            (d - edge).max(20.0)
+        } else {
+            20.0
+        };
         passable(obs, UnitKind::Tank, clamp_map(obs, along(home, dir, d, lead), 8.0), 10)
     }
 
@@ -201,7 +222,12 @@ impl TacticalMemory {
     /// then, unless the base needs it. Standing there earlier lost more battles than it won ground.
     fn update_line(&mut self, obs: &BotObservation<'_>) {
         let hurt = production(&obs.my_buildings).any(|b| b.is_complete() && hp_frac(b) < 0.9);
-        self.forward = closing(obs) && !hurt && !base_raided(obs);
+        let calm = !hurt && !base_raided(obs);
+        self.forward = closing(obs) && calm;
+        // Teams stay home: rivals with money to spare shell a parked army that their outposts see.
+        let tanks = of_kind(&obs.my_units, UnitKind::Tank).count();
+        let enough = tanks >= if self.creeping { CREEP_TANKS - 4 } else { CREEP_TANKS };
+        self.creeping = !has_team(obs) && calm && enough && obs.tick >= self.retreat_until && self.lies_in_wait(obs);
     }
 
     /// Updates everything above from the current observation, then decides on waves.

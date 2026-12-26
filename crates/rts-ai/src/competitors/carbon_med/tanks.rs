@@ -48,7 +48,7 @@ fn try_tank_survival_and_maneuver<'a>(ctx: &TankCtx<'a>, mem: &mut TacticalMemor
 
     let recently_hit = mem.last_hit_tick.get(&tank.id).is_some_and(|&t| obs.tick.saturating_sub(t) <= 44);
     if !free_factories.is_empty() && nearest_et_d >= 55.0 && !recently_hit && !obs.enemy_units.iter().any(|e| e.kind != UnitKind::Engineer && dist_sq(tank.x, tank.z, e.x, e.z) < 30.5 * 30.5) {
-        let max_dock_r = if obs.tick < mem.regroup_until_tick || ctx.team_tanks.len() >= ctx.vis_enemy_tanks_all + 2 || tank.hp < tank.max_hp * 0.28 { 225.0 } else { 88.0 };
+        let max_dock_r = if obs.tick < mem.regroup_until_tick || tank.hp < tank.max_hp * 0.30 || (ctx.vis_enemy_tanks_all == 0 && mem.recent_shell_shooters.is_empty()) { 225.0 } else { 82.0 };
         let combat_dock = tank.hp < tank.max_hp * ctx.params.combat_dock_hp && free_factories.iter().any(|f| dist_sq(tank.x, tank.z, f.x, f.z) <= max_dock_r * max_dock_r);
         let topoff_dock = tank.hp < tank.max_hp * 0.75 && free_factories.iter().any(|f| dist_sq(tank.x, tank.z, f.x, f.z) <= 56.0 * 56.0);
         if combat_dock || topoff_dock {
@@ -72,7 +72,7 @@ fn try_tank_survival_and_maneuver<'a>(ctx: &TankCtx<'a>, mem: &mut TacticalMemor
     if tank.hp < tank.max_hp * (kite_hp + 0.02) && safe_to_turn && mem.wounded_tank_until.get(&tank.id).is_some_and(|&u| obs.tick < u)
         && ctx.team_tanks.iter().any(|o| o.id != tank.id && o.hp > o.max_hp * 0.56 && dist_sq(o.x, o.z, tank.x, tank.z) < 30.0 * 30.0 && nearest_enemy_tank.is_none_or(|et| dist_sq(o.x, o.z, et.x, et.z) + 9.0 < dist_sq(tank.x, tank.z, et.x, et.z)))
     {
-        let standoff = 55.4_f32;
+        let standoff = if tank.hp >= tank.max_hp * 0.30 && nearest_et_d > 31.5 { 51.8_f32 } else { 55.4_f32 };
         let threat = if let Some(et) = nearest_enemy_tank { (nearest_et_d < standoff - 1.0).then_some((et.x, et.z, standoff)) }
             else { obs.enemy_units.iter().filter(|e| e.kind == UnitKind::Infantry && (e.is_fortified() || (!e.is_moving() && !e.is_fortifying())) && dist_sq(tank.x, tank.z, e.x, e.z) < 31.2 * 31.2).min_by(|a, b| dist_sq(tank.x, tank.z, a.x, a.z).total_cmp(&dist_sq(tank.x, tank.z, b.x, b.z))).map(|ie| (ie.x, ie.z, 33.8_f32)) };
         if let Some((th_x, th_z, safe_r)) = threat {
@@ -318,7 +318,8 @@ pub fn micro_tanks(obs: &BotObservation<'_>, mem: &mut TacticalMemory, params: &
     if !raid_tanks.is_empty() {
         if let Some(d) = mem.raid_derrick_id.and_then(|did| obs.oil_derricks.iter().find(|d| d.id == did)) {
             let (ox, oz) = opp_base(obs, home_x, home_z);
-            let (gx, gz) = step_clamped(obs, d.x, d.z, ox - d.x, oz - d.z, 1.0, 14.0, 6.0);
+            let (dx, dz, step_d) = if d.team == obs.team_id { (home_x - d.x, home_z - d.z, 14.0) } else { (ox - d.x, oz - d.z, 12.0) };
+            let (gx, gz) = step_clamped(obs, d.x, d.z, dx, dz, 1.0, step_d, 6.0);
             let (px, pz) = obs.find_nearest_fair_passable(UnitKind::Tank, gx, gz, 8);
             let rf = mem.filter_stale_moves(&tanks, raid_tanks, px, pz, obs.tick, |_| 40, 3.8);
             if !rf.is_empty() {

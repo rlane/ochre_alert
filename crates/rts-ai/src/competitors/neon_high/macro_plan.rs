@@ -134,14 +134,12 @@ pub fn plan_production(
         }
     }
 
-    // Protect continuous Tank production: NEVER let Barracks steal credits from Factory!
-    // Even while Factory is under construction, keep 400 cr reserved so Tank #1 queues at completion!
+    // Protect continuous Tank production: reserve 400 cr ONLY per Factory with an EMPTY queue
+    // (`queue_len == 0`) so we NEVER stall Tanks, while allowing Barracks to train Engineers/Infantry
+    // whenever our Factory is already busy training a Tank (`queue_len >= 1`)!
     let tank_upkeep_reserve = if has_any_factory {
-        let low_q_facs = factories
-            .iter()
-            .filter(|f| f.queue_len < if f.is_complete() { 2 } else { 1 })
-            .count();
-        (low_q_facs as f32) * 400.0
+        let idle_facs = factories.iter().filter(|f| f.queue_len == 0).count();
+        (idle_facs as f32) * 400.0
     } else {
         0.0
     };
@@ -153,87 +151,98 @@ pub fn plan_production(
     if brk.queue_len >= 3 {
         return;
     }
-
-    // OPENING BARRACKS QUEUE: exact Engineers + 3 Infantry scouts, then SAVE for Factory!
-    // Also immediately replace dead opening Engineers (fixes sonnet_high 0-Factory stalls!).
     if !has_any_factory {
-        let live_eng = obs
-            .my_units
-            .iter()
-            .filter(|u| u.kind == UnitKind::Engineer)
-            .count();
-        let live_inf = obs
-            .my_units
-            .iter()
-            .filter(|u| u.kind == UnitKind::Infantry)
-            .count();
-        let want_extra_eng: u8 = if mem.is_team_mode { 1 } else { 2 };
-        let need_eng = mem.opening_eng_queued < want_extra_eng
-            || (live_eng == 0 && brk.queue_len == 0)
-            || (live_eng < 2 && credits < 1900.0 && brk.queue_len == 0);
-        if need_eng && credits >= 100.0 && tank_budget_rem >= 1 {
-            cmds.push((
-                CommandPriority::MacroProduction,
-                PlayerCommand::QueueUnit {
-                    player_id: pid,
-                    building_id: brk.id,
-                    kind: UnitKind::Engineer,
-                },
-            ));
-            return;
-        }
-        let want_open_inf: u8 = if mem.base_threat.is_some() && credits < 1650.0 { 5 } else { 3 };
-        if (mem.opening_inf_queued < want_open_inf || (mem.base_threat.is_some() && live_inf < 4 && credits < 1650.0))
-            && credits >= 80.0
-            && tank_budget_rem >= 1
-        {
-            cmds.push((
-                CommandPriority::MacroProduction,
-                PlayerCommand::QueueUnit {
-                    player_id: pid,
-                    building_id: brk.id,
-                    kind: UnitKind::Infantry,
-                },
-            ));
-        }
+        plan_opening_barracks(obs, mem, brk, credits, tank_budget_rem, cmds);
+    } else {
+        plan_post_factory_barracks(
+            obs, mem, params, brk, complete_factories, credits, reserve, tank_upkeep_reserve,
+            tank_budget_rem, cmds,
+        );
+    }
+}
+
+/// Queues the exact opening Barracks sequence (`2I + 2E + 1I` 1v1, `2I + 1E + 1I` 2v2).
+fn plan_opening_barracks(
+    obs: &BotObservation<'_>,
+    mem: &Memory,
+    brk: &crate::observe::ObservedBuilding,
+    credits: f32,
+    tank_budget_rem: usize,
+    cmds: &mut CmdList,
+) {
+    let pid = obs.player_id;
+    let live_eng = obs.my_units.iter().filter(|u| u.kind == UnitKind::Engineer).count();
+    let live_inf = obs.my_units.iter().filter(|u| u.kind == UnitKind::Infantry).count();
+    let want_extra_eng: u8 = if mem.is_team_mode { 1 } else { 2 };
+    if mem.opening_inf_queued < 2 && live_eng >= 1 && credits >= 80.0 && tank_budget_rem >= 1 {
+        cmds.push((
+            CommandPriority::MacroProduction,
+            PlayerCommand::QueueUnit { player_id: pid, building_id: brk.id, kind: UnitKind::Infantry },
+        ));
         return;
     }
+    let need_eng = mem.opening_eng_queued < want_extra_eng
+        || (live_eng == 0 && brk.queue_len == 0)
+        || (live_eng < 2 && credits < 1900.0 && brk.queue_len == 0);
+    if need_eng && credits >= 100.0 && tank_budget_rem >= 1 {
+        cmds.push((
+            CommandPriority::MacroProduction,
+            PlayerCommand::QueueUnit { player_id: pid, building_id: brk.id, kind: UnitKind::Engineer },
+        ));
+        return;
+    }
+    let want_open_inf: u8 = if mem.base_threat.is_some() && credits < 1650.0 { 5 } else { 3 };
+    if (mem.opening_inf_queued < want_open_inf
+        || (mem.base_threat.is_some() && live_inf < 4 && credits < 1650.0))
+        && credits >= 80.0
+        && tank_budget_rem >= 1
+    {
+        cmds.push((
+            CommandPriority::MacroProduction,
+            PlayerCommand::QueueUnit { player_id: pid, building_id: brk.id, kind: UnitKind::Infantry },
+        ));
+    }
+}
 
-    let target_open_eng = if mem.is_team_mode { 2 } else { 3 };
-    let eng_total = count_units_and_queued(obs, UnitKind::Engineer, target_open_eng);
-    let inf_total = count_units_and_queued(obs, UnitKind::Infantry, target_open_eng);
+/// Maintains post-Factory Engineer salvage/repair caps and Infantry spotter/bazooka screen.
+#[allow(clippy::too_many_arguments)]
+fn plan_post_factory_barracks(
+    obs: &BotObservation<'_>,
+    mem: &Memory,
+    params: &Params,
+    brk: &crate::observe::ObservedBuilding,
+    complete_factories: usize,
+    credits: f32,
+    reserve: f32,
+    tank_upkeep_reserve: f32,
+    tank_budget_rem: usize,
+    cmds: &mut CmdList,
+) {
+    let pid = obs.player_id;
     let visible_scrap_val: u32 = obs.visible_scrap.iter().map(|s| s.credit_value as u32).sum();
-
-    // Post-Factory Engineer target: lean cap stops Engineer suicide burn in 2v2!
-    let desired_eng = if visible_scrap_val >= 600 && credits >= 600.0 {
+    let desired_eng = if visible_scrap_val >= 800 && credits >= 550.0 {
         if mem.is_team_mode { 3 } else { 4 }
     } else if mem.is_team_mode {
         2
     } else {
         3
     };
+    let eng_total = count_units_and_queued(obs, UnitKind::Engineer, desired_eng);
+    let inf_total = count_units_and_queued(obs, UnitKind::Infantry, desired_eng);
 
     if eng_total < desired_eng && tank_budget_rem >= 1 {
-        // Only bypass Tank upkeep reserve when down to 0 Engineers (never starve Tanks for Eng #2/#3!).
-        let eng_urgent = eng_total < 1;
-        let eff_reserve = if eng_urgent { 0.0 } else { reserve.max(tank_upkeep_reserve) };
+        let eff_reserve = if eng_total < 1 { 0.0 } else { reserve.max(tank_upkeep_reserve) };
         if credits >= 100.0 + eff_reserve {
             cmds.push((
                 CommandPriority::MacroProduction,
-                PlayerCommand::QueueUnit {
-                    player_id: pid,
-                    building_id: brk.id,
-                    kind: UnitKind::Engineer,
-                },
+                PlayerCommand::QueueUnit { player_id: pid, building_id: brk.id, kind: UnitKind::Engineer },
             ));
             return;
         }
     }
 
-    // Post-Factory Infantry screen: strictly protect Factory Tank production first!
-    // In 2v2, trim per-player cap by 2 (14 team Infantry instead of 18 -> +2.5 extra Tanks!).
     let max_inf = if mem.is_team_mode {
-        params.inf_screen_target.saturating_sub(2).max(5)
+        params.inf_screen_target.saturating_sub(3).max(6)
     } else {
         params.inf_screen_target
     };
@@ -247,11 +256,7 @@ pub fn plan_production(
         if credits >= 80.0 + eff_reserve {
             cmds.push((
                 CommandPriority::MacroProduction,
-                PlayerCommand::QueueUnit {
-                    player_id: pid,
-                    building_id: brk.id,
-                    kind: UnitKind::Infantry,
-                },
+                PlayerCommand::QueueUnit { player_id: pid, building_id: brk.id, kind: UnitKind::Infantry },
             ));
         }
     }

@@ -33,11 +33,24 @@
   now needs only 2 Infantry.
 - `solo_strike_tanks` became `press_tanks` (the only 1v1 attack; timeouts are mostly won).
 
-## Next (Round 18)
-- Use `orders.line` for strikers that have arrived and for defence; only waiting Tanks use it now.
-- Factory is still 12 s behind the boss (184.8 vs 172.5): find home-side Derricks sooner.
-- Scrap: opponents collect ~2x ours. Salvage right after a won fight, not with more Engineers.
-- Raid group or flank wing against the boss; it gets 20% more income than we do.
+## Round 18 (no behavior change shipped; 1v1 `mini`, 64 games each)
+Baseline (R17 code): vs `hof:prev1` ~44% (mean of the three map scores), vs `hof:boss` 41.0%.
+| Tried vs `hof:boss` (all rejected, none tested in 2v2) | Score |
+| :--- | :---: |
+| Attack at 18+ Tanks and 1.4x their Tanks seen in 120 s, or supply 85% with 1000 cr | 12.4% |
+| Fall back from 1.15x sighted strength within 75 (not closer than 34): no game changed | 41.0% |
+| `HOLD_TANKS` 4 -> 10 (same 6 wins, 35 timeouts) | 40.5% |
+- Attacking their base is the losing move (end army 1049 vs 8905 cr). Do not retry a count rule.
+- `SOLO_SCREEN` 8 -> 12 was never measured (budget gone); reverted.
+- `wrapper check --help` COSTS AN EVAL, and so does a build that fails: run `test` first.
+
+## Next (Round 19)
+- Boss losses traced (seeds 102, 103, 105): wiped at t=600-900s after having only 1-5 Tanks at
+  t=450s against 9-10. The problem is Tank numbers surviving early, not the hold threshold.
+- Boss trains ~10 Engineers to our ~5 and collects 1800 cr of scrap to our 1000.
+- Seed 101: 36 Tanks idle at supply cap with 4000 cr from t=950s; consider smoke or artillery as
+  the sink rather than marching into their base.
+- Fall-back needs long-range eyes: sightings are mostly inside 34 tiles by the time we have them.
 
 ## Older findings (R6-R16)
 - Flank sweepers replaced without limit cost ~50 Infantry a game; now 3 losses with growing delay.

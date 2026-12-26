@@ -89,7 +89,8 @@ impl Mind {
                 format!("recalling {} tanks, threat {:.1}", mem.recalling_tank_ids.len(), mem.base_intruder_pwr),
             ));
         }
-        if edge(&mut self.raiding_derrick, mem.raid_derrick_id.is_some() && !mem.raid_tank_ids.is_empty()) && self.raiding_derrick {
+        let stealing_derrick = mem.raid_derrick_id.is_some_and(|did| obs.oil_derricks.iter().any(|d| d.id == did && d.team != obs.team_id)) && !mem.raid_tank_ids.is_empty();
+        if edge(&mut self.raiding_derrick, stealing_derrick) && self.raiding_derrick {
             shifts.push(Draft::new(
                 "derrick_raid",
                 format!("escorting derrick steal with {} raid tanks", mem.raid_tank_ids.len()),

@@ -93,7 +93,9 @@ pub fn march_attack_tanks(obs: &BotObservation<'_>, mem: &TacticalMemory, tanks:
 
     let visible_ground_enemy = obs.enemy_units.iter().any(|e| !e.kind.is_air());
     let have_spotter = obs.my_units.iter().chain(obs.ally_units.iter()).any(|u| u.kind != UnitKind::Tank && !u.is_docked() && dist_sq(u.x, u.z, tx, tz) <= (u.kind.vision_radius() - 0.5).powi(2));
-    let line_standoff = if have_spotter { 46.5 } else if obs.fow_at(tx, tz) == FowState::Visible { 40.5 } else { 29.0 };
+    let line_standoff = if have_spotter {
+        if vis_et >= 1 && vis_fort <= 3 { 38.5 } else { 42.5 }
+    } else if obs.fow_at(tx, tz) == FowState::Visible { 37.5 } else { 29.0 };
     let (mut fx, mut fz, facing) = if obs.enemy_buildings.iter().any(|b| b.kind.is_production() && dist_sq(tx, tz, b.x, b.z) <= 47.5 * 47.5) {
         let ang = obs.enemy_buildings.iter().filter(|b| b.kind.is_production()).min_by(|a, b| dist_sq(tx, tz, a.x, a.z).total_cmp(&dist_sq(tx, tz, b.x, b.z))).map(|b| (b.z - tz).atan2(b.x - tx)).unwrap_or_else(|| (tz - tcz).atan2(tx - tcx));
         (tx, tz, ang)
@@ -125,14 +127,14 @@ pub fn march_attack_tanks(obs: &BotObservation<'_>, mem: &TacticalMemory, tanks:
             (fx, fz) = (pwx, pwz);
             if visible_ground_enemy && dist_sq(tx, tz, fx, fz) > 12.0 * 12.0 { facing = (tz - fz).atan2(tx - fx); }
         }
-    } else if distinct_allies == 0 && vanguard_ids.len() >= 16 && visible_ground_enemy && !overwhelming_push
+    } else if distinct_allies == 0 && vanguard_ids.len() >= 8 && (visible_ground_enemy || !mem.recent_shell_shooters.is_empty() || d_tank_obj < 92.0) && !overwhelming_push
         && !obs.enemy_buildings.iter().any(|b| b.kind.is_production() && dist_sq(tx, tz, b.x, b.z) <= 47.5 * 47.5)
     {
-        let wing_cnt = (vanguard_ids.len() * 35 / 100).clamp(3, 6);
+        let wing_cnt = (vanguard_ids.len() * 2 / 5).clamp(3, 10);
         let flank_sign = if mem.spotter_flank_sign != 0 { mem.spotter_flank_sign as f32 } else if obs.player_id.is_multiple_of(2) { 1.0 } else { -1.0 };
         let base_back_ang = (tcz - tz).atan2(tcx - tx);
-        let wing_ang = base_back_ang + flank_sign * 0.48;
-        let main_ang = base_back_ang - flank_sign * 0.22;
+        let wing_ang = base_back_ang + flank_sign * 0.50;
+        let main_ang = base_back_ang - flank_sign * 0.26;
         let wing_r = d_tank_obj.min(line_standoff).max(34.5_f32.min(line_standoff));
         let (raw_wx, raw_wz) = clamp_map(obs, tx + wing_ang.cos() * wing_r, tz + wing_ang.sin() * wing_r, 5.0);
         let (pwx, pwz) = obs.find_nearest_fair_passable(UnitKind::Tank, raw_wx, raw_wz, 6);
@@ -172,12 +174,12 @@ pub fn march_attack_tanks(obs: &BotObservation<'_>, mem: &TacticalMemory, tanks:
 
 pub fn march_staging_tanks(obs: &BotObservation<'_>, mem: &TacticalMemory, tanks: &[ObservedUnit], staging_tanks: Vec<u32>, home_x: f32, home_z: f32, out_cmds: &mut Vec<PrioritizedCmd>) {
     let (mut hold_ids, mut under_fire_ids) = (Vec::new(), Vec::new());
-    if obs.tick < mem.regroup_until_tick {
+    if obs.tick < mem.regroup_until_tick || (!obs.enemy_units.iter().any(|e| e.kind == UnitKind::Tank) && !mem.recent_shell_shooters.is_empty()) {
         for id in staging_tanks {
             let exposed = tanks.iter().find(|t| t.id == id).is_some_and(|t| {
-                dist_sq(t.x, t.z, home_x, home_z) > 48.0 * 48.0
-                    && (obs.enemy_units.iter().any(|e| e.kind == UnitKind::Tank && dist_sq(t.x, t.z, e.x, e.z) < 60.0 * 60.0)
-                        || mem.recent_shell_shooters.iter().any(|&(sx, sz, _)| dist_sq(t.x, t.z, sx, sz) < 62.0 * 62.0))
+                dist_sq(t.x, t.z, home_x, home_z) > 38.0 * 38.0
+                    && ((obs.tick < mem.regroup_until_tick && obs.enemy_units.iter().any(|e| e.kind == UnitKind::Tank && dist_sq(t.x, t.z, e.x, e.z) < 58.0 * 58.0))
+                        || mem.recent_shell_shooters.iter().any(|&(sx, sz, _)| dist_sq(t.x, t.z, sx, sz) < 56.5 * 56.5))
             });
             if exposed { under_fire_ids.push(id); } else { hold_ids.push(id); }
         }

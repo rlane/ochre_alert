@@ -8,6 +8,7 @@ pub mod infantry;
 pub mod macro_plan;
 pub mod state;
 pub mod support;
+pub mod tank_combat;
 pub mod tanks;
 pub mod thoughts;
 

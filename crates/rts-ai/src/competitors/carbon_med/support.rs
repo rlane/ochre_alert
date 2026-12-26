@@ -59,6 +59,22 @@ fn try_call_artillery(obs: &BotObservation<'_>, mem: &TacticalMemory, home_x: f3
         }
     }
 
+    if best_arty.is_none() && *avail_credits >= 1150.0 && mem.recent_shell_shooters.len() >= 3 {
+        for &(sx, sz, _) in &mem.recent_shell_shooters {
+            let (mut cx, mut cz, mut cnt) = (0.0_f32, 0.0_f32, 0usize);
+            for &(ox, oz, _) in &mem.recent_shell_shooters {
+                if dist_sq(sx, sz, ox, oz) <= 13.5 * 13.5 { cx += ox; cz += oz; cnt += 1; }
+            }
+            if cnt >= 3 {
+                (cx, cz) = (cx / cnt as f32, cz / cnt as f32);
+                let fow = obs.fow_at(cx, cz);
+                if fow != FowState::Unexplored && !ally_pinged(cx, cz) && friendly_safe(cx, cz, fow) {
+                    let sc = 78.0 + (cnt as f32) * 8.0;
+                    if best_arty.is_none_or(|b| sc > b.0) { best_arty = Some((sc, cx, cz)); }
+                }
+            }
+        }
+    }
     if best_arty.is_none() && (my_active_tanks >= 4 || *avail_credits >= 1650.0 || obs.tick >= 9600) {
         for rb in &mem.remembered_enemy_buildings {
             let fow = obs.fow_at(rb.x, rb.z);

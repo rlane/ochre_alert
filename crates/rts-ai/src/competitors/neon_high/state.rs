@@ -3,12 +3,12 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use rts_sim::types::{BuildingKind, MapPingKind, ProjectileKind, UnitKind, NEUTRAL_ID, SIM_TICK_HZ};
+use rts_sim::types::{BuildingKind, MapPingKind, ProjectileKind, UnitKind, SIM_TICK_HZ};
 
 use crate::observe::{BotObservation, ObservedNoise};
 
 use super::genes::Params;
-use super::geom::{axis_progress, clamp_map, dist, dist_sq, lerp_pt, local_power, tank_centroid, Pt};
+use super::geom::{axis_progress, clamp_map, dist_sq, lerp_pt, local_power, tank_centroid, Pt};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum StrategyMode {
@@ -91,10 +91,11 @@ pub struct Memory {
     pub pincer_wing_ids: BTreeSet<u32>,
     pub pincer_committed: bool,
 
-    /// Surgical Derrick raid detachment.
+    /// Surgical Derrick raid detachment + per-derrick backoff after failed raids.
     pub raid: Option<RaidMission>,
     pub raid_tank_ids: BTreeSet<u32>,
     pub raid_eng_id: Option<u32>,
+    pub raid_backoff_until: BTreeMap<u32, u32>,
 
     /// Sticky role / command throttling caches (keeps APM crisp and eliminates order jitter!).
     pub unit_last_cmd_tick: BTreeMap<u32, u32>,
@@ -196,7 +197,27 @@ impl Memory {
             }
         }
 
-        // 2. Refresh live enemy unit tracks (heading, speed, stationary duration).
+        // 2. Refresh live enemy unit/building tracks, noises, and 2v2 pings.
+        self.refresh_contacts(obs, tick);
+
+        // 5. Prune dead unit IDs from caches & update battle kill ledger.
+        self.refresh_ledger_and_caches(obs, tick);
+
+        // 6. Update estimated enemy tank strength (accurate 34-Tank supply cap prior - confirmed kills).
+        self.refresh_enemy_estimate(tick);
+
+        // 7. Detect threats near own/ally production buildings.
+        self.base_threat = self.detect_base_threat(obs);
+
+        // 8. Update strategic mode & methodical territorial creep!
+        self.update_strategy(obs, params);
+
+        // 9. Update surgical Derrick raid detachment.
+        super::tank_combat::update_raid_mission(self, obs, params);
+    }
+
+    /// Updates live enemy unit tracks, remembered enemy production buildings, noises, and ally pings.
+    fn refresh_contacts(&mut self, obs: &BotObservation<'_>, tick: u32) {
         for eu in &obs.enemy_units {
             if let Some(prev) = self.enemy_units.get_mut(&eu.id) {
                 let dt_ticks = tick.saturating_sub(prev.last_seen_tick).max(1);
@@ -310,8 +331,10 @@ impl Memory {
                 _ => {}
             }
         }
+    }
 
-        // 5. Prune dead unit IDs from caches & update battle kill ledger.
+    /// Prunes dead unit IDs from sticky caches and updates the recent Tank kill/loss ledger.
+    fn refresh_ledger_and_caches(&mut self, obs: &BotObservation<'_>, tick: u32) {
         let my_alive: BTreeSet<u32> = obs.my_units.iter().map(|u| u.id).collect();
         let my_tanks_now: BTreeSet<u32> = obs
             .my_units
@@ -354,14 +377,16 @@ impl Memory {
                 self.pending_build_eng = None;
             }
         }
+    }
 
-        // 6. Update estimated enemy tank strength (symmetric economy prior + live sightings - confirmed kills).
+    /// Refreshes estimated enemy Tank count from time-scaled prior, live sightings, and confirmed kills.
+    fn refresh_enemy_estimate(&mut self, tick: u32) {
         let sec = tick as f32 / SIM_TICK_HZ as f32;
         let team_scale = if self.is_team_mode { 2.0 } else { 1.0 };
-        let prior_tanks = if sec < 170.0 {
+        let prior_tanks = if sec < 165.0 {
             0.0
         } else {
-            ((sec - 170.0) / 20.0 * team_scale).min(26.0 * team_scale)
+            ((sec - 165.0) / 22.0 * team_scale).min(34.0 * team_scale)
         };
         let seen_enemy_tanks = self
             .enemy_units
@@ -372,18 +397,9 @@ impl Memory {
         if seen_enemy_tanks > self.est_enemy_tanks {
             self.est_enemy_tanks = seen_enemy_tanks;
         } else {
-            let target_est = seen_enemy_tanks.max(prior_adj * 0.72);
+            let target_est = seen_enemy_tanks.max(prior_adj * 0.88);
             self.est_enemy_tanks = self.est_enemy_tanks * 0.94 + target_est * 0.06;
         }
-
-        // 7. Detect threats near own/ally production buildings.
-        self.base_threat = self.detect_base_threat(obs);
-
-        // 8. Update strategic mode & methodical territorial creep!
-        self.update_strategy(obs, params);
-
-        // 9. Update surgical Derrick raid detachment.
-        self.update_raid_mission(obs, params);
     }
 
     fn detect_base_threat(&self, obs: &BotObservation<'_>) -> Option<Pt> {
@@ -487,16 +503,19 @@ impl Memory {
         let enemy_local = local_power(obs, cx, cz, 62.0, false);
 
         // Retreat check: if severely outnumbered locally, pull back into ambush/regroup!
+        // Avoid turning 180 deg mid-brawl when already at close range (<= 40t) unless truly crushed!
+        let close_brawl = obs
+            .enemy_units
+            .iter()
+            .any(|e| e.kind == UnitKind::Tank && dist_sq(e.x, e.z, cx, cz) <= 40.0 * 40.0);
         let winning_globally = team_tanks as f32 >= (self.est_enemy_tanks * 1.25).max(8.0);
-        let eff_retreat = if winning_globally {
-            params.retreat_ratio * 1.18
-        } else {
-            params.retreat_ratio
-        };
+        let eff_retreat = params.retreat_ratio
+            * if winning_globally { 1.18 } else { 1.0 }
+            * if close_brawl { 1.22 } else { 1.0 };
         if enemy_local > 6.0 && enemy_local > friendly_local * eff_retreat {
             self.mode = StrategyMode::Regroup;
             self.mode_since_tick = tick;
-            self.regroup_until_tick = tick + 160;
+            self.regroup_until_tick = tick + 140;
             self.pincer_committed = false;
             self.pincer_wing_ids.clear();
             let step_f = params.creep_step_pct as f32 * 0.01;
@@ -504,69 +523,82 @@ impl Memory {
             return;
         }
 
-        // Methodical territorial creep while in CreepAmbush!
         if self.mode == StrategyMode::CreepAmbush {
-            // Creep forward every 30s once we have a real army (>= 6 Tanks in 1v1, >= 10 in 2v2)
-            // and no heavy enemy blob blocking us.
-            let front_tanks = my_tanks
-                .iter()
-                .filter(|t| axis_progress((t.x, t.z), home, enemy) >= self.hold_frac - 0.14)
-                .count();
-            // Cap forward creep more conservatively on small 192 maps and until army is dominant!
-            let creep_min_tanks = if self.is_team_mode { 14 } else { 8 };
-            if tick.saturating_sub(self.last_creep_tick) >= 640
-                && team_tanks >= creep_min_tanks
-                && front_tanks >= 4
-                && enemy_local <= friendly_local * 0.80
-            {
-                let max_creep = if obs.map_width <= 192 {
-                    if team_tanks >= 12 { 0.62 } else { 0.52 }
-                } else if team_tanks >= 12 {
-                    0.70
-                } else {
-                    0.58
-                };
-                let step_f = params.creep_step_pct as f32 * 0.01;
-                self.hold_frac = (self.hold_frac + step_f).min(max_creep);
-                self.last_creep_tick = tick;
-            }
-
-            // Decide whether to launch a Synchronized Pincer Assault!
-            let min_strike_tanks = if self.is_team_mode { 20 } else { 11 };
-            let strong_enough = team_tanks >= min_strike_tanks
-                && my_healthy_tanks >= if self.is_team_mode { 8 } else { 9 };
-            let ratio = team_tanks as f32 / self.est_enemy_tanks.max(5.0);
-            let battle_won_push =
-                self.enemy_tanks_killed_recent >= 3.0
-                    && my_healthy_tanks >= if self.is_team_mode { 7 } else { 6 }
-                    && enemy_local <= friendly_local * 0.78;
-            let ally_called = self.is_team_mode
-                && team_tanks >= 16
-                && my_healthy_tanks >= 7
-                && self
-                    .ally_attack_ping
-                    .is_some_and(|(_, t)| tick.saturating_sub(t) <= 240);
-            let late_decisive = tick >= 14_000 && team_tanks >= if self.is_team_mode { 24 } else { 12 };
-
-            if (strong_enough && ratio >= params.strike_advantage)
-                || battle_won_push
-                || ally_called
-                || late_decisive
-            {
-                self.mode = StrategyMode::PincerAssault;
-                self.mode_since_tick = tick;
-                self.pincer_committed = false;
-                self.pincer_target = Some(self.pick_pincer_target(obs));
-            }
+            self.update_creep_and_launch(
+                obs, params, &my_tanks, team_tanks, my_healthy_tanks, friendly_local, enemy_local,
+            );
         } else if self.mode == StrategyMode::PincerAssault {
-            // Refresh pincer target toward live enemy cluster or remembered base.
             self.pincer_target = Some(self.pick_pincer_target(obs));
-            if my_healthy_tanks < 4 && ally_tanks_n < 5 {
+            let stalled_outnumbered = tick.saturating_sub(self.mode_since_tick) >= 140
+                && enemy_local > friendly_local * 1.18
+                && !winning_globally;
+            if (my_healthy_tanks < 5 && ally_tanks_n < 5) || stalled_outnumbered {
                 self.mode = StrategyMode::CreepAmbush;
                 self.mode_since_tick = tick;
                 self.pincer_committed = false;
-                self.pincer_wing_ids.clear();
             }
+        }
+    }
+
+    /// Advances the holding line methodically and decides when to launch `PincerAssault`.
+    #[allow(clippy::too_many_arguments)]
+    fn update_creep_and_launch(
+        &mut self,
+        obs: &BotObservation<'_>,
+        params: &Params,
+        my_tanks: &[&crate::observe::ObservedUnit],
+        team_tanks: usize,
+        my_healthy_tanks: usize,
+        friendly_local: f32,
+        enemy_local: f32,
+    ) {
+        let tick = obs.tick;
+        let home = self.home_pt(obs);
+        let enemy = self.enemy_base_guess;
+        let front_tanks = my_tanks
+            .iter()
+            .filter(|t| axis_progress((t.x, t.z), home, enemy) >= self.hold_frac - 0.14)
+            .count();
+        let creep_min_tanks = if self.is_team_mode { 14 } else { 8 };
+        if tick.saturating_sub(self.last_creep_tick) >= 640
+            && team_tanks >= creep_min_tanks
+            && front_tanks >= 4
+            && enemy_local <= friendly_local * 0.80
+        {
+            let max_creep = if obs.map_width <= 192 {
+                if team_tanks >= 14 { 0.56 } else { 0.50 }
+            } else if team_tanks >= 14 {
+                0.62
+            } else {
+                0.54
+            };
+            self.hold_frac = (self.hold_frac + params.creep_step_pct as f32 * 0.01).min(max_creep);
+            self.last_creep_tick = tick;
+        }
+        let min_strike_tanks = if self.is_team_mode { 20 } else { 11 };
+        let strong_enough = team_tanks >= min_strike_tanks
+            && my_healthy_tanks >= if self.is_team_mode { 9 } else { 10 };
+        let ratio = team_tanks as f32 / self.est_enemy_tanks.max(6.0);
+        let battle_won_push = self.enemy_tanks_killed_recent >= 4.5
+            && my_healthy_tanks >= if self.is_team_mode { 8 } else { 9 }
+            && enemy_local <= friendly_local * 0.72;
+        let ally_called = self.is_team_mode
+            && team_tanks >= 18
+            && my_healthy_tanks >= 8
+            && self.ally_attack_ping.is_some_and(|(_, t)| tick.saturating_sub(t) <= 240);
+        let late_decisive = tick >= 18_000
+            && team_tanks >= if self.is_team_mode { 26 } else { 14 }
+            && ratio >= 1.15;
+
+        if (strong_enough && ratio >= params.strike_advantage)
+            || battle_won_push
+            || ally_called
+            || late_decisive
+        {
+            self.mode = StrategyMode::PincerAssault;
+            self.mode_since_tick = tick;
+            self.pincer_committed = false;
+            self.pincer_target = Some(self.pick_pincer_target(obs));
         }
     }
 
@@ -601,134 +633,6 @@ impl Memory {
             }
         }
         self.enemy_base_guess
-    }
-
-    fn update_raid_mission(&mut self, obs: &BotObservation<'_>, params: &Params) {
-        let tick = obs.tick;
-        // Cancel raid if defending base, regrouping, or target derrick is now ours!
-        if matches!(
-            self.mode,
-            StrategyMode::Opening | StrategyMode::BaseDefense | StrategyMode::Regroup
-        ) {
-            self.raid = None;
-            self.raid_tank_ids.clear();
-            self.raid_eng_id = None;
-            return;
-        }
-
-        if let Some(r) = self.raid {
-            let still_hostile = obs
-                .oil_derricks
-                .iter()
-                .find(|d| d.id == r.derrick_id)
-                .is_some_and(|d| d.team != obs.team_id);
-            let expired = tick.saturating_sub(r.started_tick) > 2400;
-            // Abort if heavy enemy tanks guard that derrick (>= 4 tanks).
-            let heavy_guard = self
-                .enemy_units
-                .values()
-                .filter(|e| {
-                    e.kind == UnitKind::Tank && dist_sq(e.x, e.z, r.target_x, r.target_z) < 42.0 * 42.0
-                })
-                .count()
-                >= 4;
-            if !still_hostile || expired || heavy_guard {
-                self.raid = None;
-                self.raid_tank_ids.clear();
-                self.raid_eng_id = None;
-            }
-            return;
-        }
-
-        // Launch a surgical Derrick steal when we have enough Tanks and spot an undefended enemy/neutral Derrick!
-        let my_healthy_tanks: Vec<_> = obs
-            .my_units
-            .iter()
-            .filter(|u| {
-                u.kind == UnitKind::Tank
-                    && !u.is_docked()
-                    && u.hp >= u.max_hp * 0.65
-                    && !self.pincer_wing_ids.contains(&u.id)
-            })
-            .collect();
-        let my_eng_count = obs
-            .my_units
-            .iter()
-            .filter(|u| u.kind == UnitKind::Engineer)
-            .count();
-        if my_healthy_tanks.len() < params.raid_min_tanks || my_eng_count < 2 {
-            return;
-        }
-
-        // In 2v2, require solid team mass before detaching a raid squad so we never weaken the main fight!
-        let team_tanks_now = my_healthy_tanks.len()
-            + obs
-                .ally_units
-                .iter()
-                .filter(|u| u.kind == UnitKind::Tank && !u.is_docked())
-                .count();
-        if self.is_team_mode
-            && (team_tanks_now < 18
-                || (self.teammate_rank == 0 && my_healthy_tanks.len() < params.raid_min_tanks + 4))
-        {
-            return;
-        }
-
-        let home = self.home_pt(obs);
-        let enemy = self.enemy_base_guess;
-        let best_derrick = obs
-            .oil_derricks
-            .iter()
-            .filter(|d| d.team != obs.team_id)
-            .filter(|d| {
-                // Must not be heavily guarded by recently seen enemy tanks.
-                let guards = self
-                    .enemy_units
-                    .values()
-                    .filter(|e| {
-                        e.kind == UnitKind::Tank && dist_sq(e.x, e.z, d.x, d.z) < 44.0 * 44.0
-                    })
-                    .count();
-                guards <= 1
-            })
-            .min_by(|a, b| {
-                // Prefer neutral or enemy derricks closest to midline / off-center flanks!
-                let score = |d: &&crate::observe::ObservedBuilding| {
-                    let d_home = dist(d.x, d.z, home.0, home.1);
-                    let d_enemy = dist(d.x, d.z, enemy.0, enemy.1);
-                    let neutral_bonus = if d.team == NEUTRAL_ID { -35.0 } else { 0.0 };
-                    d_home - d_enemy * 0.25 + neutral_bonus
-                };
-                score(a).total_cmp(&score(b))
-            });
-
-        if let Some(d) = best_derrick {
-            // Pick 2 closest healthy tanks (3 if >= 12 tanks) for the raid detachment.
-            let raid_n = if my_healthy_tanks.len() >= 12 { 3 } else { 2 };
-            let mut sorted = my_healthy_tanks;
-            sorted.sort_by(|a, b| {
-                dist_sq(a.x, a.z, d.x, d.z).total_cmp(&dist_sq(b.x, b.z, d.x, d.z))
-            });
-            for t in sorted.into_iter().take(raid_n) {
-                self.raid_tank_ids.insert(t.id);
-            }
-            // Pick closest non-home engineer to accompany and capture!
-            let eng = obs
-                .my_units
-                .iter()
-                .filter(|u| u.kind == UnitKind::Engineer)
-                .min_by(|a, b| {
-                    dist_sq(a.x, a.z, d.x, d.z).total_cmp(&dist_sq(b.x, b.z, d.x, d.z))
-                });
-            self.raid_eng_id = eng.map(|e| e.id);
-            self.raid = Some(RaidMission {
-                derrick_id: d.id,
-                target_x: d.x,
-                target_z: d.z,
-                flank_sign: -self.flank_sign,
-                started_tick: tick,
-            });
-        }
     }
 
     /// Returns true if `unit_id` hasn't been ordered within `cooldown_ticks`.

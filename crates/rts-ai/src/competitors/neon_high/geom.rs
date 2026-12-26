@@ -220,6 +220,75 @@ pub fn best_tank_ground(obs: &BotObservation<'_>, cx: f32, cz: f32, radius: i32)
     best
 }
 
+/// Counts `Water` tiles crossed along the straight line from `from` to `to` (3-tile resolution).
+pub fn route_water_tiles(obs: &BotObservation<'_>, from: Pt, to: Pt) -> usize {
+    let d = dist(from.0, from.1, to.0, to.1);
+    let steps = ((d / 3.0).ceil() as usize).clamp(4, 64);
+    let mut hits = 0usize;
+    for s in 1..steps {
+        let t = s as f32 / steps as f32;
+        let (x, z) = lerp_pt(from, to, t);
+        if cell_at(obs, x, z) == TerrainCell::Water {
+            hits += 1;
+        }
+    }
+    hits
+}
+
+/// Finds wide, dry open staging ground near `lerp(home, enemy, frac)` that avoids river-island
+/// death traps (`alpine_village`) while preserving high ground and a dry route back to `home`.
+pub fn best_dry_staging_ground(
+    obs: &BotObservation<'_>,
+    home: Pt,
+    enemy: Pt,
+    frac: f32,
+) -> Pt {
+    let raw = lerp_pt(home, enemy, frac);
+    let primary = best_tank_ground(obs, raw.0, raw.1, 10);
+    let primary_choke = water_choke_rays(obs, primary.0, primary.1, 24.0);
+    let primary_wet = route_water_tiles(obs, home, primary);
+    // Only trigger river-bank search for real river loops/crossings (never tiny farmland creeks!).
+    if primary_wet < 2 && primary_choke < 2.5 {
+        return primary;
+    }
+
+    let dx = enemy.0 - home.0;
+    let dz = enemy.1 - home.1;
+    let len = dx.hypot(dz).max(1.0);
+    let perp = (-dz / len, dx / len);
+    let offsets: [(f32, f32); 9] = [
+        (frac, 0.0),
+        (frac - 0.07, 0.0),
+        (frac - 0.13, 0.0),
+        (frac, 28.0),
+        (frac, -28.0),
+        (frac - 0.06, 32.0),
+        (frac - 0.06, -32.0),
+        (frac - 0.05, 44.0),
+        (frac - 0.05, -44.0),
+    ];
+
+    let mut best = primary;
+    let mut best_score = f32::NEG_INFINITY;
+    for (f, lat) in offsets {
+        let cf = f.clamp(0.32, 0.66);
+        let base = lerp_pt(home, enemy, cf);
+        let probe = clamp_map(obs, base.0 + perp.0 * lat, base.1 + perp.1 * lat, 12.0);
+        let pt = best_tank_ground(obs, probe.0, probe.1, 10);
+        let choke = water_choke_rays(obs, pt.0, pt.1, 24.0);
+        let wet_pen = if route_water_tiles(obs, home, pt) >= 2 { 22.0 } else { 0.0 };
+        let r_home = route_passability(obs, home, pt);
+        let h = height_at(obs, pt.0, pt.1);
+        let prog = axis_progress(pt, home, enemy);
+        let score = r_home * 14.0 - wet_pen - choke * 3.8 + h * 2.4 + prog.min(0.54) * 18.0 - lat.abs() * 0.08;
+        if score > best_score {
+            best_score = score;
+            best = pt;
+        }
+    }
+    best
+}
+
 /// Finds the best stealth cover tile (`Forest` preferred: 3.2t detect; then `Crops`: 12t detect;
 /// biased toward high ground) near `(tx, tz)` for a `HoldFire` Infantry spotter.
 pub fn find_stealth_cover(obs: &BotObservation<'_>, tx: f32, tz: f32, search_r: i32) -> Pt {
@@ -419,7 +488,8 @@ pub fn next_unexplored_in_sector(
                     let score = if sector % 3 == 0 {
                         d_home * 0.7 + d_from * 0.5
                     } else {
-                        d_from * 0.8 + d_home * 0.35 + prog.max(0.0) * 20.0
+                        // Push wing scouts straight out toward corner/flank Derricks (instead of zig-zagging near home!)
+                        d_from * 0.75 - lat.abs() * 0.30 + prog.max(0.0) * 16.0
                     };
                     if in_sector && best_sector.is_none_or(|b| score < b.0) {
                         best_sector = Some((score, (fx, fz)));

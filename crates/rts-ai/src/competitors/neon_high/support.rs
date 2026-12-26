@@ -80,15 +80,15 @@ pub fn micro_support(
                     },
                 ));
                 return;
-            } else if my_tanks_n >= 8 {
-                mem.saving_for_arty_until = tick + 340;
+            } else if my_tanks_n >= 9 && obs.economy.credits >= 650.0 {
+                mem.saving_for_arty_until = tick + 320;
             }
         }
     }
 
     // 3. TACTICAL SMOKE CALL (500 cr, 30s cd, 6s delay, 25s blind wall!).
     // High-value defensive save: cover our regrouping Tanks or threatened Factory from enemy Tank fire!
-    if obs.economy.smoke_cooldown_sec <= 0.05 && obs.economy.credits >= 680.0 {
+    if obs.economy.smoke_cooldown_sec <= 0.05 && obs.economy.credits >= 500.0 {
         if let Some((sx, sz)) = find_smoke_target(obs, mem) {
             cmds.push((
                 CommandPriority::TacticalMicro,
