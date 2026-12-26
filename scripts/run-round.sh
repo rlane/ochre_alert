@@ -3,17 +3,17 @@
 #
 #   scripts/run-round.sh <N> [--from <phase>] [--only <phase>] [--preset standard|long|overnight]
 #                        [--evolve|--skip-evolve] [--no-commit]
-#                        [--prep-head <rev> --carbon <rev> --neon <rev> --opus <rev> --sonnet <rev>]   # manual override
+#                        [--prep-head <rev> --carbon <rev> --neon <rev> --helium <rev> --opus <rev> --sonnet <rev>]   # manual override
 #
 # Phases (in order):  prep  launch  collect  audit  evolve  tournament  catalog
 #   prep        quota snapshot; headless Claude Opus rotates the dual Hall of Fame, writes round_<N>_brief.md and the
-#               4 worker prompts (templates: scripts/round-templates/prep.md); commit; reset the 4 worker worktrees.
-#   launch      start the 4 competitors detached (Gemini via agy -p, Claude via claude -p), one per worktree.
-#   collect     wait for all 4 (timeouts), printing each worker's status/steps/output tokens/evals every
+#               5 worker prompts (templates: scripts/round-templates/prep.md); commit; reset the 5 worker worktrees.
+#   launch      start the 5 competitors detached (Gemini via agy -p, Claude via claude -p), one per worktree.
+#   collect     wait for all 5 (timeouts), printing each worker's status/steps/output tokens/evals every
 #               ROUND_STATUS_INTERVAL seconds (default 60) and its thoughts as they appear;
 #               nudge a worker that left no commit once (resume), auto-commit stray edits inside its own folder,
 #               record each bot's submission rev (bot with nothing keeps its old code).
-#   audit       ownership + genome.json audit, check out the 4 folders, fair-play/APM/gene tests (0 warnings), commit.
+#   audit       ownership + genome.json audit, check out the 5 folders, fair-play/APM/gene tests (0 warnings), commit.
 #   evolve      scripts/evolve-round.sh <N> (genetic constant tuning).
 #   tournament  official unseen-seed 1v1 + 2v2 (round:<N+1>), 0-drop/APM checks, round_<N>.md, current_leaders.env,
 #               and COMMITS the tournament result files.
@@ -30,14 +30,15 @@ ROUND="$1"; shift
 
 PHASES=(prep launch collect audit evolve tournament catalog)
 FROM=prep; ONLY=""; PRESET="standard"; SKIP_EVOLVE="${SKIP_EVOLVE:-1}"; COMMIT=1
-PREP_HEAD=""; C_REV=""; N_REV=""; O_REV=""; S_REV=""
+PREP_HEAD=""; C_REV=""; N_REV=""; H_REV=""; O_REV=""; S_REV=""
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --from) FROM="${2:?}"; shift 2 ;;  --only) ONLY="${2:?}"; shift 2 ;;
     --preset) PRESET="${2:?}"; shift 2 ;;
     --evolve) SKIP_EVOLVE=0; shift ;;  --skip-evolve) SKIP_EVOLVE=1; shift ;;  --no-commit) COMMIT=0; shift ;;
     --prep-head) PREP_HEAD="${2:?}"; shift 2 ;;  --carbon) C_REV="${2:?}"; shift 2 ;;
-    --neon) N_REV="${2:?}"; shift 2 ;;  --opus) O_REV="${2:?}"; shift 2 ;;  --sonnet) S_REV="${2:?}"; shift 2 ;;
+    --neon) N_REV="${2:?}"; shift 2 ;;  --helium) H_REV="${2:?}"; shift 2 ;;
+    --opus) O_REV="${2:?}"; shift 2 ;;  --sonnet) S_REV="${2:?}"; shift 2 ;;
     *) echo "Unknown arg: $1" >&2; usage ;;
   esac
 done
@@ -46,22 +47,23 @@ cd "$(dirname "${BASH_SOURCE[0]}")/.."
 MAIN_REPO="$PWD"
 export PATH="$HOME/.local/bin:$HOME/.cargo/bin:$PATH"
 export CARGO_INCREMENTAL=0
-FEATURES="bot_neon_high,bot_carbon_med,bot_opus_med,bot_sonnet_high,hof_anchors,exploiters"
+FEATURES="bot_neon_high,bot_carbon_med,bot_helium_high,bot_opus_med,bot_sonnet_high,hof_anchors,exploiters"
 SUITE="round:$((ROUND + 1))"
 RDIR="ai_arena/rounds/round_${ROUND}"; mkdir -p "$RDIR"
 STATE="$RDIR/state.env"
-CLI_PREP="$PREP_HEAD"; CLI_C="$C_REV"; CLI_N="$N_REV"; CLI_O="$O_REV"; CLI_S="$S_REV"
+CLI_PREP="$PREP_HEAD"; CLI_C="$C_REV"; CLI_N="$N_REV"; CLI_H="$H_REV"; CLI_O="$O_REV"; CLI_S="$S_REV"
 [ -f "$STATE" ] && source "$STATE"
-PREP_HEAD="${CLI_PREP:-$PREP_HEAD}"; C_REV="${CLI_C:-$C_REV}"; N_REV="${CLI_N:-$N_REV}"; O_REV="${CLI_O:-$O_REV}"; S_REV="${CLI_S:-$S_REV}"
-save_state() { printf 'PREP_HEAD=%s\nC_REV=%s\nN_REV=%s\nO_REV=%s\nS_REV=%s\n' "$PREP_HEAD" "$C_REV" "$N_REV" "$O_REV" "$S_REV" > "$STATE"; }
+PREP_HEAD="${CLI_PREP:-$PREP_HEAD}"; C_REV="${CLI_C:-$C_REV}"; N_REV="${CLI_N:-$N_REV}"; H_REV="${CLI_H:-$H_REV}"; O_REV="${CLI_O:-$O_REV}"; S_REV="${CLI_S:-$S_REV}"
+save_state() { printf 'PREP_HEAD=%s\nC_REV=%s\nN_REV=%s\nH_REV=%s\nO_REV=%s\nS_REV=%s\n' "$PREP_HEAD" "$C_REV" "$N_REV" "$H_REV" "$O_REV" "$S_REV" > "$STATE"; }
 log() { echo "=== [$(date +%H:%M:%S)] $* ==="; }
 
 # bot -> worktree / launcher / prompt
 declare -A WT=( [carbon_med]="${CARBON_WORKTREE:-${MAIN_REPO}-wt-carbon-med}" [neon_high]="${NEON_WORKTREE:-${MAIN_REPO}-wt-neon-high}"
+                [helium_high]="${HELIUM_WORKTREE:-${MAIN_REPO}-wt-helium-high}"
                 [opus_med]="${OPUS_WORKTREE:-${MAIN_REPO}-wt-opus-med}" [sonnet_high]="${SONNET_WORKTREE:-${MAIN_REPO}-wt-sonnet-high}" )
-declare -A LAUNCHER=( [carbon_med]=run-gemini-worker.sh [neon_high]=run-gemini-worker.sh [opus_med]=run-claude-worker.sh [sonnet_high]=run-claude-worker.sh )
-BOTS=(carbon_med neon_high opus_med sonnet_high)
-declare -A MODEL=( [carbon_med]="Gemini Carbon Medium" [neon_high]="Gemini Neon High" [opus_med]="Claude Opus Medium" [sonnet_high]="Claude Sonnet High" )
+declare -A LAUNCHER=( [carbon_med]=run-gemini-worker.sh [neon_high]=run-gemini-worker.sh [helium_high]=run-gemini-worker.sh [opus_med]=run-claude-worker.sh [sonnet_high]=run-claude-worker.sh )
+BOTS=(carbon_med neon_high helium_high opus_med sonnet_high)
+declare -A MODEL=( [carbon_med]="Gemini Carbon Medium" [neon_high]="Gemini Neon High" [helium_high]="Gemini Helium High" [opus_med]="Claude Opus Medium" [sonnet_high]="Claude Sonnet High" )
 if [ "${ROUND_STUB_WORKERS:-0}" = "1" ]; then   # test mode: no-op workers
   for b in "${BOTS[@]}"; do LAUNCHER[$b]=stub-worker.sh; done
 fi
@@ -117,7 +119,7 @@ PYEOF
 
 phase_launch() {
   [ -n "$PREP_HEAD" ] || { echo "ERROR: no PREP_HEAD (run prep first)" >&2; exit 1; }
-  log "[launch] starting 4 competitors"
+  log "[launch] starting ${#BOTS[@]} competitors"
   for bot in "${BOTS[@]}"; do
     short="${bot%%_*}"
     STUB_WORKTREE="${WT[$bot]}" ARENA_ROUND="$ROUND" setsid nohup timeout "$WORKER_TIMEOUT" scripts/${LAUNCHER[$bot]} fresh "$bot" "$RDIR/${short}_prompt.md" \
@@ -157,16 +159,16 @@ phase_collect() {
     fi
     rev="$(git -C "$wt" rev-parse HEAD)"
     [ "$rev" != "$PREP_HEAD" ] || echo "WARN: $bot submitted nothing; it keeps its previous code"
-    case "$bot" in carbon_med) C_REV="$rev";; neon_high) N_REV="$rev";; opus_med) O_REV="$rev";; sonnet_high) S_REV="$rev";; esac
+    case "$bot" in carbon_med) C_REV="$rev";; neon_high) N_REV="$rev";; helium_high) H_REV="$rev";; opus_med) O_REV="$rev";; sonnet_high) S_REV="$rev";; esac
   done
-  save_state; echo "revs: carbon=$C_REV neon=$N_REV opus=$O_REV sonnet=$S_REV"
+  save_state; echo "revs: carbon=$C_REV neon=$N_REV helium=$H_REV opus=$O_REV sonnet=$S_REV"
 }
 
 phase_audit() {
-  for var in PREP_HEAD C_REV N_REV O_REV S_REV; do [ -n "${!var}" ] || { echo "ERROR: missing $var (run collect or pass flags)" >&2; exit 1; }; done
+  for var in PREP_HEAD C_REV N_REV H_REV O_REV S_REV; do [ -n "${!var}" ] || { echo "ERROR: missing $var (run collect or pass flags)" >&2; exit 1; }; done
   save_state
 echo "=== [audit] Ownership, genome.json & NOTES.md Audit (Round ${ROUND}) ==="
-for pair in "carbon_med:$C_REV" "neon_high:$N_REV" "opus_med:$O_REV" "sonnet_high:$S_REV"; do
+for pair in "carbon_med:$C_REV" "neon_high:$N_REV" "helium_high:$H_REV" "opus_med:$O_REV" "sonnet_high:$S_REV"; do
   bot="${pair%%:*}"
   rev="${pair##*:}"
   echo "--- Auditing ${bot} @ ${rev} ---"
@@ -203,8 +205,8 @@ assert d.get("round", 0) == 0 and d.get("genes") == {}, f"Unexpected initial gen
   git diff --stat "$PREP_HEAD".."$rev"
 done
 
-echo "=== [audit] Checking out 4 competitor folders ==="
-for pair in "carbon_med:$C_REV" "neon_high:$N_REV" "opus_med:$O_REV" "sonnet_high:$S_REV"; do
+echo "=== [audit] Checking out 5 competitor folders ==="
+for pair in "carbon_med:$C_REV" "neon_high:$N_REV" "helium_high:$H_REV" "opus_med:$O_REV" "sonnet_high:$S_REV"; do
   bot="${pair%%:*}"
   rev="${pair##*:}"
   git checkout "$rev" -- "crates/rts-ai/src/competitors/${bot}"
@@ -220,9 +222,9 @@ if grep -q '^warning:' "$TEST_LOG"; then
 fi
 
 if [ "$COMMIT" -eq 1 ]; then
-  git add crates/rts-ai/src/competitors/{carbon_med,neon_high,opus_med,sonnet_high}
+  git add crates/rts-ai/src/competitors/{carbon_med,neon_high,helium_high,opus_med,sonnet_high}
   if ! git diff --cached --quiet; then
-    git commit -m "rts-ai: integrate all 4 model Round ${ROUND} submissions (carbon_med, neon_high, opus_med, sonnet_high)"
+    git commit -m "rts-ai: integrate all 5 model Round ${ROUND} submissions (carbon_med, neon_high, helium_high, opus_med, sonnet_high)"
   else
     echo "Note: no competitor diff to commit."
   fi
@@ -324,7 +326,7 @@ evo_clause = "after genetic constant evolution " if evo_bits else "(evolution pa
 lines = [
     f"# Competitive Model League — Round {round_n} Combined Summary (`80 APM`, `suite={suite}`)",
     "",
-    f"Official Round {round_n} evaluated all 4 active competitors + dual Hall-of-Fame anchors (`{hof_prev1}` frozen at **`1900.0` Elo**, plus `{hof_prev2}`{boss_note}{exp_note}) {evo_clause}across **{games_1v1 + games_2v2} unseen-seed games**:",
+    f"Official Round {round_n} evaluated all {len(active_rows)} active competitors + dual Hall-of-Fame anchors (`{hof_prev1}` frozen at **`1900.0` Elo**, plus `{hof_prev2}`{boss_note}{exp_note}) {evo_clause}across **{games_1v1 + games_2v2} unseen-seed games**:",
     f"- **1v1 (`{games_1v1}` games):** [round_{round_n}_1v1.md](round_{round_n}_1v1.md) (`--mode 1v1 --suite {suite}`)",
     f"- **2v2 (`{games_2v2}` games, single bot type per team):** [round_{round_n}_2v2.md](round_{round_n}_2v2.md) (`--mode 2v2 --suite {suite}`)",
     evo_line,

@@ -78,6 +78,7 @@ pub enum BotProfile {
     OpusMed,
     CarbonMed,
     SonnetHigh,
+    HeliumHigh,
 }
 
 #[derive(serde::Serialize)]
@@ -103,6 +104,7 @@ impl BotProfile {
         Self::OpusMed,
         Self::CarbonMed,
         Self::SonnetHigh,
+        Self::HeliumHigh,
     ];
 
     /// The profiles that are compiled into this build.
@@ -123,6 +125,7 @@ impl BotProfile {
             "sonnet_high" | "sonnet" => Some(Self::SonnetHigh),
             "carbon_med" | "carbon" => Some(Self::CarbonMed),
             "neon_high" | "neon" => Some(Self::NeonHigh),
+            "helium_high" | "helium" => Some(Self::HeliumHigh),
             "opus_med" | "opus" => Some(Self::OpusMed),
             _ => None,
         }
@@ -133,6 +136,7 @@ impl BotProfile {
             Self::SonnetHigh => "Sonnet High",
             Self::CarbonMed => "Carbon Med",
             Self::NeonHigh => "Neon High",
+            Self::HeliumHigh => "Helium High",
             Self::OpusMed => "Opus Med",
         }
     }
@@ -144,6 +148,7 @@ impl BotProfile {
             Self::OpusMed => "Second in 1v1 and 2v2 · Most Oil Income",
             Self::CarbonMed => "Third in 1v1 and 2v2 · Fast Factory",
             Self::SonnetHigh => "Fourth in 1v1 and 2v2 · Fewest Derricks",
+            Self::HeliumHigh => "Re-entering in Round 25 · Air-First Combined Arms",
         }
     }
 
@@ -160,6 +165,7 @@ impl BotProfile {
             Self::OpusMed => 1900,
             Self::CarbonMed => 1828,
             Self::SonnetHigh => 1746,
+            Self::HeliumHigh => 1700,
         }
     }
 
@@ -168,6 +174,7 @@ impl BotProfile {
             Self::SonnetHigh => CompetitorId::SonnetHigh,
             Self::CarbonMed => CompetitorId::CarbonMed,
             Self::NeonHigh => CompetitorId::NeonHigh,
+            Self::HeliumHigh => CompetitorId::HeliumHigh,
             Self::OpusMed => CompetitorId::OpusMed,
         }
     }
@@ -873,7 +880,7 @@ mod tests {
             assert_eq!(BotProfile::from_id(&p.id().to_uppercase()), Some(p));
         }
         // Bots that were removed.
-        for id in ["unknown_bot", "standard", "baseline_v0", "helium_high"] {
+        for id in ["unknown_bot", "standard", "baseline_v0", "hydrogen_high"] {
             assert_eq!(BotProfile::from_id(id), None);
         }
         assert_eq!(BotProfile::from_id("default"), Some(BotProfile::ALL[0]));

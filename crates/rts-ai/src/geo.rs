@@ -76,38 +76,66 @@ pub fn find_build_site(
     let dir_len = dir_x.hypot(dir_z).max(1e-3);
     let ux = dir_x / dir_len;
     let uz = dir_z / dir_len;
+    // Spread teammates on crowded maps so multiple bots do not race for identical sites.
+    let crowded = obs.ally_units.len() >= 6;
+    let retry_spin = if crowded { (obs.tick / 200) as f32 * 0.85 } else { 0.0 };
+    let pid_ang = if crowded { (obs.player_id as f32) * 1.618_034 + retry_spin } else { 0.0 };
+    let (pref_x, pref_z) = if crowded {
+        (pid_ang.cos(), pid_ang.sin())
+    } else {
+        (ux, uz)
+    };
+    let avoid_ally_eng = crowded && obs.my_buildings.is_empty();
 
-    let mut best: Option<(f32, (f32, f32))> = None;
+    let search = |limit_r: i32, spacing: f32, yield_to_ally: bool| -> Option<(f32, f32)> {
+        let mut best: Option<(f32, (f32, f32))> = None;
+        // Coarse-to-fine ring search keeps crowded-map lookups fast and deterministic.
+        let mut r = 0i32;
+        while r <= limit_r {
+            let step = if r <= 24 { 2 } else if r <= 60 { 3 } else { 4 };
+            let samples = if r == 0 { 1 } else { (r * 3).clamp(12, 64) };
+            for s in 0..samples {
+                let ang = pid_ang + (s as f32 / samples as f32) * TAU;
+                let raw_x = anchor_x + ang.cos() * r as f32;
+                let raw_z = anchor_z + ang.sin() * r as f32;
+                let (cx, cz) = align_build_center(kind, raw_x, raw_z);
+                if !is_valid_build_site_with_spacing(obs, kind, cx, cz, spacing) {
+                    continue;
+                }
+                if yield_to_ally
+                    && obs.ally_units.iter().any(|u| {
+                        u.owner < obs.player_id
+                            && u.kind == UnitKind::Engineer
+                            && (u.x - cx).hypot(u.z - cz) < 11.5
+                    })
+                {
+                    continue;
+                }
+                let dx = cx - anchor_x;
+                let dz = cz - anchor_z;
+                let dist = dx.hypot(dz);
+                let fwd_bonus = (dx * pref_x + dz * pref_z).clamp(-10.0, 12.0) * 0.22;
+                let score = dist - fwd_bonus;
+                if best.is_none_or(|b| score < b.0) {
+                    best = Some((score, (cx, cz)));
+                }
+            }
+            if best.is_some() && r >= 18 {
+                break;
+            }
+            r += step;
+        }
+        best.map(|b| b.1)
+    };
+
     let max_r = max_radius.max(4.0) as i32;
-
-    // Coarse-to-fine ring search keeps crowded-map lookups fast and deterministic.
-    let mut r = 0i32;
-    while r <= max_r {
-        let step = if r <= 24 { 2 } else if r <= 48 { 3 } else { 4 };
-        let samples = if r == 0 { 1 } else { (r * 3).clamp(12, 48) };
-        for s in 0..samples {
-            let ang = (s as f32 / samples as f32) * TAU;
-            let raw_x = anchor_x + ang.cos() * r as f32;
-            let raw_z = anchor_z + ang.sin() * r as f32;
-            let (cx, cz) = align_build_center(kind, raw_x, raw_z);
-            if !is_valid_build_site_with_spacing(obs, kind, cx, cz, other_spacing) {
-                continue;
-            }
-            let dx = cx - anchor_x;
-            let dz = cz - anchor_z;
-            let dist = dx.hypot(dz);
-            let fwd_bonus = (dx * ux + dz * uz).clamp(-10.0, 12.0) * 0.22;
-            let score = dist - fwd_bonus;
-            if best.is_none_or(|b| score < b.0) {
-                best = Some((score, (cx, cz)));
-            }
+    search(max_r, other_spacing, avoid_ally_eng).or_else(|| {
+        if avoid_ally_eng || other_spacing > 0.0 || max_r < 120 {
+            search(max_r.max(120), 0.0, false)
+        } else {
+            None
         }
-        if best.is_some() && r >= 18 {
-            break;
-        }
-        r += step;
-    }
-    best.map(|b| b.1)
+    })
 }
 
 /// Finds the best stealth spotter cover within `max_radius` of `(x, z)`.

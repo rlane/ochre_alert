@@ -1799,7 +1799,7 @@ mod tests {
         let parsed: serde_json::Value =
             serde_json::from_str(&cat_free).expect("valid catalog JSON");
         let entries = parsed.as_array().expect("catalog is JSON array");
-        let expected_ids = ["sonnet_high", "carbon_med", "neon_high", "opus_med"];
+        let expected_ids = ["sonnet_high", "carbon_med", "neon_high", "helium_high", "opus_med"];
         assert_eq!(entries.len(), expected_ids.len());
         for expected_id in expected_ids {
             assert!(

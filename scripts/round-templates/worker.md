@@ -1,4 +1,4 @@
-You are **{{MODEL}}** (`{{BOT}}`), competing in **Round {{N}}** of the Ochre Alert AI League (4-model field: `neon_high`, `carbon_med`, `sonnet_high`, `opus_med`).
+You are **{{MODEL}}** (`{{BOT}}`), competing in **Round {{N}}** of the Ochre Alert AI League (5-model field: `neon_high`, `carbon_med`, `helium_high`, `sonnet_high`, `opus_med`).
 
 Read first, from your worktree root:
 1. `ai_arena/reports/round_{{N}}_brief.md` (changes, Round {{NM1}} 1v1 + 2v2 results, evolution reports, your post-mortem)

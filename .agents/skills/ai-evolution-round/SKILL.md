@@ -13,7 +13,7 @@ description: >-
 
 # Ochre Alert AI Evolution Round Coordinator
 
-Execute a complete competitive AI evolution round (`Round N`) for the 4 active model-owned competitors (`neon_high`, `carbon_med`, `opus_med`, `sonnet_high`) under strict Fog of War and the hard APM ceiling (`MAX_APM` in `crates/rts-ai/src/apm.rs`, currently **80 APM**, `<= 6` burst/s).
+Execute a complete competitive AI evolution round (`Round N`) for the 5 active model-owned competitors (`neon_high`, `carbon_med`, `helium_high`, `opus_med`, `sonnet_high`) under strict Fog of War and the hard APM ceiling (`MAX_APM` in `crates/rts-ai/src/apm.rs`, currently **80 APM**, `<= 6` burst/s).
 
 > **Token-efficiency rule:**
 > - Run the coordinator session on a **lightweight or alternate-quota model** (e.g., Claude Sonnet 5.5 Medium or Gemini Carbon Low/Medium — NOT Gemini Neon High) so your Antigravity Gemini quota is preserved for the Gemini competitors.
@@ -29,10 +29,10 @@ Execute a complete competitive AI evolution round (`Round N`) for the 4 active m
 
 1. **Preflight & Sync** — Check environment/disk, merge latest `master`, determine round `N`.
 2. **Prep & Dual-HoF Rotation (Claude Opus)** — Rotate `hof_prev1`/`hof_prev2`, write `round_<N>_brief.md` + launch prompts, commit.
-3. **Parallel Competitor Execution** — Launch all 4 bots in fresh sessions (`scripts/run-gemini-worker.sh` / `agy -p` for Gemini, `claude` CLI for Claude).
+3. **Parallel Competitor Execution** — Launch all 5 bots in fresh sessions (`scripts/run-gemini-worker.sh` / `agy -p` for Gemini, `claude` CLI for Claude).
 4. **Audit & Integrate** — Verify strict per-folder ownership, fair-play/APM/gene tests (0 warnings), commit.
 5. **Genetic Evolution (optional via `--evolve`)** — Run `scripts/evolve-round.sh <N>` (`1.25 SE` gate, 1v1/2v2 split) to tune declared `genes.rs` constants and commit accepted genomes.
-6. **Official 1v1 + 2v2 Tournaments** — Run unseen-seed 1v1 + 2v2 tournaments (`--suite round:<N+1>`, 9-bot pool incl. `hof:boss`, `exp:flanker`, `exp:ambush`), build combined standings.
+6. **Official 1v1 + 2v2 Tournaments** — Run unseen-seed 1v1 + 2v2 tournaments (`--suite round:<N+1>`, 10-bot pool incl. `hof:boss`, `exp:flanker`, `exp:ambush`), build combined standings.
 7. **Catalog, Goldens, Commit & Sync** — Update `BotProfile` / `DESIGN.md` / `aiCatalog.ts` / golden logs, commit, sync worktrees, report.
 
 For prompt templates and exact markdown formats, read [references/brief-and-prompts.md](./references/brief-and-prompts.md).
@@ -69,7 +69,7 @@ Delegate Phase 2 to headless **Claude Opus** (`--model opus --effort medium`) us
 2. **Verify zero warnings & passing tests:**
    ```bash
    CARGO_INCREMENTAL=0 cargo test -p rts-ai --profile arena --no-default-features \
-     --features bot_neon_high,bot_carbon_med,bot_opus_med,bot_sonnet_high,hof_anchors \
+     --features bot_neon_high,bot_carbon_med,bot_helium_high,bot_opus_med,bot_sonnet_high,hof_anchors \
      all_competitors_obey_strict_fow_and_120_apm
    CARGO_INCREMENTAL=0 cargo test -p rts-arena --profile arena
    CARGO_INCREMENTAL=0 cargo test -p rts-arena --profile arena --features hof_anchors
@@ -96,16 +96,17 @@ rm -f /tmp/rts_arena_budget_r<N>_*.count
 
 ---
 
-## Phase 3: Launch All 4 Competitors in Parallel (Fresh Sessions)
+## Phase 3: Launch All 5 Competitors in Parallel (Fresh Sessions)
 
 Always launch **fresh sessions** each round (relying on `<bot>/NOTES.md` for continuity) to prevent multi-round context/cache cost bloat.
 
 1. **Gemini competitors via headless `agy -p` (`resume`, JSON `usage` tokens and `conversation_id` supported):**
    ```bash
-   setsid nohup scripts/run-gemini-worker.sh fresh carbon_med "$SCRATCH/r<N>_gemini_carbon_prompt.md" > /tmp/r<N>_carbon.log 2>&1 < /dev/null &
-   setsid nohup scripts/run-gemini-worker.sh fresh neon_high  "$SCRATCH/r<N>_gemini_neon_prompt.md"  > /tmp/r<N>_neon.log  2>&1 < /dev/null &
+   setsid nohup scripts/run-gemini-worker.sh fresh carbon_med  "$SCRATCH/r<N>_gemini_carbon_prompt.md" > /tmp/r<N>_carbon.log 2>&1 < /dev/null &
+   setsid nohup scripts/run-gemini-worker.sh fresh neon_high   "$SCRATCH/r<N>_gemini_neon_prompt.md"   > /tmp/r<N>_neon.log   2>&1 < /dev/null &
+   setsid nohup scripts/run-gemini-worker.sh fresh helium_high "$SCRATCH/r<N>_gemini_helium_prompt.md" > /tmp/r<N>_helium.log 2>&1 < /dev/null &
    ```
-   It creates `<repo>-wt-carbon-med` / `<repo>-wt-neon-high` worktrees (override `CARBON_WORKTREE`/`NEON_WORKTREE`; `GEMINI_MODEL`/`GEMINI_EFFORT`/`GEMINI_TIMEOUT=45m`), logs JSON to `ai_arena/gemini_sessions/`, and prints the final message + worktree HEAD. Always detach with `setsid nohup` or the worker dies with your shell. Reset worktrees to the prep commit first (`git -C <wt> reset --hard <HEAD>`). Use `resume` to nudge. Treat the worktree HEAD as the submission commit.
+   It creates `<repo>-wt-carbon-med` / `<repo>-wt-neon-high` / `<repo>-wt-helium-high` worktrees (override `CARBON_WORKTREE`/`NEON_WORKTREE`/`HELIUM_WORKTREE`; `GEMINI_MODEL`/`GEMINI_EFFORT`/`GEMINI_TIMEOUT=45m`), logs JSON to `ai_arena/gemini_sessions/`, and prints the final message + worktree HEAD. Always detach with `setsid nohup` or the worker dies with your shell. Reset worktrees to the prep commit first (`git -C <wt> reset --hard <HEAD>`). Use `resume` to nudge. Treat the worktree HEAD as the submission commit.
 2. **Claude competitors via headless Claude Code CLI:**
    - Launch both in parallel as background commands (`WaitMsBeforeAsync: 500`, `NotificationTimeoutSeconds: 1800`):
      ```bash
@@ -139,7 +140,7 @@ Manual reference for each phase (for debugging or partial reruns):
    ```bash
    export PATH="$HOME/.cargo/bin:$PATH"
    export CARGO_INCREMENTAL=0
-   for pair in "carbon_med:$C_REV" "neon_high:$N_REV" "opus_med:$O_REV" "sonnet_high:$S_REV"; do
+   for pair in "carbon_med:$C_REV" "neon_high:$N_REV" "helium_high:$H_REV" "opus_med:$O_REV" "sonnet_high:$S_REV"; do
      bot="${pair%%:*}"; rev="${pair##*:}"
      bad="$(git diff --name-only "$PREP_HEAD".."$rev" | grep -v "^crates/rts-ai/src/competitors/${bot}/" || true)"
      [ -z "$bad" ] || { echo "OWNERSHIP VIOLATION ($bot): $bad" >&2; exit 1; }
@@ -147,14 +148,14 @@ Manual reference for each phase (for debugging or partial reruns):
    done
 
    cargo test -p rts-ai --profile arena --no-default-features \
-     --features bot_neon_high,bot_carbon_med,bot_opus_med,bot_sonnet_high,hof_anchors \
+     --features bot_neon_high,bot_carbon_med,bot_helium_high,bot_opus_med,bot_sonnet_high,hof_anchors \
      competitor
    cargo test -p rts-ai --profile arena --no-default-features \
-     --features bot_neon_high,bot_carbon_med,bot_opus_med,bot_sonnet_high,hof_anchors \
+     --features bot_neon_high,bot_carbon_med,bot_helium_high,bot_opus_med,bot_sonnet_high,hof_anchors \
      all_competitors_obey_strict_fow_and_120_apm
 
-   git add crates/rts-ai/src/competitors/{carbon_med,neon_high,opus_med,sonnet_high}
-   git commit -m "rts-ai: integrate all 4 model Round <N> submissions (carbon_med, neon_high, opus_med, sonnet_high)"
+   git add crates/rts-ai/src/competitors/{carbon_med,neon_high,helium_high,opus_med,sonnet_high}
+   git commit -m "rts-ai: integrate all 5 model Round <N> submissions (carbon_med, neon_high, helium_high, opus_med, sonnet_high)"
    ```
    Confirm **0 compiler warnings** before proceeding.
 
@@ -183,14 +184,14 @@ Run genetic evolution **after** integrating the 4 submissions and **before** the
 
 ## Phase 6: Official Round `N` 1v1 + 2v2 Tournaments
 
-1. Build `rts-arena` with **only** the 4 active bots + `hof_anchors,exploiters` (excluding inactive `helium_high` / `hydrogen_high`):
+1. Build `rts-arena` with **only** the 5 active bots + `hof_anchors,exploiters` (excluding inactive `hydrogen_high`):
    ```bash
    export PATH="$HOME/.cargo/bin:$PATH"
    export CARGO_INCREMENTAL=0
    cargo build -p rts-arena --profile arena --no-default-features \
-     --features bot_neon_high,bot_carbon_med,bot_opus_med,bot_sonnet_high,hof_anchors,exploiters
+     --features bot_neon_high,bot_carbon_med,bot_helium_high,bot_opus_med,bot_sonnet_high,hof_anchors,exploiters
    ```
-2. Run BOTH unseen-seed tournaments on `--suite round:<N+1>` (9-bot field: 4 active + `hof:prev1` + `hof:prev2` + `hof:boss` + `exp:flanker` + `exp:ambush`; always pass distinct `--md-out` and `--json-out` paths!):
+2. Run BOTH unseen-seed tournaments on `--suite round:<N+1>` (10-bot field: 5 active + `hof:prev1` + `hof:prev2` + `hof:boss` + `exp:flanker` + `exp:ambush`; always pass distinct `--md-out` and `--json-out` paths!):
    ```bash
    target/arena/rts-arena tournament --round <N> --mode 1v1 --suite round:<N+1> --max-mins 25 \
      --md-out ai_arena/tournaments/round_<N>_1v1.md \

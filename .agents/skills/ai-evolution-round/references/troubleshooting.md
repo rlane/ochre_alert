@@ -24,11 +24,11 @@
 - Occasionally a headless Claude worker finishes its evals and `test` cleanly but forgets `git commit`. Before running the ownership audit, check `git -C "$WORKTREE" status --porcelain` — if all dirty files are inside `crates/rts-ai/src/competitors/<bot_id>/`, commit them in the worker worktree first, then integrate normally.
 
 ## `hof_anchors` & Inactive Bots in Tournaments
-- Building `rts-arena` with default features includes retired `helium_high` and `hydrogen_high` in `CompetitorId::ENABLED` (and leaves `hof_anchors` off).
+- Building `rts-arena` with default features includes retired `hydrogen_high` in `CompetitorId::ENABLED` (and leaves `hof_anchors` off).
 - Always build official tournaments with:
   ```bash
   cargo build -p rts-arena --profile arena --no-default-features \
-    --features bot_neon_high,bot_carbon_med,bot_opus_med,bot_sonnet_high,hof_anchors
+    --features bot_neon_high,bot_carbon_med,bot_helium_high,bot_opus_med,bot_sonnet_high,hof_anchors,exploiters
   ```
 - Always pass distinct `--md-out` and `--json-out` flags for the `1v1` and `2v2` runs so the second run does not overwrite the first.
 

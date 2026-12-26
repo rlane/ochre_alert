@@ -28,4 +28,10 @@ export const AI_CATALOG: readonly AiProfileInfo[] = [
     tagline: 'R24 #4 · Fourth in 1v1 and 2v2 · Fewest Derricks',
     elo: 1746,
   },
+  {
+    id: 'helium_high',
+    display_name: 'Helium High',
+    tagline: 'R24 #5 · Re-entering in Round 25 · Air-First Combined Arms',
+    elo: 1700,
+  },
 ];
