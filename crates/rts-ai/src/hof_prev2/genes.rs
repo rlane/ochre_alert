@@ -1,31 +1,37 @@
-//! Frozen gene table of `hof_r19_neon`; `genome.json` is empty, so the defaults below are used.
+//! Frozen gene table of `hof_r20_opus`; `genome.json` holds the values evolved for Round 20.
 //! Do not edit: changing a default would change how the anchor plays.
 
 crate::gene::genes! {
     pub struct Params {
-        /// Initial forward holding line along home->enemy axis (0.50+ scores full territory).
-        hold_line_frac: f32 = 0.50, 0.36..=0.72;
-        /// Forward creep increment (percent of map axis) when spotters confirm clear ground ahead.
-        creep_step_pct: usize = 5, 0..=10;
-        /// Own-to-estimated-enemy power ratio required to launch a synchronized pincer assault.
-        strike_advantage: f32 = 1.38, 0.90..=2.20;
-        /// Local enemy-to-friendly power ratio that triggers a tactical pullback / ambush lure.
-        retreat_ratio: f32 = 1.30, 1.05..=1.95;
-        /// Share of attacking Tanks routed onto the lateral Hammer flanking wing.
-        flank_share: f32 = 0.36, 0.0..=0.55;
-        /// Flanking arc offset (radians) for the Hammer wing around the target.
-        flank_angle: f32 = 0.62, 0.20..=1.05;
-        /// Desired Tank engagement standoff (tiles) when stealth spotters provide vision.
-        standoff_dist: f32 = 41.5, 32.0..=50.0;
-        /// Distance (tiles) ahead of our Tank line where HoldFire stealth spotters position.
-        spotter_lead: f32 = 26.0, 14.0..=36.0;
-        /// Target post-Factory Infantry count (stealth spotters + flank watchers + bazookas).
-        inf_screen_target: usize = 10, 5..=14;
-        /// Tank HP fraction below which damaged Tanks dock at Factory for 70 HP/s repair.
-        dock_hp_frac: f32 = 0.52, 0.28..=0.70;
-        /// Minimum healthy Tanks before detaching a 2-3 Tank + 1 Eng Derrick raid squad.
-        raid_min_tanks: usize = 9, 5..=20;
-        /// Minimum stationary enemy cluster credit value to call ArtilleryCall.
-        arty_min_value: f32 = 1100.0, 600.0..=2000.0;
+        /// A wave turns back once our power falls below this share of what its launch needed.
+        give_up: f32 = 0.55, 0.3..=0.9;
+        /// Launch margin demanded over the symmetric-economy estimate; fades by 0.3 in 3 minutes.
+        prior_margin: f32 = 1.65, 1.1..=2.4;
+        /// Multiplier on the launch power floor in team games.
+        team_power_scale: f32 = 1.2, 0.8..=2.0;
+        /// Break off when local enemy power exceeds ours by this factor.
+        retreat_ratio: f32 = 1.2, 0.8..=2.0;
+        /// How far ahead of the home Tank line the two Infantry pickets hide.
+        picket_lead: f32 = 30.0, 12.0..=40.0;
+        /// Charge unseen guns while they number at most this many per healthy Tank of ours.
+        storm_odds: f32 = 1.5, 0.6..=3.0;
+        /// While no enemy is near, home Tanks below this share of their health dock for repair.
+        dock_hp: f32 = 0.75, 0.5..=0.9375;
+        /// Edge over the estimated enemy army that a winning team needs to press on.
+        press_margin: f32 = 1.6, 1.1..=2.4;
+        /// Second of the match from which teams attack at even strength, to leave time to finish.
+        team_parity_sec: f32 = 850.0, 600.0..=1080.0;
+        /// Second of a duel until which the army lets the rival attack first.
+        hold_sec: f32 = 1450.0, 600.0..=1500.0;
+        /// The same for team games.
+        team_hold_sec: f32 = 1150.0, 600.0..=1400.0;
+        /// Lead in destroyed combat power that ends the wait: their wave is broken, strike back.
+        strike_edge: f32 = 25.0, 5.0..=60.0;
+    }
+}
+
+impl Default for Params {
+    fn default() -> Self {
+        Self::decode(&crate::gene::default_genome(GENES))
     }
 }

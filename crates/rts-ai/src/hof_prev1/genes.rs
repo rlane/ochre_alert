@@ -1,37 +1,27 @@
-//! Frozen gene table of `hof_r20_opus`; `genome.json` holds the values evolved for Round 20.
+//! Frozen gene table of `hof_r21_carbon`; `genome.json` holds the values evolved for Round 21.
 //! Do not edit: changing a default would change how the anchor plays.
 
 crate::gene::genes! {
     pub struct Params {
-        /// A wave turns back once our power falls below this share of what its launch needed.
-        give_up: f32 = 0.55, 0.3..=0.9;
-        /// Launch margin demanded over the symmetric-economy estimate; fades by 0.3 in 3 minutes.
-        prior_margin: f32 = 1.65, 1.1..=2.4;
-        /// Multiplier on the launch power floor in team games.
-        team_power_scale: f32 = 1.2, 0.8..=2.0;
-        /// Break off when local enemy power exceeds ours by this factor.
-        retreat_ratio: f32 = 1.2, 0.8..=2.0;
-        /// How far ahead of the home Tank line the two Infantry pickets hide.
-        picket_lead: f32 = 30.0, 12.0..=40.0;
-        /// Charge unseen guns while they number at most this many per healthy Tank of ours.
-        storm_odds: f32 = 1.5, 0.6..=3.0;
-        /// While no enemy is near, home Tanks below this share of their health dock for repair.
-        dock_hp: f32 = 0.75, 0.5..=0.9375;
-        /// Edge over the estimated enemy army that a winning team needs to press on.
-        press_margin: f32 = 1.6, 1.1..=2.4;
-        /// Second of the match from which teams attack at even strength, to leave time to finish.
-        team_parity_sec: f32 = 850.0, 600.0..=1080.0;
-        /// Second of a duel until which the army lets the rival attack first.
-        hold_sec: f32 = 1450.0, 600.0..=1500.0;
-        /// The same for team games.
-        team_hold_sec: f32 = 1150.0, 600.0..=1400.0;
-        /// Lead in destroyed combat power that ends the wait: their wave is broken, strike back.
-        strike_edge: f32 = 25.0, 5.0..=60.0;
-    }
-}
-
-impl Default for Params {
-    fn default() -> Self {
-        Self::decode(&crate::gene::default_genome(GENES))
+        /// Minimum Tanks required before launching a main ground offensive wave.
+        wave_min_tanks: usize = 11, 6..=16;
+        /// Extra army power margin over estimated enemy force required to launch a wave.
+        wave_power_lead: usize = 9, 2..=18;
+        /// Local enemy-to-friendly power ratio that triggers a tactical regroup pullback.
+        retreat_power_ratio: f32 = 1.02, 0.88..=1.35;
+        /// Healthy-Tank retention fraction of wave peak below which an outgunned wave retreats.
+        wave_keep_frac: f32 = 0.60, 0.44..=0.76;
+        /// Cooldown ticks spent consolidating with reinforcements after breaking off a push.
+        regroup_ticks: u32 = 240, 160..=380;
+        /// Midfield hold offset back from map center as fraction of home-to-center distance.
+        midfield_hold_frac: f32 = 0.14, 0.02..=0.26;
+        /// HP fraction below which an out-of-combat Tank docks at a nearby free Factory.
+        combat_dock_hp: f32 = 0.56, 0.32..=0.66;
+        /// Post-T2 combined-arms Infantry screen cap in ground armor wars.
+        infantry_screen_cap: usize = 10, 6..=16;
+        /// HP fraction below which an unfocused Tank steps behind healthier allied Tanks.
+        wounded_kite_hp: f32 = 0.52, 0.35..=0.68;
+        /// Target post-T2 Engineer count when unclaimed Derricks, scrap, or 2+ Factories exist.
+        field_engineer_cap: usize = 4, 2..=5;
     }
 }

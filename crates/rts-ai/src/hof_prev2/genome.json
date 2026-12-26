@@ -1,4 +1,53 @@
 {
-  "round": 18,
-  "genes": {}
+  "round": 17,
+  "genes": {
+    "dock_hp": {
+      "default": 0.75,
+      "value": 0.7515
+    },
+    "give_up": {
+      "default": 0.55,
+      "value": 0.55
+    },
+    "hold_sec": {
+      "default": 1300.0,
+      "value": 1300.0
+    },
+    "picket_lead": {
+      "default": 24.0,
+      "value": 16.9599
+    },
+    "press_margin": {
+      "default": 1.6,
+      "value": 1.2417
+    },
+    "prior_margin": {
+      "default": 1.65,
+      "value": 1.9419
+    },
+    "retreat_ratio": {
+      "default": 1.2,
+      "value": 1.5705
+    },
+    "storm_odds": {
+      "default": 1.5,
+      "value": 0.6
+    },
+    "strike_edge": {
+      "default": 25.0,
+      "value": 25.0
+    },
+    "team_hold_sec": {
+      "default": 1000.0,
+      "value": 1000.0
+    },
+    "team_parity_sec": {
+      "default": 850.0,
+      "value": 761.5556
+    },
+    "team_power_scale": {
+      "default": 1.2,
+      "value": 1.9156
+    }
+  }
 }

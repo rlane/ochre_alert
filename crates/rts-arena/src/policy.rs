@@ -246,10 +246,10 @@ pub enum BotSpec {
 impl BotSpec {
     pub fn parse(spec: &str) -> Result<Self, String> {
         match spec {
-            "hof:prev1" | "hof:r20_opus" | "hof_prev1" | "hof_r20_opus" => {
+            "hof:prev1" | "hof:r21_carbon" | "hof_prev1" | "hof_r21_carbon" => {
                 Self::require_hof(spec, Self::HofPrev1)
             }
-            "hof:prev2" | "hof:r19_neon" | "hof_prev2" | "hof_r19_neon" => {
+            "hof:prev2" | "hof:r20_opus" | "hof_prev2" | "hof_r20_opus" => {
                 Self::require_hof(spec, Self::HofPrev2)
             }
             "hof:boss" | "hof:prev1_boost" | "hof:prev1+20" | "hof_boss" | "hof_prev1_boost" => {
@@ -360,8 +360,8 @@ impl BotSpec {
             Self::Evolved { label, .. } => label.clone(),
             #[cfg(feature = "exploiters")]
             Self::EvolvedExploiter { label, .. } => label.clone(),
-            Self::HofPrev1 => "hof_r20_opus".to_string(),
-            Self::HofPrev2 => "hof_r19_neon".to_string(),
+            Self::HofPrev1 => "hof_r21_carbon".to_string(),
+            Self::HofPrev2 => "hof_r20_opus".to_string(),
             Self::HofPrev1Boost => "hof_boss".to_string(),
             Self::ExploiterFlanker => "exp_flanker".to_string(),
             Self::ExploiterAmbush => "exp_ambush".to_string(),
@@ -463,12 +463,12 @@ mod tests {
     fn hof_specs_parse_and_labels_match_bot_ids() {
         for (specs, label) in [
             (
-                ["hof:prev1", "hof:r20_opus", "hof_prev1", "hof_r20_opus"],
-                "hof_r20_opus",
+                ["hof:prev1", "hof:r21_carbon", "hof_prev1", "hof_r21_carbon"],
+                "hof_r21_carbon",
             ),
             (
-                ["hof:prev2", "hof:r19_neon", "hof_prev2", "hof_r19_neon"],
-                "hof_r19_neon",
+                ["hof:prev2", "hof:r20_opus", "hof_prev2", "hof_r20_opus"],
+                "hof_r20_opus",
             ),
         ] {
             for spec in specs {
@@ -482,7 +482,7 @@ mod tests {
             let parsed = BotSpec::parse(spec).unwrap();
             assert_eq!(parsed.label(), "hof_boss");
             assert!((parsed.income_multiplier() - 1.20).abs() < 1e-5);
-            assert_eq!(parsed.instantiate(0, 0, BotDifficulty::Hard).id(), "hof_r20_opus");
+            assert_eq!(parsed.instantiate(0, 0, BotDifficulty::Hard).id(), "hof_r21_carbon");
         }
     }
 
@@ -524,7 +524,7 @@ mod tests {
             let parsed = BotSpec::parse(spec).unwrap();
             assert_eq!(parsed.label(), "hof_boss");
             assert!((parsed.income_multiplier() - 1.20).abs() < 1e-5);
-            assert_eq!(parsed.instantiate(0, 0, BotDifficulty::Hard).id(), "hof_r20_opus");
+            assert_eq!(parsed.instantiate(0, 0, BotDifficulty::Hard).id(), "hof_r21_carbon");
         }
     }
 

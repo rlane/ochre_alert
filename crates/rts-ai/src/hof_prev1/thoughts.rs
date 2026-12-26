@@ -1,20 +1,15 @@
-//! What `opus_med` says out loud. See `crate::narrator` for the pacing.
+//! What `carbon_med` says out loud. See `crate::narrator` for the pacing.
 //!
-//! Persona: an overthinking philosopher-general. Earnest, footnoted, always weighing one more
-//! alternative, and now and then startled by its own decisiveness.
+//! Persona: an oil baron who sees the war as a ledger. Polite, ruthless, forever thinking of the
+//! shareholders. Everything is an asset, a liability or a margin.
 
-use rts_sim::types::UnitKind;
 use rts_sim::PlayerCommand;
 
 use crate::narrator::{Draft, FieldEvent, FieldWatch, Script, ThoughtStream, WaveWatch};
 use crate::observe::BotObservation;
 use crate::thoughts::Thought;
 
-use super::geom::has_team;
 use super::memory::TacticalMemory;
-
-/// Combat power (Infantry = 1) destroyed beyond our own losses that counts as clearly ahead.
-const CLEAR_LEAD: f32 = 12.0;
 
 #[derive(Debug, Clone)]
 pub struct Mind {
@@ -22,20 +17,15 @@ pub struct Mind {
     field: FieldWatch,
     wave: WaveWatch,
     opened: bool,
-    /// `Some(true)` while clearly ahead on value destroyed, `Some(false)` while clearly behind.
-    ahead: Option<bool>,
-    /// Tick of the last charge at unseen guns.
-    charged: u32,
-    /// The army has moved up to the midfield for the end of the match.
-    centered: bool,
-    /// Tick of the last march around the side.
-    flanked: u32,
-    /// A lone player's waiting army has moved up.
-    creeping: bool,
-    /// Tick of the last look at a parked enemy army.
-    spied: u32,
-    /// Soldiers are on their way to a Derrick on the enemy half.
-    raiding: bool,
+    rushed: bool,
+    saving_factory: bool,
+    recalling: bool,
+    raiding_derrick: bool,
+}
+
+/// Stores `now` and reports whether it differs from before.
+fn edge(state: &mut bool, now: bool) -> bool {
+    std::mem::replace(state, now) != now
 }
 
 impl Mind {
@@ -45,13 +35,10 @@ impl Mind {
             field: FieldWatch::default(),
             wave: WaveWatch::default(),
             opened: false,
-            ahead: None,
-            charged: 0,
-            centered: false,
-            flanked: 0,
-            creeping: false,
-            spied: 0,
-            raiding: false,
+            rushed: false,
+            saving_factory: false,
+            recalling: false,
+            raiding_derrick: false,
         }
     }
 
@@ -60,95 +47,67 @@ impl Mind {
         &mut self,
         obs: &BotObservation<'_>,
         mem: &TacticalMemory,
+        focus: super::placement::TechFocus,
         issued: &[PlayerCommand],
     ) {
         let (report, events) = self.field.update(obs, issued);
         let mut shifts = Vec::new();
         if !self.opened {
             self.opened = true;
-            let why = format!("map {}x{}", obs.map_width, obs.map_height);
+            let why = format!(
+                "tech focus {focus:?}, map {}x{}",
+                obs.map_width, obs.map_height
+            );
             shifts.push(Draft::new("opening", why));
         }
 
-        if let Some((tick, ours, guns)) = mem.charge {
-            // One charge is many orders: only the first after a pause is news.
-            if tick > self.charged + 600 {
-                let why = format!("{guns} guns seen or heard vs {ours:.1} healthy tanks");
-                shifts.push(Draft::new("charge_guns", why));
-            }
-            self.charged = self.charged.max(tick);
-        }
-        if let Some(tick) = mem.flanked {
-            if tick > self.flanked + 1200 {
-                let tanks = obs.my_units.iter().filter(|u| u.kind == UnitKind::Tank).count();
-                let other = if has_team(obs) { "ally joins" } else { "a wing comes" };
-                shifts.push(Draft::new("two_fronts", format!("own {tanks} tanks, {other} from another side")));
-            }
-            self.flanked = self.flanked.max(tick);
-        }
-        if let Some(tick) = mem.siege_seen {
-            if self.spied == 0 || tick > self.spied + 1200 {
-                let theirs = obs.enemy_units.iter().filter(|u| u.kind == UnitKind::Tank).count();
-                shifts.push(Draft::new("spy_in_place", format!("{theirs} parked tanks in view, saving for artillery")));
-            }
-            self.spied = self.spied.max(tick);
-        }
-        if mem.creeping && !self.creeping {
-            self.creeping = true;
-            let tanks = obs.my_units.iter().filter(|u| u.kind == UnitKind::Tank).count();
-            shifts.push(Draft::new("creep_forward", format!("own {tanks} tanks, still waiting, holding ground")));
-        }
-        let raiding = !mem.escorts.is_empty();
-        if raiding && !self.raiding {
-            let ours = obs.oil_derricks.iter().filter(|d| d.team == obs.team_id).count();
-            shifts.push(Draft::new("oil_raid", format!("{} escorts out, own {ours} derricks", mem.escorts.len())));
-        }
-        self.raiding = raiding;
-        if mem.forward && !self.centered {
-            self.centered = true;
-            let why = format!("time runs out at {}s, base is quiet", obs.tick / 20);
-            shifts.push(Draft::new("hold_center", why));
-        }
-        let balance = mem.enemy_killed_value - mem.my_lost_value;
-        let ahead = match balance {
-            b if b >= CLEAR_LEAD => Some(true),
-            b if b <= -CLEAR_LEAD => Some(false),
-            _ => self.ahead,
-        };
-        if ahead != self.ahead {
-            self.ahead = ahead;
-            let tag = if ahead == Some(true) {
-                "winning_trades"
-            } else {
-                "losing_trades"
-            };
+        if edge(&mut self.rushed, mem.enemy_rush_detected) {
             let why = format!(
-                "killed {:.0} vs lost {:.0} power",
-                mem.enemy_killed_value, mem.my_lost_value
+                "enemy infantry recent {}, peak {}, advancing {}",
+                mem.recent_enemy_inf, mem.peak_pre_t2_enemy_inf, mem.enemy_rush_advancing
             );
-            shifts.push(Draft::new(tag, why));
+            shifts.push(Draft::new(
+                if self.rushed {
+                    "rush_alert"
+                } else {
+                    "rush_over"
+                },
+                why,
+            ));
+        }
+        if edge(&mut self.saving_factory, mem.saving_second_factory) && self.saving_factory {
+            let why = format!(
+                "{}, enemy tanks {}",
+                report.summary(),
+                mem.recent_enemy_tanks
+            );
+            shifts.push(Draft::new("second_factory", why));
+        }
+        if edge(&mut self.recalling, !mem.recalling_tank_ids.is_empty()) && self.recalling {
+            shifts.push(Draft::new(
+                "base_recall",
+                format!("recalling {} tanks, threat {:.1}", mem.recalling_tank_ids.len(), mem.base_intruder_pwr),
+            ));
+        }
+        let stealing_derrick = mem.raid_derrick_id.is_some_and(|did| obs.oil_derricks.iter().any(|d| d.id == did && d.team != obs.team_id)) && !mem.raid_tank_ids.is_empty();
+        if edge(&mut self.raiding_derrick, stealing_derrick) && self.raiding_derrick {
+            shifts.push(Draft::new(
+                "derrick_raid",
+                format!("escorting derrick steal with {} raid tanks", mem.raid_tank_ids.len()),
+            ));
         }
         if let Some(change) = self.wave.update(
             obs,
             |id| mem.committed_attackers.contains(&id),
-            obs.tick < mem.retreat_until,
+            obs.tick < mem.regroup_until_tick,
         ) {
             shifts.push(change.draft(mem.wave_call, &report));
         }
         shifts.extend(events.into_iter().map(|e: FieldEvent| e.draft(&report)));
 
         let attacking = self.wave.is_active();
-        self.stream.update(&report, shifts, || {
-            let mut topics = report.moods(attacking);
-            let why = format!(
-                "enemy power est {:.1}, prior {:.1}, retreats {}",
-                mem.enemy_power_est(obs.tick),
-                mem.enemy_army_prior(obs),
-                mem.retreats
-            );
-            topics.push(Draft::new("pondering_enemy", why));
-            topics
-        });
+        self.stream
+            .update(&report, shifts, || report.moods(attacking));
     }
 
     pub fn take(&mut self) -> Option<Thought> {
@@ -158,199 +117,188 @@ impl Mind {
 
 const LINES: Script = &[
     ("opening", &[
-            "I have considered nine openings. This is the fourth, with caveats.",
-            "Let us begin. Though what is a beginning, really? Anyway: Barracks.",
-            "Before we fight, a brief outline. Never mind, they have started.",
+            "The market is open. Let us acquire some land.",
+            "New fiscal year, new hostile takeover.",
+            "I have reviewed your assets. I would like them.",
     ]),
     ("factory_up", &[
-            "The Factory exists. Therefore, tanks.",
-            "Factory complete. I had prepared remarks, but tanks are more concise.",
-            "A Factory at last. The hypothesis now has treads.",
+            "Factory operational. We are now a heavy industry.",
+            "Capital expenditure complete. Tanks begin shipping shortly.",
+            "The Factory is up. Expect our product at your door.",
     ]),
-    ("charge_guns", &[
-            "Shells from nowhere. Nowhere has an address, and we are driving there.",
-            "I cannot see their guns, but I can hear them. Forward, reluctantly!",
-            "Standing still under fire is a position I can no longer defend.",
-    ]),
-    ("two_fronts", &[
-            "Every argument has two sides. So will this attack.",
-            "We arrive from two directions. Let them decide which one to regret.",
-            "One road for them, another for us. We shall all agree at the end.",
-    ]),
-    ("hold_center", &[
-            "Time is short. To the middle, where all moderate positions are held.",
-            "We move to the center. I have always wanted to be balanced.",
+    ("helipad_up", &[
+            "Helipad open. The board insists on executive travel.",
+            "Aviation division online. Strictly a growth investment.",
+            "We have diversified into helicopters.",
     ]),
     ("derrick_gained", &[
-            "We hold {derricks} now. Do we own the oil, or does it own us?",
-            "A derrick is ours. I feel responsible for it.",
-            "Derrick captured. Small, steady advantages: my favorite kind.",
+            "Derrick acquired. We now hold {derricks}. Shareholders will be thrilled.",
+            "Black gold. {derricks} on the books.",
+            "Another well comes online. The dividend writes itself.",
     ]),
     ("derrick_lost", &[
-            "We lost a derrick. I blame an assumption in paragraph two.",
-            "The derrick is theirs now. Impermanence, and also a real income problem.",
-            "One derrick fewer. I should have worried about that one more.",
+            "A derrick has left the portfolio. This will be litigated.",
+            "Someone is pumping MY oil. Unacceptable.",
+            "Oil revenue down. Heads will roll in accounting.",
     ]),
     ("building_lost", &[
-            "A building is gone. I had grown attached, which was my first mistake.",
-            "We lost a structure. Revising several beliefs at once.",
-            "It stood for something. Now it does not stand.",
+            "Writing off one building. The insurers will not enjoy this.",
+            "That was a depreciating asset. It has finished depreciating.",
+            "Property loss recorded. I shall be forwarding an invoice.",
     ]),
     ("base_raided", &[
-            "{foes} at the base. This was risk number three on my list.",
-            "They are here. I would like to finish my thought, but apparently not.",
-            "An attack on the base! Contemplation is suspended.",
+            "{foes} on company property. Security!",
+            "This is a private facility. You lack an appointment.",
+            "A hostile bid at headquarters. Rejecting it with prejudice.",
     ]),
     ("base_secured", &[
-            "The base is quiet. I will now worry about why.",
-            "They are gone. On reflection, that went acceptably.",
-            "Safe again. Resuming contemplation where I left off.",
+            "Premises cleared. Resume normal business hours.",
+            "Hostile bid defeated. The stock recovers.",
+            "Headquarters secure. Do bill them for the carpets.",
     ]),
     ("armor_sighted", &[
-            "They have tanks. This confirms a fear I had been carefully hedging.",
-            "Enemy armor sighted. Updating my beliefs, and my posture.",
-            "A tank. So it is to be that kind of conversation.",
+            "The competition has entered the tank market.",
+            "Enemy armor. Our analysts predicted this. Late, but they did.",
+            "They bought tanks. I do hope they kept the receipts.",
     ]),
     ("air_sighted", &[
-            "Helicopters. I had assigned that a modest probability.",
-            "They have taken to the air. Everyone, please consider looking up.",
-            "Enemy aircraft. My plan was distressingly two-dimensional.",
+            "Enemy aircraft. Increase the rifle budget.",
+            "They have invested in aviation. I intend to crash that market.",
+            "Helicopters overhead. An unhedged risk, until now.",
     ]),
     ("artillery", &[
-            "I weighed the ethics of artillery. Then I weighed the target. Firing.",
-            "Calling artillery. The argument from a great height.",
-            "A thousand credits to make one point. I do hope it lands.",
-    ]),
-    ("creep_forward", &[
-            "We shall wait, but closer. Patience need not mean staying home.",
-            "A few steps forward. The ground was empty, and I do dislike waste.",
-    ]),
-    ("oil_raid", &[
-            "Two soldiers go to look at their oil. Looking is how it always begins.",
-            "Is it theft if the ground never agreed to be owned? We shall find out.",
-    ]),
-    ("spy_in_place", &[
-            "One of us hides where they sleep. I envy his certainty.",
-            "Our lookout can see them all. They have not thought to look at the trees.",
+            "Authorizing one thousand credits of artillery. Itemize the craters.",
+            "Artillery approved. The return on this should be immediate.",
+            "A sizeable deposit is being made at your location.",
     ]),
     ("smoke", &[
-            "Smoke out. Let us all share my uncertainty for a moment.",
-            "Obscuring the field. Now nobody knows, not just me.",
-            "Smoke deployed. Ambiguity has its uses.",
+            "Smoke deployed. We value our privacy.",
+            "Five hundred credits of discretion, please.",
+            "Obscuring the books. I mean, the battlefield.",
     ]),
     ("attack", &[
-            "I have considered nine plans. Eight were retreating. We attack.",
-            "The numbers favor us, with error bars. Go, before I reconsider.",
-            "{tanks}, {infantry}, and one conviction. Forward.",
-            "I am as sure as I ever get. Which is to say: advance.",
+            "Launching the takeover: {tanks}, {infantry}. Sign here.",
+            "The merger proceeds. It is not a merger of equals.",
+            "Deploying capital. All of it, in your direction.",
+            "The board has voted. We are expanding into your base.",
     ]),
     ("retreat", &[
-            "We withdraw. I was persuaded by their argument, which was larger.",
-            "Falling back. Changing one's mind is a strength, I keep saying.",
-            "I reconsidered. The tanks were relieved that I did.",
+            "Cutting our losses. Sound fiscal policy.",
+            "The front is overpriced. We withdraw until it corrects.",
+            "Pulling the investment. The numbers did not support it.",
     ]),
     ("wave_spent", &[
-            "The attack is over because the attackers are. I will write this up.",
-            "Nobody left out there. I would like to revisit several decisions.",
-            "That did not go as modeled. The model apologizes.",
+            "The entire expedition is a write-off. I need a moment.",
+            "Total loss of deployed capital. Restructuring now.",
+            "No survivors to put on payroll. Noted in the footnotes.",
     ]),
-    ("winning_trades", &[
-            "We are winning the exchanges. I distrust it, but I will take it.",
-            "Their losses outweigh ours. Cautious optimism, emphasis on both words.",
-            "The evidence suggests we are ahead. I have checked twice.",
+    ("rush_alert", &[
+            "A rush on the bank! Infantry to the doors.",
+            "They sent the cheap labor all at once. Fortify.",
+            "Mass infantry. An aggressive pricing strategy, I must say.",
     ]),
-    ("losing_trades", &[
-            "We are losing the exchanges. Something in my reasoning is expensive.",
-            "They destroy more than we do. An unflattering trend.",
-            "The trades run against us. Time for plan six.",
+    ("rush_over", &[
+            "The bank run is over. Our reserves held.",
+            "Their rush went bankrupt. Back to growth.",
+            "Crisis averted. Resuming long-term planning.",
+    ]),
+    ("second_factory", &[
+            "We are winning enough to franchise. Saving for a second Factory.",
+            "Demand exceeds supply. Budgeting for another Factory.",
+            "Profits are up. Time to double the production line.",
+    ]),
+    ("base_recall", &[
+            "Headquarters is under fire. Recalling the armored division at once.",
+            "Protect the plant! Assets mean nothing if the office burns.",
+            "Emergency board meeting at home base. All tanks report back.",
+    ]),
+    ("derrick_raid", &[
+            "Foreclosing on an exposed oil well. Sending two tanks and an auditor.",
+            "That derrick lacks proper security. Dispatching an armored repo team.",
+            "Acquiring a neglected well on the flank. Pure arbitrage.",
     ]),
     ("early", &[
-            "A Barracks first. I checked the alternatives. Twice.",
-            "The opening is going to plan, which makes me suspicious.",
-            "So few units, so many possible regrets.",
+            "Groundbreaking ceremony underway. Please admire the Barracks.",
+            "Day one of operations. The ledger is still beautifully clean.",
+            "Hiring has begun. Benefits are minimal.",
     ]),
     ("saving", &[
-            "{credits} credits saved. Deferred gratification, with a deadline.",
-            "I could spend this now. I will not. I did think about it, though.",
-            "{credits} set aside. The Factory is a promise I am keeping.",
+            "{credits} credits accruing. Compound interest is a weapon.",
+            "The Factory fund stands at {credits}. Donations welcome.",
+            "Holding {credits} in reserve. Impulse purchases lose wars.",
     ]),
     ("unseen_enemy", &[
-            "No enemy yet. Absence of evidence, and so forth.",
-            "I have not met them. In my head we have already argued at length.",
-            "They are out there. Or I have badly misread the premise.",
+            "No sign of the competition. A monopoly, perhaps?",
+            "Market research finds no rivals nearby. I doubt the research.",
+            "The opposition is not returning our calls.",
     ]),
     ("skirmish", &[
-            "A small exchange. I am trying not to generalize from it.",
-            "Contact, but nothing conclusive. My usual condition.",
-            "They are testing us. I do respect a good experiment.",
+            "Minor dispute in the field. Legal is handling it. With rifles.",
+            "Competitors sampling our territory. No free samples.",
+            "Some light haggling at the border.",
     ]),
     ("besieged", &[
-            "{foes} in our base, all of them missing the nuance.",
-            "Defending. It is hard to think with all this shelling.",
-            "We hold. I have several reasons, but mainly we must.",
+            "{foes} loitering at headquarters. Terrible for morale and margins.",
+            "Working through the siege. Overtime is not authorized.",
+            "They are damaging the lobby. Do you know what marble costs?",
     ]),
     ("marching", &[
-            "We advance. I am reviewing the decision as we go.",
-            "{army} strong, and mid-argument. Pressing the point.",
-            "The attack continues. No regrets yet; I have scheduled some.",
-            "Onward. The counterarguments are shooting, but onward.",
-            "If this is a mistake, it is at least a well-organized one.",
-            "So far the attack agrees with the theory.",
+            "{army} in the field, all of them fully amortized.",
+            "The expansion continues. Please hold your complaints.",
+            "We are at their door, and we did not come to sell.",
+            "On site and renegotiating the terms, loudly.",
+            "This is what we call market penetration.",
+            "Progress report: forward. Next report: also forward.",
     ]),
     ("supply_capped", &[
-            "The army is nearly full. More would be excess; this is merely a lot.",
-            "At capacity. I can no longer solve this by building one more tank.",
-            "We have enough units. I never thought I would say it.",
+            "Fully staffed. Hiring freeze in effect.",
+            "Payroll is at its limit. Time those employees earned their keep.",
+            "No vacancies. The army is at capacity.",
     ]),
     ("rich", &[
-            "{credits} credits unspent. Indecision, but well funded.",
-            "We are wealthy. I have a list of options. That is the problem.",
-            "{credits} credits. Money is potential, and I am overflowing with it.",
+            "{credits} credits in reserve. Idle money makes me itch.",
+            "Cash on hand: {credits}. Someone find me something to buy.",
+            "The vault is full. An excellent, if lazy, problem.",
     ]),
     ("broke", &[
-            "{credits} credits. Poverty does simplify the decision tree.",
-            "We have spent everything. At least I cannot second-guess the savings.",
-            "No money. The unexamined budget was not worth having.",
+            "{credits} credits. We are, technically, illiquid.",
+            "Cash flow is tight. Nobody tell the shareholders.",
+            "Reinvested every last credit. Boldly. Terrifyingly.",
     ]),
     ("oil_rich", &[
-            "{derricks} in hand. Patience compounds, and so does oil.",
-            "We out-earn them. Time is an argument, and it agrees with me.",
-            "The derricks are ours. A sturdy premise to build on.",
-            "The oil favors us. I shall try not to be smug about it. There.",
-            "A lead in income. Now to avoid being clever with it.",
+            "{derricks} pumping. You will find war expensive. I do not.",
+            "Oil income leads the market. Time is on my payroll.",
+            "We control the supply. That usually settles things.",
+            "The wells never sleep. Nor do the invoices.",
+            "Every minute this lasts, I get richer. Do take your time.",
     ]),
     ("oil_poor", &[
-            "We have no derricks. I notice this constantly.",
-            "Without oil, all my plans carry an asterisk.",
-            "No derricks. I would call it a choice, but honesty forbids.",
+            "An oil company with no oil. The irony is not lost on me.",
+            "No derricks in the portfolio. The quarterly report will be fiction.",
+            "I would trade {infantry} for one working derrick.",
     ]),
     ("teching", &[
-            "Saving for a Factory. Until then, {infantry} and a great deal of thought.",
-            "Early days. The board is mostly possibility.",
-            "I am building toward something. I will know it when it has treads.",
-            "The plan is sound. I say this mostly to myself.",
-            "We wait. Patience is only planning with worse posture.",
+            "Saving for the Factory. {credits} credits set aside so far.",
+            "Early quarter. Low overhead, modest army, grand ambitions.",
+            "Sound businesses start with a budget. And {infantry}.",
+            "The blueprints are drawn. The concrete is on order.",
+            "Our growth plan is conservative. Its conclusion is not.",
     ]),
     ("massing", &[
-            "{tanks} so far. Is that enough? Define enough.",
-            "Gathering strength. Attacking at parity is how philosophers die.",
-            "Not yet. My threshold for certainty is, admittedly, high.",
-            "{tanks}, {infantry}. I would feel better with one more of each.",
-            "Preparing. I have drafted the attack; now I am editing it.",
+            "{tanks} in inventory. Shipping when the order is large enough.",
+            "Building inventory. One never invades at retail.",
+            "The next offering is being prepared. Demand will be involuntary.",
+            "Stockpiling. Scarcity is for the other side.",
+            "{tanks}, {infantry}. The quarterly offensive is nearly funded.",
     ]),
     ("bloodied", &[
-            "{lost} lost. I remember each of them, chiefly as data.",
-            "The cost so far is {lost}. I hope the thesis is worth it.",
-            "A costly game. I would like to have been wiser sooner.",
+            "{lost} written off to date. The ledger is mostly red ink.",
+            "Casualties at {lost}. We are reviewing the pension plan.",
+            "This war is running over budget.",
     ]),
     ("long_game", &[
-            "A long game. I have used the time to doubt everything twice.",
-            "We are deep into it now. Finally, enough evidence to decide.",
-            "At this hour the only fresh idea is to win.",
-    ]),
-    ("pondering_enemy", &[
-            "I keep an estimate of their army. It keeps me up at night.",
-            "What are they building? I have a guess, and a guess about the guess.",
-            "Their strength is uncertain. Mine is too. We have that in common.",
+            "A long war favors deep pockets. Mine are tailored for it.",
+            "We enter the fourth quarter. The auditors are asleep.",
+            "This has gone on for ages. I bill by the hour, mind you.",
     ]),
 ];
