@@ -14,7 +14,9 @@ use crate::planner::is_valid_build_site;
 /// Share of the unit cap (in supply) that Infantry may fill.
 const INF_CAP_RATIO: f32 = 0.42;
 /// Own Infantry above which spare credits wait for Tanks instead.
-const INF_SCREEN: usize = 8;
+const INF_SCREEN: usize = 10;
+/// Most Tanks we build; the money beyond that goes into Infantry.
+const TANK_CAP: usize = 32;
 /// Enemies this close to one of our buildings count as attackers.
 const UNDER_ATTACK_R: f32 = 38.0;
 
@@ -150,9 +152,9 @@ pub fn plan_production(
     let mut c = Census::take(obs, mem, unit_cap - used);
     let saving = tech_savings(obs, &c, credits, full_tech);
     let avail = if c.serious_attack { credits } else { (credits - saving).max(0.0) };
-    let chest = war_chest(obs, mem, c.tanks);
+    let chest = war_chest(obs, c.tanks);
     let mut purse = Purse { budget: (credits - chest).max(0.0), avail: (avail - chest).max(0.0) };
-    let reserve = queue_heavy(obs, &mut c, &mut purse, saving, (full_tech, mem.params.tank_cap), out);
+    let reserve = queue_heavy(obs, &mut c, &mut purse, saving, full_tech, out);
 
     // Behind a basic screen, Infantry leave the money for an idle heavy line.
     let screen = match c.tanks {
@@ -202,12 +204,12 @@ fn queue_heavy(
     c: &mut Census,
     purse: &mut Purse,
     saving: f32,
-    (full_tech, tank_cap): (bool, usize),
+    full_tech: bool,
     out: &mut Vec<PlayerCommand>,
 ) -> f32 {
     let kind = UnitKind::Tank;
     let (cost, supply) = (kind.credit_cost() as f32, kind.supply_cost() as usize);
-    let target = if full_tech { tank_cap } else { 2 };
+    let target = if full_tech { TANK_CAP } else { 2 };
     // One Tank may be paid for ahead of time, while its Factory is still under construction.
     let max_queue = |b: &ObservedBuilding| 1 + (full_tech && b.is_complete()) as usize;
     let mut waiting = false;
@@ -269,7 +271,7 @@ fn max_infantry(
     // With a Factory up, Infantry past the screen only soak up Tank money (Bazooka crews against
     // air excepted); a real float may still be spent on them.
     if c.has_factory && !c.serious_attack && credits < 900.0 {
-        max_inf.min(INF_SCREEN - if has_team(obs) { 2 } else { 0 } + c.enemy_helis * 2)
+        max_inf.min(INF_SCREEN + c.enemy_helis * 2)
     } else {
         max_inf
     }

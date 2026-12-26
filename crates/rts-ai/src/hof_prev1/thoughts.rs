@@ -10,6 +10,7 @@ use crate::narrator::{Draft, FieldEvent, FieldWatch, Script, ThoughtStream, Wave
 use crate::observe::BotObservation;
 use crate::thoughts::Thought;
 
+use super::geom::has_team;
 use super::memory::TacticalMemory;
 
 /// Combat power (Infantry = 1) destroyed beyond our own losses that counts as clearly ahead.
@@ -71,7 +72,8 @@ impl Mind {
         if let Some(tick) = mem.flanked {
             if tick > self.flanked + 1200 {
                 let tanks = obs.my_units.iter().filter(|u| u.kind == UnitKind::Tank).count();
-                shifts.push(Draft::new("two_fronts", format!("own {tanks} tanks, ally joins from another side")));
+                let other = if has_team(obs) { "ally joins" } else { "a wing comes" };
+                shifts.push(Draft::new("two_fronts", format!("own {tanks} tanks, {other} from another side")));
             }
             self.flanked = self.flanked.max(tick);
         }
@@ -146,7 +148,7 @@ const LINES: Script = &[
     ("two_fronts", &[
             "Every argument has two sides. So will this attack.",
             "We arrive from two directions. Let them decide which one to regret.",
-            "My ally takes one road, I take another. We shall agree at the end.",
+            "One road for them, another for us. We shall all agree at the end.",
     ]),
     ("hold_center", &[
             "Time is short. To the middle, where all moderate positions are held.",

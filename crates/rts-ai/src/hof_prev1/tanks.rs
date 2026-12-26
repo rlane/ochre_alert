@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use rts_sim::types::{PlayerCommand, UnitKind};
 
 use super::geom::*;
-use super::flank::{ally_lags, wing_point};
+use super::flank::{ally_lags, update_pincer, wing_point};
 use super::guns::storm_guns;
 use super::memory::TacticalMemory;
 use super::orders::{attack, formation, group_move, move_to};
@@ -43,6 +43,7 @@ pub fn micro_tanks(obs: &BotObservation<'_>, mem: &mut TacticalMemory, out: &mut
         return;
     }
     let mut groups = Groups::default();
+    update_pincer(obs, mem, &tanks);
     let storming = storm_guns(obs, mem, &tanks, out);
     // Rules are ordered by urgency; the first match wins.
     for tank in tanks.iter().filter(|t| !storming.contains(&t.id)) {
@@ -201,6 +202,23 @@ fn send_groups(
     }
     for (target, ids) in groups.fire {
         mem.issue(obs, out, attack(obs, ids, target));
+    }
+    // A gathering wave: whoever has reached its post waits there.
+    let mut gathering: Vec<((f32, f32), Vec<u32>)> = Vec::new();
+    groups.attackers.retain(|id| {
+        let Some(post) = mem.pincer_post(*id) else { return true };
+        if tanks.iter().any(|t| t.id == *id && !within(t, post, 14.0)) {
+            match gathering.iter_mut().find(|g| g.0 == post) {
+                Some(g) => g.1.push(*id),
+                None => gathering.push((post, vec![*id])),
+            }
+        }
+        false
+    });
+    for (post, ids) in gathering {
+        let target = pick_ground_combat_target(obs, mem, true, true);
+        let facing = (target.1 - post.1).atan2(target.0 - post.0);
+        mem.issue(obs, out, group_move(obs, ids, post, facing, SPACING));
     }
     if !groups.attackers.is_empty() {
         advance(obs, mem, tanks, groups.attackers, out);
