@@ -162,7 +162,9 @@ pub fn plan_production(
     let screen = match c.tanks {
         _ if c.enemy_helis > 0 => (6 + c.enemy_helis).min(11),
         0 => 3,
+        1..=2 if !has_team(obs) => 6,
         1..=2 => 4,
+        _ if !has_team(obs) => 8,
         _ => 5,
     };
     if full_tech && c.infs >= screen {
@@ -239,12 +241,14 @@ fn queue_heavy(
 fn desired_engineers(obs: &BotObservation<'_>, mem: &TacticalMemory, c: &Census, full_tech: bool) -> usize {
     let open = open_derricks(obs, mem);
     if !full_tech || c.under_attack || c.behind {
-        1
+        // A lone player without a second Engineer never gets its Derricks back.
+        1 + (full_tech && !has_team(obs) && c.has_factory) as usize
     } else if c.tanks >= 1 && c.has_factory {
         let piles = obs.visible_scrap.iter().filter(|s| s.credit_value >= 100).count();
-        2 + has_team(obs) as usize + ((c.tanks >= 2 && piles >= 2) || open >= 1) as usize
-            // A big wreck field is worth many Tanks to whoever clears it first.
-            + if c.tanks >= 4 { (piles / 4).min(2) } else { 0 }
+        2 + ((c.tanks >= 2 && piles >= 2) || open >= 1) as usize
+            // A big wreck field is worth many Tanks to whoever clears it first. Teams lost crew after
+            // crew there.
+            + if c.tanks >= 4 && !has_team(obs) { (piles / 4).min(2) } else { 0 }
     } else {
         // In a duel nobody else captures: a third Engineer pays for itself with one Derrick.
         2 + (!has_team(obs) || (open >= 2 && obs.tick > 1200)) as usize

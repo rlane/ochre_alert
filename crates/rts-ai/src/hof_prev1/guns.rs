@@ -57,7 +57,13 @@ pub fn storm_guns(
     let unseen = mem.guns.len();
     // A team lying in wait is not lured out of its spotted line unless the odds are overwhelming.
     let lured = if has_team(obs) && mem.committed_attackers.is_empty() && mem.lies_in_wait(obs) { 0.5 } else { 1.0 };
-    if unseen < 2 || unseen < seen || ours * mem.params.storm_odds * lured < (unseen + seen) as f32 {
+    // Two guns give away a whole parked army: count what lookouts saw there lately, too.
+    let lately = mem.enemy_seen.values().filter(|s| {
+        s.kind == UnitKind::Tank && obs.tick.saturating_sub(s.tick) <= 1200 && within(*s, line, 45.0)
+    });
+    let guns = (unseen + seen).max(lately.count());
+    let outgunned = ours * mem.params.storm_odds * lured < guns as f32;
+    if unseen < 2 || unseen < seen || outgunned {
         return Vec::new();
     }
     let Some(from) = centroid(party.iter().copied()) else { return Vec::new() };
@@ -71,7 +77,7 @@ pub fn storm_guns(
     let goal = passable(obs, UnitKind::Tank, along(line, dir, d, -CLOSE_IN), 8);
     if ready.len() * 2 >= ids.len() {
         mem.issue(obs, out, group_move(obs, ids.clone(), goal, dir.1.atan2(dir.0), 4.2));
-        mem.charge = Some((obs.tick, ours, unseen + seen));
+        mem.charge = Some((obs.tick, ours, guns));
     }
     ids
 }
