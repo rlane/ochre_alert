@@ -292,14 +292,14 @@ flowchart TB
 - **Multi-Match Hosting & Reconnect:** Supports multiple concurrent lobbies/matches on a single server (`--max-matches`), preserves active matches for `--empty-match-grace-secs 300` if all humans disconnect, and restores returning clients via `match_session` → `MatchStart` → `FullBaselineSnapshot` without AI takeover.
 
 ### FoW-Honest AI Roster (`rts-ai` & `rts-arena`)
-All bots observe strictly their own team's Fog of War (`BotObservation`), issue identical validated `PlayerCommand` payloads, and obey a human-fair **`80 APM`** rolling rate limiter (`<= 6` commands/sec burst). Players can choose among four bots, offline and in the slots of a multiplayer lobby. The order comes from the newest self-play tournament ([Round 20](ai_arena/tournaments/round_20.md)), over both `1v1` and `2v2` games:
+All bots observe strictly their own team's Fog of War (`BotObservation`), issue identical validated `PlayerCommand` payloads, and obey a human-fair **`80 APM`** rolling rate limiter (`<= 6` commands/sec burst). Players can choose among four bots, offline and in the slots of a multiplayer lobby. The order comes from the newest self-play tournament ([Round 21](ai_arena/tournaments/round_21.md)), over both `1v1` and `2v2` games:
 
 | Profile ID | Display Name | Elo | Playstyle |
 | :--- | :--- | :---: | :--- |
-| `opus_med` | **Opus Med** (default) | 1978 | Best in 1v1, second in 2v2; highest oil income and most games to the time limit in both modes, fastest 1v1 Factory |
-| `neon_high` | **Neon High** | 1958 | Second in 1v1, third in 2v2; fewest units lost in both modes, fastest 2v2 Factory |
-| `carbon_med` | **Carbon Med** | 1955 | Best in 2v2, third in 1v1; most Derricks in 2v2 |
-| `sonnet_high` | **Sonnet High** | 1801 | Easiest opponent; last in 1v1 and 2v2, latest Factory and fewest Derricks in both modes |
+| `carbon_med` | **Carbon Med** (default) | 2064 | Best in 1v1 and 2v2; fastest Factory in both modes, most Derricks in 2v2 |
+| `opus_med` | **Opus Med** | 1962 | Second in 1v1, third in 2v2; most Derricks in 1v1, highest oil income in 2v2 and most games to the time limit in both modes |
+| `neon_high` | **Neon High** | 1939 | Second in 2v2, last in 1v1; fewest units lost and fewest games to the time limit in both modes |
+| `sonnet_high` | **Sonnet High** | 1892 | Third in 1v1, last in 2v2; highest oil income in 1v1, but latest Factory, fewest Derricks and most units lost in both modes |
 
 The descriptions are in `BotProfile` (`crates/rts-ai/src/lib.rs`), from which the client's copy is generated. A test fails when `ai_arena/tournaments` has a newer round than they are based on. Two more competitors, `helium_high` and `hydrogen_high`, are no longer developed and only play in `rts-arena`.
 

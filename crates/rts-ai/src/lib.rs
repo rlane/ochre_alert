@@ -67,15 +67,15 @@ impl BotDifficulty {
 /// The round of `ai_arena/tournaments` that the order of [`BotProfile::ALL`], the ratings and the
 /// taglines are based on. A test fails when there is a newer round: read its report, then update all
 /// of them (`docs/WORKER_PLAYBOOK.md`, section 4).
-pub const TOURNAMENT_ROUND: u32 = 20;
+pub const TOURNAMENT_ROUND: u32 = 21;
 
 /// An AI that players can choose, offline (`rts-wasm`) and on a server (`rts-server`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, serde::Serialize, serde::Deserialize)]
 pub enum BotProfile {
     #[default]
+    CarbonMed,
     OpusMed,
     NeonHigh,
-    CarbonMed,
     SonnetHigh,
 }
 
@@ -98,9 +98,9 @@ struct ActiveBotProfileEntry {
 impl BotProfile {
     /// Best first, by mean score over the 1v1 and 2v2 games of [`TOURNAMENT_ROUND`].
     pub const ALL: &'static [BotProfile] = &[
+        Self::CarbonMed,
         Self::OpusMed,
         Self::NeonHigh,
-        Self::CarbonMed,
         Self::SonnetHigh,
     ];
 
@@ -139,10 +139,10 @@ impl BotProfile {
     /// Where it is strong and how it plays, from the report of [`TOURNAMENT_ROUND`].
     fn style(self) -> &'static str {
         match self {
-            Self::OpusMed => "Best in 1v1 · Top Oil Income, Long Games",
-            Self::NeonHigh => "Second in 1v1 · Fewest Units Lost",
-            Self::CarbonMed => "Best in 2v2 · Most 2v2 Derricks",
-            Self::SonnetHigh => "Easiest Opponent · Latest Factory",
+            Self::CarbonMed => "Best in 1v1 and 2v2 · Fastest Factory",
+            Self::OpusMed => "Second in 1v1 · Most 1v1 Derricks, Long Games",
+            Self::NeonHigh => "Second in 2v2 · Fewest Units Lost",
+            Self::SonnetHigh => "Third in 1v1 · Top 1v1 Oil, Latest Factory",
         }
     }
 
@@ -155,10 +155,10 @@ impl BotProfile {
     /// Mean of the 1v1 and 2v2 ratings of [`TOURNAMENT_ROUND`].
     pub fn elo(self) -> u32 {
         match self {
-            Self::OpusMed => 1978,
-            Self::NeonHigh => 1958,
-            Self::CarbonMed => 1955,
-            Self::SonnetHigh => 1801,
+            Self::CarbonMed => 2064,
+            Self::OpusMed => 1962,
+            Self::NeonHigh => 1939,
+            Self::SonnetHigh => 1892,
         }
     }
 
