@@ -67,16 +67,16 @@ impl BotDifficulty {
 /// The round of `ai_arena/tournaments` that the order of [`BotProfile::ALL`], the ratings and the
 /// taglines are based on. A test fails when there is a newer round: read its report, then update all
 /// of them (`docs/WORKER_PLAYBOOK.md`, section 4).
-pub const TOURNAMENT_ROUND: u32 = 17;
+pub const TOURNAMENT_ROUND: u32 = 18;
 
 /// An AI that players can choose, offline (`rts-wasm`) and on a server (`rts-server`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, serde::Serialize, serde::Deserialize)]
 pub enum BotProfile {
     #[default]
     OpusMed,
-    CarbonMed,
-    SonnetHigh,
     NeonHigh,
+    SonnetHigh,
+    CarbonMed,
 }
 
 #[derive(serde::Serialize)]
@@ -99,9 +99,9 @@ impl BotProfile {
     /// Best first, by mean score over the 1v1 and 2v2 games of [`TOURNAMENT_ROUND`].
     pub const ALL: &'static [BotProfile] = &[
         Self::OpusMed,
-        Self::CarbonMed,
-        Self::SonnetHigh,
         Self::NeonHigh,
+        Self::SonnetHigh,
+        Self::CarbonMed,
     ];
 
     /// The profiles that are compiled into this build.
@@ -139,10 +139,10 @@ impl BotProfile {
     /// Where it is strong and how it plays, from the report of [`TOURNAMENT_ROUND`].
     fn style(self) -> &'static str {
         match self {
-            Self::OpusMed => "Best in 1v1 and 2v2 · Most 1v1 Derricks",
-            Self::CarbonMed => "Second in 2v2 · Most 2v2 Derricks",
-            Self::SonnetHigh => "Second in 1v1 · Fewest 2v2 Derricks",
-            Self::NeonHigh => "Easiest Opponent · Fast 1v1 Factory, Low Oil",
+            Self::OpusMed => "Best in 1v1 and 2v2 · Fastest 1v1 Factory",
+            Self::NeonHigh => "Second in 2v2 · Most Derricks, Massed Tanks",
+            Self::SonnetHigh => "Second in 1v1 · Latest Factory",
+            Self::CarbonMed => "Easiest Opponent · Fastest 2v2 Factory",
         }
     }
 
@@ -155,10 +155,10 @@ impl BotProfile {
     /// Mean of the 1v1 and 2v2 ratings of [`TOURNAMENT_ROUND`].
     pub fn elo(self) -> u32 {
         match self {
-            Self::OpusMed => 2030,
-            Self::CarbonMed => 1839,
-            Self::SonnetHigh => 1830,
-            Self::NeonHigh => 1585,
+            Self::OpusMed => 1923,
+            Self::NeonHigh => 1896,
+            Self::SonnetHigh => 1852,
+            Self::CarbonMed => 1785,
         }
     }
 
