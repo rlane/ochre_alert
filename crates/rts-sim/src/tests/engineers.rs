@@ -232,6 +232,35 @@ fn building_repair_rate_35hps_coop_scaling_credit_cost_and_broke_half_speed() {
         "broke repair must be free, credits changed to {}",
         w.players[0].credits
     );
+
+    // 4. Combat-repair throttle: external repair runs at 40% speed for 3.0s after taking damage,
+    //    then resumes 100% speed once out of fire.
+    w.players[0].credits = 500.0;
+    let bi_uf = w.buildings.index_of(bid).unwrap();
+    w.buildings.time_since_damaged[bi_uf] = 0.0;
+    let hp_before_uf = w.buildings.hp[bi_uf];
+    for _ in 0..20 {
+        w.step();
+    }
+    let uf_gained = w.buildings.hp[w.buildings.index_of(bid).unwrap()] - hp_before_uf;
+    let expected_uf =
+        defaults().repair.building_per_sec * 1.5 * defaults().repair.under_fire_mult;
+    assert!(
+        (uf_gained - expected_uf).abs() < 1.0,
+        "under-fire building repair should be throttled to {expected_uf:.2} HP/s, got {uf_gained:.2}"
+    );
+    for _ in 0..50 {
+        w.step();
+    }
+    let hp_after_cool = w.buildings.hp[w.buildings.index_of(bid).unwrap()];
+    for _ in 0..20 {
+        w.step();
+    }
+    let recovered = w.buildings.hp[w.buildings.index_of(bid).unwrap()] - hp_after_cool;
+    assert!(
+        (recovered - defaults().repair.building_per_sec * 1.5).abs() < 1.0,
+        "after under_fire_delay, full repair speed should resume, got {recovered:.2}"
+    );
 }
 
 #[test]

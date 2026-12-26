@@ -57,13 +57,46 @@ pub fn cleanup_destroyed_entities(
         buildings.swap_remove(bi);
     }
 
-    // Whoever is in a helicopter goes down with it.
+    // When a helicopter crashes, passengers survive at `crash_survivor_hp` on nearby passable
+    // ground (or perish if `crash_survivor_hp <= 0` or over deep water with no nearby landing).
     for ui in 0..units.len() {
         if units.hp[ui] <= 0.0 && !units.passengers[ui].is_empty() {
-            for id in std::mem::take(&mut units.passengers[ui]) {
-                if let Some(pi) = units.index_of(id) {
+            let hx = units.pos_x[ui];
+            let hz = units.pos_z[ui];
+            let h_heading = units.hull_heading[ui];
+            let survivor_share = vars.helicopter.crash_survivor_hp;
+            let passengers = std::mem::take(&mut units.passengers[ui]);
+            for (slot, id) in passengers.into_iter().enumerate() {
+                let Some(pi) = units.index_of(id) else {
+                    continue;
+                };
+                if survivor_share <= 0.0 {
                     units.hp[pi] = 0.0;
+                    continue;
                 }
+                let pkind = UnitKind::from_u8(units.kind[pi]).unwrap_or(UnitKind::Infantry);
+                let ang = slot as f32 * 1.05 + h_heading;
+                let rx = (hx + 2.2 * ang.cos()).clamp(2.5, terrain.width as f32 - 2.5);
+                let rz = (hz + 2.2 * ang.sin()).clamp(2.5, terrain.height as f32 - 2.5);
+                let (px, pz) = terrain.find_nearest_passable(pkind, rx, rz, 6);
+                if !terrain.is_terrain_passable(pkind, px, pz) || (px - hx).hypot(pz - hz) > 8.0 {
+                    units.hp[pi] = 0.0;
+                    continue;
+                }
+                units.pos_x[pi] = px;
+                units.pos_z[pi] = pz;
+                units.pos_y[pi] = terrain.sample_height(px, pz);
+                units.target_x[pi] = px;
+                units.target_z[pi] = pz;
+                units.vel_x[pi] = 0.0;
+                units.vel_z[pi] = 0.0;
+                units.stationary_sec[pi] = 0.0;
+                units.time_since_damaged[pi] = 0.0;
+                units.transport_id[pi] = 0;
+                units.order_queue[pi].clear();
+                units.flags[pi] &= !(UNIT_FLAG_DOCKED | UNIT_FLAG_HOLD_FIRE | UNIT_COVER_FLAGS);
+                let cap_hp = (units.max_hp[pi] * survivor_share).max(1.0);
+                units.hp[pi] = units.hp[pi].min(cap_hp).max(1.0);
             }
         }
     }

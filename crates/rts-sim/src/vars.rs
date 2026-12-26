@@ -143,6 +143,7 @@ var_structs! {
         land_time: f32,
         takeoff_time: f32,
         board_time: f32,
+        crash_survivor_hp: f32,
     }
     CoverVars {
         fortified_mult: f32,
@@ -182,6 +183,8 @@ var_structs! {
         helipad_per_sec: f32,
         cost: f32,
         factory_cost: f32,
+        under_fire_delay: f32,
+        under_fire_mult: f32,
         broke_credits: f32,
         broke_mult: f32,
     }
@@ -525,14 +528,16 @@ pub(crate) fn limits(path: &str) -> (f64, f64) {
         | "ready_rack_refill_time" => (0.05, 3000.0),
         "capture_hold_time" => (0.0, 3000.0),
         // The simulation stops counting at 60 seconds.
-        "regen_delay" | "inside_delay" => (0.0, 60.0),
+        "regen_delay" | "inside_delay" | "under_fire_delay" => (0.0, 60.0),
         "empty_rack_reload_mult" => (0.01, 100.0),
         "garrison_reach" => (0.0, 10.0),
         "tank_max"
         | "garrison_max"
         | "regen_max"
         | "collapse_hp"
+        | "crash_survivor_hp"
         | "factory_cost"
+        | "under_fire_mult"
         | "bullet_garrison_chance"
         | "blast_garrison_chance" => (0.0, 1.0),
         "move_slow" => (0.0, 0.95),

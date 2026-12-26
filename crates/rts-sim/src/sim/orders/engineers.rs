@@ -475,8 +475,15 @@ impl World {
             max_hp
         };
         if self.buildings.hp[bi] < cap_hp {
+            let under_fire_mult =
+                if self.buildings.time_since_damaged[bi] < self.vars.repair.under_fire_delay {
+                    self.vars.repair.under_fire_mult
+                } else {
+                    1.0
+                };
             let hp_per_sec = self.vars.repair.building_per_sec
-                * engineer_building_repair_mult(engineers as usize);
+                * engineer_building_repair_mult(engineers as usize)
+                * under_fire_mult;
             let gain = crew_repair_hp(
                 &self.vars.repair,
                 &mut self.players,

@@ -189,7 +189,7 @@ fn sending_the_helicopter_away_cancels_boarding() {
 }
 
 #[test]
-fn passengers_die_with_their_helicopter() {
+fn passengers_survive_helicopter_crash_on_land_at_35_percent_hp_and_drown_over_water() {
     let mut w = new_open_arena();
     let (heli, squad) = loaded_helicopter(&mut w, 100.0, 100.0, 4);
     // Keep the player in the match.
@@ -198,9 +198,43 @@ fn passengers_die_with_their_helicopter() {
     let i = w.units.index_of(heli).unwrap();
     w.units.hp[i] = 0.0;
     w.step();
-    assert!(squad.iter().all(|&id| w.units.index_of(id).is_none()));
-    assert_eq!(w.players[0].unit_count, supply - 4 - 4);
-    assert_eq!(w.players[0].units_lost, 5);
+    // Only the helicopter is lost; all 4 passengers survive on the ground at 35% HP.
+    assert_eq!(w.players[0].unit_count, supply - 4);
+    assert_eq!(w.players[0].units_lost, 1);
+    for &id in &squad {
+        let pi = w
+            .units
+            .index_of(id)
+            .expect("passenger should survive crash on passable ground");
+        assert_eq!(w.units.flags[pi] & UNIT_FLAG_DOCKED, 0);
+        assert_eq!(w.units.transport_id[pi], 0);
+        let expected_hp = w.units.max_hp[pi] * defaults().helicopter.crash_survivor_hp;
+        assert!(
+            (w.units.hp[pi] - expected_hp).abs() < 0.1,
+            "expected survivor HP {expected_hp:.1}, got {:.1}",
+            w.units.hp[pi]
+        );
+    }
+
+    // Over deep water (no passable land within 8 tiles), passengers still perish with the wreck.
+    let mut ww = new_open_arena();
+    let (heli2, squad2) = loaded_helicopter(&mut ww, 100.0, 100.0, 2);
+    spawn(&mut ww, UnitKind::Engineer, 0, 30.0, 30.0);
+    for z in 140..175 {
+        for x in 140..175 {
+            let idx = ww.terrain.index(x, z);
+            ww.terrain.cells[idx] = TerrainCell::Water as u8;
+            if idx < ww.terrain.river_sdf.len() {
+                ww.terrain.river_sdf[idx] = -5.0;
+            }
+        }
+    }
+    let hi2 = ww.units.index_of(heli2).unwrap();
+    ww.units.pos_x[hi2] = 158.0;
+    ww.units.pos_z[hi2] = 158.0;
+    ww.units.hp[hi2] = 0.0;
+    ww.step();
+    assert!(squad2.iter().all(|&id| ww.units.index_of(id).is_none()));
 }
 
 #[test]

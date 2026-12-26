@@ -285,6 +285,7 @@ passengers = 6               # infantry and engineers, at most 7
 land_time = 1.0
 takeoff_time = 0.5
 board_time = 0.25            # for each passenger to get in or out
+crash_survivor_hp = 0.35     # share of full health left to passengers when their helicopter crashes
 
 [cover]
 fortified_mult = 0.34        # damage taken by fortified infantry
@@ -331,6 +332,8 @@ factory_per_sec = 50.0       # for a tank in a factory
 helipad_per_sec = 50.0       # for a helicopter on a helipad
 cost = 0.18                  # price of repairing all health, as a share of what the thing costs
 factory_cost = 0.25          # price of docked factory tank repair, as a share of tank cost
+under_fire_delay = 3.0       # seconds after taking damage that external building repair is slowed
+under_fire_mult = 0.4        # share of external building repair speed while under fire
 broke_credits = 50.0         # players with less than this repair for free, but slower
 broke_mult = 0.5             # how much slower
 
