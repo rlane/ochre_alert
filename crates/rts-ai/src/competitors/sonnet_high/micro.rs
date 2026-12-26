@@ -197,8 +197,14 @@ impl Army {
             obs.find_nearest_fair_passable(UnitKind::Infantry, screen.0, screen.1, 8);
         settle(orders, inf_march, screen.0, screen.1, 7.0);
         let guns = if self.solo { heard_guns(intel, &tank_march) } else { None };
-        let (tx, tz) = guns.unwrap_or(goal);
-        settle(orders, tank_march, tx, tz, 8.0);
+        match guns {
+            Some((x, z)) => settle(orders, tank_march, x, z, 8.0),
+            // Waiting armor shows its thick front to the enemy.
+            None if !striking && !defending && !tank_march.is_empty() => {
+                orders.line(obs, &tank_march, goal, dz.atan2(dx));
+            }
+            None => settle(orders, tank_march, goal.0, goal.1, 8.0),
+        }
     }
 
     #[allow(clippy::too_many_arguments)]

@@ -164,6 +164,14 @@ impl TacticalMemory {
         true
     }
 
+    /// Whether the army still waits for the rival's wave to break on our spotted gun line. A teammate
+    /// who has left is not left alone.
+    pub fn lies_in_wait(&self, obs: &BotObservation<'_>) -> bool {
+        let hold = if has_team(obs) { self.params.team_hold_sec } else { self.params.hold_sec };
+        let lead = self.enemy_killed_value - self.my_lost_value - self.ally_lost_value;
+        (obs.tick as f32) < hold * 20.0 && lead < self.params.strike_edge && !ally_attacks(obs, 240)
+    }
+
     /// Whether the reserve leaves now, as a new wave or to reinforce the active one.
     fn should_launch(&self, obs: &BotObservation<'_>, f: &Forces<'_>, need: f32) -> bool {
         let total = f.reserve_power + f.wave_power + f.ally_power;
@@ -173,6 +181,9 @@ impl TacticalMemory {
         }
         // Never launch a new wave while our own base is still being raided: defend first.
         if base_raided(obs) || !has_complete(obs, BuildingKind::Factory) {
+            return false;
+        }
+        if self.lies_in_wait(obs) {
             return false;
         }
         let tanks = of_kind(&obs.my_units, UnitKind::Tank).filter(|u| !self.is_attacker(u.id)).count();

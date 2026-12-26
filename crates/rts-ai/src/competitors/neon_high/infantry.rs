@@ -115,14 +115,15 @@ fn micro_infantry_support_and_siege(obs: &BotObservation<'_>, mem: &TacticalMemo
             };
             let (dx, dz) = (obj_x - tcx, obj_z - tcz);
             let d = (dx * dx + dz * dz).sqrt().max(1.0);
-            if d > 20.0 && d < 160.0 {
+            if d > 16.0 && d < 210.0 {
                 let (fx, fz) = (dx / d, dz / d);
-                let lead = (d - 20.0).clamp(18.0, 25.0);
-                let (rx, rz) = clamp_pos(obs, tcx + fx * lead - fz * side * 11.0, tcz + fz * lead + fx * side * 11.0, 6.0);
+                // 20-26t ahead of Tanks + 27t Infantry vision = 47-53t vision for full >vision Tank cannon fire!
+                let lead = if is_atk { (d - 22.0).clamp(19.0, 25.0) } else { (d - 24.0).clamp(20.0, 26.0) };
+                let (rx, rz) = clamp_pos(obs, tcx + fx * lead - fz * side * 13.0, tcz + fz * lead + fx * side * 13.0, 6.0);
                 // Snap stealth spotters into nearby Forest (3.2t detect) or Crops (12t detect) for hidden >vision Tank fire!
-                let (sx, sz) = find_stealth_cover_near(obs, rx, rz, 9)
+                let (sx, sz) = find_stealth_cover_near(obs, rx, rz, 16)
                     .unwrap_or_else(|| obs.find_nearest_fair_passable(UnitKind::Infantry, rx, rz, 6));
-                if !in_r_le(inf.x, inf.z, sx, sz, 7.0) && ((!inf.is_busy && since >= 28) || (since >= 64 && !mem.moved_near_recently(inf.id, sx, sz, 7.0))) {
+                if !in_r_le(inf.x, inf.z, sx, sz, 7.5) && ((!inf.is_busy && since >= 28) || (since >= 70 && !mem.moved_near_recently(inf.id, sx, sz, 7.5))) {
                     push_move(out_cmds, CommandPriority::TacticalMicro, obs.player_id, vec![inf.id], sx, sz);
                 }
                 return true;
@@ -228,22 +229,32 @@ pub fn micro_infantry(obs: &BotObservation<'_>, mem: &mut TacticalMemory, params
     let atk_tanks: Vec<ObservedUnit> = field_tanks.iter().copied().filter(|u| mem.is_attacker(u.id)).collect();
     let (ox, oz) = mem.mirrored_enemy_corner(obs);
     let active_tanks = if !atk_tanks.is_empty() { &atk_tanks } else { &field_tanks };
-    let tank_centroid = (active_tanks.len() >= 2).then(|| vanguard_tank_centroid(active_tanks, ox, oz)).flatten();
+    // Deploy stealth pickets ahead of midfield as soon as Factory is up (even before 2 Tanks spawn!) so Tanks never roll out blind.
+    let (cx_map, cz_map) = (obs.map_width as f32 * 0.5, obs.map_height as f32 * 0.5);
+    let pre_tank_anchor = (has_fac && !mem.intel.own_under_attack && infantry.len() >= 3)
+        .then(|| (hx + (cx_map - hx) * 0.58, hz + (cz_map - hz) * 0.58));
+    let tank_centroid = (active_tanks.len() >= 2)
+        .then(|| vanguard_tank_centroid(active_tanks, ox, oz))
+        .flatten()
+        .or(pre_tank_anchor);
     let spotter_ids: Vec<(u32, f32)> = tank_centroid.map_or_else(Vec::new, |(tcx, tcz)| {
         let heli_spot = obs.my_units.iter().any(|u| u.kind == UnitKind::Helicopter && in_r(u.x, u.z, tcx, tcz, 42.0));
         if heli_spot { return Vec::new(); }
         let want_atk = !atk_tanks.is_empty();
+        let mobile_cnt = infantry.iter().filter(|u| !u.is_fortified() && !u.is_fortifying() && mem.scout_unit_id != Some(u.id) && mem.scout_unit_id_2 != Some(u.id)).count();
         let mut cands: Vec<&ObservedUnit> = infantry.iter()
-            .filter(|u| mem.is_attacker(u.id) == want_atk && !u.is_fortified() && !u.is_fortifying()
-                && mem.scout_unit_id != Some(u.id) && mem.scout_unit_id_2 != Some(u.id) && in_r(u.x, u.z, tcx, tcz, 52.0))
+            .filter(|u| (!want_atk || mem.is_attacker(u.id)) && !u.is_fortifying() && (mobile_cnt < 2 || !u.is_fortified())
+                && mem.scout_unit_id != Some(u.id) && mem.scout_unit_id_2 != Some(u.id) && in_r(u.x, u.z, tcx, tcz, 90.0))
             .collect();
         // Prefer keeping existing HoldFire spotters sticky so HoldFire does not flicker and burn APM!
         cands.sort_by(|a, b| {
-            let sa = dist(a.x, a.z, tcx, tcz) - if a.is_hold_fire() { 24.0 } else { 0.0 };
-            let sb = dist(b.x, b.z, tcx, tcz) - if b.is_hold_fire() { 24.0 } else { 0.0 };
+            let sa = dist(a.x, a.z, tcx, tcz) - if a.is_hold_fire() { 60.0 } else { 0.0 } + if a.is_fortified() { 18.0 } else { 0.0 };
+            let sb = dist(b.x, b.z, tcx, tcz) - if b.is_hold_fire() { 60.0 } else { 0.0 } + if b.is_fortified() { 18.0 } else { 0.0 };
             sa.total_cmp(&sb)
         });
-        cands.into_iter().take(2).enumerate().map(|(i, u)| (u.id, if i == 0 { 1.0 } else { -1.0 })).collect()
+        let n_spot = if active_tanks.len() < 2 { 2 } else if infantry.len() >= 5 { 3 } else { 2 };
+        let offsets = [0.0_f32, 1.0, -1.0];
+        cands.into_iter().take(n_spot).enumerate().map(|(i, u)| (u.id, offsets[i])).collect()
     });
 
     let mut forest_used: Vec<bool> = mem.home_forest_spots.iter().map(|&(fx, fz)| infantry.iter().any(|u| in_r(u.x, u.z, fx, fz, 2.8))).collect();
@@ -273,12 +284,12 @@ pub fn micro_infantry(obs: &BotObservation<'_>, mem: &mut TacticalMemory, params
         }
         let is_spotter = spotter_ids.iter().any(|&(id, _)| id == inf.id);
         let aa_urg = obs.enemy_units.iter().any(|e| e.kind == UnitKind::Helicopter && in_r_le(inf.x, inf.z, e.x, e.z, 28.0));
-        let close_inf_threat = obs.enemy_units.iter().any(|e| e.kind == UnitKind::Infantry && in_r(inf.x, inf.z, e.x, e.z, 14.5));
-        // Only enable HoldFire when a forward spotter is actually inside stealth cover (Forest/Crops) with cooldown hysteresis
-        // so we get stealth >vision spotting without burning APM toggling HoldFire every tick!
-        let want_stealth = is_spotter && in_cover && has_fac && !mem.intel.own_under_attack && !aa_urg && !close_inf_threat;
-        if want_stealth && !inf.is_hold_fire() && since >= 48 { hf_on.push(inf.id); }
-        else if !want_stealth && inf.is_hold_fire() && (aa_urg || close_inf_threat || since >= 48) { hf_off.push(inf.id); }
+        let close_inf_threat = obs.enemy_units.iter().any(|e| e.kind == UnitKind::Infantry && in_r(inf.x, inf.z, e.x, e.z, 13.0));
+        // Enable HoldFire ONCE on dedicated stealth spotters with long hysteresis so HF never spams APM.
+        let want_stealth = is_spotter && has_fac && !mem.intel.own_under_attack && !aa_urg && !close_inf_threat;
+        let must_fire = aa_urg || mem.intel.own_under_attack || (close_inf_threat && !in_cover);
+        if want_stealth && !inf.is_hold_fire() && since >= 80 { hf_on.push(inf.id); }
+        else if must_fire && inf.is_hold_fire() && (aa_urg || since >= 48) { hf_off.push(inf.id); }
 
         if inf.is_fortified() || inf.is_fortifying() {
             let regroup_fwd = !is_atk && obs.tick < mem.regroup_until_tick && !in_r(inf.x, inf.z, hx, hz, 52.0);
@@ -287,16 +298,11 @@ pub fn micro_infantry(obs: &BotObservation<'_>, mem: &mut TacticalMemory, params
                 || obs.civilian_buildings.iter().any(|c| c.team != obs.team_id && mem.contested_civ_buildings.contains_key(&c.id) && in_r(inf.x, inf.z, c.x, c.z, 28.0 + civ_rad(c))));
             let raided_oor = (mem.intel.own_under_attack || !mem.bldg_under_fire_until.is_empty()) && !in_range;
             let on_post = in_r(inf.x, inf.z, stg_tgt.0, stg_tgt.1, 22.0) || in_cover;
-            if in_range || (!is_atk && !regroup_fwd && on_post && !mem.intel.ally_under_attack && !raided_oor) { continue; }
+            if in_range || (!is_spotter && !is_atk && !regroup_fwd && on_post && !mem.intel.ally_under_attack && !raided_oor) { continue; }
             fort_cnt = fort_cnt.saturating_sub(1);
         }
-        // Stealth spotter hidden in Forest/Crops stays hidden instead of blowing cover; exposed Infantry fortify at 33.5t!
-        let stealth_safe_cover = want_stealth && match cell {
-            TerrainCell::Forest => near_tank_d2.is_none_or(|d2| d2 > 7.5 * 7.5),
-            TerrainCell::Crops => near_tank_d2.is_none_or(|d2| d2 > 14.5 * 14.5),
-            _ => false,
-        };
-        let at_urg = !stealth_safe_cover && near_tank_d2.is_some_and(|d2| d2 <= 33.5 * 33.5) && (!is_atk || fort_cnt < ((infantry.len() * 3) / 4).max(2));
+        // Dedicated stealth spotters never fortify-loop on open ground; non-spotter Infantry fortify at 33.5t vs Tanks!
+        let at_urg = !is_spotter && near_tank_d2.is_some_and(|d2| d2 <= 33.5 * 33.5) && (!is_atk || fort_cnt < ((infantry.len() * 3) / 4).max(2));
         if aa_urg || at_urg {
             if since >= 20 { frt_urg.push(inf.id); fort_cnt += 1; }
             continue;

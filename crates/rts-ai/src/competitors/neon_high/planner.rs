@@ -85,9 +85,9 @@ fn compute_tech_reserve(obs: &BotObservation<'_>, mem: &TacticalMemory, next_bld
             } else if def.act_rush {
                 budget >= (cost - 650.0) && eng_cnt >= 1 && inf_cnt >= def.dyn_def_inf.min(11) && !crit_danger
             } else {
-                budget >= (cost - 550.0) && eng_cnt >= 1 && inf_cnt >= 2 && !crit_danger
+                budget >= (cost - 550.0) && eng_cnt >= 1 && (inf_cnt >= 2 || (inf_cnt >= 1 && budget >= cost - 420.0)) && !crit_danger
             };
-            let min_mid_inf = if mem.intel.enemy_inf_rush { if is_2v2 { 6 } else { 8 } } else { 2 };
+            let min_mid_inf = if mem.intel.enemy_inf_rush { if is_2v2 { 6 } else { 8 } } else if budget >= 1150.0 { 1 } else { 2 };
             let mid_lock = !def.act_rush && budget >= 850.0 && eng_cnt >= 2 && inf_cnt >= min_mid_inf && mem.intel.enemy_total_near_base < 3 * ts && !crit_danger;
             if have_def || close_lock || mid_lock { cost } else { 0.0 }
         }

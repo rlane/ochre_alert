@@ -7,6 +7,7 @@
 //! - `scout`   : frontier sweep over unexplored map cells.
 //! - `genes`   : tunable constants; `genome.json` holds their evolved values.
 //! - `army`    : gather / strike / retreat controller; with `micro` and `support`.
+//! - `picket`  : `HoldFire` spotters posted ahead of the holding line.
 //! - `thoughts`: what the bot says about its decisions; reads state only.
 //!
 //! Fair-play rules:
@@ -21,6 +22,7 @@ mod genes;
 mod intel;
 mod micro;
 mod orders;
+mod picket;
 mod production;
 mod scout;
 mod siting;

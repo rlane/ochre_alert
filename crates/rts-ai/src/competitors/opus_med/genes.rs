@@ -13,8 +13,6 @@ crate::gene::genes! {
         team_power_scale: f32 = 1.2, 0.8..=2.0;
         /// Break off when local enemy power exceeds ours by this factor.
         retreat_ratio: f32 = 1.2, 0.8..=2.0;
-        /// Marching Tanks turn aside only for local enemy power of at least this much.
-        divert_power: f32 = 6.0, 1.0..=20.0;
         /// How far ahead of the home Tank line the two Infantry pickets dig in.
         picket_lead: f32 = 24.0, 12.0..=40.0;
         /// Charge unseen guns while they number at most this many per healthy Tank of ours.
@@ -25,10 +23,12 @@ crate::gene::genes! {
         press_margin: f32 = 1.6, 1.1..=2.4;
         /// Second of the match from which teams attack at even strength, to leave time to finish.
         team_parity_sec: f32 = 850.0, 600.0..=1080.0;
-        /// Own Tanks from which on credits for an artillery barrage are held back.
-        chest_tanks: usize = 18, 4..=24;
-        /// Most Tanks we build; the money beyond that goes into Infantry.
-        tank_cap: usize = 32, 18..=34;
+        /// Second of a duel until which the army lets the rival attack first.
+        hold_sec: f32 = 1300.0, 600.0..=1500.0;
+        /// The same for team games.
+        team_hold_sec: f32 = 1000.0, 600.0..=1400.0;
+        /// Lead in destroyed combat power that ends the wait: their wave is broken, strike back.
+        strike_edge: f32 = 25.0, 5.0..=60.0;
     }
 }
 

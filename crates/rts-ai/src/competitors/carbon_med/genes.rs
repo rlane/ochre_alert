@@ -6,11 +6,11 @@
 crate::gene::genes! {
     pub struct Params {
         /// Minimum Tanks required before launching a main ground offensive wave.
-        wave_min_tanks: usize = 6, 3..=11;
+        wave_min_tanks: usize = 6, 3..=14;
         /// Extra army power margin over estimated enemy force required to launch a wave.
-        wave_power_lead: usize = 5, 0..=14;
+        wave_power_lead: usize = 5, 0..=18;
         /// Local enemy-to-friendly power ratio that triggers a tactical regroup pullback.
-        retreat_power_ratio: f32 = 1.04, 0.90..=1.30;
+        retreat_power_ratio: f32 = 1.04, 0.90..=1.42;
         /// Healthy-Tank retention fraction of wave peak below which an outgunned wave retreats.
         wave_keep_frac: f32 = 0.62, 0.44..=0.76;
         /// Cooldown ticks spent consolidating with reinforcements after breaking off a push.

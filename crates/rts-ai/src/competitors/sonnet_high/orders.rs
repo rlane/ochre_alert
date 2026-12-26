@@ -15,6 +15,8 @@ pub enum Intent {
     Work(u32),
     Fortify(bool),
     Dock(u32),
+    /// A slot in a battle line centered on this point.
+    Line(f32, f32),
 }
 
 enum Effect {
@@ -68,6 +70,14 @@ impl Orders {
                     age >= 24
                 } else {
                     age >= 50 && !u.is_busy && dist(u.x, u.z, bx, bz) > 5.0
+                }
+            }
+            // Slots lie away from the center, so only a moved line or a straggler is re-told.
+            (Intent::Line(ax, az), Intent::Line(bx, bz)) => {
+                if dist(ax, az, bx, bz) > 6.0 {
+                    age >= 40
+                } else {
+                    age >= 200 && !u.is_busy && dist(u.x, u.z, bx, bz) > 24.0
                 }
             }
             (Intent::Attack(a), Intent::Attack(b)) if a == b => age >= 40 && !u.is_busy,
@@ -140,6 +150,32 @@ impl Orders {
             unit_ids: ids.clone(),
             x,
             z,
+            shift_queue: false,
+        };
+        self.push_units(CommandPriority::ArmyMovement, cmd, ids, intent);
+    }
+
+    /// Draws units up abreast at a point, hulls facing `facing` (radians, 0 is east).
+    pub fn line(
+        &mut self,
+        obs: &BotObservation<'_>,
+        units: &[&ObservedUnit],
+        (x, z): (f32, f32),
+        facing: f32,
+    ) {
+        let intent = Intent::Line(x, z);
+        if self.stale_ids(units, intent, obs.tick).is_empty() {
+            return;
+        }
+        // The whole line is redrawn together, or a few would be squeezed into its center.
+        let ids: Vec<u32> = units.iter().map(|u| u.id).collect();
+        let cmd = PlayerCommand::FormationMove {
+            player_id: obs.player_id,
+            unit_ids: ids.clone(),
+            center_x: x,
+            center_z: z,
+            facing_rad: facing,
+            spacing: 4.5,
             shift_queue: false,
         };
         self.push_units(CommandPriority::ArmyMovement, cmd, ids, intent);
@@ -222,6 +258,19 @@ impl Orders {
             shift_queue: false,
         };
         self.push_units(CommandPriority::CriticalSurvival, cmd, ids, intent);
+    }
+
+    /// Stops or resumes firing. The unit's own flag says whether it took, so nothing is recorded.
+    pub fn hold_fire(&mut self, obs: &BotObservation<'_>, units: &[&ObservedUnit], enable: bool) {
+        if units.is_empty() {
+            return;
+        }
+        let cmd = PlayerCommand::HoldFire {
+            player_id: obs.player_id,
+            unit_ids: units.iter().map(|u| u.id).collect(),
+            enable: Some(enable),
+        };
+        self.push_units(CommandPriority::TacticalMicro, cmd, Vec::new(), Intent::Fortify(enable));
     }
 
     /// Send damaged Tanks into a Factory for full repair.

@@ -139,6 +139,7 @@ const LINES: Script = &[
             "Forward to the middle ground. Let them walk into our evening.",
             "We pitch our line where the two roads of the war cross.",
             "Not their gate, not our hearth: the wide field between.",
+            "Quiet ones go ahead into the grass; the iron waits in a row behind.",
     ]),
     ("derrick_lost", &[
             "The derrick bows to another flag tonight.",

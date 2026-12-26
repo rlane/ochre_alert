@@ -46,12 +46,12 @@ fn try_call_artillery(obs: &BotObservation<'_>, mem: &TacticalMemory, home_x: f3
         if e.kind.is_air() || e.is_moving() || obs.fow_at(e.x, e.z) != FowState::Visible { continue; }
         let (mut val, mut cx, mut cz, mut cnt) = (0.0_f32, 0.0_f32, 0.0_f32, 0usize);
         for o in &obs.enemy_units {
-            if !o.kind.is_air() && !o.is_moving() && dist_sq(e.x, e.z, o.x, o.z) <= 10.0 * 10.0 {
-                let w = match o.kind { UnitKind::Infantry if o.is_fortified() => 26.0, UnitKind::Tank => 24.0, UnitKind::Engineer if o.is_working() => 20.0, _ => 0.0 };
+            if !o.kind.is_air() && !o.is_moving() && dist_sq(e.x, e.z, o.x, o.z) <= 10.5 * 10.5 {
+                let w = match o.kind { UnitKind::Tank => 32.0, UnitKind::Infantry if o.is_fortified() => 26.0, UnitKind::Engineer if o.is_working() => 20.0, _ => 0.0 };
                 if w > 0.0 { val += w; cx += o.x; cz += o.z; cnt += 1; }
             }
         }
-        if cnt >= 4 && val >= 92.0 {
+        if cnt >= 3 && val >= 92.0 {
             (cx, cz) = (cx / cnt as f32, cz / cnt as f32);
             if obs.fow_at(cx, cz) == FowState::Visible && !ally_pinged(cx, cz) && friendly_safe(cx, cz, FowState::Visible) && best_arty.is_none_or(|b| val > b.0) {
                 best_arty = Some((val, cx, cz));

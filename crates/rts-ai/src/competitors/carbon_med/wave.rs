@@ -124,7 +124,7 @@ pub fn refresh_wave_controller(mem: &mut TacticalMemory, obs: &BotObservation<'_
     let (mut reserve_ids, mut inf_reserve_ids) = (Vec::new(), Vec::new());
     let (mut total_inf, mut total_tanks, mut reserve_tanks, mut total_helis, mut total_pwr, mut reserve_pwr) = (0usize, 0usize, 0usize, 0usize, 0usize, 0usize);
     for u in &obs.my_units {
-        if u.is_garrisoned() || u.is_docked() || mem.docking_vehicles.contains_key(&u.id) || Some(u.id) == mem.spotter_id || Some(u.id) == mem.sweeper_2_id || Some(u.id) == mem.observer_id { continue; }
+        if u.is_garrisoned() || u.is_docked() || mem.docking_vehicles.contains_key(&u.id) || mem.raid_tank_ids.contains(&u.id) || Some(u.id) == mem.spotter_id || Some(u.id) == mem.sweeper_2_id || Some(u.id) == mem.picket_3_id || Some(u.id) == mem.observer_id { continue; }
         let p = match u.kind {
             UnitKind::Infantry => { total_inf += 1; 1 }
             UnitKind::Tank => { total_tanks += 1; 4 }
@@ -141,7 +141,7 @@ pub fn refresh_wave_controller(mem: &mut TacticalMemory, obs: &BotObservation<'_
     }
     if reserve_ids.is_empty() && inf_reserve_ids.is_empty() { return; }
 
-    let near_cap = obs.effective_supply_used() * 4 >= (obs.economy.unit_cap as usize) * 3;
+    let near_cap = obs.effective_supply_used() * 40 >= (obs.economy.unit_cap as usize) * 37;
     let small_map = obs.map_width.min(obs.map_height) <= 210;
     let enemy_air = mem.enemy_has_active_air(obs.tick);
     let committed_heavy = obs.my_units.iter().filter(|u| mem.committed_attackers.contains(&u.id) && matches!(u.kind, UnitKind::Tank | UnitKind::Helicopter)).count();

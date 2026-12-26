@@ -179,13 +179,13 @@ impl Scouts {
                 self.lost = self.lost.saturating_add(1);
                 self.resend_at[flank] = obs.tick + RESEND_TICKS * u32::from(self.lost);
             }
-            // Infantry #1 sweeps our half for Derricks; a second sweeper follows a screen.
+            // One sweeper per flank from the start: a Derrick pays only once it has been seen.
             let needed = if flank == 0 {
                 1
             } else if intel.enemy_infantry() >= 4 || intel.rush {
                 6
             } else {
-                3
+                2
             };
             if intel.hot {
                 self.ids[flank] = None;

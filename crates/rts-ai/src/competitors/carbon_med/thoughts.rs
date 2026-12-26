@@ -20,6 +20,7 @@ pub struct Mind {
     rushed: bool,
     saving_factory: bool,
     recalling: bool,
+    raiding_derrick: bool,
 }
 
 /// Stores `now` and reports whether it differs from before.
@@ -37,6 +38,7 @@ impl Mind {
             rushed: false,
             saving_factory: false,
             recalling: false,
+            raiding_derrick: false,
         }
     }
 
@@ -85,6 +87,12 @@ impl Mind {
             shifts.push(Draft::new(
                 "base_recall",
                 format!("recalling {} tanks, threat {:.1}", mem.recalling_tank_ids.len(), mem.base_intruder_pwr),
+            ));
+        }
+        if edge(&mut self.raiding_derrick, mem.raid_derrick_id.is_some() && !mem.raid_tank_ids.is_empty()) && self.raiding_derrick {
+            shifts.push(Draft::new(
+                "derrick_raid",
+                format!("escorting derrick steal with {} raid tanks", mem.raid_tank_ids.len()),
             ));
         }
         if let Some(change) = self.wave.update(
@@ -202,6 +210,11 @@ const LINES: Script = &[
             "Headquarters is under fire. Recalling the armored division at once.",
             "Protect the plant! Assets mean nothing if the office burns.",
             "Emergency board meeting at home base. All tanks report back.",
+    ]),
+    ("derrick_raid", &[
+            "Foreclosing on an exposed oil well. Sending two tanks and an auditor.",
+            "That derrick lacks proper security. Dispatching an armored repo team.",
+            "Acquiring a neglected well on the flank. Pure arbitrage.",
     ]),
     ("early", &[
             "Groundbreaking ceremony underway. Please admire the Barracks.",

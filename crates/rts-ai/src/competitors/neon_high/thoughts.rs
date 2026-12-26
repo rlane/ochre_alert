@@ -20,6 +20,7 @@ pub struct Mind {
     rushed: bool,
     saving_helipad: bool,
     ally_pushing: bool,
+    raiding_derrick: bool,
 }
 
 /// Stores `now` and reports whether it differs from before.
@@ -37,6 +38,7 @@ impl Mind {
             rushed: false,
             saving_helipad: false,
             ally_pushing: false,
+            raiding_derrick: false,
         }
     }
 
@@ -82,6 +84,13 @@ impl Mind {
             shifts.push(Draft::new(
                 "ally_push",
                 format!("attack ping, own {}", report.mine),
+            ));
+        }
+        let raiding = mem.raid_derrick_id.is_some() && !mem.raid_tank_ids.is_empty();
+        if edge(&mut self.raiding_derrick, raiding) && self.raiding_derrick {
+            shifts.push(Draft::new(
+                "derrick_raid",
+                format!("detaching {} tanks for oil raid", mem.raid_tank_ids.len()),
             ));
         }
         if let Some(change) = self.wave.update(
@@ -199,6 +208,11 @@ const LINES: Script = &[
             "Our teammate is calling the play! Double-team, folks, double-team!",
             "Tag! We're in! Both squads going forward together!",
             "There's the signal from our partner! Teamwork, you love to see it!",
+    ]),
+    ("derrick_raid", &[
+            "Sneak play on the flank! Two tanks going hunting for enemy oil!",
+            "Look at that side detachment! We're going after their derricks, folks!",
+            "Oil heist in progress! Somebody guard the pumps, we're coming in hot!",
     ]),
     ("early", &[
             "Barracks first! A classic opener, and the hammers are swinging!",

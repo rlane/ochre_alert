@@ -37,16 +37,26 @@ impl TacticalMemory {
         let lat = if self.is_2v2() { if self.is_lead_2v2_slot(obs) { 8.5 } else { -8.5 } } else { 0.0 };
         if can_mid {
             let regrouping = obs.tick < self.regroup_until_tick;
-            let strong_pack = if self.is_2v2() { team_tanks >= 12 } else { my_tanks >= 7 };
-            let base_frac = if strong_pack { (params.midfield_stage_frac + 0.08).min(0.88) } else { params.midfield_stage_frac };
-            let mut frac = if regrouping { 0.44 } else if obs.tick >= 26400 { base_frac.max(0.92) } else { base_frac };
+            let small_map = obs.map_width.min(obs.map_height) <= 210;
+            let strong_pack = if self.is_2v2() { team_tanks >= 14 } else { my_tanks >= 7 };
+            let early_pack = if self.is_2v2() { team_tanks < 10 } else { my_tanks < 5 };
+            let mut base_frac = if early_pack {
+                params.midfield_stage_frac.min(if small_map { 0.56 } else { 0.68 })
+            } else if strong_pack {
+                let t_creep = ((obs.tick.saturating_sub(7000) as f32) / 16000.0).clamp(0.0, 0.12);
+                (params.midfield_stage_frac + 0.08 + t_creep).min(if small_map { 0.84 } else { 0.92 })
+            } else {
+                params.midfield_stage_frac.min(if small_map { 0.72 } else { 0.80 })
+            };
+            if obs.tick >= 26400 { base_frac = base_frac.max(0.92); }
+            let mut frac = if regrouping { 0.44 } else { base_frac };
             let (mut mx, mut mz) = (hx + dx * frac, hz + dz * frac);
             let en_mid = obs.enemy_units.iter().filter(|e| e.kind == UnitKind::Tank && in_r(e.x, e.z, mx, mz, 65.0)).count();
             if en_mid > team_tanks {
                 frac = 0.40;
                 mx = hx + dx * frac;
                 mz = hz + dz * frac;
-            } else if !regrouping {
+            } else if !regrouping && !early_pack {
                 // Pull staging slightly toward a nearby midfield Derrick to defend it and cover captures.
                 let (ox, oz) = self.mirrored_enemy_corner(obs);
                 if let Some(d_mid) = min_score(
@@ -118,28 +128,18 @@ impl TacticalMemory {
             }
         };
         let cs = if ew_spawn { if perp_z * s1 >= 0.0 { 1.0 } else { -1.0 } } else if perp_x * s1 >= 0.0 { 1.0 } else { -1.0 };
-        let corner_spawn = (hx - cx).abs() > obs.map_width as f32 * 0.22 && (hz - cz).abs() > obs.map_height as f32 * 0.22;
         let near_flank = mk(hx + fwd_x * nf + perp_x * s1 * nl, hz + fwd_z * nf + perp_z * s1 * nl);
-        let center_glimpse = mk(hx + fwd_x * 40.0, hz + fwd_z * 40.0);
-        if corner_spawn && !flip_flank && (!self.is_2v2() || self.is_lead_2v2_slot(obs)) {
-            [
-                center_glimpse,
-                near_flank,
-                corner_pt(cs),
-                mk(hx + fwd_x * ef + perp_x * s1 * el, hz + fwd_z * ef + perp_z * s1 * el),
-                wp1,
-                corner_pt(-cs),
-            ]
-        } else {
-            [
-                near_flank,
-                corner_pt(cs),
-                mk(hx + fwd_x * ef + perp_x * s1 * el, hz + fwd_z * ef + perp_z * s1 * el),
-                wp1,
-                corner_pt(-cs),
-                mk(cx - fwd_x * fb - perp_x * s1 * fl, cz - fwd_z * fb - perp_z * s1 * fl),
-            ]
-        }
+        let c_primary = corner_pt(cs);
+        let c_other = corner_pt(-cs);
+        let (c1, c2) = if dist(hx, hz, c_primary.0, c_primary.1) < 42.0 { (c_other, c_primary) } else { (c_primary, c_other) };
+        [
+            near_flank,
+            c1,
+            mk(hx + fwd_x * ef + perp_x * s1 * el, hz + fwd_z * ef + perp_z * s1 * el),
+            wp1,
+            c2,
+            mk(cx - fwd_x * fb - perp_x * s1 * fl, cz - fwd_z * fb - perp_z * s1 * fl),
+        ]
     }
 
     pub fn mirrored_enemy_corner(&self, obs: &BotObservation<'_>) -> (f32, f32) {
@@ -260,11 +260,18 @@ pub fn pick_ground_combat_target(obs: &BotObservation<'_>, mem: &TacticalMemory,
                     if en_t <= team_stg_tanks { return (et.x, et.z); }
                 }
             }
-            // Charge unseen Tank shells firing near our midfield staging pack instead of eating blind volleys.
+            // Push into unseen Tank shell noise when we have a full pack >= enemy estimate; only very small early packs (<5 / <8) step back!
             if let Some((sx, sz, t_seen)) = mem.recent_tank_shell_pos {
-                if obs.tick.saturating_sub(t_seen) <= 60 && my_stg_tanks >= 3 && in_r(stg.0, stg.1, sx, sz, 66.0) {
+                let min_charge = if mem.is_2v2() { 12 } else { 7 };
+                let step_back_cap = if mem.is_2v2() { 8 } else { 5 };
+                if obs.tick.saturating_sub(t_seen) <= 60 && in_r(stg.0, stg.1, sx, sz, 66.0) {
                     let en_t = obs.enemy_units.iter().filter(|e| e.kind == UnitKind::Tank && in_r(e.x, e.z, sx, sz, 52.0)).count();
-                    if en_t <= team_stg_tanks { return (sx, sz); }
+                    if team_stg_tanks >= min_charge && en_t <= team_stg_tanks && team_stg_tanks >= mem.enemy_tank_pack_est {
+                        return (sx, sz);
+                    } else if prefer_buildings && my_stg_tanks >= 1 && team_stg_tanks < step_back_cap {
+                        let (bx, bz) = super::helpers::step_along(obs, stg.0, stg.1, hx - sx, hz - sz, 1.0, 16.0, 8.0);
+                        return obs.find_nearest_fair_passable(UnitKind::Tank, bx, bz, 8);
+                    }
                 }
             }
         }

@@ -95,6 +95,12 @@ pub struct TacticalMemory {
     pub recent_tank_shell_pos: Option<(f32, f32, u32)>,
     pub enemy_tank_pack_est: usize,
     pub enemy_tank_pack_tick: u32,
+    pub enemy_tank_heading: BTreeMap<u32, (f32, f32, f32)>,
+    pub known_scrap_ids: BTreeSet<u32>,
+    pub prev_own_tank_count: usize,
+    pub recent_enemy_tank_kills: Vec<u32>,
+    pub raid_tank_ids: BTreeSet<u32>,
+    pub raid_derrick_id: Option<u32>,
     pub intel: EnemyIntel,
 }
 
@@ -197,12 +203,50 @@ impl TacticalMemory {
             obs.fow_at(rx, rz) != FowState::Visible || obs.enemy_buildings.iter().any(|eb| eb.kind.is_production() && in_r(eb.x, eb.z, rx, rz, 9.5))
         });
 
+        let mut fresh_tank_wrecks = 0usize;
         for s in &obs.visible_scrap {
             self.remembered_scrap.insert(s.id, (s.x, s.z, s.credit_value as u32, obs.tick));
+            if self.known_scrap_ids.insert(s.id) && s.credit_value >= 180 {
+                fresh_tank_wrecks += 1;
+            }
         }
         self.remembered_scrap.retain(|&sid, &mut (sx, sz, _, seen)| {
             obs.tick.saturating_sub(seen) <= 1600 && (obs.fow_at(sx, sz) != FowState::Visible || obs.visible_scrap.iter().any(|s| s.id == sid))
         });
+        let cur_own_tanks = obs.my_units.iter().filter(|u| u.kind == UnitKind::Tank).count();
+        let own_tanks_lost = self.prev_own_tank_count.saturating_sub(cur_own_tanks);
+        self.prev_own_tank_count = cur_own_tanks;
+        let est_enemy_kills = fresh_tank_wrecks.saturating_sub(own_tanks_lost);
+        if est_enemy_kills > 0 {
+            self.enemy_tank_pack_est = self.enemy_tank_pack_est.saturating_sub(est_enemy_kills);
+            for _ in 0..est_enemy_kills { self.recent_enemy_tank_kills.push(obs.tick); }
+        }
+        self.recent_enemy_tank_kills.retain(|&t| obs.tick.saturating_sub(t) <= 700);
+        // Track observed enemy Tank movement vectors so attackers can prioritize side/rear armor (1.15x/1.65x).
+        for e in obs.enemy_units.iter().filter(|e| e.kind == UnitKind::Tank) {
+            if let Some(&(px, pz, h)) = self.enemy_tank_heading.get(&e.id) {
+                let (dx, dz) = (e.x - px, e.z - pz);
+                if dx * dx + dz * dz >= 0.36 {
+                    self.enemy_tank_heading.insert(e.id, (e.x, e.z, dz.atan2(dx)));
+                } else {
+                    self.enemy_tank_heading.insert(e.id, (e.x, e.z, h));
+                }
+            } else {
+                let (hx, hz) = self.home(obs);
+                self.enemy_tank_heading.insert(e.id, (e.x, e.z, (hz - e.z).atan2(hx - e.x)));
+            }
+        }
+        if obs.tick % 160 == 0 {
+            let vis_ids: BTreeSet<u32> = obs.enemy_units.iter().filter(|e| e.kind == UnitKind::Tank).map(|e| e.id).collect();
+            self.enemy_tank_heading.retain(|id, _| vis_ids.contains(id));
+        }
+        self.raid_tank_ids.retain(|id| {
+            obs.my_units.iter().any(|u| u.id == *id && u.kind == UnitKind::Tank && !u.is_docked() && !self.docking_units.contains(id))
+        });
+        if self.raid_derrick_id.is_some_and(|did| obs.oil_derricks.iter().find(|d| d.id == did).is_none_or(|d| d.team == obs.team_id)) {
+            self.raid_derrick_id = None;
+            self.raid_tank_ids.clear();
+        }
         for e in obs.enemy_units.iter().filter(|e| e.kind != UnitKind::Engineer) {
             let key = ((e.x / 12.0) as i16, (e.z / 12.0) as i16);
             self.recent_enemy_combat.insert(key, (e.x, e.z, obs.tick));
@@ -240,7 +284,7 @@ impl TacticalMemory {
         if vis_tank_cluster >= self.enemy_tank_pack_est && vis_tank_cluster > 0 {
             self.enemy_tank_pack_est = vis_tank_cluster;
             self.enemy_tank_pack_tick = obs.tick;
-        } else if self.enemy_tank_pack_est > 0 && obs.tick.saturating_sub(self.enemy_tank_pack_tick) >= 400 {
+        } else if self.enemy_tank_pack_est > 0 && obs.tick.saturating_sub(self.enemy_tank_pack_tick) >= 220 {
             self.enemy_tank_pack_est = self.enemy_tank_pack_est.saturating_sub(1);
             self.enemy_tank_pack_tick = obs.tick;
         }

@@ -169,10 +169,14 @@ fn try_assign_scrap_or_derrick(obs: &BotObservation<'_>, mem: &TacticalMemory, e
             let in_death = mem.engineer_death_zones.iter().any(|&(zx, zz, _)| dist_sq(d.x, d.z, zx, zz) < 42.0 * 42.0 || dist_sq(mx, mz, zx, zz) < 34.0 * 34.0);
             let screened = has_t2 && has_fwd_tanks && (d.team == NEUTRAL_ID || obs.fow_at(d.x, d.z) != FowState::Unexplored)
                 && do2 >= dist_sq(vanguard_tcx, vanguard_tcz, opp_x, opp_z) * 0.90 && dist_sq(d.x, d.z, vanguard_tcx, vanguard_tcz) <= 74.0 * 74.0;
+            let is_raid_target = mem.raid_derrick_id == Some(d.id) && !mem.raid_tank_ids.is_empty();
             let safe_our_side = if !has_t2 { dh2 <= own_derrick_r * own_derrick_r && dh2 <= do2 * 0.98 }
-                else if d.team == NEUTRAL_ID { dh2 <= own_derrick_r * own_derrick_r && dh2 <= do2 * 1.28 }
-                else { dh2 <= (own_derrick_r * 0.96).clamp(116.0, 184.0).powi(2) && dh2 <= do2 * 1.06 && (obs.fow_at(d.x, d.z) == FowState::Visible || (obs.fow_at(d.x, d.z) != FowState::Unexplored && dh2 <= do2 * 0.92 && !in_death)) };
-            let (mut combat_escort, mut tank_escort, mut direct_escort) = (0usize, false, false);
+                else if d.team == NEUTRAL_ID { dh2 <= own_derrick_r * own_derrick_r && dh2 <= do2 * 1.32 }
+                else {
+                    (dh2 <= (own_derrick_r * 0.96).clamp(116.0, 184.0).powi(2) && dh2 <= do2 * 1.06 && (obs.fow_at(d.x, d.z) == FowState::Visible || (obs.fow_at(d.x, d.z) != FowState::Unexplored && dh2 <= do2 * 0.92 && !in_death)))
+                        || (eng_cnt >= 3 && obs.fow_at(d.x, d.z) == FowState::Visible && do2 > 68.0 * 68.0 && dh2 <= do2 * 1.65 && !in_death)
+                };
+            let (mut combat_escort, mut tank_escort, mut direct_escort) = (0usize, is_raid_target, is_raid_target);
             for a in obs.my_units.iter().chain(obs.ally_units.iter()).filter(|a| a.kind != UnitKind::Engineer && !a.is_docked()) {
                 let da2 = dist_sq(a.x, a.z, d.x, d.z);
                 if da2 < 34.0 * 34.0 { combat_escort += 1; if a.kind == UnitKind::Tank { tank_escort = true; if da2 < 24.0 * 24.0 { direct_escort = true; } } }
@@ -184,7 +188,7 @@ fn try_assign_scrap_or_derrick(obs: &BotObservation<'_>, mem: &TacticalMemory, e
             let sc = |d: &ObservedBuilding| {
                 let ally_at_d = obs.ally_units.iter().filter(|a| a.kind == UnitKind::Engineer && dist_sq(a.x, a.z, d.x, d.z) <= 28.0 * 28.0).count();
                 dist_sq(eng.x, eng.z, d.x, d.z).sqrt() + if d.is_capturing() && d.garrison_count == obs.team_id { -45.0 * d.build_progress } else { 0.0 }
-                    + if d.team != NEUTRAL_ID { -22.0 } else { 0.0 } + if derrick_claims.get(&d.id).copied().unwrap_or(0) == 1 { -12.0 } else { 0.0 }
+                    + if mem.raid_derrick_id == Some(d.id) { -55.0 } else if d.team != NEUTRAL_ID { -26.0 } else { 0.0 } + if derrick_claims.get(&d.id).copied().unwrap_or(0) == 1 { -12.0 } else { 0.0 }
                     + if !has_t2 && ally_at_d >= 1 { 48.0 * (ally_at_d as f32) } else { 0.0 }
             };
             sc(a).total_cmp(&sc(b))

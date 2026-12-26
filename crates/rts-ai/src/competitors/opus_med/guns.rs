@@ -55,7 +55,9 @@ pub fn storm_guns(
     let ours: f32 = party.iter().map(|t| health(t)).sum::<f32>()
         + of_kind(&obs.ally_units, UnitKind::Tank).filter(near).map(health).sum::<f32>();
     let unseen = mem.guns.len();
-    if unseen < 2 || unseen < seen || ours * mem.params.storm_odds < (unseen + seen) as f32 {
+    // A team lying in wait is not lured out of its spotted line unless the odds are overwhelming.
+    let lured = if has_team(obs) && mem.committed_attackers.is_empty() && mem.lies_in_wait(obs) { 0.5 } else { 1.0 };
+    if unseen < 2 || unseen < seen || ours * mem.params.storm_odds * lured < (unseen + seen) as f32 {
         return Vec::new();
     }
     let Some(from) = centroid(party.iter().copied()) else { return Vec::new() };

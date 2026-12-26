@@ -8,7 +8,7 @@ use rts_sim::vars::DefaultStats;
 use crate::apm::CommandPriority;
 use crate::observe::{BotObservation, ObservedBuilding, ObservedUnit};
 
-use super::economy::{Economy, Job};
+use super::economy::{count, Economy, Job};
 use super::intel::Intel;
 use super::orders::{dist, Orders};
 
@@ -83,14 +83,10 @@ impl Economy {
         speed_foundations(obs, orders, &mut free); // 3.
         repair_production(obs, orders, &mut free); // 4.
 
-        // 5. Oil Derricks: two Engineers each.
-        for d in derrick_targets(obs, intel) {
-            if free.is_empty() {
-                break;
-            }
-            let crew = take_nearest(&mut free, d.x, d.z, 2);
-            orders.work(obs, &crew, d.id);
-        }
+        // 5. Oil Derricks: one Engineer on each first, then a second pair of hands.
+        let targets = derrick_targets(obs, intel);
+        crew_derricks(obs, orders, &mut free, &targets);
+        crew_derricks(obs, orders, &mut free, &targets);
 
         salvage_or_wait(obs, intel, orders, free, (rx, rz)); // 6.
     }
@@ -178,6 +174,19 @@ impl Economy {
             return;
         };
         let away = f32::from(job.kind.credit_cost()) - obs.economy.credits;
+        // The first Factory gets a second builder: it halves the wait for armor.
+        if job.kind == BuildingKind::Factory && count(obs, BuildingKind::Factory) == 0 && away <= 450.0
+        {
+            let builder = free.remove(i);
+            let helper = take_nearest(free, job.x, job.z, 1);
+            let (sx, sz) =
+                obs.find_nearest_fair_passable(UnitKind::Engineer, job.x + 4.0, job.z + 4.0, 5);
+            orders.move_to(obs, CommandPriority::TacticalMicro, &helper, sx, sz);
+            free.push(builder);
+        }
+        let Some(i) = free.iter().position(|u| u.id == job.builder) else {
+            return;
+        };
         // Walk over shortly before the money is there.
         if orders.build_sent_at(job.builder).is_some() {
             // Never overwrite a BuildOrder in flight.
@@ -192,6 +201,33 @@ impl Economy {
                 obs.find_nearest_fair_passable(UnitKind::Engineer, job.x, job.z + 4.0, 5);
             orders.move_to(obs, CommandPriority::TacticalMicro, &[b], sx, sz);
         }
+    }
+}
+
+/// Gives each target one Engineer, closest pairs first so that nobody swaps targets mid-walk.
+fn crew_derricks(
+    obs: &BotObservation<'_>,
+    orders: &mut Orders,
+    free: &mut Vec<&ObservedUnit>,
+    targets: &[&ObservedBuilding],
+) {
+    let mut open: Vec<&ObservedBuilding> = targets.to_vec();
+    while !open.is_empty() {
+        let pair = free
+            .iter()
+            .enumerate()
+            .flat_map(|(i, e)| {
+                open.iter()
+                    .enumerate()
+                    .map(move |(j, d)| (i, j, dist(e.x, e.z, d.x, d.z)))
+            })
+            .min_by(|a, b| a.2.total_cmp(&b.2));
+        let Some((i, j, _)) = pair else {
+            return;
+        };
+        let d = open.remove(j);
+        let e = free.remove(i);
+        orders.work(obs, &[e], d.id);
     }
 }
 

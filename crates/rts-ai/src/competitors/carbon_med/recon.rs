@@ -154,6 +154,62 @@ pub fn siege_arc_point(obs: &BotObservation<'_>, bx: f32, bz: f32, home_x: f32, 
     obs.find_nearest_fair_passable(nav_kind, rx, rz, 8)
 }
 
+/// Selects anti-shelling, anti-raider, or progressive midfield-hold targets for non-attacking units.
+fn pick_defensive_or_staging_target(obs: &BotObservation<'_>, mem: &TacticalMemory, home_x: f32, home_z: f32, prefer_buildings: bool) -> (f32, f32) {
+    if prefer_buildings {
+        if let Some(&(sx, sz, _)) = mem.recent_shell_shooters.iter().filter(|&&(sx, sz, _)| dist_sq(sx, sz, home_x, home_z) < 68.0 * 68.0 || obs.my_buildings.iter().chain(obs.ally_buildings.iter()).any(|b| b.kind.is_production() && dist_sq(sx, sz, b.x, b.z) < 58.0 * 58.0)).min_by(|a, b| dist_sq(a.0, a.1, home_x, home_z).total_cmp(&dist_sq(b.0, b.1, home_x, home_z))) {
+            let d = dist_sq(sx, sz, home_x, home_z).sqrt().max(1.0);
+            let (tx, tz) = step_clamped(obs, home_x, home_z, sx - home_x, sz - home_z, 1.0, (d - 24.0).clamp(10.0, 38.0), 6.0);
+            return obs.find_nearest_fair_passable(UnitKind::Tank, tx, tz, 6);
+        }
+    }
+    if !prefer_buildings && !mem.enemy_rush_detected {
+        if let Some(raider) = obs.enemy_units.iter().filter(|e| {
+            (mem.recent_enemy_inf < 8 || e.kind == UnitKind::Engineer) && obs.oil_derricks.iter().any(|d| {
+                (d.team == obs.team_id || (d.is_capturing() && d.garrison_count == obs.team_id) || d.team == NEUTRAL_ID)
+                    && dist_sq(d.x, d.z, home_x, home_z) <= 105.0 * 105.0 && dist_sq(e.x, e.z, d.x, d.z) <= 29.0 * 29.0
+                    && obs.enemy_units.iter().filter(|o| dist_sq(o.x, o.z, d.x, d.z) <= 30.0 * 30.0).count() <= 3
+            })
+        }).min_by(|a, b| dist_sq(a.x, a.z, home_x, home_z).total_cmp(&dist_sq(b.x, b.z, home_x, home_z))) {
+            return (raider.x, raider.z);
+        }
+        let (ox, oz) = opp_base(obs, home_x, home_z);
+        if has_complete_t2(obs) {
+            if let Some(lost_d) = obs.oil_derricks.iter().filter(|d| d.team != obs.team_id && d.team != NEUTRAL_ID && obs.fow_at(d.x, d.z) != FowState::Visible && dist_sq(d.x, d.z, home_x, home_z) <= 112.0 * 112.0 && dist_sq(d.x, d.z, home_x, home_z) <= dist_sq(d.x, d.z, ox, oz) * 0.85).min_by(|a, b| dist_sq(a.x, a.z, home_x, home_z).total_cmp(&dist_sq(b.x, b.z, home_x, home_z))) {
+                return obs.find_nearest_fair_passable(UnitKind::Infantry, lost_d.x, lost_d.z, 6);
+            }
+        }
+    }
+    let tm_n = if has_teammate(obs) { 2 } else { 1 };
+    let (ox, oz) = opp_base(obs, home_x, home_z);
+    let team_tanks = obs.my_units.iter().chain(obs.ally_units.iter()).filter(|u| u.kind == UnitKind::Tank && !u.is_docked()).count();
+    let enemy_close_home = obs.enemy_units.iter().any(|e| e.kind != UnitKind::Engineer && dist_sq(e.x, e.z, home_x, home_z) < 72.0 * 72.0);
+    let midfield_creep_stage = has_complete_t2(obs) && !mem.enemy_rush_detected && !mem.enemy_has_active_air(obs.tick)
+        && !enemy_close_home && obs.tick >= mem.regroup_until_tick && (team_tanks >= 6 * tm_n || obs.tick >= 25_200);
+    if midfield_creep_stage {
+        let (mhx, mhz) = mem.midfield_hold_point(obs, prefer_buildings);
+        if !has_teammate(obs) {
+            if let Some((ex, ez)) = obs.enemy_units.iter().filter(|e| e.kind == UnitKind::Tank).map(|e| (e.x, e.z))
+                .chain(mem.recent_shell_shooters.iter().map(|&(sx, sz, _)| (sx, sz)))
+                .filter(|&(ex, ez)| dist_sq(ex, ez, mhx, mhz) < 78.0 * 78.0 && dist_sq(ex, ez, home_x, home_z) <= dist_sq(ex, ez, ox, oz) * 1.18)
+                .min_by(|a, b| dist_sq(a.0, a.1, mhx, mhz).total_cmp(&dist_sq(b.0, b.1, mhx, mhz)))
+            {
+                let hold_r = if prefer_buildings { 44.5 } else { 26.5 };
+                let (ix, iz) = step_clamped(obs, ex, ez, (mhx - ex) * 0.55 + (home_x - ex) * 0.45, (mhz - ez) * 0.55 + (home_z - ez) * 0.45, 1.0, hold_r, 6.0);
+                let nav = if prefer_buildings { UnitKind::Tank } else { UnitKind::Infantry };
+                return obs.find_nearest_fair_passable(nav, ix, iz, 8);
+            }
+        }
+        return (mhx, mhz);
+    }
+    let stage_d = if mem.enemy_has_active_air(obs.tick) { if prefer_buildings { 11.5 } else { 17.5 } }
+        else if has_complete_t2(obs) {
+            if prefer_buildings { if obs.enemy_units.iter().any(|e| dist_sq(e.x, e.z, home_x, home_z) < 75.0 * 75.0) || mem.recent_enemy_inf >= 10 { 12.5 } else { 18.5 } } else { 22.0 }
+        } else if mem.enemy_rush_detected { 13.8 } else { 15.5 };
+    mem.staging_point(obs, stage_d)
+}
+
+/// Resolves the active combat, siege, exploration, or staging waypoint for ground units.
 pub fn pick_ground_combat_target(obs: &BotObservation<'_>, mem: &TacticalMemory, prefer_buildings: bool, is_attacker: bool) -> (f32, f32) {
     let (home_x, home_z) = mem.home(obs);
     if obs.tick < mem.base_attack_until {
@@ -201,40 +257,7 @@ pub fn pick_ground_combat_target(obs: &BotObservation<'_>, mem: &TacticalMemory,
     }
 
     if !is_attacker {
-        if prefer_buildings {
-            if let Some(&(sx, sz, _)) = mem.recent_shell_shooters.iter().filter(|&&(sx, sz, _)| dist_sq(sx, sz, home_x, home_z) < 68.0 * 68.0 || obs.my_buildings.iter().chain(obs.ally_buildings.iter()).any(|b| b.kind.is_production() && dist_sq(sx, sz, b.x, b.z) < 58.0 * 58.0)).min_by(|a, b| dist_sq(a.0, a.1, home_x, home_z).total_cmp(&dist_sq(b.0, b.1, home_x, home_z))) {
-                let d = dist_sq(sx, sz, home_x, home_z).sqrt().max(1.0);
-                let (tx, tz) = step_clamped(obs, home_x, home_z, sx - home_x, sz - home_z, 1.0, (d - 24.0).clamp(10.0, 38.0), 6.0);
-                return obs.find_nearest_fair_passable(UnitKind::Tank, tx, tz, 6);
-            }
-        }
-        if !prefer_buildings && !mem.enemy_rush_detected {
-            if let Some(raider) = obs.enemy_units.iter().filter(|e| {
-                (mem.recent_enemy_inf < 8 || e.kind == UnitKind::Engineer) && obs.oil_derricks.iter().any(|d| {
-                    (d.team == obs.team_id || (d.is_capturing() && d.garrison_count == obs.team_id) || d.team == NEUTRAL_ID)
-                        && dist_sq(d.x, d.z, home_x, home_z) <= 105.0 * 105.0 && dist_sq(e.x, e.z, d.x, d.z) <= 29.0 * 29.0
-                        && obs.enemy_units.iter().filter(|o| dist_sq(o.x, o.z, d.x, d.z) <= 30.0 * 30.0).count() <= 3
-                })
-            }).min_by(|a, b| dist_sq(a.x, a.z, home_x, home_z).total_cmp(&dist_sq(b.x, b.z, home_x, home_z))) {
-                return (raider.x, raider.z);
-            }
-            let (ox, oz) = opp_base(obs, home_x, home_z);
-            if has_complete_t2(obs) {
-                if let Some(lost_d) = obs.oil_derricks.iter().filter(|d| d.team != obs.team_id && d.team != NEUTRAL_ID && obs.fow_at(d.x, d.z) != FowState::Visible && dist_sq(d.x, d.z, home_x, home_z) <= 112.0 * 112.0 && dist_sq(d.x, d.z, home_x, home_z) <= dist_sq(d.x, d.z, ox, oz) * 0.85).min_by(|a, b| dist_sq(a.x, a.z, home_x, home_z).total_cmp(&dist_sq(b.x, b.z, home_x, home_z))) {
-                    return obs.find_nearest_fair_passable(UnitKind::Infantry, lost_d.x, lost_d.z, 6);
-                }
-            }
-        }
-        let late_midfield_stage = has_complete_t2(obs) && !mem.enemy_rush_detected && !mem.enemy_has_active_air(obs.tick)
-            && obs.tick >= 25_200 && obs.tick >= mem.regroup_until_tick;
-        if late_midfield_stage {
-            return mem.midfield_hold_point(obs, prefer_buildings);
-        }
-        let stage_d = if mem.enemy_has_active_air(obs.tick) { if prefer_buildings { 11.5 } else { 17.5 } }
-            else if has_complete_t2(obs) {
-                if prefer_buildings { if obs.enemy_units.iter().any(|e| dist_sq(e.x, e.z, home_x, home_z) < 75.0 * 75.0) || mem.recent_enemy_inf >= 10 { 12.5 } else { 18.5 } } else { 22.0 }
-            } else if mem.enemy_rush_detected { 13.8 } else { 15.5 };
-        return mem.staging_point(obs, stage_d);
+        return pick_defensive_or_staging_target(obs, mem, home_x, home_z, prefer_buildings);
     }
 
     let (ox, oz) = opp_base(obs, home_x, home_z);

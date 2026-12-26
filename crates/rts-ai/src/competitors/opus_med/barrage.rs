@@ -4,22 +4,23 @@
 use rts_sim::types::{FowState, PlayerCommand, UnitKind};
 
 use super::geom::*;
-use super::memory::TacticalMemory;
 use crate::observe::BotObservation;
 
 const COST: f32 = 1000.0;
 /// Scatter of a visible target plus most of the splash.
 const REACH: f32 = 16.0;
+/// Own Tanks from which on credits for a barrage are held back.
+const CHEST_TANKS: usize = 16;
 /// Standing enemy Tanks in one cluster that are worth a barrage.
 const WORTH: f32 = 4.0;
 /// Our own Tanks stay out of this circle, or the call is off.
 const DANGER: f32 = 24.0;
 
 /// Credits held back for the next barrage once the army is big enough to meet a gun line.
-pub fn war_chest(obs: &BotObservation<'_>, mem: &TacticalMemory, tanks: usize) -> f32 {
+pub fn war_chest(obs: &BotObservation<'_>, tanks: usize) -> f32 {
     // One chest per team: two of them kept five Tanks out of the decisive battle.
     let first = !obs.ally_units.iter().any(|u| u.owner < obs.player_id);
-    let saves = has_team(obs) && first && tanks >= mem.params.chest_tanks;
+    let saves = has_team(obs) && first && tanks >= CHEST_TANKS;
     if saves && obs.economy.artillery_cooldown_sec <= 15.0 { COST } else { 0.0 }
 }
 

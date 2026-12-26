@@ -21,8 +21,8 @@ const REGROUP_TICKS: u32 = 140;
 /// 1v1: enemy Tanks seen at once that count as their army, and how long that is remembered.
 const WAVE_TANKS: usize = 5;
 const WAVE_MEMORY: u32 = 2400;
-/// 1v1: Tanks we need before pressing a spent wave.
-const PRESS_TANKS: usize = 8;
+/// 1v1: how long an unseen enemy Tank still counts as alive.
+const LEFT_MEMORY: u32 = 900;
 /// `WaveCall` reason for calling a strike off to save the base.
 pub const BASE_RECALL: &str = "base cannot hold alone";
 
@@ -34,6 +34,8 @@ pub struct Army {
     wave: (usize, u32),
     /// The reserve's post is out in the midfield (for `thoughts.rs` only).
     pub holding: bool,
+    /// Infantry on picket duty, in post order.
+    pub(super) picket: Vec<u32>,
     pub(super) strike: BTreeSet<u32>,
     regroup_until: u32,
     /// Every Tank sent on the current strike, the dead included.
@@ -90,6 +92,7 @@ impl Army {
             solo: false,
             wave: (0, 0),
             holding: false,
+            picket: Vec::new(),
             strike: BTreeSet::new(),
             regroup_until: 0,
             committed: BTreeSet::new(),
@@ -162,6 +165,8 @@ impl Army {
         // Barracks and never chase.
         let rally = self.rally(obs, intel, &reserve);
         self.holding = dist(rally.0, rally.1, intel.home().0, intel.home().1) > 40.0;
+        let active = self.holding && intruder.is_none() && !intel.rush;
+        let reserve = self.pickets(obs, intel, orders, reserve, rally, active);
         let reserve_goal = match intruder {
             Some(i) if !intel.rush => (i.x, i.z),
             _ => rally,
@@ -218,18 +223,13 @@ impl Army {
         }
         let home = intel.along_axis(obs, 24.0);
         let tanks = reserve.iter().filter(|u| u.kind == UnitKind::Tank).count();
-        if !self.solo || tanks < HOLD_TANKS || obs.tick < self.regroup_until {
+        if tanks < HOLD_TANKS || obs.tick < self.regroup_until {
             return home;
         }
         let (hx, hz) = intel.home();
         let (ex, ez) = intel.enemy_anchor(obs);
-        let front = intel.along_axis(obs, dist(hx, hz, ex, ez) * self.params.forward_hold);
-        let facing = intel.enemy_strength_near(obs, front.0, front.1, 36.0);
-        if facing > power(reserve) * self.params.retreat_ratio {
-            home
-        } else {
-            front
-        }
+        // Never turn round in front of an army: rear armor takes two and a half times the damage.
+        intel.along_axis(obs, dist(hx, hz, ex, ez) * self.params.forward_hold)
     }
 
     /// Adds the reserve's Tanks to the strike, with only a few Infantry to spot for them.
@@ -264,10 +264,10 @@ impl Army {
         let left = intel
             .seen
             .values()
-            .filter(|s| s.kind == tank && obs.tick.saturating_sub(s.tick) <= 200)
+            .filter(|s| s.kind == tank && obs.tick.saturating_sub(s.tick) <= LEFT_MEMORY)
             .count();
         let ours = reserve.iter().filter(|u| u.kind == tank).count();
-        self.solo && self.wave.0 >= WAVE_TANKS && ours >= PRESS_TANKS && ours >= left * 2 + 2
+        self.solo && self.wave.0 >= WAVE_TANKS && ours >= self.params.press_tanks && ours >= left * 2 + 2
     }
 
     fn decide(
@@ -321,9 +321,11 @@ impl Army {
                 && threat < POKE
                 && (join
                     || press
-                    || (tanks >= min_tanks && ready >= needed)
-                    || tanks >= self.params.strike_min_tanks + 2
-                    || (near_cap && ready >= 8.0 && (!self.solo || ready >= needed * 2.0)))
+                    // Alone, a count of our own Tanks says nothing about theirs: wait for `press`.
+                    || (!self.solo
+                        && ((tanks >= min_tanks && ready >= needed)
+                            || tanks >= self.params.strike_min_tanks + 2
+                            || (near_cap && ready >= 8.0))))
             {
                 self.enlist(&reserve, 0);
                 let reason = match (join, near_cap) {

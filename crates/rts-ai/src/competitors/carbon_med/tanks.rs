@@ -9,7 +9,7 @@ use super::genes::Params;
 use super::march::{march_attack_tanks, march_staging_tanks};
 use super::memory::TacticalMemory;
 use super::orders::{PrioritizedCmd, ORDER_ATTACK};
-use super::recon::{cannon_range_at, civ_extra_r, clamp_map, dist_sq, has_teammate, optimal_tank_siege_standoff, pick_ground_combat_target, siege_arc_point, step_clamped, unit_group_centroid, vanguard_tank_centroid};
+use super::recon::{cannon_range_at, civ_extra_r, clamp_map, dist_sq, has_teammate, opp_base, optimal_tank_siege_standoff, pick_ground_combat_target, siege_arc_point, step_clamped, unit_group_centroid, vanguard_tank_centroid};
 
 struct TankCtx<'a> {
     obs: &'a BotObservation<'a>, params: &'a Params, tanks: &'a [ObservedUnit], team_tanks: &'a [ObservedUnit],
@@ -180,6 +180,12 @@ fn try_tank_fire_or_siege(ctx: &TankCtx<'_>, mem: &TacticalMemory, tank: &Observ
         }
     }
     let prev_tid = mem.last_unit_order.get(&tank.id).filter(|o| o.kind_tag == ORDER_ATTACK).map(|o| o.target_id);
+    let flank_bonus = |sx: f32, sz: f32, e: &ObservedUnit| -> f32 {
+        let Some(&(fx, fz, _)) = mem.enemy_tank_facing.get(&e.id) else { return 0.0; };
+        let d = dist_sq(sx, sz, e.x, e.z).sqrt().max(1.0);
+        let cos_a = fx * ((sx - e.x) / d) + fz * ((sz - e.z) / d);
+        if cos_a < -0.707 { -22.0 } else if cos_a < 0.707 { -11.0 } else { 0.0 }
+    };
     let prio_unit = obs.enemy_units.iter().filter(|e| {
         let d2 = dist_sq(tank.x, tank.z, e.x, e.z);
         let max_r = if e.kind == UnitKind::Tank && !enemy_prod_in_range && (is_attacker || defending_own_bldg) { (my_cr + 9.0).max(63.0) } else { my_cr };
@@ -194,7 +200,7 @@ fn try_tank_fire_or_siege(ctx: &TankCtx<'_>, mem: &TacticalMemory, tank: &Observ
         let sc = |e: &ObservedUnit| {
             let (d, stick) = (dist_sq(tank.x, tank.z, e.x, e.z).sqrt(), if prev_tid == Some(e.id) { -3.5 } else { 0.0 });
             match e.kind {
-                UnitKind::Tank => (e.hp / e.max_hp.max(1.0)) * 34.0 + d * 0.35 + if Some(e.id) == ctx.shared_focus_tank_id { -32.0 } else { 0.0 } + if d <= my_cr { -28.0 } else { 0.0 } + stick,
+                UnitKind::Tank => (e.hp / e.max_hp.max(1.0)) * 34.0 + d * 0.35 + if Some(e.id) == ctx.shared_focus_tank_id { -26.0 } else { 0.0 } + if d <= my_cr { -28.0 } else { 0.0 } + flank_bonus(tank.x, tank.z, e) + stick,
                 UnitKind::Engineer => d * 0.42 + 12.0 + if e.is_working() { -14.0 } else { 0.0 } + stick,
                 _ => (e.hp / e.max_hp.max(1.0)) * 12.0 + d * 0.45 + 24.0 + stick,
             }
@@ -271,7 +277,7 @@ pub fn micro_tanks(obs: &BotObservation<'_>, mem: &mut TacticalMemory, params: &
         obs, params, tanks: &tanks, team_tanks: &team_tanks, home_x, home_z, vanguard_obj_x, vanguard_obj_z,
         shared_focus_tank_id, has_tm: has_teammate(obs), vis_enemy_tanks_all: obs.enemy_units.iter().filter(|e| e.kind == UnitKind::Tank).count(),
     };
-    let (mut attack_tanks, mut staging_tanks, mut recall_tanks, mut eng_snipes_assigned, mut inf_snipes_assigned, mut lof_used) = (Vec::new(), Vec::new(), Vec::new(), 0usize, 0usize, 0usize);
+    let (mut attack_tanks, mut staging_tanks, mut recall_tanks, mut raid_tanks, mut eng_snipes_assigned, mut inf_snipes_assigned, mut lof_used) = (Vec::new(), Vec::new(), Vec::new(), Vec::new(), 0usize, 0usize, 0usize);
     let mut tank_attack_batches: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
 
     for tank in &tanks {
@@ -304,10 +310,22 @@ pub fn micro_tanks(obs: &BotObservation<'_>, mem: &mut TacticalMemory, params: &
         let enemy_prod_in_range = obs.enemy_buildings.iter().any(|b| b.kind.is_production() && dist_sq(tank.x, tank.z, b.x, b.z) < (my_cr + 0.3).powi(2));
         if try_tank_fire_or_siege(&ctx, mem, tank, is_attacker, defending_own_bldg, enemy_prod_in_range, close_baz_cnt, &mut eng_snipes_assigned, &mut inf_snipes_assigned, &mut tank_attack_batches, out_cmds) { continue; }
         if !tank.is_moving() && obs.enemy_units.iter().any(|e| !e.kind.is_air() && !e.is_fortified() && (29.5 * 29.5..=51.5 * 51.5).contains(&dist_sq(tank.x, tank.z, e.x, e.z))) { continue; }
-        if is_attacker { attack_tanks.push(tank.id); } else { staging_tanks.push(tank.id); }
+        if mem.raid_tank_ids.contains(&tank.id) { raid_tanks.push(tank.id); }
+        else if is_attacker { attack_tanks.push(tank.id); } else { staging_tanks.push(tank.id); }
     }
 
     for (tid, uids) in tank_attack_batches { out_cmds.push(PrioritizedCmd::attack(CommandPriority::TacticalMicro, obs.player_id, uids, tid, 0.0, 0.0)); }
+    if !raid_tanks.is_empty() {
+        if let Some(d) = mem.raid_derrick_id.and_then(|did| obs.oil_derricks.iter().find(|d| d.id == did)) {
+            let (ox, oz) = opp_base(obs, home_x, home_z);
+            let (gx, gz) = step_clamped(obs, d.x, d.z, ox - d.x, oz - d.z, 1.0, 14.0, 6.0);
+            let (px, pz) = obs.find_nearest_fair_passable(UnitKind::Tank, gx, gz, 8);
+            let rf = mem.filter_stale_moves(&tanks, raid_tanks, px, pz, obs.tick, |_| 40, 3.8);
+            if !rf.is_empty() {
+                out_cmds.push(PrioritizedCmd::move_or_form(CommandPriority::ArmyMovement, obs.player_id, rf.clone(), px, pz, rf.len() >= 2, (oz - pz).atan2(ox - px), 4.6));
+            }
+        }
+    }
     if !recall_tanks.is_empty() {
         let (btx, btz) = mem.base_threat_pos.unwrap_or((home_x, home_z));
         let rf = mem.filter_stale_moves(&tanks, recall_tanks, btx, btz, obs.tick, |_| 18, 4.0);
