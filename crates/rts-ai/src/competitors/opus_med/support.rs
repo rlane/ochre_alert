@@ -8,6 +8,13 @@ use super::geom::*;
 use super::memory::TacticalMemory;
 use crate::observe::{BotObservation, ObservedUnit};
 
+/// Tanks this close to a Factory dock for repair.
+const DOCK_R: f32 = 50.0;
+/// Badly hurt Tanks of an army at the midfield or on the attack come from this far.
+const FRONT_R: f32 = 150.0;
+/// Health share below which they leave the front.
+const FRONT_HP: f32 = 0.5;
+
 #[derive(Debug, Clone, Default)]
 pub struct SupportState {
     /// Tanks heading to / docked inside a Factory for repair (`id -> tick sent`).
@@ -28,19 +35,22 @@ impl SupportState {
         let factories = || {
             obs.my_buildings.iter().filter(|b| b.kind == BuildingKind::Factory && b.is_complete())
         };
-        if self.docking.len() >= factories().count() {
+        // One may drive up while another is being repaired: the way from the front is long.
+        let far = mem.creeping || !mem.committed_attackers.is_empty();
+        if self.docking.len() >= factories().count() + far as usize {
             return;
         }
         let quiet = !enemy_fighters(obs).any(|e| within(e, mem.home(obs), 75.0));
         let worn = |u: &ObservedUnit| {
-            let share = if quiet && !mem.is_attacker(u.id) { mem.params.dock_hp } else { 0.4 };
+            let share = if quiet && !mem.is_attacker(u.id) { mem.params.dock_hp } else if far { FRONT_HP } else { 0.4 };
             !u.is_docked() && u.hp < u.max_hp * share
         };
         let candidates = of_kind(&obs.my_units, UnitKind::Tank)
             .filter(|u| worn(u) && !self.docking.contains_key(&u.id))
             .filter_map(|u| {
-                let f = nearest(factories().filter(|f| !f.is_repairing_unit()), u)?;
-                within(f, u, 50.0).then_some((u.id, f.id, d2(f, u)))
+                let f = nearest(factories().filter(|f| far || !f.is_repairing_unit()), u)?;
+                let hurt = far && u.hp < u.max_hp * FRONT_HP;
+                within(f, u, if hurt { FRONT_R } else { DOCK_R }).then_some((u.id, f.id, d2(f, u)))
             });
         if let Some((unit, building_id, _)) = best(candidates, |c| c.2) {
             self.docking.insert(unit, tick);

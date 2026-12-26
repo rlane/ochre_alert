@@ -75,29 +75,6 @@ fn sidestep(
     orders.move_to(obs, CommandPriority::TacticalMicro, &[u], x, z);
 }
 
-/// The nearest enemy cannon we hear but cannot see, when our idle Tanks outnumber the guns.
-/// Cannons out-range Tank sight, so standing still under them only loses.
-fn heard_guns(intel: &Intel, tanks: &[&ObservedUnit]) -> Option<(f32, f32)> {
-    let healthy = tanks.iter().filter(|u| u.hp > u.max_hp * 0.5).count();
-    if healthy < 4 {
-        return None;
-    }
-    let n = tanks.len() as f32;
-    let cx = tanks.iter().map(|u| u.x).sum::<f32>() / n;
-    let cz = tanks.iter().map(|u| u.z).sum::<f32>() / n;
-    let guns: Vec<(f32, f32)> = intel
-        .guns
-        .iter()
-        .copied()
-        .filter(|&(x, z)| dist(x, z, cx, cz) < 75.0)
-        .collect();
-    if guns.len() > healthy {
-        return None;
-    }
-    guns.into_iter()
-        .min_by(|a, b| dist(a.0, a.1, cx, cz).total_cmp(&dist(b.0, b.1, cx, cz)))
-}
-
 impl Army {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn control(
@@ -211,14 +188,11 @@ impl Army {
             }
         };
         settle(orders, inf_march, screen.0, screen.1, 7.0);
-        let guns = if self.solo { heard_guns(intel, &tank_march) } else { None };
-        match guns {
-            Some((x, z)) => settle(orders, tank_march, x, z, 8.0),
-            // Waiting armor shows its thick front to the enemy.
-            None if !striking && !defending && !tank_march.is_empty() => {
-                orders.line(obs, &tank_march, goal, dz.atan2(dx));
-            }
-            None => settle(orders, tank_march, goal.0, goal.1, 8.0),
+        // Waiting armor shows its thick front to the enemy.
+        if !striking && !defending && !tank_march.is_empty() {
+            orders.line(obs, &tank_march, goal, dz.atan2(dx));
+        } else {
+            settle(orders, tank_march, goal.0, goal.1, 8.0);
         }
     }
 

@@ -162,8 +162,9 @@ pub fn plan_production(
     let screen = match c.tanks {
         _ if c.enemy_helis > 0 => (6 + c.enemy_helis).min(11),
         0 => 3,
-        1..=2 if !has_team(obs) => 6,
         1..=2 => 4,
+        // The first Tank battle is won by Tanks: the rest of the screen follows the fifth.
+        3..=4 if !has_team(obs) => 6,
         _ if !has_team(obs) => 8,
         _ => 5,
     };

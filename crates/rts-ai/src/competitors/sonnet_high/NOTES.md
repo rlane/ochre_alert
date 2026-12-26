@@ -3,7 +3,8 @@
 ## Module Map
 - `mod.rs` — entrypoint and think order; picks the 1v1 or team tuning on the first observation
 - `genes.rs` — 12 tuned genes (the cap) plus fixed constants; `Params::solo` is the 1v1 set
-- `intel.rs` — FoW memory, heard cannons, rush alarm; `update`, `hear`, `enemy_anchor`
+  (holding line `SOLO_FORWARD`; the `forward_hold` gene is now team-only)
+- `intel.rs` — FoW memory, rush alarm; `update`, `enemy_anchor`
 - `orders.rs` — APM-aware command queue and order memory; `stale`, `flush`, `dist`
 - `scout.rs` — frontier sweep and base observers; `run`, `observe`, `pick`
 - `economy.rs` — building plan and savings; `wanted_building`, `reserve`, `base_pressure`
@@ -12,7 +13,7 @@
 - `engineers.rs` — Engineer jobs; `engineers`, `assign_job`, `drive_builder`, `derrick_targets`
 - `picket.rs` — `HoldFire` spotters ahead of the holding line; `pickets`, `post`, `cover_near`
 - `army.rs` — reserve post (`rally`), strike, retreat; `run`, `decide`, `objective`
-- `micro.rs` — per-unit combat, waiting Tanks form a line facing the enemy; `control`, `tank`, `heard_guns`, `sidestep`
+- `micro.rs` — per-unit combat, waiting Tanks form a line facing the enemy; `control`, `tank`, `sidestep`
 - `support.rs` — Tank dock repair and artillery; `docking`, `artillery`
 - `thoughts.rs` — what the bot says about its strategy (reads state only); `Mind::reflect`, `LINES`
 
@@ -68,12 +69,24 @@ Baseline (R17 code): vs `hof:prev1` ~44% (mean of the three map scores), vs `hof
 - 2v2 units lost 214 -> 174, Infantry trained 151 -> 120 (measured with both team changes together).
 - The boss score has no baseline: a ninth eval (`SOLO_SCREEN` 8 vs boss) was refused.
 
-## Next (Round 21)
-- Exploiters: one trace each (seed 101) still shows 55-69% of our Tank damage from side/rear.
-  Look at how the waiting line turns toward an intruder.
-- 2v2 `TEAM_SCREEN` 9 was tuned before the screen dug in; try 7-8.
-- Scrap: `opus_med` and `neon_high` collect ~40% more than we do.
-- Fall back when their recently seen Tanks outnumber ours by 4+ (not measured this round).
+## Round 21 (8/8 evals; `mini` vs `bot:neon_high`, 64 games, cumulative steps)
+| Step | 1v1 | 2v2 |
+| :--- | :---: | :---: |
+| R20 code | 50.0% | not measured |
+| Stay home until Tanks >= enemy Tanks in `intel.seen` (min 4) | 50.0% | - |
+| Delete `heard_guns` (idle Tanks charged unseen cannons) | 52.7% | - |
+| `forward_hold` 0.47 (evolved) -> 0.22 | 45.3% | - |
+| `forward_hold` 0.32 | **52.7%** | 39.3% |
+| Team line back to 0.47, 1v1 stays at 0.32 | not affected | 42.5% |
+| `TEAM_SCREEN` 9 -> 6 (Infantry trained 125 -> 90, units lost 184 -> 152) | not affected | **46.8%** |
+- Nothing run against `hof:boss` or the exploiters this round. The R20 changes (dig in, 22+ Tank
+  attack, `SOLO_SCREEN` 6) were never undone and re-measured.
+
+## Next (Round 22)
+- Spotters lose us the long fights (seed 101: theirs 411 hits, ours 164). Their Tanks are almost
+  never in our view, so the gather rule's count stays at 4: count losses or cannons heard instead.
+- Tanks still go out in groups of 4 while the enemy builds up to 30 on `alpine_village`.
+- Scrap: `neon_high` collects about twice what we do in 1v1.
 
 ## Older findings (R6-R16)
 - Flank sweepers replaced without limit cost ~50 Infantry a game; now 3 losses with growing delay.

@@ -96,7 +96,7 @@ pub fn pick_own_half_fow_frontier(obs: &BotObservation<'_>, (hx, hz): (f32, f32)
             let (dh2, do2) = (dist_sq(x, z, hx, hz), dist_sq(x, z, ox, oz));
             let proj = (x - hx) * ux + (z - hz) * uz;
             let lat = (x - hx) * uz - (z - hz) * ux;
-            if pre_t2 && proj < -24.0 && lat.abs() < 20.0 { continue; }
+            if pre_t2 && proj < -14.0 && lat.abs() < 26.0 { continue; }
             if !(dh2 >= min_r2 && dh2 <= max_r2 && dh2 <= do2 * 1.02 && obs.fow_at(x, z) == FowState::Unexplored)
                 || (flank_pref > 0 && lat < -4.0) || (flank_pref < 0 && lat > 4.0)
             { continue; }
@@ -104,10 +104,10 @@ pub fn pick_own_half_fow_frontier(obs: &BotObservation<'_>, (hx, hz): (f32, f32)
             if obs.fow_at(fx, fz) == FowState::Unexplored && obs.terrain.is_terrain_passable(UnitKind::Infantry, fx, fz) {
                 let dh = dist_sq(fx, fz, hx, hz).sqrt();
                 let f_lat = ((fx - hx) * (oz - hz) - (fz - hz) * (ox - hx)) / ho_d;
-                let f_proj = ((fx - hx) * ux + (fz - hz) * uz).clamp(-34.0, 88.0);
-                let flank_term = if flank_pref != 0 { f_lat.abs().min(96.0) * 0.28 - (f_proj - 12.0).abs() * 0.11 } else { f_proj * 0.14 - f_lat.abs() * 0.10 };
+                let f_proj = ((fx - hx) * ux + (fz - hz) * uz).clamp(-16.0, 92.0);
+                let flank_term = if flank_pref != 0 { f_lat.abs().min(84.0) * 0.22 } else { -f_lat.abs() * 0.14 };
                 let sc = if pre_t2 {
-                    flank_term - (dh - 54.0).abs() * 0.20 - dist_sq(fx, fz, sx, sz).sqrt() * 0.32
+                    f_proj * 0.16 + flank_term - (dh - 58.0).abs() * 0.24 - dist_sq(fx, fz, sx, sz).sqrt() * 0.34
                 } else {
                     obs.terrain.sample_height(fx, fz) * 5.0 - dist_sq(fx, fz, sx, sz).sqrt() * 0.42 - (dh - 66.0).abs() * 0.14
                 };
@@ -178,7 +178,8 @@ fn pick_defensive_or_staging_target(obs: &BotObservation<'_>, mem: &TacticalMemo
         }
     }
     let team_tanks_now = obs.my_units.iter().chain(obs.ally_units.iter()).filter(|u| u.kind == UnitKind::Tank && !u.is_docked()).count();
-    if !prefer_buildings && !mem.enemy_rush_detected && team_tanks_now < 2 {
+    let inf_raider_cap = if has_teammate(obs) { 2 } else { 5 };
+    if !prefer_buildings && !mem.enemy_rush_detected && team_tanks_now < inf_raider_cap {
         if let Some(raider) = obs.enemy_units.iter().filter(|e| {
             (mem.recent_enemy_inf < 8 || e.kind == UnitKind::Engineer) && obs.oil_derricks.iter().any(|d| {
                 (d.team == obs.team_id || (d.is_capturing() && d.garrison_count == obs.team_id) || d.team == NEUTRAL_ID)
@@ -187,6 +188,12 @@ fn pick_defensive_or_staging_target(obs: &BotObservation<'_>, mem: &TacticalMemo
             })
         }).min_by(|a, b| dist_sq(a.x, a.z, home_x, home_z).total_cmp(&dist_sq(b.x, b.z, home_x, home_z))) {
             return (raider.x, raider.z);
+        }
+        if !has_teammate(obs) && has_complete_t2(obs) {
+            let (ox, oz) = opp_base(obs, home_x, home_z);
+            if let Some(lost_d) = obs.oil_derricks.iter().filter(|d| d.team != obs.team_id && d.team != NEUTRAL_ID && obs.fow_at(d.x, d.z) != FowState::Visible && dist_sq(d.x, d.z, home_x, home_z) <= 108.0 * 108.0 && dist_sq(d.x, d.z, home_x, home_z) <= dist_sq(d.x, d.z, ox, oz) * 0.82).min_by(|a, b| dist_sq(a.x, a.z, home_x, home_z).total_cmp(&dist_sq(b.x, b.z, home_x, home_z))) {
+                return obs.find_nearest_fair_passable(UnitKind::Infantry, lost_d.x, lost_d.z, 6);
+            }
         }
     }
     let tm_n = if has_teammate(obs) { 2 } else { 1 };
@@ -201,18 +208,20 @@ fn pick_defensive_or_staging_target(obs: &BotObservation<'_>, mem: &TacticalMemo
     if midfield_creep_stage {
         let (mhx, mhz) = mem.midfield_hold_point(obs, prefer_buildings);
         let intercept_r = if has_teammate(obs) { 112.0 } else { 84.0 };
-        let (mut wx, mut wz, mut wsum, mut any_vis) = (0.0_f32, 0.0_f32, 0.0_f32, false);
+        let (mut wx, mut wz, mut wsum, mut any_vis, mut max_shroud_cr) = (0.0_f32, 0.0_f32, 0.0_f32, false, 54.0_f32);
         for (ex, ez, is_vis) in obs.enemy_units.iter().filter(|e| e.kind == UnitKind::Tank).map(|e| (e.x, e.z, true))
             .chain(mem.recent_shell_shooters.iter().map(|&(sx, sz, _)| (sx, sz, false)))
         {
             if dist_sq(ex, ez, mhx, mhz) < intercept_r * intercept_r && dist_sq(ex, ez, home_x, home_z) <= dist_sq(ex, ez, ox, oz) * 1.24 {
                 let w = 1.0 / (dist_sq(ex, ez, mhx, mhz).sqrt() + 24.0);
                 wx += ex * w; wz += ez * w; wsum += w; any_vis |= is_vis;
+                if !is_vis { max_shroud_cr = max_shroud_cr.max(cannon_range_at(obs, ex, ez)); }
             }
         }
         if wsum > 0.0 {
             let (ex, ez) = (wx / wsum, wz / wsum);
-            let hold_r = if prefer_buildings { if any_vis { 44.5 } else { 50.5 } } else if any_vis { 31.5 } else { 36.0 };
+            let shroud_tank_r = if has_teammate(obs) { 50.5 } else { (max_shroud_cr + 3.0).max(57.0) };
+            let hold_r = if prefer_buildings { if any_vis { 44.5 } else { shroud_tank_r } } else if any_vis { 31.5 } else { 36.0 };
             let (ax, az) = if has_teammate(obs) {
                 obs.ally_buildings.iter().find(|b| b.kind.is_production()).map(|b| ((home_x + b.x) * 0.5, (home_z + b.z) * 0.5)).unwrap_or((home_x, home_z))
             } else { (home_x, home_z) };
@@ -286,27 +295,40 @@ pub fn pick_ground_combat_target(obs: &BotObservation<'_>, mem: &TacticalMemory,
     }
 
     let (ox, oz) = opp_base(obs, home_x, home_z);
-    let team_att_tanks = obs.my_units.iter().filter(|u| u.kind == UnitKind::Tank && mem.is_attacker(u.id)).count()
+    let (mut acx, mut acz, mut my_att_t) = (0.0_f32, 0.0_f32, 0usize);
+    for u in obs.my_units.iter().filter(|u| u.kind == UnitKind::Tank && !u.is_docked() && mem.is_attacker(u.id)) {
+        acx += u.x; acz += u.z; my_att_t += 1;
+    }
+    let (ref_x, ref_z) = if my_att_t > 0 { (acx / my_att_t as f32, acz / my_att_t as f32) } else { (home_x, home_z) };
+    let deep_vanguard = !has_teammate(obs) && my_att_t >= 3 && dist_sq(ref_x, ref_z, home_x, home_z) > 82.0 * 82.0
+        && (obs.enemy_buildings.iter().any(|b| b.kind.is_production()) || !mem.remembered_enemy_buildings.is_empty());
+    let front_relevant = |ex: f32, ez: f32| -> bool {
+        !deep_vanguard || dist_sq(ex, ez, ref_x, ref_z) <= 78.0 * 78.0
+            || dist_sq(ex, ez, home_x, home_z).sqrt() + 34.0 >= dist_sq(ref_x, ref_z, home_x, home_z).sqrt()
+    };
+    let team_att_tanks = my_att_t
         + obs.ally_units.iter().filter(|a| a.kind == UnitKind::Tank && !a.is_docked() && dist_sq(a.x, a.z, home_x, home_z) > 55.0 * 55.0).count();
-    let vis_et = obs.enemy_units.iter().filter(|e| e.kind == UnitKind::Tank).count();
+    let vis_et = obs.enemy_units.iter().filter(|e| e.kind == UnitKind::Tank && front_relevant(e.x, e.z)).count();
     let closeout_bldg_focus = prefer_buildings && team_att_tanks >= 7 && team_att_tanks >= vis_et * 2 + 2 && mem.recent_shell_shooters.len() <= 2;
+    let sort_pt = if has_teammate(obs) { (home_x, home_z) } else { (ref_x, ref_z) };
     if prefer_buildings && !closeout_bldg_focus {
-        if let Some(et) = obs.enemy_units.iter().filter(|e| e.kind == UnitKind::Tank).min_by(|a, b| dist_sq(a.x, a.z, home_x, home_z).total_cmp(&dist_sq(b.x, b.z, home_x, home_z))) {
+        if let Some(et) = obs.enemy_units.iter().filter(|e| e.kind == UnitKind::Tank && front_relevant(e.x, e.z)).min_by(|a, b| dist_sq(a.x, a.z, sort_pt.0, sort_pt.1).total_cmp(&dist_sq(b.x, b.z, sort_pt.0, sort_pt.1))) {
             return (et.x, et.z);
         }
-        if let Some(&(sx, sz, _)) = mem.recent_shell_shooters.iter().filter(|&&(sx, sz, _)| obs.my_units.iter().any(|u| u.kind == UnitKind::Tank && mem.is_attacker(u.id) && dist_sq(u.x, u.z, sx, sz) < 70.0 * 70.0)).min_by(|a, b| dist_sq(a.0, a.1, home_x, home_z).total_cmp(&dist_sq(b.0, b.1, home_x, home_z))) {
+        if let Some(&(sx, sz, _)) = mem.recent_shell_shooters.iter().filter(|&&(sx, sz, _)| front_relevant(sx, sz) && obs.my_units.iter().any(|u| u.kind == UnitKind::Tank && mem.is_attacker(u.id) && dist_sq(u.x, u.z, sx, sz) < 70.0 * 70.0)).min_by(|a, b| dist_sq(a.0, a.1, sort_pt.0, sort_pt.1).total_cmp(&dist_sq(b.0, b.1, sort_pt.0, sort_pt.1))) {
             return obs.find_nearest_fair_passable(UnitKind::Tank, sx, sz, 8);
         }
     }
     if prefer_buildings {
-        if let Some(eb) = obs.enemy_buildings.iter().filter(|b| b.kind.is_production()).min_by(|a, b| (dist_sq(a.x, a.z, home_x, home_z).sqrt() + (a.hp / a.max_hp.max(1.0)) * 45.0).total_cmp(&(dist_sq(b.x, b.z, home_x, home_z).sqrt() + (b.hp / b.max_hp.max(1.0)) * 45.0))) {
+        if let Some(eb) = obs.enemy_buildings.iter().filter(|b| b.kind.is_production()).min_by(|a, b| (dist_sq(a.x, a.z, sort_pt.0, sort_pt.1).sqrt() + (a.hp / a.max_hp.max(1.0)) * 45.0).total_cmp(&(dist_sq(b.x, b.z, sort_pt.0, sort_pt.1).sqrt() + (b.hp / b.max_hp.max(1.0)) * 45.0))) {
             return siege_arc_point(obs, eb.x, eb.z, home_x, home_z, optimal_tank_siege_standoff(obs, eb), false);
         }
     }
     if let Some(enemy) = obs.enemy_units.iter().filter(|e| {
-        (!prefer_buildings || (!e.kind.is_air() && e.kind != UnitKind::Engineer && (e.kind == UnitKind::Tank || point_to_segment_dist_sq(e.x, e.z, home_x, home_z, ox, oz) < 46.0 * 46.0)))
+        front_relevant(e.x, e.z)
+            && (!prefer_buildings || (!e.kind.is_air() && e.kind != UnitKind::Engineer && (e.kind == UnitKind::Tank || point_to_segment_dist_sq(e.x, e.z, home_x, home_z, ox, oz) < 46.0 * 46.0)))
             && (!closeout_bldg_focus || e.kind == UnitKind::Tank)
-    }).min_by(|a, b| dist_sq(a.x, a.z, home_x, home_z).total_cmp(&dist_sq(b.x, b.z, home_x, home_z))) {
+    }).min_by(|a, b| dist_sq(a.x, a.z, sort_pt.0, sort_pt.1).total_cmp(&dist_sq(b.x, b.z, sort_pt.0, sort_pt.1))) {
         if let Some(eb) = obs.enemy_buildings.iter().find(|b| b.kind.is_production() && dist_sq(enemy.x, enemy.z, b.x, b.z) < 9.5 * 9.5) {
             return if prefer_buildings { siege_arc_point(obs, eb.x, eb.z, home_x, home_z, optimal_tank_siege_standoff(obs, eb), false) } else { siege_arc_point(obs, eb.x, eb.z, home_x, home_z, 11.5, true) };
         }

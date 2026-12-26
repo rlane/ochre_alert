@@ -144,6 +144,20 @@ fn split_home_reserve<'a>(
             .iter()
             .any(|e| e.kind == UnitKind::Tank && dist_sq(e.x, e.z, cx, cz) <= 56.0 * 56.0)
     });
+    let contested_derrick = if !front_in_duel && combat_tanks.len() >= 6 {
+        obs.oil_derricks
+            .iter()
+            .filter(|d| {
+                d.team == obs.team_id
+                    && d.is_capturing()
+                    && d.garrison_count != obs.team_id
+                    && dist_sq(d.x, d.z, home.0, home.1) <= 145.0 * 145.0
+            })
+            .min_by(|a, b| dist_sq(a.x, a.z, home.0, home.1).total_cmp(&dist_sq(b.x, b.z, home.0, home.1)))
+            .map(|d| (d.x, d.z))
+    } else {
+        None
+    };
     let want_reserve = if mem.mode == StrategyMode::PincerAssault {
         let min_for_res = if mem.is_team_mode { 7 } else { 9 };
         if combat_tanks.len() >= 14 {
@@ -153,6 +167,8 @@ fn split_home_reserve<'a>(
         } else {
             0
         }
+    } else if contested_derrick.is_some() {
+        2
     } else if !front_in_duel && combat_tanks.len() >= if mem.is_team_mode { 11 } else { 12 } {
         2
     } else {
@@ -195,9 +211,11 @@ fn split_home_reserve<'a>(
         .partition(|t| mem.home_reserve_ids.contains(&t.id));
 
     if !reserve.is_empty() {
-        let guard_raw = lerp_pt(home, enemy, 0.23);
+        let guard_raw = contested_derrick
+            .map(|d| step_toward(d, home, 16.0))
+            .unwrap_or_else(|| lerp_pt(home, enemy, 0.23));
         let guard = best_tank_ground(obs, guard_raw.0, guard_raw.1, 8);
-        let facing = angle_between(guard, enemy);
+        let facing = angle_between(guard, contested_derrick.unwrap_or(enemy));
         let need_move: Vec<u32> = reserve
             .iter()
             .filter(|t| {
@@ -336,7 +354,11 @@ fn micro_engaged_duel(
         if ally_tanks_near >= 3 && my_dist_to_fight > 52.0 && my_dist_to_fight < 145.0 {
             let sign = if mem.teammate_rank % 2 == 0 { 1.0 } else { -1.0 };
             let flank_dest = flank_point(obs, home, enemy_centroid, sign * 0.48, 39.0);
-            let ground = best_tank_ground(obs, flank_dest.0, flank_dest.1, 8);
+            let mut ground = best_tank_ground(obs, flank_dest.0, flank_dest.1, 8);
+            if route_water_tiles(obs, (cx, cz), ground) >= 2 {
+                let dry_dest = step_toward(enemy_centroid, (cx, cz), 42.0);
+                ground = best_tank_ground(obs, dry_dest.0, dry_dest.1, 8);
+            }
             let facing = angle_between(ground, enemy_centroid);
             issue_tank_formation(obs, mem, combat_tanks, ground, facing, 4.8, false, false, cmds);
             issue_focus_fire(obs, mem, combat_tanks, true, cmds);

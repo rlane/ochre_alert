@@ -382,17 +382,20 @@ impl Memory {
         self.prev_eng_count = eng_now;
     }
 
-    /// Refreshes estimated enemy Tank count from time-scaled prior, Derrick share, and confirmed kills.
+    /// Refreshes estimated enemy Tank count from FoW-safe Derrick share, time prior, and recent kills.
     fn refresh_enemy_estimate(&mut self, obs: &BotObservation<'_>, tick: u32) {
         let sec = tick as f32 / SIM_TICK_HZ as f32;
         let team_scale = if self.is_team_mode { 2.0 } else { 1.0 };
+        let total_d = obs.oil_derricks.len().max(2) as f32;
         let my_d = obs.oil_derricks.iter().filter(|d| d.team == obs.team_id).count() as f32;
         let opp_d = obs
             .oil_derricks
             .iter()
             .filter(|d| d.team != obs.team_id && d.team != rts_sim::types::NEUTRAL_ID)
             .count() as f32;
-        let econ_mult = if my_d >= opp_d + 2.0 { 0.80 } else if my_d > opp_d { 0.90 } else { 1.0 };
+        // After t=130s assume unseen Derricks belong to the enemy so FoW never underestimates them.
+        let est_opp_d = if sec >= 130.0 { (total_d - my_d).max(opp_d) } else { opp_d };
+        let econ_mult = if my_d >= est_opp_d + 2.0 { 0.85 } else if my_d > est_opp_d { 0.93 } else { 1.0 };
         let prior_tanks = if sec < 165.0 {
             0.0
         } else {
@@ -581,9 +584,12 @@ impl Memory {
             * team_retreat_mult
             * if winning_globally { 1.10 } else { 1.0 }
             * if close_brawl { 1.05 } else { 1.0 };
-        let early_outnumbered = !self.is_team_mode
+        let early_outnumbered = ((!self.is_team_mode
             && my_tanks.len() <= 3
-            && enemy_tanks_near >= my_tanks_near + 2
+            && enemy_tanks_near >= my_tanks_near + 2)
+            || (self.is_team_mode
+                && my_tanks_near <= 3
+                && enemy_tanks_near >= my_tanks_near + 3))
             && enemy_local > friendly_local * 1.25;
         let losing_badly = enemy_local > 12.0
             && enemy_local > friendly_local * 1.16
@@ -685,8 +691,10 @@ impl Memory {
         let late_decisive = tick >= 14_400
             && team_tanks >= if self.is_team_mode { 24 } else { 14 }
             && ratio >= 1.12;
-        let max_army_push = (if self.is_team_mode { team_tanks >= 36 } else { my_healthy_tanks >= 20 })
-            && ratio >= 1.05;
+        let seen_et = self.enemy_units.values().filter(|e| e.kind == UnitKind::Tank).count();
+        let max_army_push = ((if self.is_team_mode { team_tanks >= 36 } else { my_healthy_tanks >= 20 })
+            && ratio >= 1.05)
+            || (team_tanks >= if self.is_team_mode { 44 } else { 24 } && seen_et <= 4);
 
         if (strong_enough && ratio >= params.strike_advantage)
             || battle_won_push

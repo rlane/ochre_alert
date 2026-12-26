@@ -53,12 +53,17 @@ fn try_tank_survival_and_maneuver<'a>(ctx: &TankCtx<'a>, mem: &mut TacticalMemor
     }).count();
     let clear_close = !obs.enemy_units.iter().any(|e| e.kind != UnitKind::Engineer && dist_sq(tank.x, tank.z, e.x, e.z) < 26.0 * 26.0);
     if !free_factories.is_empty() && clear_close {
-        let calm_dock = nearest_et_d >= 53.8 && !recently_hit && (
+        let calm_dock = nearest_et_d >= 54.4 && !recently_hit && (
             (tank.hp < tank.max_hp * ctx.params.combat_dock_hp && free_factories.iter().any(|f| dist_sq(tank.x, tank.z, f.x, f.z) <= 220.0 * 220.0))
             || (tank.hp < tank.max_hp * 0.76 && free_factories.iter().any(|f| dist_sq(tank.x, tank.z, f.x, f.z) <= 62.0 * 62.0))
         );
-        let screened_combat_dock = nearest_et_d >= 35.5 && line_backers >= 1 && tank.hp < tank.max_hp * 0.49
-            && free_factories.iter().any(|f| dist_sq(tank.x, tank.z, f.x, f.z) <= 205.0 * 205.0 && (!f.is_repairing_unit() || dist_sq(tank.x, tank.z, f.x, f.z) >= 24.0 * 24.0));
+        let screened_combat_dock = if ctx.has_tm {
+            nearest_et_d >= 35.5 && line_backers >= 1 && tank.hp < tank.max_hp * 0.49
+                && free_factories.iter().any(|f| dist_sq(tank.x, tank.z, f.x, f.z) <= 205.0 * 205.0 && (!f.is_repairing_unit() || dist_sq(tank.x, tank.z, f.x, f.z) >= 24.0 * 24.0))
+        } else {
+            nearest_et_d >= 41.0 && line_backers >= 2 && tank.hp < tank.max_hp * 0.28
+                && free_factories.iter().any(|f| dist_sq(tank.x, tank.z, f.x, f.z) <= 78.0 * 78.0 && !f.is_repairing_unit())
+        };
         if calm_dock || screened_combat_dock {
             let idx = free_factories.iter().enumerate().min_by(|(_, a), (_, b)| {
                 let pa = dist_sq(tank.x, tank.z, a.x, a.z).sqrt() + if a.is_repairing_unit() { 28.0 } else { 0.0 };
@@ -80,7 +85,11 @@ fn try_tank_survival_and_maneuver<'a>(ctx: &TankCtx<'a>, mem: &mut TacticalMemor
     }
     let kite_hp = if live_cannon_on_us { ctx.params.wounded_kite_hp.min(0.47) } else { ctx.params.wounded_kite_hp };
     if tank.hp < tank.max_hp * kite_hp { mem.wounded_tank_until.insert(tank.id, obs.tick + 72); }
-    let safe_to_turn = nearest_et_d >= 37.5 && line_backers >= 1;
+    let safe_to_turn = if ctx.has_tm {
+        nearest_et_d >= 37.5 && line_backers >= 1
+    } else {
+        nearest_et_d >= 41.5 && line_backers >= 1 && (!live_cannon_on_us || !recently_hit || tank.hp < tank.max_hp * 0.34)
+    };
     if tank.hp < tank.max_hp * (kite_hp + 0.02) && safe_to_turn && mem.wounded_tank_until.get(&tank.id).is_some_and(|&u| obs.tick < u)
     {
         let standoff = 55.6_f32;

@@ -60,13 +60,15 @@ fn try_call_artillery(obs: &BotObservation<'_>, mem: &TacticalMemory, home_x: f3
         }
     }
 
-    if best_arty.is_none() && *avail_credits >= 1000.0 && mem.recent_shell_shooters.len() >= 2 {
+    let shroud_min_cnt = if distinct_allies != 0 { 2 } else { 3 };
+    let allow_shroud_arty = distinct_allies != 0 || my_active_tanks >= 12 || *avail_credits >= 1750.0;
+    if best_arty.is_none() && *avail_credits >= 1000.0 && allow_shroud_arty && mem.recent_shell_shooters.len() >= shroud_min_cnt {
         for &(sx, sz, _) in &mem.recent_shell_shooters {
             let (mut cx, mut cz, mut cnt) = (0.0_f32, 0.0_f32, 0usize);
             for &(ox, oz, _) in &mem.recent_shell_shooters {
                 if dist_sq(sx, sz, ox, oz) <= 13.5 * 13.5 { cx += ox; cz += oz; cnt += 1; }
             }
-            if cnt >= 2 {
+            if cnt >= shroud_min_cnt {
                 (cx, cz) = (cx / cnt as f32, cz / cnt as f32);
                 let fow = obs.fow_at(cx, cz);
                 if fow != FowState::Unexplored && !ally_pinged(cx, cz) && friendly_safe(cx, cz, fow) {
@@ -133,11 +135,20 @@ fn try_call_smoke(obs: &BotObservation<'_>, mem: &TacticalMemory, home_x: f32, h
         if engaged_et.len() >= 4 {
             engaged_et.sort_by(|a, b| dist_sq(a.x, a.z, tcx, tcz).total_cmp(&dist_sq(b.x, b.z, tcx, tcz)));
             let front_e = engaged_et[0];
-            if let Some(back_e) = engaged_et.iter().skip(engaged_et.len() / 2).copied()
-                .filter(|e| dist_sq(e.x, e.z, front_e.x, front_e.z) >= 12.5 * 12.5 && !obs.my_units.iter().chain(obs.ally_units.iter()).any(|u| u.kind == UnitKind::Tank && dist_sq(u.x, u.z, e.x, e.z) < 11.0 * 11.0))
-                .max_by_key(|e| engaged_et.iter().filter(|o| dist_sq(o.x, o.z, e.x, e.z) <= 8.5 * 8.5).count())
-            {
-                smoke_pt = Some((back_e.x, back_e.z));
+            let f_ang = (front_e.z - tcz).atan2(front_e.x - tcx);
+            let clear_of_allies = |e: &ObservedUnit| !obs.my_units.iter().chain(obs.ally_units.iter()).any(|u| u.kind == UnitKind::Tank && dist_sq(u.x, u.z, e.x, e.z) < 11.0 * 11.0);
+            let pincer_wing = engaged_et.iter().skip(1).copied()
+                .filter(|e| {
+                    let da = ((e.z - tcz).atan2(e.x - tcx) - f_ang).sin().abs();
+                    dist_sq(e.x, e.z, front_e.x, front_e.z) >= 18.0 * 18.0 && da >= 0.38 && clear_of_allies(e)
+                })
+                .max_by_key(|e| engaged_et.iter().filter(|o| dist_sq(o.x, o.z, e.x, e.z) <= 10.5 * 10.5).count());
+            if let Some(wing_e) = pincer_wing.or_else(|| {
+                engaged_et.iter().skip(engaged_et.len() / 2).copied()
+                    .filter(|e| dist_sq(e.x, e.z, front_e.x, front_e.z) >= 12.5 * 12.5 && clear_of_allies(e))
+                    .max_by_key(|e| engaged_et.iter().filter(|o| dist_sq(o.x, o.z, e.x, e.z) <= 8.5 * 8.5).count())
+            }) {
+                smoke_pt = Some((wing_e.x, wing_e.z));
             }
         }
     }

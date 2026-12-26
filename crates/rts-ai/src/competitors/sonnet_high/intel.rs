@@ -2,9 +2,9 @@
 
 use std::collections::BTreeMap;
 
-use rts_sim::types::{BuildingKind, FowState, ProjectileKind, UnitKind};
+use rts_sim::types::{BuildingKind, FowState, UnitKind};
 
-use crate::observe::{BotObservation, ObservedNoise, ObservedUnit};
+use crate::observe::{BotObservation, ObservedUnit};
 
 use super::orders::dist;
 
@@ -37,8 +37,6 @@ pub struct Intel {
     /// Last tick on which the ground at the enemy base was in view.
     pub base_seen_at: Option<u32>,
     armor_seen: bool,
-    /// Enemy cannons heard but not seen right now.
-    pub guns: Vec<(f32, f32)>,
     pub factory_seen: bool,
 }
 
@@ -161,14 +159,6 @@ impl Intel {
         }
         self.hot = self.rush && coming;
         self.rush_size = total;
-    }
-
-    pub fn hear(&mut self, noises: &[ObservedNoise]) {
-        self.guns = noises
-            .iter()
-            .filter(|n| n.kind == ProjectileKind::TankShell)
-            .map(|n| (n.x, n.z))
-            .collect();
     }
 
     pub fn has_seen_armor(&self) -> bool {

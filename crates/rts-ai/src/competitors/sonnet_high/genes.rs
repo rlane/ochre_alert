@@ -29,8 +29,9 @@ crate::gene::genes! {
         /// 1v1: Tanks wanted before pressing an enemy whose armor wave has been destroyed. Alone,
         /// this is the only attack; high means hold the midfield to the end.
         press_tanks: usize = 12, 6..=30;
-        /// 1v1: share of the way to the enemy base where the reserve holds (0.5 is the center).
-        forward_hold: f32 = 0.42, 0.1..=0.55;
+        /// Team games: share of the way to the enemy base where the reserve holds (0.5 is the
+        /// center). 1v1 uses `SOLO_FORWARD`.
+        forward_hold: f32 = 0.47, 0.1..=0.55;
     }
 }
 
@@ -38,12 +39,14 @@ crate::gene::genes! {
 pub const JOIN_DISCOUNT: usize = 3;
 /// How far a Tank steps sideways when a friend blocks its shot.
 pub const SIDESTEP: f32 = 5.6295;
-/// 1v1 values of `retreat_ratio`, `engage_range` and `screen_infantry`.
+/// 1v1 values of `retreat_ratio`, `engage_range`, `screen_infantry` and `forward_hold`.
 const SOLO_RETREAT_RATIO: f32 = 1.3;
 const SOLO_ENGAGE_RANGE: f32 = 52.0;
 const SOLO_SCREEN: usize = 6;
+/// 1v1 holding line: closer to the Factory, so reinforcements and repairs are near.
+const SOLO_FORWARD: f32 = 0.32;
 /// Team games: Infantry each bot keeps of its own once its Factory is up, filled before Tanks.
-pub const TEAM_SCREEN: usize = 9;
+pub const TEAM_SCREEN: usize = 6;
 /// Team games: how far the holding line moves toward the teammate's (0.5 is one shared line).
 pub const TEAM_PULL: f32 = 0.5;
 /// Team games: Tanks both bots hold together, and this bot alone, before pressing a spent enemy.
@@ -59,6 +62,7 @@ impl Params {
             retreat_ratio: SOLO_RETREAT_RATIO,
             engage_range: SOLO_ENGAGE_RANGE,
             screen_infantry: SOLO_SCREEN,
+            forward_hold: SOLO_FORWARD,
             ..self
         }
     }

@@ -30,7 +30,7 @@ pub const BASE_RECALL: &str = "base cannot hold alone";
 
 pub struct Army {
     pub(super) params: Params,
-    /// No teammate: hold the midfield, charge unseen guns, and only strike from strength.
+    /// No teammate: hold the midfield and only strike from strength.
     pub(super) solo: bool,
     /// Most enemy Tanks in view at once lately, and when.
     wave: (usize, u32),
@@ -240,7 +240,14 @@ impl Army {
         }
         let home = intel.along_axis(obs, 24.0);
         let tanks = reserve.iter().filter(|u| u.kind == UnitKind::Tank).count();
-        if tanks < HOLD_TANKS || obs.tick < self.regroup_until {
+        // A forward post short of Tanks is only fed one at a time: gather at home until the
+        // group matches the armor we know of. Once out, it takes a clear deficit to come back.
+        let theirs = intel.seen.values().filter(|s| s.kind == UnitKind::Tank).count();
+        let mut need = theirs.max(HOLD_TANKS);
+        if self.holding {
+            need = (need * 3 / 4).max(HOLD_TANKS);
+        }
+        if tanks < need || obs.tick < self.regroup_until {
             return home;
         }
         let (hx, hz) = intel.home();

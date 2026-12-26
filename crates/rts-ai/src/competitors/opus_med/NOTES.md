@@ -15,30 +15,34 @@
 - `spy.rs` — hidden lookout beside the enemy camp, covered route by Dijkstra; `micro_spy`, `covert_route`, `their_camp`
 - `pickets.rs` — two hidden spotters ahead of the gun line, outposts at the midline (8 in teams, 4 in duels nobody contests); `micro_pickets`, `hiding_place`, `release_outposts`
 - `scout.rs` — early Derrick search by Infantry and Engineers; `scout_home_half`, `scout_with_engineer`, `next_goal`
-- `support.rs` — Factory repairs; `dock_tanks`, `shield_docking`
+- `support.rs` — Factory repairs, also for hurt Tanks far out at the front; `dock_tanks`, `shield_docking`
 - `orders.rs` — command constructors, `OrderDedupe`, `command_priority`
 - `geom.rs` — distances, filters, `siege_arc_point`, `blast_zone`
 - `thoughts.rs` — what the bot says about its strategy (reads state only, playbook 2c); `Mind::reflect`, `LINES`
 
-## Round 20 (current state; every eval is `fast` = 128 games; `hof:prev1` = neon_high)
+## Round 21 (current state; `hof:prev1` = our own Round 20 code, so 50% means no change)
   | build | opponent | score (W-L-TO) |
   | :-- | :-- | :--: |
-  | Round 19 | prev1 1v1 | 28.1% (35-89-4) |
-  | no walk back to the midfield when outmatched, more early Infantry, third Derrick found | prev1 1v1 | 29.8% (34-79-15) |
-  | + all Infantry dug in, `SCREEN_LEAD` ahead of the creeping Tanks | prev1 1v1 | **53.2%** (63-49-16) |
-  | + escorted Derrick raids | prev1 1v1 | 52.4% (64-54-10): no gain, Derricks now level |
-  | teams contest the midfield like duels (REVERTED) | prev1 2v2 | 22.6% (19-74-35) |
-  | teams wait at home, fewer Engineers (shipped) | prev1 2v2 | 38.4% (38-53-37) |
-  | shipped | prev2 1v1 | **62.4%** (42-15-71) |
-  | shipped | boss 1v1 | 32.6% (39-81-8) |
-- **Why it worked:** a shell kills a standing soldier, a dug-in one takes ~0.1x. 35% of the screen stood in the open among
-  the Tanks, and whoever had dug in at home never followed the army forward.
-- **`outmatched`:** beaten armies used to walk back out in threes and die to 10-15 Tanks. They rebuild at home now.
-- **`scouts_needed`:** each half has at least 3 Derricks (4 at 320). We stopped at 2 on 192 maps: Factory 16s late.
-- **`raid_site`:** the twin of our own Derrick; two soldiers go first, an Engineer follows once it is in sight.
-- REVERTED (8 traces each, 2v2): `TEAM_SCREEN` 8 (1-5-2); no outposts once rival Tanks are out (1-5-2 vs 1-2-5).
-- **Unmeasured:** 2v2 against prev2, boss and exploiters; 1v1 against the exploiters, carbon and sonnet. No 2v2
-  baseline was run on `fast`, so 38.4% cannot be compared with the Round 19 build.
+  | parked Tanks hop to turn their front to the guns (REVERTED) | prev1 1v1, 128 | 45.0% (42-55-31) |
+  | smaller screen before Tank 5, no first march while more rival Tanks are known | prev1 1v1, 256 | 51.4% (99-96-61) |
+  | + Infantry 23 tiles ahead of the Tanks instead of 14 (REVERTED) | prev1 1v1, 256 | 50.7% (98-96-62) |
+  | Factory before Barracks, 3 Tanks raid at 160s (REVERTED) | prev1 1v1, 128 | 18.4% (13-91-24) |
+  | **+ hurt Tanks at the midfield drive home for repair** | prev1 1v1, 256 | **66.7%** (143-60-53) |
+  | + the same for waves and teams (shipped) | prev1 2v2, 128 | 55.3% (24-11-93) |
+  | + `team_hold_sec` 1150 -> 950 (REVERTED) | prev1 2v2, 128 | 46.5% (11-21-96) |
+  | shipped | carbon 1v1, 128 | 55.5% (62-45-21) |
+- **Why repair works:** docking reached only 50 tiles, but the duel army stands ~100 tiles out, so no front Tank was
+  ever repaired. A full repair costs 18% of a new Tank.
+- **Hull facing hardly matters:** the side/rear share stayed at 55%. Missed shells count by where they land.
+- **The rush** beat carbon in 2 of 2 traces, then failed: 8 dug-in Infantry stop it. Never trust two traces.
+- **Unmeasured:** shipped 1v1 against prev1 (waves got repair after the 66.7% run), and boss and exploiters by eval.
+  One trace each: 4 of 4 boss duels timed out with fewer Tanks than the boss (17-32, 6-32, 5-21, 1-25).
+
+## Round 20 lessons
+- All Infantry dug in ahead of the creeping Tanks: 29.8 -> 53.2% vs neon_high. A dug-in soldier takes ~0.1x from shells.
+- `outmatched`: beaten armies rebuild at home instead of walking back out in threes.
+- Escorted Derrick raids: no gain, Derricks level. `scouts_needed`: each half has at least 3 Derricks (4 at 320).
+- REVERTED: teams contest the midfield (22.6%); `TEAM_SCREEN` 8; no outposts once rival Tanks are out.
 
 ## Round 18-19 lessons
 - R19: `contested` takes the forward line from 3 Tanks on; at 360s it goes home unless rival Tanks came out (`armor_met`).
@@ -68,15 +72,6 @@
   field gets it.
 - `trace` defaults to 18 min (`--help`): pass `--max-mins 25`.
 
-## Round 15 lessons
-- REVERTED: the whole army waiting at the midfield (39-44% vs prev1); walking an Engineer to the mirror
-  image of a known Derrick (enemy pickets kill him). `tank_cap` 21 -> 32 and `may_raid`: no measurable change.
-
-## Round 14 lessons (old scoring)
-- Teams attacking at parity from 570s: 33.5% vs prev2 (REVERTED); 780s was fine.
-- `launch_tanks` (6) and `infantry_cap` (8) never moved in evolution: now constants.
-- REJECTED: Infantry running after the charging Tanks; a soldier sent to spot the parked army.
-
 ## Older rounds (condensed)
 - R13: scouting Engineers, `storm_guns`, `falls_back`; teams save for a 2nd Factory from Tank 4 on.
 - R12: accurate kill booking needs higher launch margins; no Derrick detours for waves.
@@ -84,8 +79,7 @@
 - REJECTED: idle reserve raiding Derricks (R6), rush all-in, no regrouping near known enemies (R12).
 
 ## Ideas for Next Round
-- 2v2 is the weak spot: 121 Infantry and 53 Tanks trained per game to neon_high's 49 and 76. Find where they die;
-  outposts are worth keeping, but maybe replace them less often.
-- Seeds 105 (192 map) and 101 still lose the first Tank battle at 300-450s: charge later, or only with the screen up.
-- Farmland is the worst map in 1v1 (46% prev1, 20% boss).
-- Neon lands twice our spotter-assisted hits (285 to 143 per duel): more hidden lookouts beside the gun line.
+- Tune the repair runs: `FRONT_HP` (0.5) and `FRONT_R` (150) are guesses and could be genes; a forward second Factory.
+- 2v2 times out in 93 of 128 games. Teams sit at home with 60+ Tanks from ~1000s: find a gain that is not an early march.
+- Boss: we survive to the end but far behind on Tanks. Spend APM (40 of 80) on Derricks or its Engineers.
+- We lose 82 units per duel to carbon's 58, mostly Infantry: find out where they die.

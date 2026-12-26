@@ -34,7 +34,7 @@ use rts_sim::PlayerCommand;
 use crate::apm::ApmLimiter;
 use crate::competitors::{shipped_genome, CompetitorBot, EvolvableBot};
 use crate::gene::Gene;
-use crate::observe::{BotObservation, ObservedNoise};
+use crate::observe::BotObservation;
 use crate::thoughts::Thought;
 use crate::BotDifficulty;
 
@@ -134,10 +134,6 @@ impl CompetitorBot for Competitor {
         let issued = self.orders.flush(&mut self.apm, obs.tick);
         self.mind.reflect(obs, &self.intel, &self.army, &issued);
         issued
-    }
-
-    fn hear(&mut self, noises: &[ObservedNoise]) {
-        self.intel.hear(noises);
     }
 
     fn take_thought(&mut self) -> Option<Thought> {

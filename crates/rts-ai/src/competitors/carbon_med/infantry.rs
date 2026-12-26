@@ -26,12 +26,13 @@ fn ungarrison_civilian_buildings(obs: &BotObservation<'_>, mem: &TacticalMemory,
         if inside.is_empty() { continue; }
         let d_home2 = dist_sq(civ.x, civ.z, home_x, home_z);
         let enemy_near_civ = obs.enemy_units.iter().any(|e| dist_sq(e.x, e.z, civ.x, civ.z) < 48.0 * 48.0);
-        let spotter_bunker = has_t2 && !real_base_attack && d_home2 >= 50.0 * 50.0 && inside.iter().any(|u| Some(u.id) == mem.spotter_id || Some(u.id) == mem.sweeper_2_id || Some(u.id) == mem.picket_3_id);
+        let min_civ_h = if team_role_info(obs).0 == 0 && obs.map_width.min(obs.map_height) <= 210 { 30.0_f32 } else { 50.0 };
+        let spotter_bunker = has_t2 && !real_base_attack && d_home2 >= min_civ_h * min_civ_h && inside.iter().any(|u| Some(u.id) == mem.spotter_id || Some(u.id) == mem.sweeper_2_id || Some(u.id) == mem.picket_3_id);
         let close_unscreened_tank = obs.enemy_units.iter().any(|e| e.kind == UnitKind::Tank && dist_sq(e.x, e.z, civ.x, civ.z) < 20.0 * 20.0)
             && !obs.my_units.iter().chain(obs.ally_units.iter()).any(|t| t.kind == UnitKind::Tank && !t.is_docked() && dist_sq(t.x, t.z, civ.x, civ.z) < 34.0 * 34.0);
         if civ.hp < civ.max_hp * 0.28 || (spotter_bunker && close_unscreened_tank) {
             out_cmds.push(PrioritizedCmd::ungarrison(CommandPriority::CriticalSurvival, obs.player_id, civ.id));
-        } else if has_t2 && !real_base_attack && (d_home2 < 50.0 * 50.0 || (!spotter_bunker && !enemy_near_civ)) {
+        } else if has_t2 && !real_base_attack && (d_home2 < min_civ_h * min_civ_h || (!spotter_bunker && !enemy_near_civ)) {
             out_cmds.push(PrioritizedCmd::ungarrison(CommandPriority::TacticalMicro, obs.player_id, civ.id));
         } else if spotter_bunker {
             let close_det = obs.enemy_units.iter().any(|e| dist_sq(e.x, e.z, civ.x, civ.z) < 4.5 * 4.5);
@@ -78,11 +79,14 @@ fn assign_infantry_scouts(obs: &BotObservation<'_>, mem: &mut TacticalMemory, in
     }
     let opp_flank = if mem.spotter_flank_sign > 0 { -1 } else { 1 };
     let opp_open = pick_own_half_fow_frontier(obs, (home_x, home_z), (home_x, home_z), opp_flank).is_some();
-    let need_sw2 = !recall && ((!has_t2 && infantry.len() >= 2 && own_half_d < 5 && opp_open) || (has_t2 && infantry.len() >= if mem.sweeper_2_id.is_some() { 2 } else { 3 }));
+    let has_tm = team_role_info(obs).0 >= 1;
+    let sw2_min = if has_tm { if mem.sweeper_2_id.is_some() { 2 } else { 3 } } else if mem.sweeper_2_id.is_some() { 3 } else { 4 };
+    let need_sw2 = !recall && ((!has_t2 && infantry.len() >= 2 && own_half_d < 5 && opp_open) || (has_t2 && infantry.len() >= sw2_min));
     if !need_sw2 { mem.sweeper_2_id = None; }
     else if mem.sweeper_2_id.is_none() { mem.sweeper_2_id = pick_farthest_healthy_scout(infantry, home_x, home_z, |u| Some(u.id) != mem.spotter_id && Some(u.id) != mem.picket_3_id && Some(u.id) != mem.observer_id && !mem.is_attacker(u.id)).map(|c| c.id); }
     let _ = attacking_tanks;
-    let need_p3 = !recall && has_t2 && infantry.len() >= if mem.picket_3_id.is_some() { 4 } else { 5 };
+    let p3_min = if has_tm { if mem.picket_3_id.is_some() { 4 } else { 5 } } else if mem.picket_3_id.is_some() { 6 } else { 7 };
+    let need_p3 = !recall && has_t2 && infantry.len() >= p3_min;
     if !need_p3 { mem.picket_3_id = None; }
     else if mem.picket_3_id.is_none() { mem.picket_3_id = pick_farthest_healthy_scout(infantry, home_x, home_z, |u| Some(u.id) != mem.spotter_id && Some(u.id) != mem.sweeper_2_id && Some(u.id) != mem.observer_id && !mem.is_attacker(u.id)).map(|c| c.id); }
     let exp_d = if obs.map_width.max(obs.map_height) >= 300 { 4 } else { 3 };
@@ -92,6 +96,65 @@ fn assign_infantry_scouts(obs: &BotObservation<'_>, mem: &mut TacticalMemory, in
     if has_t2 && !mem.committed_attackers.is_empty() { mem.observer_id = None; }
     opp_flank
 }
+/// Computes the forward stealth-cover or frontier scouting destination for an active spotter/sweeper.
+#[allow(clippy::too_many_arguments)]
+fn compute_spotter_destination(obs: &BotObservation<'_>, mem: &mut TacticalMemory, inf: &ObservedUnit, forward_tanks: &[ObservedUnit], is_att_wave: bool, is_sweeper_1: bool, is_sweeper_2: bool, is_picket_3: bool, is_2v2_spot: bool, spot_for_tanks: bool, has_t2: bool, opp_flank: i8, home_x: f32, home_z: f32, opp_x: f32, opp_z: f32, claimed_forest: &[(f32, f32)]) -> (f32, f32) {
+    if spot_for_tanks {
+        let t_ids: Vec<u32> = forward_tanks.iter().map(|t| t.id).collect();
+        let (obj_x, obj_z) = pick_ground_combat_target(obs, mem, true, is_att_wave);
+        let (tcx, tcz) = vanguard_tank_centroid(forward_tanks, &t_ids, if is_att_wave { obj_x } else { opp_x }, if is_att_wave { obj_z } else { opp_z }, home_x, home_z);
+        let (aim_x, aim_z) = obs.enemy_units.iter().filter(|e| e.kind == UnitKind::Tank).map(|e| (e.x, e.z))
+            .chain(mem.recent_shell_shooters.iter().map(|&(sx, sz, _)| (sx, sz)))
+            .filter(|&(ex, ez)| dist_sq(ex, ez, tcx, tcz) < 88.0 * 88.0)
+            .min_by(|a, b| dist_sq(a.0, a.1, tcx, tcz).total_cmp(&dist_sq(b.0, b.1, tcx, tcz)))
+            .unwrap_or(if is_att_wave { (obj_x, obj_z) } else { (opp_x, opp_z) });
+        let lane_sign = if mem.spotter_flank_sign != 0 { mem.spotter_flank_sign as f32 } else { 1.0 };
+        let (fan, lead_d) = if is_2v2_spot {
+            if is_picket_3 { (0.0, 19.5) } else if is_sweeper_2 { (-0.64 * lane_sign, 24.0) } else { (0.64 * lane_sign, 24.0) }
+        } else if is_picket_3 { (0.0, 20.0) }
+        else if is_sweeper_1 { (if mem.picket_3_id.is_some() { 0.36 * lane_sign } else { 0.0 }, 21.5) }
+        else { (-0.38 * lane_sign, 22.0) };
+        let ang = (aim_z - tcz).atan2(aim_x - tcx) + fan;
+        let (mut sx, mut sz) = clamp_map(obs, tcx + ang.cos() * lead_d, tcz + ang.sin() * lead_d, 6.0);
+        let et_standoff = if is_2v2_spot { 28.5 } else { 25.0 };
+        if let Some(et) = obs.enemy_units.iter().filter(|e| e.kind == UnitKind::Tank && dist_sq(sx, sz, e.x, e.z) < et_standoff * et_standoff).min_by(|a, b| dist_sq(sx, sz, a.x, a.z).total_cmp(&dist_sq(sx, sz, b.x, b.z))) {
+            (sx, sz) = step_clamped(obs, et.x, et.z, sx - et.x + (tcx - et.x) * 0.4, sz - et.z + (tcz - et.z) * 0.4, 0.5, et_standoff + 0.4, 6.0);
+        }
+        let (safe_sx, safe_sz) = if mem.last_artillery_strike.is_some_and(|(ax, az, _)| dist_sq(sx, sz, ax, az) < 18.0 * 18.0) { clamp_map(obs, tcx + ang.cos() * 12.5, tcz + ang.sin() * 12.5, 6.0) } else { (sx, sz) };
+        find_nearby_stealth_cover(obs, safe_sx, safe_sz, 12, claimed_forest).unwrap_or_else(|| obs.find_nearest_fair_passable(UnitKind::Infantry, safe_sx, safe_sz, 6))
+    } else {
+        let own_half_d = obs.oil_derricks.iter().filter(|d| dist_sq(d.x, d.z, home_x, home_z) <= dist_sq(d.x, d.z, opp_x, opp_z) * 1.02).count();
+        let rush_watch = !has_t2 && is_sweeper_1 && mem.enemy_rush_detected && own_half_d >= 1;
+        let flank_pref = if is_picket_3 { 0 } else if is_sweeper_2 { opp_flank } else if mem.spotter_flank_sign != 0 { mem.spotter_flank_sign } else { 1 };
+        let target_pt = (!rush_watch && !is_picket_3).then(|| pick_own_half_fow_frontier(obs, (home_x, home_z), (inf.x, inf.z), flank_pref).or_else(|| pick_own_half_fow_frontier(obs, (home_x, home_z), (inf.x, inf.z), 0))).flatten();
+        if is_sweeper_1 && mem.spotter_flank_sign == 0 {
+            if let Some((tx, tz)) = target_pt {
+                let cross = (tx - home_x) * (opp_z - home_z) - (tz - home_z) * (opp_x - home_x);
+                if cross.abs() > 150.0 { mem.spotter_flank_sign = if cross > 0.0 { 1 } else { -1 }; }
+            }
+        }
+        target_pt.unwrap_or_else(|| {
+            let d = dist_sq(opp_x, opp_z, home_x, home_z).sqrt().max(1.0);
+            let team_tanks = obs.my_units.iter().chain(obs.ally_units.iter()).filter(|u| u.kind == UnitKind::Tank && !u.is_docked()).count();
+            let max_tank_d = obs.my_units.iter().chain(obs.ally_units.iter()).filter(|u| u.kind == UnitKind::Tank && !u.is_docked()).map(|t| dist_sq(t.x, t.z, home_x, home_z).sqrt()).fold(24.0_f32, f32::max);
+            let creep_frac = if rush_watch { 0.43 } else if team_tanks >= 12 { 0.50 } else if has_t2 { 0.45 } else { 0.42 };
+            let cover_leash = if has_t2 { (max_tank_d + 33.0).clamp(50.0, 134.0) } else { 120.0 };
+            let trip_d = (d * creep_frac).clamp(32.0, if rush_watch { 56.0 } else { cover_leash });
+            let (da, slot) = team_role_info(obs);
+            let slot_bias = if da >= 1 { if slot.is_multiple_of(2) { -0.14 } else { 0.14 } } else { 0.0 };
+            let lane_sign = if mem.spotter_flank_sign != 0 { mem.spotter_flank_sign as f32 } else { 1.0 };
+            let lane_ang = (opp_z - home_z).atan2(opp_x - home_x) + slot_bias + if is_picket_3 { 0.0 } else if is_sweeper_2 { -0.38 * lane_sign } else { 0.38 * lane_sign };
+            let (raw_x, raw_z) = clamp_map(obs, home_x + lane_ang.cos() * trip_d, home_z + lane_ang.sin() * trip_d, 8.0);
+            find_nearby_stealth_cover(obs, raw_x, raw_z, 19, claimed_forest).unwrap_or_else(|| {
+                let open_leash = if has_t2 { (max_tank_d + 19.5).clamp(44.0, 102.0) } else { 92.0 };
+                let open_d = (d * if rush_watch { 0.40 } else { 0.39 }).clamp(30.0, if rush_watch { 56.0 } else { open_leash });
+                let (ox, oz) = clamp_map(obs, home_x + lane_ang.cos() * open_d, home_z + lane_ang.sin() * open_d, 8.0);
+                obs.find_nearest_fair_passable(UnitKind::Infantry, ox, oz, 8)
+            })
+        })
+    }
+}
+
 /// Controls the pre-T2 observer and stealth Forest/Crops spotters/sweepers; returns true if handled.
 #[allow(clippy::too_many_arguments)]
 fn try_micro_scout_or_spotter(obs: &BotObservation<'_>, mem: &mut TacticalMemory, inf: &ObservedUnit, inf_cell: TerrainCell, attacking_tanks: &[ObservedUnit], home_x: f32, home_z: f32, opp_x: f32, opp_z: f32, has_t2: bool, real_base_attack: bool, opp_flank: i8, claimed_forest: &mut Vec<(f32, f32)>, out_cmds: &mut Vec<PrioritizedCmd>) -> bool {
@@ -113,19 +176,25 @@ fn try_micro_scout_or_spotter(obs: &BotObservation<'_>, mem: &mut TacticalMemory
     if !is_sweeper_1 && !is_sweeper_2 && !is_picket_3 { return false; }
 
     let recently_hit = mem.last_hit_tick.get(&inf.id).is_some_and(|&t| obs.tick.saturating_sub(t) <= 48);
-    let in_forest_stealth = inf.is_hold_fire() && inf_cell == TerrainCell::Forest && !recently_hit && !inf.is_shooting();
-    let in_crops_stealth = inf.is_hold_fire() && inf_cell == TerrainCell::Crops && !recently_hit && !inf.is_shooting();
+    let crops_broken = obs.enemy_units.iter().any(|e| !e.kind.is_air() && dist_sq(inf.x, inf.z, e.x, e.z) <= 12.2 * 12.2);
+    let in_forest_stealth = inf_cell == TerrainCell::Forest && !recently_hit && !inf.is_shooting();
+    let in_crops_stealth = inf_cell == TerrainCell::Crops && !crops_broken && !recently_hit && !inf.is_shooting();
     let tank_backing = obs.my_units.iter().chain(obs.ally_units.iter()).any(|t| t.kind == UnitKind::Tank && !t.is_docked() && dist_sq(t.x, t.z, inf.x, inf.z) < 28.0 * 28.0);
-    if has_t2 && tank_backing && !in_forest_stealth && !in_crops_stealth
+    let is_2v2_spot = team_role_info(obs).0 >= 1;
+    let has_garrison_spotter = obs.my_units.iter().any(|u| u.is_garrisoned() && (Some(u.id) == mem.spotter_id || Some(u.id) == mem.sweeper_2_id || Some(u.id) == mem.picket_3_id));
+    let keep_open_lead_1v1 = !is_2v2_spot && is_sweeper_1 && !recently_hit && !has_garrison_spotter
+        && obs.my_units.iter().filter(|u| u.kind == UnitKind::Tank && !u.is_docked()).count() >= 4
+        && !obs.enemy_units.iter().any(|e| e.kind == UnitKind::Infantry && dist_sq(inf.x, inf.z, e.x, e.z) <= 22.0 * 22.0);
+    if has_t2 && tank_backing && !in_forest_stealth && !in_crops_stealth && !keep_open_lead_1v1
         && (obs.enemy_units.iter().any(|e| e.kind == UnitKind::Tank && dist_sq(inf.x, inf.z, e.x, e.z) <= 48.0 * 48.0)
             || mem.recent_shell_shooters.iter().any(|&(sx, sz, _)| dist_sq(inf.x, inf.z, sx, sz) <= 50.0 * 50.0))
         && find_nearby_stealth_cover(obs, inf.x, inf.z, 8, claimed_forest).is_none()
     {
         return false;
     }
-    let kite_r = if in_forest_stealth { 6.8 } else if in_crops_stealth { 13.8 } else if recently_hit && !tank_backing { 24.5 } else { 20.5 };
-    let tank_kite_r = if in_forest_stealth { 14.5 } else if in_crops_stealth { 17.5 } else if tank_backing { 28.5 } else { 31.5 };
-    let step_back = if tank_backing { 8.0 } else { 11.5 };
+    let kite_r = if in_forest_stealth { 6.8 } else if in_crops_stealth { 13.8 } else if recently_hit && !tank_backing { 24.5 } else { 20.0 };
+    let tank_kite_r = if in_forest_stealth { 14.0 } else if in_crops_stealth { 17.0 } else if tank_backing { if is_2v2_spot { 28.5 } else { 24.4 } } else if is_2v2_spot { 31.5 } else { 27.2 };
+    let step_back = if tank_backing { 7.5 } else { 11.0 };
     if let Some(ne) = nearest_combat_e.filter(|ne| {
         let d2 = dist_sq(inf.x, inf.z, ne.x, ne.z);
         (ne.kind == UnitKind::Tank && d2 < tank_kite_r * tank_kite_r) || (d2 < kite_r * kite_r)
@@ -153,62 +222,13 @@ fn try_micro_scout_or_spotter(obs: &BotObservation<'_>, mem: &mut TacticalMemory
     let sw1_frontier = (!has_t2 || obs.tick < 2400).then(|| pick_own_half_fow_frontier(obs, (home_x, home_z), (inf.x, inf.z), if mem.spotter_flank_sign != 0 { mem.spotter_flank_sign } else { 1 })).flatten();
     let sw2_frontier = (is_sweeper_2 && (!has_t2 || obs.tick < 2600)).then(|| pick_own_half_fow_frontier(obs, (home_x, home_z), (inf.x, inf.z), opp_flank)).flatten();
     let spot_for_tanks = !forward_tanks.is_empty() && ((is_sweeper_1 && sw1_frontier.is_none()) || is_picket_3 || (is_sweeper_2 && sw2_frontier.is_none()));
-    let desired_spot = if spot_for_tanks {
-        let t_ids: Vec<u32> = forward_tanks.iter().map(|t| t.id).collect();
-        let is_att_wave = !attacking_tanks.is_empty();
-        let (obj_x, obj_z) = pick_ground_combat_target(obs, mem, true, is_att_wave);
-        let (tcx, tcz) = vanguard_tank_centroid(&forward_tanks, &t_ids, if is_att_wave { obj_x } else { opp_x }, if is_att_wave { obj_z } else { opp_z }, home_x, home_z);
-        let (aim_x, aim_z) = obs.enemy_units.iter().filter(|e| e.kind == UnitKind::Tank).map(|e| (e.x, e.z))
-            .chain(mem.recent_shell_shooters.iter().map(|&(sx, sz, _)| (sx, sz)))
-            .filter(|&(ex, ez)| dist_sq(ex, ez, tcx, tcz) < 88.0 * 88.0)
-            .min_by(|a, b| dist_sq(a.0, a.1, tcx, tcz).total_cmp(&dist_sq(b.0, b.1, tcx, tcz)))
-            .unwrap_or(if is_att_wave { (obj_x, obj_z) } else { (opp_x, opp_z) });
-        let lane_sign = if mem.spotter_flank_sign != 0 { mem.spotter_flank_sign as f32 } else { 1.0 };
-        let (fan, lead_d) = if is_picket_3 { (0.0, 19.5) } else if is_sweeper_2 { (-0.64 * lane_sign, 24.0) } else { (0.64 * lane_sign, 24.0) };
-        let ang = (aim_z - tcz).atan2(aim_x - tcx) + fan;
-        let (mut sx, mut sz) = clamp_map(obs, tcx + ang.cos() * lead_d, tcz + ang.sin() * lead_d, 6.0);
-        if let Some(et) = obs.enemy_units.iter().filter(|e| e.kind == UnitKind::Tank && dist_sq(sx, sz, e.x, e.z) < 28.5 * 28.5).min_by(|a, b| dist_sq(sx, sz, a.x, a.z).total_cmp(&dist_sq(sx, sz, b.x, b.z))) {
-            (sx, sz) = step_clamped(obs, et.x, et.z, sx - et.x + (tcx - et.x) * 0.4, sz - et.z + (tcz - et.z) * 0.4, 0.5, 29.0, 6.0);
-        }
-        let (safe_sx, safe_sz) = if mem.last_artillery_strike.is_some_and(|(ax, az, _)| dist_sq(sx, sz, ax, az) < 18.0 * 18.0) { clamp_map(obs, tcx + ang.cos() * 12.5, tcz + ang.sin() * 12.5, 6.0) } else { (sx, sz) };
-        find_nearby_stealth_cover(obs, safe_sx, safe_sz, 12, claimed_forest).unwrap_or_else(|| obs.find_nearest_fair_passable(UnitKind::Infantry, safe_sx, safe_sz, 6))
-    } else {
-        let own_half_d = obs.oil_derricks.iter().filter(|d| dist_sq(d.x, d.z, home_x, home_z) <= dist_sq(d.x, d.z, opp_x, opp_z) * 1.02).count();
-        let rush_watch = !has_t2 && is_sweeper_1 && mem.enemy_rush_detected && own_half_d >= 1;
-        let flank_pref = if is_picket_3 { 0 } else if is_sweeper_2 { opp_flank }
-            else if mem.spotter_flank_sign != 0 { mem.spotter_flank_sign } else { 1 };
-        let target_pt = (!rush_watch && !is_picket_3).then(|| pick_own_half_fow_frontier(obs, (home_x, home_z), (inf.x, inf.z), flank_pref).or_else(|| pick_own_half_fow_frontier(obs, (home_x, home_z), (inf.x, inf.z), 0))).flatten();
-        if is_sweeper_1 && mem.spotter_flank_sign == 0 {
-            if let Some((tx, tz)) = target_pt {
-                let cross = (tx - home_x) * (opp_z - home_z) - (tz - home_z) * (opp_x - home_x);
-                if cross.abs() > 150.0 { mem.spotter_flank_sign = if cross > 0.0 { 1 } else { -1 }; }
-            }
-        }
-        target_pt.unwrap_or_else(|| {
-            let d = dist_sq(opp_x, opp_z, home_x, home_z).sqrt().max(1.0);
-            let team_tanks = obs.my_units.iter().chain(obs.ally_units.iter()).filter(|u| u.kind == UnitKind::Tank && !u.is_docked()).count();
-            let max_tank_d = obs.my_units.iter().chain(obs.ally_units.iter()).filter(|u| u.kind == UnitKind::Tank && !u.is_docked()).map(|t| dist_sq(t.x, t.z, home_x, home_z).sqrt()).fold(24.0_f32, f32::max);
-            let creep_frac = if rush_watch { 0.43 } else if team_tanks >= 12 { 0.50 } else if has_t2 { 0.45 } else { 0.42 };
-            let cover_leash = if has_t2 { (max_tank_d + 33.0).clamp(50.0, 134.0) } else { 120.0 };
-            let trip_d = (d * creep_frac).clamp(32.0, if rush_watch { 56.0 } else { cover_leash });
-            let (da, slot) = team_role_info(obs);
-            let slot_bias = if da >= 1 { if slot.is_multiple_of(2) { -0.14 } else { 0.14 } } else { 0.0 };
-            let lane_sign = if mem.spotter_flank_sign != 0 { mem.spotter_flank_sign as f32 } else { 1.0 };
-            let lane_ang = (opp_z - home_z).atan2(opp_x - home_x) + slot_bias + if is_picket_3 { 0.0 } else if is_sweeper_2 { -0.38 * lane_sign } else { 0.38 * lane_sign };
-            let (raw_x, raw_z) = clamp_map(obs, home_x + lane_ang.cos() * trip_d, home_z + lane_ang.sin() * trip_d, 8.0);
-            find_nearby_stealth_cover(obs, raw_x, raw_z, 19, claimed_forest).unwrap_or_else(|| {
-                let open_leash = if has_t2 { (max_tank_d + 19.5).clamp(44.0, 102.0) } else { 92.0 };
-                let open_d = (d * if rush_watch { 0.40 } else { 0.39 }).clamp(30.0, if rush_watch { 56.0 } else { open_leash });
-                let (ox, oz) = clamp_map(obs, home_x + lane_ang.cos() * open_d, home_z + lane_ang.sin() * open_d, 8.0);
-                obs.find_nearest_fair_passable(UnitKind::Infantry, ox, oz, 8)
-            })
-        })
-    };
+    let desired_spot = compute_spotter_destination(obs, mem, inf, &forward_tanks, !attacking_tanks.is_empty(), is_sweeper_1, is_sweeper_2, is_picket_3, is_2v2_spot, spot_for_tanks, has_t2, opp_flank, home_x, home_z, opp_x, opp_z, claimed_forest);
     let spot_cell = obs.terrain.cell_at(desired_spot.0.max(0.0) as u32, desired_spot.1.max(0.0) as u32);
     if has_t2 && !matches!(spot_cell, TerrainCell::Forest | TerrainCell::Crops) {
+        let min_civ_entry_h = if !is_2v2_spot && obs.map_width.min(obs.map_height) <= 210 { 33.0_f32 } else { 52.0 };
         if let Some(civ) = obs.civilian_buildings.iter().filter(|c| {
             c.hp > c.max_hp * 0.45 && (c.team == NEUTRAL_ID || (c.team == obs.team_id && c.garrison_count == 0))
-                && dist_sq(c.x, c.z, home_x, home_z) >= 52.0 * 52.0 && dist_sq(c.x, c.z, desired_spot.0, desired_spot.1) <= 22.0 * 22.0
+                && dist_sq(c.x, c.z, home_x, home_z) >= min_civ_entry_h * min_civ_entry_h && dist_sq(c.x, c.z, desired_spot.0, desired_spot.1) <= 24.0 * 24.0
                 && !claimed_forest.iter().any(|&(cx, cz)| dist_sq(c.x, c.z, cx, cz) < 8.0 * 8.0)
                 && !obs.enemy_units.iter().any(|e| e.kind == UnitKind::Tank && dist_sq(e.x, e.z, c.x, c.z) < 27.0 * 27.0)
         }).min_by(|a, b| dist_sq(inf.x, inf.z, a.x, a.z).total_cmp(&dist_sq(inf.x, inf.z, b.x, b.z))) {
@@ -218,7 +238,8 @@ fn try_micro_scout_or_spotter(obs: &BotObservation<'_>, mem: &mut TacticalMemory
         }
         let open_armor_danger = obs.enemy_units.iter().any(|e| e.kind == UnitKind::Tank && dist_sq(desired_spot.0, desired_spot.1, e.x, e.z) <= 62.0 * 62.0)
             || mem.recent_shell_shooters.iter().any(|&(sx, sz, _)| dist_sq(desired_spot.0, desired_spot.1, sx, sz) <= 62.0 * 62.0);
-        if spot_for_tanks && open_armor_danger && !in_forest_stealth && !in_crops_stealth {
+        let keep_lead_1v1_spotter = !is_2v2_spot && is_sweeper_1 && forward_tanks.len() >= 2 && !recently_hit;
+        if spot_for_tanks && open_armor_danger && !in_forest_stealth && !in_crops_stealth && !keep_lead_1v1_spotter {
             return false;
         }
     }
@@ -427,8 +448,9 @@ pub fn micro_infantry(obs: &BotObservation<'_>, mem: &mut TacticalMemory, out_cm
         let eligible_spotter = has_t2 && !real_base_attack && (Some(inf.id) == mem.spotter_id || Some(inf.id) == mem.picket_3_id || (Some(inf.id) == mem.sweeper_2_id && (has_tm || infantry.len() >= 4)));
         let pb_r = if has_tm { 4.8 } else { 4.5 };
         let stealth_cover = matches!(inf_cell, TerrainCell::Forest | TerrainCell::Crops);
-        let exposed_open = !stealth_cover && obs.enemy_units.iter().any(|e| !e.kind.is_air() && dist_sq(inf.x, inf.z, e.x, e.z) <= (if e.kind == UnitKind::Tank { 29.5_f32 } else { 18.0 }).powi(2));
-        let exposed_crops = inf_cell == TerrainCell::Crops && obs.enemy_units.iter().any(|e| matches!(e.kind, UnitKind::Infantry | UnitKind::Engineer) && dist_sq(inf.x, inf.z, e.x, e.z) <= 12.2 * 12.2);
+        let inf_hit = mem.last_hit_tick.get(&inf.id).is_some_and(|&t| obs.tick.saturating_sub(t) <= 48);
+        let exposed_open = !stealth_cover && inf_hit && obs.enemy_units.iter().any(|e| matches!(e.kind, UnitKind::Infantry | UnitKind::Engineer) && dist_sq(inf.x, inf.z, e.x, e.z) <= 15.8 * 15.8);
+        let exposed_crops = inf_cell == TerrainCell::Crops && obs.enemy_units.iter().any(|e| !e.kind.is_air() && dist_sq(inf.x, inf.z, e.x, e.z) <= 12.2 * 12.2);
         let want_hf = eligible_spotter && !obs.enemy_units.iter().any(|e| dist_sq(inf.x, inf.z, e.x, e.z) < pb_r * pb_r) && !exposed_open && !exposed_crops;
         if mem.needs_hold_fire_order(inf, want_hf, obs.tick) { if want_hf { hold_fire_on.push(inf.id); } else { hold_fire_off.push(inf.id); } }
         if mem.dodge_artillery(obs, out_cmds, inf, home_x, home_z, 17.2, 19.5, 6.0) { continue; }

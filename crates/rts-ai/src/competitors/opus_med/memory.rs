@@ -251,8 +251,13 @@ impl TacticalMemory {
         // A beaten army that walks back out in threes is shelled in threes: rebuild at home first.
         let ours = power_sum(friends(obs).filter(|u| u.kind != UnitKind::Engineer));
         let outmatched = self.enemy_army_prior(obs) > ours * OUTMATCHED + 2.0;
+        // Marching out against more Tanks than we have loses the first battle, and the game with it.
+        // An army already out there stays: turning its back under fire costs even more.
+        let rivals = self.enemy_seen.values();
+        let rivals = rivals.filter(|s| s.kind == UnitKind::Tank && obs.tick.saturating_sub(s.tick) <= 800);
+        let outnumbered = !self.creeping && rivals.count() > tanks;
         self.creeping =
-            !has_team(obs) && calm && enough && !outmatched && obs.tick >= self.retreat_until && self.lies_in_wait(obs);
+            !has_team(obs) && calm && enough && !outmatched && !outnumbered && obs.tick >= self.retreat_until && self.lies_in_wait(obs);
     }
 
     /// Whether enemy Tanks were seen or heard well outside their own camp.
