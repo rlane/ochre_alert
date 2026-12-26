@@ -1,0 +1,8 @@
+sonnet_high R16: REJECTED  43.8% -> 43.9% (+0.0 +/- 2.0, 224 gate games each)
+  strike_min_tanks 26 (unchanged) | strike_power_ratio 2 -> 1.846
+  retreat_ratio 0.936 -> 0.7 | screen_infantry 3 -> 4
+  strike_infantry 5 -> 4 | team_screen_scale 1.984 -> 1.967
+  engage_range 43.135 (unchanged) | hedge_infantry 2 (unchanged)
+  reinforce_power 15.943 -> 13.978 | abort_loss 0.635 -> 0.745
+  solo_strike_tanks 27 -> 22 | forward_hold 0.469 -> 0.479
+  At range limit: strike_min_tanks, retreat_ratio, hedge_infantry

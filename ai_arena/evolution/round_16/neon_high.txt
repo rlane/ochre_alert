@@ -1,0 +1,8 @@
+neon_high R16: REJECTED  56.8% -> 54.6% (-2.2 +/- 3.2, 224 gate games each)
+  strike_min_tanks 15 -> 16 | wave_retreat_ratio 0.923 (unchanged)
+  regroup_ticks 244 (unchanged) | combat_dock_hp 0.64 (unchanged)
+  wounded_pullback_hp 0.288 -> 0.519 | min_inf_screen 5 -> 3
+  infantry_cap 9 (unchanged) | scrap_tank_clearance 37.239 -> 43.779
+  midfield_stage_frac 0.72 -> 0.613 | team_wave_min_tanks 24 (unchanged)
+  press_advantage_ratio 1.28 -> 1.186
+  At range limit: strike_min_tanks, min_inf_screen

@@ -1,0 +1,283 @@
+{
+  "bot": "neon_high",
+  "round": 16,
+  "fingerprint": 1930403716381889508,
+  "search": {
+    "generation": 4,
+    "population": [
+      {
+        "genome": [
+          0.9651429,
+          0.25105265,
+          0.26,
+          0.7090909,
+          0.9223428,
+          0.0,
+          0.44444445,
+          0.5635483,
+          0.32556784,
+          0.42306527,
+          0.27191123
+        ],
+        "total": 19.302662,
+        "games": 28
+      },
+      {
+        "genome": [
+          0.9,
+          0.25105265,
+          0.26,
+          0.84121805,
+          0.23254167,
+          0.33333334,
+          0.49612904,
+          0.32997853,
+          0.18904126,
+          0.44444445,
+          0.40405115
+        ],
+        "total": 18.5759,
+        "games": 28
+      },
+      {
+        "genome": [
+          0.9,
+          0.25105265,
+          0.2177335,
+          0.36296347,
+          0.8286507,
+          0.33333334,
+          0.5509262,
+          0.32997853,
+          0.5400001,
+          0.68341047,
+          0.46000004
+        ],
+        "total": 34.456863,
+        "games": 56
+      },
+      {
+        "genome": [
+          0.9,
+          0.25105265,
+          0.20792727,
+          1.0,
+          0.23254167,
+          0.33333334,
+          0.32774097,
+          0.32997853,
+          0.32556784,
+          0.41588432,
+          0.46000004
+        ],
+        "total": 17.194386,
+        "games": 28
+      }
+    ],
+    "rng": 17194769084163709120
+  },
+  "finalists": [
+    {
+      "round": 16,
+      "genes": {
+        "combat_dock_hp": {
+          "default": 0.64,
+          "value": 0.64
+        },
+        "infantry_cap": {
+          "default": 9.0,
+          "value": 9.0
+        },
+        "midfield_stage_frac": {
+          "default": 0.72,
+          "value": 0.6128
+        },
+        "min_inf_screen": {
+          "default": 5.0,
+          "value": 3.0
+        },
+        "press_advantage_ratio": {
+          "default": 1.28,
+          "value": 1.186
+        },
+        "regroup_ticks": {
+          "default": 300.0,
+          "value": 244.0
+        },
+        "scrap_tank_clearance": {
+          "default": 38.0,
+          "value": 43.7794
+        },
+        "strike_min_tanks": {
+          "default": 11.0,
+          "value": 16.0
+        },
+        "team_wave_min_tanks": {
+          "default": 24.0,
+          "value": 24.0
+        },
+        "wave_retreat_ratio": {
+          "default": 0.94,
+          "value": 0.9231
+        },
+        "wounded_pullback_hp": {
+          "default": 0.34,
+          "value": 0.5189
+        }
+      }
+    },
+    {
+      "round": 16,
+      "genes": {
+        "combat_dock_hp": {
+          "default": 0.64,
+          "value": 0.7127
+        },
+        "infantry_cap": {
+          "default": 9.0,
+          "value": 9.0
+        },
+        "midfield_stage_frac": {
+          "default": 0.72,
+          "value": 0.5445
+        },
+        "min_inf_screen": {
+          "default": 5.0,
+          "value": 5.0
+        },
+        "press_advantage_ratio": {
+          "default": 1.28,
+          "value": 1.252
+        },
+        "regroup_ticks": {
+          "default": 300.0,
+          "value": 244.0
+        },
+        "scrap_tank_clearance": {
+          "default": 38.0,
+          "value": 37.2394
+        },
+        "strike_min_tanks": {
+          "default": 11.0,
+          "value": 15.0
+        },
+        "team_wave_min_tanks": {
+          "default": 24.0,
+          "value": 24.0
+        },
+        "wave_retreat_ratio": {
+          "default": 0.94,
+          "value": 0.9231
+        },
+        "wounded_pullback_hp": {
+          "default": 0.34,
+          "value": 0.243
+        }
+      }
+    },
+    {
+      "round": 16,
+      "genes": {
+        "combat_dock_hp": {
+          "default": 0.64,
+          "value": 0.4496
+        },
+        "infantry_cap": {
+          "default": 9.0,
+          "value": 10.0
+        },
+        "midfield_stage_frac": {
+          "default": 0.72,
+          "value": 0.72
+        },
+        "min_inf_screen": {
+          "default": 5.0,
+          "value": 5.0
+        },
+        "press_advantage_ratio": {
+          "default": 1.28,
+          "value": 1.28
+        },
+        "regroup_ticks": {
+          "default": 300.0,
+          "value": 227.0
+        },
+        "scrap_tank_clearance": {
+          "default": 38.0,
+          "value": 37.2394
+        },
+        "strike_min_tanks": {
+          "default": 11.0,
+          "value": 15.0
+        },
+        "team_wave_min_tanks": {
+          "default": 24.0,
+          "value": 28.0
+        },
+        "wave_retreat_ratio": {
+          "default": 0.94,
+          "value": 0.9231
+        },
+        "wounded_pullback_hp": {
+          "default": 0.34,
+          "value": 0.4815
+        }
+      }
+    },
+    {
+      "round": 16,
+      "genes": {
+        "combat_dock_hp": {
+          "default": 0.64,
+          "value": 0.8
+        },
+        "infantry_cap": {
+          "default": 9.0,
+          "value": 8.0
+        },
+        "midfield_stage_frac": {
+          "default": 0.72,
+          "value": 0.6128
+        },
+        "min_inf_screen": {
+          "default": 5.0,
+          "value": 5.0
+        },
+        "press_advantage_ratio": {
+          "default": 1.28,
+          "value": 1.28
+        },
+        "regroup_ticks": {
+          "default": 300.0,
+          "value": 223.0
+        },
+        "scrap_tank_clearance": {
+          "default": 38.0,
+          "value": 37.2394
+        },
+        "strike_min_tanks": {
+          "default": 11.0,
+          "value": 15.0
+        },
+        "team_wave_min_tanks": {
+          "default": 24.0,
+          "value": 23.0
+        },
+        "wave_retreat_ratio": {
+          "default": 0.94,
+          "value": 0.9231
+        },
+        "wounded_pullback_hp": {
+          "default": 0.34,
+          "value": 0.243
+        }
+      }
+    }
+  ],
+  "gate": {
+    "shipped": 0.5679957,
+    "candidate": 0.5463532,
+    "standard_error": 0.031554826,
+    "games": 224
+  }
+}

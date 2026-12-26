@@ -1,0 +1,7 @@
+carbon_med R16: REJECTED  70.7% -> 70.7% (-0.0 +/- 1.6, 224 gate games each)
+  wave_min_tanks 10 (unchanged) | wave_power_lead 9 (unchanged)
+  retreat_power_ratio 1.128 (unchanged) | wave_keep_frac 0.62 (unchanged)
+  regroup_ticks 260 -> 287 | midfield_hold_frac 0.19 (unchanged)
+  combat_dock_hp 0.493 (unchanged) | infantry_screen_cap 14 -> 13
+  wounded_kite_hp 0.48 -> 0.348 | max_field_engineers 5 (unchanged)
+  At range limit: none

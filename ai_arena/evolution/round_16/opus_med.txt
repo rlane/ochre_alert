@@ -1,0 +1,8 @@
+opus_med R16: ACCEPTED  70.2% -> 77.1% (+6.9 +/- 2.4, 224 gate games each)
+  give_up 0.55 (unchanged) | prior_margin 1.942 (unchanged)
+  team_power_scale 1.652 -> 1.916 | retreat_ratio 1.363 -> 1.571
+  divert_power 13.247 (unchanged) | picket_lead 16.96 (unchanged)
+  storm_odds 1.062 -> 0.6 | dock_hp 0.73 (unchanged)
+  press_margin 1.6 -> 1.413 | team_parity_sec 850 -> 874.306
+  chest_tanks 18 -> 16 | tank_cap 32 (unchanged)
+  At range limit: storm_odds
