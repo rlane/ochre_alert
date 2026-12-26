@@ -1,77 +1,98 @@
-//! Competitor AI owned exclusively by **Gemini Helium High** (`helium-high`).
+//! Competitor AI owned exclusively by **Gemini Helium High** (`helium_high`).
 //!
-//! Fair-play rules:
-//! - Only edit files inside `crates/rts-ai/src/competitors/helium_high/`.
-//! - Strictly FoW-only (`BotObservation` only; NEVER inspect `terrain.building_occ` or `terrain.fow`).
-//! - Hard 80 APM ceiling (`<= 80` commands per 60s rolling window, `<= 6` per 1s burst).
+//! Clean-slate `ai3` combined-arms architecture:
+//! - Strictly FoW-only (`BotObservation` + `hear()` gunfire contacts only).
+//! - Hard 80 APM ceiling (`<= 80` commands / 60s, `<= 6` / 1s burst).
+//! - Short-range Tank reverse gear, Factory/Helipad docking repair, `HoldFire` stealth
+//!   spotters, `6.5t/8.0t/18.0t` anti-stealth sweeps, Helicopter gunships & fast drops,
+//!   tactical Smoke/Artillery calls, multi-axis flanking wings, and 2v2 `MapPing` comms.
 
+pub mod air_support;
+pub mod armor;
 pub mod cmd;
-pub mod planner;
-pub mod tactics;
+pub mod economy;
+pub mod engineers;
+pub mod genes;
+pub mod infantry;
+pub mod intel;
+pub mod memory;
+pub mod thoughts;
 
 use rts_sim::PlayerCommand;
 
 use crate::apm::ApmLimiter;
-use crate::competitors::{CompetitorBot, EvolvableBot};
-use crate::genome::BotGenome;
-use crate::observe::BotObservation;
+use crate::competitors::{shipped_genome, CompetitorBot, EvolvableBot};
+use crate::gene::Gene;
+use crate::observe::{BotObservation, ObservedNoise};
+use crate::thoughts::Thought;
 use crate::BotDifficulty;
-use cmd::CmdQueue;
-use planner::{pick_exploration_target, plan_production, TechFocus};
-use tactics::{micro_engineers, micro_helicopters, micro_infantry, micro_tanks, TacticalMemory};
 
+use air_support::micro_air_and_support;
+use armor::micro_tanks;
+use cmd::CmdQueue;
+use economy::{plan_economy, update_strategic_mode};
+use engineers::micro_engineers;
+use genes::Params;
+use infantry::micro_infantry;
+use memory::TacticalMemory;
+use thoughts::Mind;
+
+/// Clean-slate Gemini Helium High bot instance.
 #[derive(Debug, Clone)]
 pub struct Competitor {
     pub player_id: u8,
     pub team_id: u8,
     pub difficulty: BotDifficulty,
-    pub focus: TechFocus,
-    pub genome: BotGenome,
+    pub params: Params,
     decision_interval_ticks: u32,
     last_decision_tick: u32,
     initialized: bool,
+    pending_noises: Vec<ObservedNoise>,
     memory: TacticalMemory,
+    mind: Mind,
     pub apm: ApmLimiter,
 }
 
 impl Competitor {
+    /// Creates a new `helium_high` bot using its shipped evolved genome.
     pub fn new(player_id: u8, team_id: u8, difficulty: BotDifficulty) -> Self {
-        let mut genome = BotGenome::default();
-        genome.name = "helium_high".to_string();
-        genome.decision_interval = 6;
-        genome.tech_dispatch_discount = 90.0;
-        genome.wave_power_threshold = 15;
-        genome.wave_tanks_threshold = 3;
-        genome.wave_known_base_power = 10;
-        genome.wave_max_wait_ticks = 420;
-        genome.inf_fortify_max_ratio = 0.55;
-        genome.repair_search_radius = 90.0;
-        genome.scrap_search_radius = 200.0;
-        genome.clamp();
+        Self::from_genome(player_id, team_id, difficulty, &shipped_genome::<Self>())
+    }
+}
+
+impl EvolvableBot for Competitor {
+    fn genes() -> &'static [Gene] {
+        genes::GENES
+    }
+
+    fn genome_json() -> &'static str {
+        include_str!("genome.json")
+    }
+
+    fn genome_epoch() -> u32 {
+        1
+    }
+
+    fn from_genome(player_id: u8, team_id: u8, difficulty: BotDifficulty, genome: &[f32]) -> Self {
+        let params = Params::decode(genome);
         let decision_interval_ticks = match difficulty {
-            BotDifficulty::Easy => 30,
-            BotDifficulty::Normal => 15,
-            BotDifficulty::Hard | BotDifficulty::Brutal => genome.decision_interval.clamp(4, 16),
+            BotDifficulty::Easy => 24,
+            BotDifficulty::Normal => 12,
+            BotDifficulty::Hard | BotDifficulty::Brutal => 6,
         };
         Self {
             player_id,
             team_id,
             difficulty,
-            focus: TechFocus::for_player(player_id),
-            genome,
+            params,
             decision_interval_ticks,
             last_decision_tick: 0,
             initialized: false,
+            pending_noises: Vec::new(),
             memory: TacticalMemory::default(),
+            mind: Mind::new(player_id),
             apm: ApmLimiter::default(),
         }
-    }
-}
-
-// No tunable genes yet; see "Choosing genes" in docs/AI_GENOME_EVOLUTION.md.
-impl EvolvableBot for Competitor {
-    fn from_genome(player_id: u8, team_id: u8, difficulty: BotDifficulty, _genome: &[f32]) -> Self {
-        Self::new(player_id, team_id, difficulty)
     }
 }
 
@@ -92,6 +113,10 @@ impl CompetitorBot for Competitor {
         self.team_id
     }
 
+    fn hear(&mut self, noises: &[ObservedNoise]) {
+        self.pending_noises.extend_from_slice(noises);
+    }
+
     fn think_observation(&mut self, obs: &BotObservation<'_>) -> Vec<PlayerCommand> {
         let tick = obs.tick;
         if self.initialized
@@ -105,43 +130,26 @@ impl CompetitorBot for Competitor {
         self.initialized = true;
         self.last_decision_tick = tick;
 
-        self.memory.refresh(obs, &self.genome);
+        if !self.pending_noises.is_empty() {
+            self.memory.record_noises(tick, &self.pending_noises);
+            self.pending_noises.clear();
+        }
+        self.memory.refresh(obs, self.player_id);
 
         let mut queue = CmdQueue::new();
-        let (home_x, home_z) = self.memory.home(obs);
-        let rally_target = pick_exploration_target(
-            obs,
-            home_x,
-            home_z,
-            &self.memory.remembered_enemy_buildings,
-            self.memory.scout_phase,
-            false,
-        );
+        update_strategic_mode(obs, &mut self.memory, &self.params);
+        let saving_for = plan_economy(obs, &mut self.memory, &self.params, &mut queue);
+        micro_engineers(obs, &self.memory, &mut queue);
+        micro_infantry(obs, &mut self.memory, &mut queue);
+        micro_tanks(obs, &mut self.memory, &self.params, &mut queue);
+        micro_air_and_support(obs, &mut self.memory, &self.params, saving_for, &mut queue);
 
-        plan_production(
-            obs,
-            self.focus,
-            self.difficulty != BotDifficulty::Easy,
-            &self.genome,
-            self.memory.intel,
-            rally_target,
-            &self.memory.rallied_buildings,
-            &mut queue,
-        );
+        let admitted = queue.flush(tick, &mut self.apm, &mut self.memory);
+        self.mind.reflect(obs, &self.memory, &admitted);
+        admitted
+    }
 
-        micro_engineers(
-            obs,
-            &mut self.memory,
-            self.focus,
-            self.difficulty != BotDifficulty::Easy,
-            &self.genome,
-            &mut queue,
-        );
-
-        micro_infantry(obs, &mut self.memory, &self.genome, &mut queue);
-        micro_tanks(obs, &mut self.memory, &self.genome, &mut queue);
-        micro_helicopters(obs, &mut self.memory, &self.genome, &mut queue);
-
-        queue.flush(tick, &mut self.apm, &mut self.memory)
+    fn take_thought(&mut self) -> Option<Thought> {
+        self.mind.take()
     }
 }

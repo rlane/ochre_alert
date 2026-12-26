@@ -1,0 +1,479 @@
+//! Infantry micro built for `ai3`:
+//! - Fan-sector opening scouts to reveal Oil Derricks and enemy axis.
+//! - `HoldFire` stealth spotters in Forest / CivilianBuildings (including `urban_desert` oasis parks) / Crops.
+//! - `6.5t` anti-stealth sweeps against unheard/unseen shooters learned via `hear()`.
+//! - Forward Bazooka screen (`31t` leading rockets, Fortify `0.095x` vs Tank shells; Tanks shoot cleanly over Inf!).
+//! - Garrison defense & proactive eject before building collapse (`34%` HP).
+
+use rts_sim::types::{PlayerCommand, ProjectileKind, UnitKind, NEUTRAL_ID};
+
+use crate::apm::CommandPriority;
+use crate::geo::StealthCover;
+use crate::observe::BotObservation;
+
+use super::cmd::{CmdEffect, CmdQueue};
+use super::intel::{
+    army_centroid, local_threat, nearest_enemy_combat, pick_focus_target, pick_scout_waypoint,
+    safe_staging_point,
+};
+use super::memory::{InfRole, StrategicMode, TacticalMemory};
+
+/// Coordinates all live, non-docked Infantry and owned garrisoned Civilian Buildings.
+pub fn micro_infantry(
+    obs: &BotObservation<'_>,
+    mem: &mut TacticalMemory,
+    queue: &mut CmdQueue,
+) {
+    let tick = obs.tick;
+    eject_burning_garrisons(obs, queue);
+
+    let infs: Vec<_> = obs
+        .my_units
+        .iter()
+        .filter(|u| u.kind == UnitKind::Infantry && !u.is_docked())
+        .copied()
+        .collect();
+    if infs.is_empty() {
+        return;
+    }
+
+    // Manage garrisoned Infantry HoldFire toggles cleanly without moving them.
+    manage_garrisoned_hold_fire(obs, mem, &infs, queue);
+
+    let field_infs: Vec<_> = infs.into_iter().filter(|u| !u.is_garrisoned()).collect();
+    if field_infs.is_empty() {
+        return;
+    }
+
+    let home = mem.home(obs);
+    let enemy = mem.enemy_anchor(obs);
+    let tank_center = army_centroid(obs, Some(UnitKind::Tank));
+    let has_tanks = tank_center.is_some();
+
+    // Early phase: fan out up to 3 scouts across angular sectors to reveal Oil Derricks.
+    let early_scout_phase = tick < 130 * 20 && !has_tanks;
+    let mut spotters_used = 0usize;
+    let max_spotters = if early_scout_phase { 3 } else { 2 };
+    let mut screen_group: Vec<u32> = Vec::new();
+    let mut sweep_sent = false;
+
+    // Look for an unseen shooter noise to flush with our `6.5t` anti-stealth Infantry detection.
+    let stealth_noise = mem
+        .noises
+        .iter()
+        .filter(|n| {
+            tick.saturating_sub(n.heard_tick) <= 90
+                && matches!(
+                    n.kind,
+                    ProjectileKind::Bazooka | ProjectileKind::RifleTracer | ProjectileKind::TankShell
+                )
+        })
+        .find(|n| {
+            !obs.enemy_units
+                .iter()
+                .any(|e| (e.x - n.x).hypot(e.z - n.z) < 7.0)
+        })
+        .copied();
+
+    for inf in field_infs {
+        let low_hp = inf.hp < inf.max_hp * 0.42;
+
+        // 1. Tactical survival: pull back unfortified, low-HP Infantry so they heal (10s OOC -> 1 HP/s).
+        if low_hp && !inf.is_fortified() && mem.ready(inf.id, tick, 40) {
+            if let Some((threat, _dist)) = nearest_enemy_combat(obs, inf.x, inf.z, 20.0) {
+                let dx = inf.x - threat.x;
+                let dz = inf.z - threat.z;
+                let len = dx.hypot(dz).max(0.1);
+                let (rx, rz) = obs.find_nearest_fair_passable(
+                    UnitKind::Infantry,
+                    inf.x + (dx / len) * 16.0,
+                    inf.z + (dz / len) * 16.0,
+                    8,
+                );
+                queue.push_sub(
+                    CommandPriority::TacticalMicro,
+                    70,
+                    CmdEffect::InfOrders(vec![inf.id], Some(InfRole::Retreat)),
+                    PlayerCommand::Move {
+                        player_id: obs.player_id,
+                        unit_ids: vec![inf.id],
+                        x: rx,
+                        z: rz,
+                        shift_queue: false,
+                    },
+                );
+                continue;
+            }
+        }
+
+        // 2. Early scouting fan to discover Oil Derricks & enemy base direction.
+        if early_scout_phase && spotters_used < max_spotters {
+            spotters_used += 1;
+            let sector = *mem.inf_sector.entry(inf.id).or_insert_with(|| {
+                let s = mem.next_sector;
+                mem.next_sector += 1;
+                s
+            });
+            if !mem.ready(inf.id, tick, if inf.is_moving() { 115 } else { 55 }) {
+                continue;
+            }
+            // If scout spots enemy combat units close by, park in HoldFire stealth cover instead of feeding!
+            if let Some((threat, dist)) = nearest_enemy_combat(obs, inf.x, inf.z, 26.0) {
+                if dist < 26.0 {
+                    send_to_stealth_cover(obs, mem, inf, threat.x, threat.z, true, queue);
+                    continue;
+                }
+            }
+            let wp = pick_scout_waypoint(obs, home, enemy, sector);
+            queue.push_sub(
+                CommandPriority::ArmyMovement,
+                110,
+                CmdEffect::InfOrders(vec![inf.id], Some(InfRole::Scout)),
+                PlayerCommand::Move {
+                    player_id: obs.player_id,
+                    unit_ids: vec![inf.id],
+                    x: wp.0,
+                    z: wp.1,
+                    shift_queue: false,
+                },
+            );
+            continue;
+        }
+
+        // 3. Anti-stealth sweep: flush hidden Bazooka/Rifle ambushers heard via `hear()`.
+        if !sweep_sent && !early_scout_phase {
+            if let Some(n) = stealth_noise {
+                let dist = (n.x - inf.x).hypot(n.z - inf.z);
+                if dist < 44.0 && mem.ready(inf.id, tick, 45) {
+                    sweep_sent = true;
+                    let (sx, sz) = obs.find_nearest_fair_passable(UnitKind::Infantry, n.x, n.z, 8);
+                    queue.push_sub(
+                        CommandPriority::TacticalMicro,
+                        60,
+                        CmdEffect::InfOrders(vec![inf.id], Some(InfRole::Sweep)),
+                        PlayerCommand::AttackMove {
+                            player_id: obs.player_id,
+                            unit_ids: vec![inf.id],
+                            x: sx,
+                            z: sz,
+                            shift_queue: false,
+                        },
+                    );
+                    continue;
+                }
+            }
+        }
+
+        // 4. Forward stealth spotter in Forest / CivilianBuilding / Crops strictly AHEAD of our army!
+        if spotters_used < max_spotters {
+            spotters_used += 1;
+            let anchor = tank_center.unwrap_or_else(|| safe_staging_point(obs, home, enemy, 0.36));
+            let dir_x = enemy.0 - anchor.0;
+            let dir_z = enemy.1 - anchor.1;
+            let len = dir_x.hypot(dir_z).max(1.0);
+            let ux = dir_x / len;
+            let uz = dir_z / len;
+            let look_x = anchor.0 + ux * 22.0;
+            let look_z = anchor.1 + uz * 22.0;
+
+            let threat_here = local_threat(obs, mem, inf.x, inf.z, 34.0);
+            let very_close = nearest_enemy_combat(obs, inf.x, inf.z, 9.5).is_some();
+            let has_support = obs.my_units.iter().any(|u| {
+                (u.kind == UnitKind::Tank || u.kind == UnitKind::Helicopter)
+                    && (u.x - inf.x).hypot(u.z - inf.z) < 42.0
+            });
+            // Keep 1 forward spotter in stealth `HoldFire` to feed 48t Tank cannons invisibly;
+            // let remaining spotters fire 31t Bazookas whenever Tanks are supporting!
+            let is_stealth_spotter = spotters_used == 1 && !very_close;
+            if mem.ready(inf.id, tick, 38) {
+                let want_hf = (is_stealth_spotter || !has_support)
+                    && !very_close
+                    && threat_here > 0.9
+                    && !inf.is_hold_fire();
+                let want_open = (very_close || (!is_stealth_spotter && has_support) || threat_here < 0.3)
+                    && inf.is_hold_fire();
+                if want_hf || want_open {
+                    queue.push_sub(
+                        CommandPriority::TacticalMicro,
+                        68,
+                        CmdEffect::UnitOrders(vec![inf.id]),
+                        PlayerCommand::HoldFire {
+                            player_id: obs.player_id,
+                            unit_ids: vec![inf.id],
+                            enable: Some(want_hf),
+                        },
+                    );
+                    continue;
+                }
+            }
+            let inf_ahead = (inf.x - anchor.0) * ux + (inf.z - anchor.1) * uz;
+            // Never rip a fortified spotter out of cover mid-fight; only reposition when idle & unfortified.
+            if !inf.is_moving() && !inf.is_fortified() && !inf.is_fortifying() && mem.ready(inf.id, tick, 85) {
+                if inf_ahead < 6.0 || threat_here < 0.8 {
+                    send_to_stealth_cover(obs, mem, inf, look_x, look_z, !has_support, queue);
+                } else {
+                    queue.push_sub(
+                        CommandPriority::TacticalMicro,
+                        72,
+                        CmdEffect::InfOrders(vec![inf.id], Some(InfRole::Spotter)),
+                        PlayerCommand::Fortify {
+                            player_id: obs.player_id,
+                            unit_ids: vec![inf.id],
+                            enable: Some(true),
+                            shift_queue: false,
+                        },
+                    );
+                }
+            }
+            continue;
+        }
+
+        // 5. Anti-armor Bazooka Fortify reaction (`0.095x` vs Tank shells + instant `31t` Bazookas!).
+        if !inf.is_fortified() && !inf.is_fortifying() && mem.ready(inf.id, tick, 24) {
+            let armor_near = obs
+                .enemy_units
+                .iter()
+                .filter(|e| matches!(e.kind, UnitKind::Tank | UnitKind::Helicopter))
+                .map(|e| (e.x - inf.x).hypot(e.z - inf.z))
+                .fold(f32::INFINITY, f32::min);
+            if armor_near <= 49.0 {
+                queue.push_sub(
+                    CommandPriority::CriticalSurvival,
+                    40,
+                    CmdEffect::InfOrders(vec![inf.id], Some(InfRole::Screen)),
+                    PlayerCommand::Fortify {
+                        player_id: obs.player_id,
+                        unit_ids: vec![inf.id],
+                        enable: Some(true),
+                        shift_queue: false,
+                    },
+                );
+                continue;
+            }
+        }
+
+        // 6. Keep fortified Infantry dug in while armor threatens within 49t; only advance when clear!
+        let armor_close = nearest_enemy_combat(obs, inf.x, inf.z, 49.0)
+            .is_some_and(|(e, _)| matches!(e.kind, UnitKind::Tank | UnitKind::Helicopter));
+        if (!inf.is_fortified() && !inf.is_fortifying())
+            || (!armor_close && matches!(mem.mode, StrategicMode::Push | StrategicMode::AllIn))
+        {
+            screen_group.push(inf.id);
+        } else if let Some(tid) = pick_focus_target(obs, inf.x, inf.z, 32.0, true) {
+            if mem.ready(inf.id, tick, 40) {
+                queue.push_sub(
+                    CommandPriority::TacticalMicro,
+                    75,
+                    CmdEffect::InfOrders(vec![inf.id], Some(InfRole::Screen)),
+                    PlayerCommand::AttackEntity {
+                        player_id: obs.player_id,
+                        unit_ids: vec![inf.id],
+                        target_id: tid,
+                        shift_queue: false,
+                    },
+                );
+            }
+        }
+    }
+
+    // Batch-issue a single APM-cheap screen move ahead of our Tank line.
+    if !screen_group.is_empty() && tick.saturating_sub(mem.last_inf_group_tick) >= 60 {
+        let anchor = tank_center.unwrap_or_else(|| safe_staging_point(obs, home, enemy, 0.28));
+        let (tx, tz) = match mem.mode {
+            StrategicMode::Defend => {
+                if let Some((e, _)) = nearest_enemy_combat(obs, home.0, home.1, 65.0) {
+                    (e.x, e.z)
+                } else {
+                    anchor
+                }
+            }
+            StrategicMode::Push | StrategicMode::AllIn => {
+                let dx = enemy.0 - anchor.0;
+                let dz = enemy.1 - anchor.1;
+                let len = dx.hypot(dz).max(1.0);
+                // Lead +16t ahead of Tanks so Infantry vision (27t) unlocks full 48t Tank cannon reach!
+                // Shells fly cleanly over friendly Infantry, and Fortify makes them 10x tougher vs Tanks!
+                (anchor.0 + (dx / len) * 16.0, anchor.1 + (dz / len) * 16.0)
+            }
+            _ => {
+                let dx = enemy.0 - anchor.0;
+                let dz = enemy.1 - anchor.1;
+                let len = dx.hypot(dz).max(1.0);
+                (anchor.0 + (dx / len) * 14.0, anchor.1 + (dz / len) * 14.0)
+            }
+        };
+        let (gx, gz) = obs.find_nearest_fair_passable(UnitKind::Infantry, tx, tz, 10);
+        mem.last_inf_group_tick = tick;
+        queue.push_sub(
+            CommandPriority::ArmyMovement,
+            105,
+            CmdEffect::InfOrders(screen_group.clone(), Some(InfRole::Screen)),
+            PlayerCommand::AttackMove {
+                player_id: obs.player_id,
+                unit_ids: screen_group,
+                x: gx,
+                z: gz,
+                shift_queue: false,
+            },
+        );
+    }
+}
+
+/// Ejects friendly Infantry from Civilian Buildings dropping below `34%` HP before collapse.
+fn eject_burning_garrisons(obs: &BotObservation<'_>, queue: &mut CmdQueue) {
+    for b in &obs.civilian_buildings {
+        if b.team == obs.team_id && b.garrison_count > 0 && b.hp < b.max_hp * 0.34 {
+            queue.push_sub(
+                CommandPriority::CriticalSurvival,
+                15,
+                CmdEffect::None,
+                PlayerCommand::Ungarrison {
+                    player_id: obs.player_id,
+                    building_id: b.id,
+                },
+            );
+        }
+    }
+}
+
+/// Opens fire from garrisons when friendly armor is nearby or enemies rush close; ambushes otherwise.
+fn manage_garrisoned_hold_fire(
+    obs: &BotObservation<'_>,
+    mem: &TacticalMemory,
+    infs: &[crate::observe::ObservedUnit],
+    queue: &mut CmdQueue,
+) {
+    let tick = obs.tick;
+    for inf in infs {
+        if !inf.is_garrisoned() || !mem.ready(inf.id, tick, 40) {
+            continue;
+        }
+        let enemy_close = nearest_enemy_combat(obs, inf.x, inf.z, 26.0);
+        let ally_armor = obs.my_units.iter().any(|u| {
+            u.kind == UnitKind::Tank && (u.x - inf.x).hypot(u.z - inf.z) < 38.0
+        });
+        let want_open = ally_armor || enemy_close.is_some_and(|(_, d)| d < 14.0);
+        if want_open && inf.is_hold_fire() {
+            queue.push_sub(
+                CommandPriority::TacticalMicro,
+                62,
+                CmdEffect::UnitOrders(vec![inf.id]),
+                PlayerCommand::HoldFire {
+                    player_id: obs.player_id,
+                    unit_ids: vec![inf.id],
+                    enable: Some(false),
+                },
+            );
+        }
+    }
+}
+
+/// Moves an Infantry unit into the best nearby stealth cover (Forest > Civilian > Crops).
+fn send_to_stealth_cover(
+    obs: &BotObservation<'_>,
+    mem: &TacticalMemory,
+    inf: crate::observe::ObservedUnit,
+    target_x: f32,
+    target_z: f32,
+    hold_fire: bool,
+    queue: &mut CmdQueue,
+) {
+    let Some(cover) = crate::geo::find_nearest_stealth_cover(obs, target_x, target_z, 20.0) else {
+        // Fallback: move directly to forward spotting point so we still feed 48t Tank cannons!
+        let (fx, fz) = obs.find_nearest_fair_passable(UnitKind::Infantry, target_x, target_z, 8);
+        if (fx - inf.x).hypot(fz - inf.z) > 6.0 {
+            queue.push_sub(
+                CommandPriority::ArmyMovement,
+                108,
+                CmdEffect::InfOrders(vec![inf.id], Some(InfRole::Spotter)),
+                PlayerCommand::Move {
+                    player_id: obs.player_id,
+                    unit_ids: vec![inf.id],
+                    x: fx,
+                    z: fz,
+                    shift_queue: false,
+                },
+            );
+        }
+        return;
+    };
+    match cover {
+        StealthCover::CivilianBuilding { id, x, z } => {
+            // Only garrison intact neutral or own-team Civilian Buildings when no friendly Tank screen is near.
+            let already_close = (x - inf.x).hypot(z - inf.z) < 28.0;
+            let ok = obs.civilian_buildings.iter().any(|b| {
+                b.id == id
+                    && b.kind.is_civilian()
+                    && (b.team == NEUTRAL_ID || b.team == obs.team_id)
+                    && b.hp > b.max_hp * 0.50
+                    && b.garrison_count < 6
+            });
+            if ok && already_close {
+                queue.push_sub(
+                    CommandPriority::TacticalMicro,
+                    72,
+                    CmdEffect::InfOrders(vec![inf.id], Some(InfRole::Garrison)),
+                    PlayerCommand::Garrison {
+                        player_id: obs.player_id,
+                        unit_ids: vec![inf.id],
+                        building_id: id,
+                        shift_queue: false,
+                    },
+                );
+            } else if !inf.is_fortified() && !inf.is_fortifying() {
+                queue.push_sub(
+                    CommandPriority::TacticalMicro,
+                    74,
+                    CmdEffect::InfOrders(vec![inf.id], Some(InfRole::Spotter)),
+                    PlayerCommand::Fortify {
+                        player_id: obs.player_id,
+                        unit_ids: vec![inf.id],
+                        enable: Some(true),
+                        shift_queue: false,
+                    },
+                );
+            }
+        }
+        StealthCover::Forest(fx, fz) | StealthCover::Crops(fx, fz) => {
+            if (fx - inf.x).hypot(fz - inf.z) < 3.5 {
+                if !inf.is_fortified() && !inf.is_fortifying() && mem.ready(inf.id, obs.tick, 35) {
+                    queue.push_sub(
+                        CommandPriority::TacticalMicro,
+                        74,
+                        CmdEffect::InfOrders(vec![inf.id], Some(InfRole::Spotter)),
+                        PlayerCommand::Fortify {
+                            player_id: obs.player_id,
+                            unit_ids: vec![inf.id],
+                            enable: Some(true),
+                            shift_queue: false,
+                        },
+                    );
+                } else if hold_fire && !inf.is_hold_fire() && mem.ready(inf.id, obs.tick, 35) {
+                    queue.push_sub(
+                        CommandPriority::TacticalMicro,
+                        74,
+                        CmdEffect::UnitOrders(vec![inf.id]),
+                        PlayerCommand::HoldFire {
+                            player_id: obs.player_id,
+                            unit_ids: vec![inf.id],
+                            enable: Some(true),
+                        },
+                    );
+                }
+            } else {
+                queue.push_sub(
+                    CommandPriority::ArmyMovement,
+                    108,
+                    CmdEffect::InfOrders(vec![inf.id], Some(InfRole::Spotter)),
+                    PlayerCommand::Move {
+                        player_id: obs.player_id,
+                        unit_ids: vec![inf.id],
+                        x: fx,
+                        z: fz,
+                        shift_queue: false,
+                    },
+                );
+            }
+        }
+    }
+}
