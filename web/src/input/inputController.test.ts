@@ -201,6 +201,44 @@ test('RMB drag wheel adjusts formation depth without zooming camera and remember
   win.dispatchEvent(Object.assign(new Event('mouseup'), { button: 2, clientX: 80, clientY: 50 }));
 });
 
+test('keyboard shortcuts adjust formation rows while holding RMB without triggering unit actions', () => {
+  const units = Array.from({ length: 6 }, (_, i) => ({
+    id: 50 + i,
+    kind: UnitKind.Engineer,
+    x: 20 + i,
+    z: 20,
+  }));
+  const { sim, input, canvas, win, issued } = setupFormationSim(units);
+  const toggleAuto = vi.spyOn(sim.commands, 'toggleEngineerAuto');
+
+  // 6 engineers -> default ~square depth = 2
+  canvas.dispatchEvent(Object.assign(new Event('mousedown'), { button: 2, clientX: 40, clientY: 40 }));
+  expect(input.formationPreview.depth).toBe(2);
+
+  const pressKey = (code: string) =>
+    win.dispatchEvent(Object.assign(new Event('keydown'), { code, key: '', preventDefault() {} }));
+
+  pressKey('KeyE');
+  expect(input.formationPreview.depth).toBe(3);
+  pressKey('Equal');
+  expect(input.formationPreview.depth).toBe(4);
+  pressKey('BracketRight');
+  expect(input.formationPreview.depth).toBe(5);
+  pressKey('KeyQ');
+  expect(input.formationPreview.depth).toBe(4);
+  pressKey('Minus');
+  expect(input.formationPreview.depth).toBe(3);
+  pressKey('BracketLeft');
+  expect(input.formationPreview.depth).toBe(2);
+
+  // Q during RMB drag must NOT toggle Engineer Auto-Repair
+  expect(toggleAuto).not.toHaveBeenCalled();
+
+  win.dispatchEvent(Object.assign(new Event('mousemove'), { clientX: 50, clientY: 40 }));
+  win.dispatchEvent(Object.assign(new Event('mouseup'), { button: 2, clientX: 50, clientY: 40 }));
+  expect(issued[0]).toMatchObject({ type: 'formationMove', depth: 2 });
+});
+
 test('simple RMB move preserves remembered formation across casualties and resets when mixed', () => {
   const units = Array.from({ length: 7 }, (_, i) => ({
     id: 100 + i,

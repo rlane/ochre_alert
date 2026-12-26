@@ -486,7 +486,7 @@ export const HELP_SECTIONS: readonly { title: string; rows: readonly HelpRow[] }
     title: 'Unit Orders',
     rows: [
       { keys: 'RMB', text: 'Move (preserves last formation, or ~square)' },
-      { keys: 'RMB Drag + Wheel', text: 'Formation move (distance = spacing, wheel = depth)' },
+      { keys: 'RMB Drag + Wheel / Q,E / -,+', text: 'Formation move (distance = spacing, wheel/keys = rows)' },
       { keys: 'Shift + RMB', text: 'Queue order' },
       { actions: ['fortify'] },
       { keys: 'Cover', text: 'Forests & houses hide Infantry well, crops lightly' },
