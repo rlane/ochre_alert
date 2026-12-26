@@ -1,0 +1,8 @@
+sonnet_high R15: ACCEPTED  32.4% -> 34.9% (+2.5 +/- 2.6, 160 gate games each)
+  strike_min_tanks 20 -> 26 | strike_power_ratio 1.713 -> 2
+  retreat_ratio 0.7 -> 0.936 | screen_infantry 4 -> 3
+  strike_infantry 2 -> 5 | team_screen_scale 2 -> 1.984
+  engage_range 43.135 (unchanged) | hedge_infantry 3 -> 2
+  reinforce_power 11.11 -> 15.943 | abort_loss 0.3 -> 0.635
+  solo_strike_tanks 26 -> 27 | forward_hold 0.42 -> 0.469
+  At range limit: strike_min_tanks, strike_power_ratio, screen_infantry, hedge_infantry

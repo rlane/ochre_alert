@@ -1,0 +1,8 @@
+neon_high R15: ACCEPTED  35.5% -> 39.6% (+4.1 +/- 2.8, 160 gate games each)
+  strike_min_tanks 11 -> 15 | wave_retreat_ratio 0.94 -> 0.923
+  regroup_ticks 300 -> 244 | combat_dock_hp 0.64 (unchanged)
+  wounded_pullback_hp 0.34 -> 0.288 | min_inf_screen 5 (unchanged)
+  infantry_cap 9 (unchanged) | scrap_tank_clearance 38 -> 37.239
+  midfield_stage_frac 0.56 -> 0.362 | team_wave_min_tanks 22 -> 18
+  press_advantage_ratio 1.28 (unchanged)
+  At range limit: none

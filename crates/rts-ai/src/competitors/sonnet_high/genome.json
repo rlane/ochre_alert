@@ -1,53 +1,53 @@
 {
-  "round": 13,
+  "round": 15,
   "genes": {
+    "abort_loss": {
+      "default": 0.3,
+      "value": 0.6346
+    },
     "engage_range": {
       "default": 40.0,
       "value": 43.1354
     },
+    "forward_hold": {
+      "default": 0.42,
+      "value": 0.4688
+    },
     "hedge_infantry": {
       "default": 4.0,
-      "value": 3.0
-    },
-    "join_discount": {
-      "default": 2.0,
-      "value": 3.0
+      "value": 2.0
     },
     "reinforce_power": {
       "default": 9.0,
-      "value": 11.1102
+      "value": 15.9431
     },
     "retreat_ratio": {
       "default": 1.1,
-      "value": 0.7
+      "value": 0.9358
     },
     "screen_infantry": {
       "default": 6.0,
-      "value": 4.0
+      "value": 3.0
     },
-    "second_factory_bank": {
-      "default": 1600.0,
-      "value": 2500.0
-    },
-    "sidestep": {
-      "default": 6.0,
-      "value": 5.6295
+    "solo_strike_tanks": {
+      "default": 26.0,
+      "value": 27.0
     },
     "strike_infantry": {
       "default": 4.0,
-      "value": 2.0
+      "value": 5.0
     },
     "strike_min_tanks": {
-      "default": 6.0,
-      "value": 14.0
+      "default": 20.0,
+      "value": 26.0
     },
     "strike_power_ratio": {
       "default": 1.2,
-      "value": 1.7131
+      "value": 2.0
     },
     "team_screen_scale": {
       "default": 1.5,
-      "value": 2.0
+      "value": 1.9841
     }
   }
 }

@@ -1,0 +1,7 @@
+carbon_med R15: REJECTED  59.0% -> 57.5% (-1.5 +/- 2.1, 160 gate games each)
+  wave_min_tanks 10 -> 9 | wave_power_lead 9 -> 11
+  retreat_power_ratio 1.08 -> 1.096 | wave_keep_frac 0.62 -> 0.646
+  regroup_ticks 260 -> 295 | midfield_hold_frac 0.19 -> 0.25
+  combat_dock_hp 0.493 -> 0.372 | infantry_screen_cap 7 -> 6
+  wounded_kite_hp 0.48 -> 0.433 | max_field_engineers 5 -> 6
+  At range limit: midfield_hold_frac, max_field_engineers

@@ -1,0 +1,8 @@
+opus_med R15: REJECTED  65.0% -> 63.4% (-1.6 +/- 3.1, 160 gate games each)
+  give_up 0.55 -> 0.59 | prior_margin 1.942 -> 1.51
+  team_power_scale 1.652 -> 1.594 | retreat_ratio 1.363 -> 1.534
+  divert_power 13.247 -> 1 | picket_lead 16.96 -> 25.03
+  storm_odds 1.062 -> 0.936 | dock_hp 0.73 -> 0.825
+  press_margin 1.6 -> 1.502 | team_parity_sec 780 -> 772.606
+  chest_tanks 18 (unchanged) | tank_cap 32 (unchanged)
+  At range limit: divert_power
