@@ -19,7 +19,7 @@ use rts_sim::vars::defaults;
 use crate::elo::run_league;
 use crate::evolve::bench::BenchConfig;
 use crate::evolve::{Entrant, EvolveConfig, Preset};
-use crate::policy::BotSpec;
+use crate::policy::{BotSpec, EvolvableTarget};
 use crate::runner::{
     evaluate_head_to_head, parse_map, run_trace_match, EvalSuite, MatchMode, RunOptions,
 };
@@ -288,7 +288,7 @@ fn parse_threads(s: &str) -> Result<usize, String> {
 fn parse_entrants(bots: &[String], opponents: &[String]) -> Vec<Entrant> {
     let mut entrants: Vec<Entrant> = Vec::new();
     for name in bots {
-        let bot = CompetitorId::parse(name.trim())
+        let bot = EvolvableTarget::parse(name.trim())
             .filter(|id| id.is_enabled())
             .unwrap_or_else(|| panic!("Competitor '{name}' is unknown or not in this build"));
         if entrants.iter().any(|e| e.bot == bot) {
@@ -297,7 +297,7 @@ fn parse_entrants(bots: &[String], opponents: &[String]) -> Vec<Entrant> {
         let opponents = opponents
             .iter()
             .map(|s| BotSpec::parse(s.trim()).unwrap_or_else(|e| panic!("{e}")))
-            .filter(|s| !matches!(s, BotSpec::Competitor(id) if *id == bot))
+            .filter(|s| !bot.matches_spec(s))
             .collect();
         entrants.push(Entrant { bot, opponents });
     }
@@ -690,7 +690,7 @@ mod tests {
             &names("bot:opus_med,bot:sonnet_high,bot:neon_high"),
         );
         let labels = |e: &Entrant| e.opponents.iter().map(BotSpec::label).collect::<Vec<_>>();
-        assert_eq!(entrants[0].bot, CompetitorId::SonnetHigh);
+        assert_eq!(entrants[0].bot, EvolvableTarget::Competitor(CompetitorId::SonnetHigh));
         assert_eq!(labels(&entrants[0]), ["opus_med", "neon_high"]);
         assert_eq!(labels(&entrants[1]), ["sonnet_high", "neon_high"]);
 

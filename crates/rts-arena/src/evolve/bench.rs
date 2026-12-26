@@ -200,7 +200,7 @@ fn finish_times(threads: usize, bots: &[Vec<Vec<(Case, Duration)>>]) -> Vec<Dura
     }
 }
 
-fn first_generation(bot: CompetitorId) -> Search {
+fn first_generation(bot: EvolvableTarget) -> Search {
     let seeds = vec![bot.shipped_genome(), bot.default_genome()];
     Search::new(bot.genes(), seeds, 1)
 }
@@ -321,8 +321,8 @@ mod tests {
     #[test]
     fn schedule_includes_waiting_for_the_end_of_a_batch() {
         let entrant = Entrant {
-            bot: CompetitorId::SonnetHigh,
-            opponents: vec![BotSpec::Competitor(CompetitorId::NeonHigh); 5],
+            bot: EvolvableTarget::Competitor(rts_ai::CompetitorId::SonnetHigh),
+            opponents: vec![BotSpec::Competitor(rts_ai::CompetitorId::NeonHigh); 5],
         };
         let samples: Vec<Sample> = (0..MIN_GAMES)
             .map(|i| Sample {

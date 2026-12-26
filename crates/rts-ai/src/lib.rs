@@ -1216,11 +1216,37 @@ mod tests {
     #[cfg(feature = "exploiters")]
     #[test]
     fn exploiter_bots_obey_fow_apm_and_reproducibility() {
-        let bots: [(&str, fn(u8, u8, BotDifficulty) -> Box<dyn CompetitorBot>); 2] = [
-            ("exp_flanker", |p, t, d| Box::new(crate::exploiters::flanker::Competitor::new(p, t, d))),
-            ("exp_ambush", |p, t, d| Box::new(crate::exploiters::ambush::Competitor::new(p, t, d))),
+        let bots: [(&str, fn(u8, u8, BotDifficulty) -> Box<dyn CompetitorBot>, fn(u8, u8, BotDifficulty, &[f32]) -> Box<dyn CompetitorBot>, usize); 2] = [
+            (
+                "exp_flanker",
+                |p, t, d| Box::new(crate::exploiters::flanker::Competitor::new(p, t, d)),
+                |p, t, d, g| Box::new(crate::exploiters::flanker::Competitor::from_genome(p, t, d, g)),
+                crate::exploiters::flanker::Competitor::genes().len(),
+            ),
+            (
+                "exp_ambush",
+                |p, t, d| Box::new(crate::exploiters::ambush::Competitor::new(p, t, d)),
+                |p, t, d, g| Box::new(crate::exploiters::ambush::Competitor::from_genome(p, t, d, g)),
+                crate::exploiters::ambush::Competitor::genes().len(),
+            ),
         ];
-        for (name, ctor) in bots {
+        for (name, ctor, from_g, n_genes) in bots {
+            assert!(n_genes <= 12, "{name} declares {n_genes} genes (max 12)");
+            // Smoke-test extreme genomes (all 0.0 and all 1.0)
+            for val in [0.0_f32, 1.0_f32] {
+                let g = vec![val; n_genes];
+                let mut b0 = from_g(0, 0, BotDifficulty::Hard, &g);
+                let mut cfg = MatchConfig::skirmish_1v1(101);
+                cfg.passive_income_per_sec = 20.0;
+                let mut w = World::new_match(cfg);
+                for _ in 0..20 {
+                    let obs = BotObservation::from_world(&w, 0, 0);
+                    for cmd in b0.think_observation(&obs) {
+                        w.apply_player_command(cmd);
+                    }
+                    w.step();
+                }
+            }
             let mut cfg = MatchConfig::skirmish_1v1(101);
             cfg.passive_income_per_sec = 20.0;
             let mut world = World::new_match(cfg);

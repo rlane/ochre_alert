@@ -1,10 +1,117 @@
 //! Which bots play in `rts-arena` ([`BotSpec`]).
 
 use std::fs;
+use std::path::PathBuf;
 use std::sync::Arc;
 
-use rts_ai::gene::GenomeFile;
+use rts_ai::gene::{default_genome, Gene, GenomeFile};
+#[cfg(feature = "exploiters")]
+use rts_ai::competitors::{shipped_genome, EvolvableBot};
 use rts_ai::{BotDifficulty, CompetitorBot, CompetitorId};
+
+/// Any bot target that `rts-arena evolve` can tune (league competitors or specialist exploiters).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum EvolvableTarget {
+    Competitor(CompetitorId),
+    #[cfg(feature = "exploiters")]
+    ExploiterFlanker,
+    #[cfg(feature = "exploiters")]
+    ExploiterAmbush,
+}
+
+impl EvolvableTarget {
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            #[cfg(feature = "exploiters")]
+            "exp:flanker" | "exploiter:flanker" | "exp_flanker" | "exploiter_flanker" => {
+                Some(Self::ExploiterFlanker)
+            }
+            #[cfg(feature = "exploiters")]
+            "exp:ambush" | "exploiter:ambush" | "exp_ambush" | "exploiter_ambush" => {
+                Some(Self::ExploiterAmbush)
+            }
+            other => CompetitorId::parse(other).map(Self::Competitor),
+        }
+    }
+
+    pub fn is_enabled(self) -> bool {
+        match self {
+            Self::Competitor(id) => id.is_enabled(),
+            #[cfg(feature = "exploiters")]
+            Self::ExploiterFlanker | Self::ExploiterAmbush => true,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Competitor(id) => id.as_str(),
+            #[cfg(feature = "exploiters")]
+            Self::ExploiterFlanker => "exp_flanker",
+            #[cfg(feature = "exploiters")]
+            Self::ExploiterAmbush => "exp_ambush",
+        }
+    }
+
+    pub fn genes(self) -> &'static [Gene] {
+        match self {
+            Self::Competitor(id) => id.genes(),
+            #[cfg(feature = "exploiters")]
+            Self::ExploiterFlanker => rts_ai::exploiters::flanker::Competitor::genes(),
+            #[cfg(feature = "exploiters")]
+            Self::ExploiterAmbush => rts_ai::exploiters::ambush::Competitor::genes(),
+        }
+    }
+
+    pub fn default_genome(self) -> Vec<f32> {
+        match self {
+            Self::Competitor(id) => id.default_genome(),
+            #[cfg(feature = "exploiters")]
+            Self::ExploiterFlanker | Self::ExploiterAmbush => default_genome(self.genes()),
+        }
+    }
+
+    pub fn shipped_genome(self) -> Vec<f32> {
+        match self {
+            Self::Competitor(id) => id.shipped_genome(),
+            #[cfg(feature = "exploiters")]
+            Self::ExploiterFlanker => shipped_genome::<rts_ai::exploiters::flanker::Competitor>(),
+            #[cfg(feature = "exploiters")]
+            Self::ExploiterAmbush => shipped_genome::<rts_ai::exploiters::ambush::Competitor>(),
+        }
+    }
+
+    pub fn genome_json_path(self) -> PathBuf {
+        match self {
+            Self::Competitor(id) => format!("crates/rts-ai/src/competitors/{}/genome.json", id.as_str()).into(),
+            #[cfg(feature = "exploiters")]
+            Self::ExploiterFlanker => "crates/rts-ai/src/exploiters/flanker/genome.json".into(),
+            #[cfg(feature = "exploiters")]
+            Self::ExploiterAmbush => "crates/rts-ai/src/exploiters/ambush/genome.json".into(),
+        }
+    }
+
+    pub fn matches_spec(self, spec: &BotSpec) -> bool {
+        match (self, spec) {
+            (Self::Competitor(a), BotSpec::Competitor(b)) => a == *b,
+            #[cfg(feature = "exploiters")]
+            (Self::ExploiterFlanker, BotSpec::ExploiterFlanker) => true,
+            #[cfg(feature = "exploiters")]
+            (Self::ExploiterAmbush, BotSpec::ExploiterAmbush) => true,
+            _ => false,
+        }
+    }
+
+    pub fn evolved_spec(self, genome: Arc<[f32]>) -> BotSpec {
+        let label = self.as_str().to_string();
+        match self {
+            Self::Competitor(id) => BotSpec::Evolved { id, genome, label },
+            #[cfg(feature = "exploiters")]
+            Self::ExploiterFlanker => BotSpec::EvolvedExploiter { is_flanker: true, genome, label },
+            #[cfg(feature = "exploiters")]
+            Self::ExploiterAmbush => BotSpec::EvolvedExploiter { is_flanker: false, genome, label },
+        }
+    }
+}
 
 /// Specification for constructing a bot team in self-play tournaments.
 #[derive(Debug, Clone)]
@@ -32,6 +139,13 @@ pub enum BotSpec {
     /// Specialist sparring exploiter: stealth-spotter ambusher & territorial creeper (`exp:ambush`).
     #[cfg_attr(not(feature = "exploiters"), allow(dead_code))]
     ExploiterAmbush,
+    /// Evolved exploiter genome used during `rts-arena evolve`.
+    #[cfg(feature = "exploiters")]
+    EvolvedExploiter {
+        is_flanker: bool,
+        genome: Arc<[f32]>,
+        label: String,
+    },
 }
 
 impl BotSpec {
@@ -133,6 +247,8 @@ impl BotSpec {
         match self {
             Self::Competitor(cid) => cid.as_str().to_string(),
             Self::Evolved { label, .. } => label.clone(),
+            #[cfg(feature = "exploiters")]
+            Self::EvolvedExploiter { label, .. } => label.clone(),
             Self::HofPrev1 => "hof_r15_opus".to_string(),
             Self::HofPrev2 => "hof_r12_carbon".to_string(),
             Self::HofPrev1Boost => "hof_boss".to_string(),
@@ -172,6 +288,18 @@ impl BotSpec {
             Self::ExploiterAmbush => Box::new(rts_ai::exploiters::ambush::Competitor::new(
                 player_id, team_id, difficulty,
             )),
+            #[cfg(feature = "exploiters")]
+            Self::EvolvedExploiter { is_flanker, genome, .. } => {
+                if *is_flanker {
+                    Box::new(rts_ai::exploiters::flanker::Competitor::from_genome(
+                        player_id, team_id, difficulty, genome,
+                    ))
+                } else {
+                    Box::new(rts_ai::exploiters::ambush::Competitor::from_genome(
+                        player_id, team_id, difficulty, genome,
+                    ))
+                }
+            }
             #[cfg(not(feature = "exploiters"))]
             Self::ExploiterFlanker | Self::ExploiterAmbush => {
                 panic!("{} requires --features exploiters", self.label())

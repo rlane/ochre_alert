@@ -18,11 +18,10 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use rts_ai::gene::{decode_all, Gene, GenomeFile};
-use rts_ai::CompetitorId;
 use serde::{Deserialize, Serialize};
 
 use self::cores::share_cores;
-use crate::policy::BotSpec;
+use crate::policy::{BotSpec, EvolvableTarget};
 use crate::runner::{
     evolution_map, run_single_match, MatchMode, RunOptions, GATE_SEEDS, SEARCH_SEEDS,
 };
@@ -72,7 +71,7 @@ impl Preset {
 /// A bot to evolve and the bots it plays against.
 #[derive(Debug, Clone)]
 pub struct Entrant {
-    pub bot: CompetitorId,
+    pub bot: EvolvableTarget,
     pub opponents: Vec<BotSpec>,
 }
 
@@ -512,8 +511,7 @@ fn evolve(cfg: &EvolveConfig, entrant: &Entrant, play: &Play) -> Result<String, 
         }
     };
     if gate.accepted() {
-        let own = || format!("crates/rts-ai/src/competitors/{bot}/genome.json").into();
-        write_json(&cfg.genome_path.clone().unwrap_or_else(own), winner)?;
+        write_json(&cfg.genome_path.clone().unwrap_or_else(|| id.genome_json_path()), winner)?;
     }
     state.gate = Some(gate);
     write_json(&path, &state)?;
@@ -590,12 +588,8 @@ fn fingerprint(preset: Preset, opponents: &[BotSpec]) -> Result<u64, String> {
     Ok(hasher.finish())
 }
 
-fn play_game(id: CompetitorId, opponents: &[BotSpec], genome: &[f32], case: Case) -> f32 {
-    let bot = BotSpec::Evolved {
-        id,
-        genome: Arc::from(genome),
-        label: id.as_str().to_string(),
-    };
+fn play_game(id: EvolvableTarget, opponents: &[BotSpec], genome: &[f32], case: Case) -> f32 {
+    let bot = id.evolved_spec(Arc::from(genome));
     let (map, size) = evolution_map(case.seed);
     let opts = RunOptions {
         mode: case.mode,
