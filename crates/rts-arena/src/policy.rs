@@ -4,9 +4,11 @@ use std::fs;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use rts_ai::gene::{default_genome, Gene, GenomeFile};
+use rts_ai::gene::{Gene, GenomeFile};
 #[cfg(feature = "exploiters")]
 use rts_ai::competitors::{shipped_genome, EvolvableBot};
+#[cfg(feature = "exploiters")]
+use rts_ai::gene::default_genome;
 use rts_ai::{BotDifficulty, CompetitorBot, CompetitorId};
 
 /// Any bot target that `rts-arena evolve` can tune (league competitors or specialist exploiters).
