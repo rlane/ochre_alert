@@ -16,7 +16,7 @@ os.chdir(subprocess.run(["git", "rev-parse", "--show-toplevel"], capture_output=
 rows = {}
 for mode in ("1v1", "2v2"):
     for x in json.load(open(f"ai_arena/tournaments/round_{n}_{mode}.json"))["standings"]:
-        if not x["name"].startswith("hof_"):
+        if not x["name"].startswith(("hof_", "exp_")):
             rows.setdefault(x["name"], []).append(x)
 rank = sorted(rows, key=lambda b: (-sum(x["avg_score"] for x in rows[b]) / 2, -sum(x["elo"] for x in rows[b]) / 2))
 elo = {b: round(sum(x["elo"] for x in rows[b]) / 2) for b in rows}
