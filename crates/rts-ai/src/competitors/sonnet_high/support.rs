@@ -11,7 +11,7 @@ use super::orders::{dist, Orders};
 const DOCK_HP: f32 = 0.45;
 
 impl Army {
-    /// Hurt Tanks dock in an idle Factory (70 HP/s) and rejoin the strike once healed.
+    /// Hurt Tanks dock in an idle Factory (50 HP/s) and rejoin the strike once healed.
     pub(super) fn docking(&mut self, obs: &BotObservation<'_>, orders: &mut Orders) {
         let factories: Vec<_> = obs
             .my_buildings

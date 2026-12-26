@@ -273,15 +273,11 @@ fn micro_front_spotters(
             continue;
         }
 
-        // Fearless stealth spotting: NEVER flee until an enemy is right about to break stealth!
+        // Fearless stealth spotting: respect role-specific anti-stealth radii
+        // (Tanks=3.2t, Infantry=6.5t, Heli=8t Forest / 18t Crops)!
         let cur_cell = cell_at(obs, inf.x, inf.z);
-        let detect_danger_r = match cur_cell {
-            TerrainCell::Forest => 5.5,
-            TerrainCell::Crops => 13.0,
-            _ if inf.is_fortified() => 11.0,
-            _ => 15.0,
-        };
-        if let Some(danger) = closest_inf_danger(obs, inf, detect_danger_r) {
+        let danger = closest_spotter_danger(obs, inf, cur_cell);
+        if let Some(danger) = danger {
             if mem.can_order(inf.id, tick, 20) {
                 let away = step_toward((danger.x, danger.z), (inf.x, inf.z), 22.0);
                 let retreat_pt = find_stealth_cover(
@@ -500,17 +496,31 @@ fn micro_combat_screen(
             });
 
         let enemy_tank_close = obs.enemy_units.iter().any(|e| {
-            e.kind == UnitKind::Tank && dist_sq(e.x, e.z, tank_anchor.0, tank_anchor.1) < 32.0 * 32.0
+            e.kind == UnitKind::Tank && dist_sq(e.x, e.z, tank_anchor.0, tank_anchor.1) < 34.0 * 34.0
         });
 
-        // Position combat Infantry +13t AHEAD of our Tank line in cover so their 28t Bazookas
-        // shred charging enemy Tanks (while taking 0.095x fortified vs Tank shells!) and sweep scouts!
+        // If taking unseen Tank shells without spotting enemy Tanks, push combat Infantry slightly
+        // further forward to sweep enemy HoldFire Forest/Garrison spotters at 6.5t detect radius!
+        let unseen_shells = !obs.enemy_units.iter().any(|e| e.kind == UnitKind::Tank)
+            && mem.heard_noises.iter().any(|n| {
+                n.kind == rts_sim::types::ProjectileKind::TankShell
+                    && tick.saturating_sub(n.tick) <= 60
+                    && dist_sq(n.x, n.z, tank_anchor.0, tank_anchor.1) < 62.0 * 62.0
+            });
+        // Position combat Infantry +14t AHEAD of our Tank line (+22t when sweeping unseen spotters)
+        // so 31t Bazookas shred charging Tanks and 6.5t anti-stealth flushes enemy spotters!
         let screen_pos = if let Some(threat) = mem.base_threat {
             step_toward(threat, home, 12.0)
         } else if let Some(sc) = enemy_scout {
             step_toward((sc.x, sc.z), tank_anchor, 8.0)
         } else {
-            let offset = if mem.mode == StrategyMode::PincerAssault { 6.0 } else { 13.0 };
+            let offset = if mem.mode == StrategyMode::PincerAssault {
+                6.0
+            } else if unseen_shells {
+                22.0
+            } else {
+                14.0
+            };
             let raw = clamp_map(obs, tank_anchor.0 + fwd.0 * offset, tank_anchor.1 + fwd.1 * offset, 8.0);
             find_stealth_cover(obs, raw.0, raw.1, 12)
         };
@@ -587,6 +597,30 @@ fn micro_combat_screen(
             ));
         }
     }
+}
+
+fn closest_spotter_danger<'a>(
+    obs: &'a BotObservation<'_>,
+    inf: &ObservedUnit,
+    cell: TerrainCell,
+) -> Option<&'a ObservedUnit> {
+    obs.enemy_units
+        .iter()
+        .filter(|e| {
+            let r = match (cell, e.kind) {
+                (_, UnitKind::Engineer) => return false,
+                (TerrainCell::Forest, UnitKind::Tank) => 5.0,
+                (TerrainCell::Forest, UnitKind::Infantry) => 7.8,
+                (TerrainCell::Forest, UnitKind::Helicopter) => 9.5,
+                (TerrainCell::Crops, UnitKind::Helicopter) => 19.5,
+                (TerrainCell::Crops, _) => 13.5,
+                (_, UnitKind::Helicopter) => 20.0,
+                _ if inf.is_fortified() => 12.0,
+                _ => 15.0,
+            };
+            dist_sq(e.x, e.z, inf.x, inf.z) <= r * r
+        })
+        .min_by(|a, b| dist_sq(a.x, a.z, inf.x, inf.z).total_cmp(&dist_sq(b.x, b.z, inf.x, inf.z)))
 }
 
 fn closest_inf_danger<'a>(

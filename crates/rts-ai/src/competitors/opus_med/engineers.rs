@@ -190,7 +190,7 @@ fn construct(
     if mem.pending_build.is_some() {
         return;
     }
-    let Some(kind) = desired_next_building(obs, credits, full_tech) else { return };
+    let Some(kind) = desired_next_building(obs, credits, full_tech, mem.helis_built.len()) else { return };
     let cost = kind.credit_cost() as f32;
     if credits < cost - 320.0 {
         return;
@@ -248,13 +248,13 @@ fn flee(
 }
 
 /// Contested piles are fair game only while our own troops clearly hold the ground there. Tank
-/// shells reach 54 tiles, so a wreck field stays deadly long after the fight.
+/// shells reach 48 tiles, so a wreck field stays deadly long after the fight.
 fn scrap_is_safe(obs: &BotObservation<'_>, mem: &TacticalMemory, s: &ObservedScrap) -> bool {
     if production(&obs.enemy_buildings).any(|b| within(b, s, 18.0)) {
         return false;
     }
     // Heard cannons shell the wrecks too: Engineers used to die there by the handful.
-    if mem.guns.iter().filter(|g| within(g.at, s, 56.0)).count() >= 2 {
+    if mem.guns.iter().filter(|g| within(g.at, s, 50.0)).count() >= 2 {
         return false;
     }
     let held = power_sum(obs.my_units.iter().filter(|u| within(u, s, 15.0)));

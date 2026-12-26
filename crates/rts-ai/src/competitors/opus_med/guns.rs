@@ -1,4 +1,4 @@
-//! Answering cannons that shell us out of the fog. Tanks shoot 54 tiles but see 30, so an army that
+//! Answering cannons that shell us out of the fog. Tanks shoot 48 tiles but see 30, so an army that
 //! stands still under fire from unseen guns loses even with equal numbers.
 
 use rts_sim::types::{PlayerCommand, ProjectileKind, UnitKind};
@@ -48,7 +48,7 @@ pub fn storm_guns(
     out: &mut Vec<PlayerCommand>,
 ) -> Vec<u32> {
     let Some(line) = centroid(mem.guns.iter().map(|g| g.at)) else { return Vec::new() };
-    let near = |u: &&ObservedUnit| !u.is_docked() && within(*u, line, 72.0);
+    let near = |u: &&ObservedUnit| !u.is_docked() && within(*u, line, 66.0);
     let seen = of_kind(&obs.enemy_units, UnitKind::Tank).filter(|e| within(*e, line, 40.0)).count();
     let party: Vec<&ObservedUnit> = tanks.iter().filter(near).collect();
     let health = |u: &ObservedUnit| u.hp / u.max_hp.max(1.0);

@@ -65,6 +65,10 @@ impl EvolvableBot for Competitor {
         genes::GENES
     }
 
+    fn genome_epoch() -> u32 {
+        1
+    }
+
     fn genome_json() -> &'static str {
         include_str!("genome.json")
     }

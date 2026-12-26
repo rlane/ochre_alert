@@ -69,14 +69,17 @@ impl TacticalMemory {
         let hc_d = dist_sq(hx, hz, cx, cz).sqrt().max(1.0);
         let base_frac = if self.midfield_hold_frac > 0.005 { self.midfield_hold_frac } else { 0.14 };
         let outnumbered = self.recent_enemy_tanks > team_tanks;
+        let unseen_shelling = self.committed_attackers.is_empty() && !obs.enemy_units.iter().any(|e| e.kind == UnitKind::Tank)
+            && (!self.recent_shell_shooters.is_empty() || obs.my_units.iter().any(|u| u.kind == UnitKind::Tank && self.last_hit_tick.get(&u.id).is_some_and(|&ht| obs.tick.saturating_sub(ht) <= 96)));
+        let shroud_pad = if unseen_shelling { 0.10 } else { 0.0 };
         let (tank_r, r_from_c) = if tm_n == 2 {
-            let creep_off = if !outnumbered && team_tanks >= 9 * tm_n { -0.20 } else if !outnumbered && team_tanks >= 5 * tm_n { -0.06 } else { 0.10 };
-            let tank_frac = if obs.tick < self.regroup_until_tick { (base_frac + 0.20).min(0.36) } else { (base_frac + creep_off).clamp(-0.10, 0.30) };
-            let tr = (hc_d * tank_frac).clamp(-hc_d * 0.12, (hc_d - 22.0).max(16.0));
+            let creep_off = if !outnumbered && team_tanks >= 9 * tm_n { -0.18 } else if !outnumbered && team_tanks >= 7 * tm_n { -0.04 } else { 0.10 };
+            let tank_frac = if obs.tick < self.regroup_until_tick { (base_frac + 0.22).min(0.38) } else { (base_frac + creep_off + shroud_pad).clamp(-0.08, 0.34) };
+            let tr = (hc_d * tank_frac).clamp(-hc_d * 0.10, (hc_d - 22.0).max(16.0));
             (tr, if for_tank { tr } else { tr - 9.5 })
         } else {
             let creep_off = if !outnumbered && team_tanks >= 13 { -0.12 } else if !outnumbered && team_tanks >= 10 { -0.04 } else if !outnumbered && team_tanks >= 6 { 0.06 } else { 0.14 };
-            let tank_frac = if obs.tick < self.regroup_until_tick { (base_frac + 0.24).min(0.42) } else { (base_frac + creep_off).clamp(0.02, 0.34) };
+            let tank_frac = if obs.tick < self.regroup_until_tick { (base_frac + 0.24).min(0.42) } else { (base_frac + creep_off + shroud_pad).clamp(0.02, 0.36) };
             let tr = (hc_d * tank_frac).clamp(4.0, (hc_d - 22.0).max(16.0));
             (tr, if for_tank { tr } else { (tr - 13.0).max(-4.0) })
         };
@@ -181,7 +184,7 @@ impl TacticalMemory {
             obs.my_units.iter().find(|u| u.id == uid).is_some_and(|u| bldg_ok && (u.is_docked() || (u.hp < u.max_hp * 0.99 && obs.tick.saturating_sub(issued_t) < 340)))
         });
         if self.field_medic_id.is_some_and(|mid| !obs.my_units.iter().any(|u| u.id == mid && u.kind == UnitKind::Engineer)) { self.field_medic_id = None; }
-        if self.last_artillery_strike.is_some_and(|(_, _, t)| obs.tick.saturating_sub(t) > 350) { self.last_artillery_strike = None; }
+        if self.last_artillery_strike.is_some_and(|(_, _, t)| obs.tick.saturating_sub(t) > 210) { self.last_artillery_strike = None; }
         let alive_ids: BTreeSet<u32> = obs.my_units.iter().map(|u| u.id).collect();
         for (&eid, &(ex, ez)) in &self.prev_own_eng_pos {
             if !alive_ids.contains(&eid) { if self.engineer_death_zones.len() >= 16 { self.engineer_death_zones.remove(0); } self.engineer_death_zones.push((ex, ez, obs.tick)); }
@@ -254,8 +257,8 @@ fn refresh_enemy_intel(&mut self, obs: &BotObservation<'_>, hx: f32, hz: f32) ->
         }
         self.recent_shell_shooters.retain(|&(sx, sz, ht)| {
             let dt = obs.tick.saturating_sub(ht);
-            let dedup_r = (7.5 + (dt as f32) * 0.30).min(20.5);
-            dt <= 72 && obs.fow_at(sx, sz) != FowState::Visible && !obs.enemy_units.iter().any(|e| e.kind == UnitKind::Tank && dist_sq(e.x, e.z, sx, sz) < dedup_r * dedup_r)
+            let dedup_r = (7.5 + (dt as f32) * 0.22).min(20.5);
+            dt <= 200 && obs.fow_at(sx, sz) != FowState::Visible && !obs.enemy_units.iter().any(|e| e.kind == UnitKind::Tank && dist_sq(e.x, e.z, sx, sz) < dedup_r * dedup_r)
         });
         let unseen_cannons = self.recent_shell_shooters.len();
         self.seen_enemy_inf_ticks.retain(|_, seen_t| obs.tick.saturating_sub(*seen_t) <= 560);
@@ -353,10 +356,10 @@ fn refresh_enemy_intel(&mut self, obs: &BotObservation<'_>, hx: f32, hz: f32) ->
                 let enemy_stealing = (our_d && ((d.is_capturing() && d.garrison_count != obs.team_id) || obs.enemy_units.iter().any(|e| e.kind == UnitKind::Engineer && dist_sq(e.x, e.z, d.x, d.z) < 18.0 * 18.0)))
                     || reclaim_stolen_own;
                 if !enemy_stealing { return None; }
-                let et_r = if da >= 1 { 38.0 } else { 56.0 };
+                let et_r = if da >= 1 { 38.0 } else { 50.5 };
                 let et = obs.enemy_units.iter().filter(|e| e.kind == UnitKind::Tank && dist_sq(e.x, e.z, d.x, d.z) < et_r * et_r).count()
-                    + self.recent_shell_shooters.iter().filter(|&&(sx, sz, _)| dist_sq(sx, sz, d.x, d.z) < 56.0 * 56.0).count();
-                let ei = obs.enemy_units.iter().filter(|e| e.kind == UnitKind::Infantry && dist_sq(e.x, e.z, d.x, d.z) < 28.0 * 28.0).count();
+                    + self.recent_shell_shooters.iter().filter(|&&(sx, sz, _)| dist_sq(sx, sz, d.x, d.z) < 50.5 * 50.5).count();
+                let ei = obs.enemy_units.iter().filter(|e| e.kind == UnitKind::Infantry && dist_sq(e.x, e.z, d.x, d.z) < 31.0 * 31.0).count();
                 let min_t = if da >= 1 || (live_owned_steal && et == 0 && ei <= 2) { 2 } else { 5 };
                 let can_spare = (et == 0 && own_tanks.len() >= min_t) || (et <= 1 && own_tanks.len() >= et + 5);
                 (can_spare && !obs.ally_units.iter().any(|a| a.kind == UnitKind::Tank && dist_sq(a.x, a.z, d.x, d.z) < 30.0 * 30.0)).then_some((d, (et + 1).clamp(1, 2)))
@@ -444,7 +447,7 @@ fn refresh_enemy_intel(&mut self, obs: &BotObservation<'_>, hx: f32, hz: f32) ->
             if vis_pt.is_none_or(|p| d2 < p.0) { vis_pt = Some((d2, e.x, e.z)); }
         }
         for &(sx, sz, _) in &self.recent_shell_shooters {
-            if dist_sq(sx, sz, hx, hz) < 56.0 * 56.0 || near_prod(sx, sz, 55.0) {
+            if dist_sq(sx, sz, hx, hz) < 51.0 * 51.0 || near_prod(sx, sz, 50.0) {
                 shroud_guns += 1;
                 let d2 = dist_sq(sx, sz, hx, hz);
                 if shroud_pt.is_none_or(|p| d2 < p.0) { shroud_pt = Some((d2, sx, sz)); }
@@ -489,9 +492,14 @@ fn refresh_enemy_intel(&mut self, obs: &BotObservation<'_>, hx: f32, hz: f32) ->
         let base_sieged = obs.my_buildings.iter().any(|b| b.kind.is_production() && ((b.is_complete() && b.hp < b.max_hp * 0.75) || obs.enemy_units.iter().any(|e| e.kind != UnitKind::Engineer && dist_sq(e.x, e.z, b.x, b.z) < 42.0 * 42.0)));
         let air_unanswered = self.enemy_has_active_air(obs.tick) && !obs.my_buildings.iter().any(|b| b.kind == BuildingKind::Helipad);
         let arty_ready_soon = obs.economy.artillery_cooldown_sec <= 6.0 && (self.recent_shell_shooters.len() >= 3 || !self.remembered_enemy_buildings.is_empty() || obs.enemy_units.iter().filter(|e| !e.is_moving() && !e.kind.is_air()).count() >= 3);
-        let high_supply_bank = obs.effective_supply_used() >= 96 && self.committed_attackers.is_empty() && fac_busy && obs.economy.credits >= if arty_ready_soon { 1650.0 } else { 1250.0 };
-        let four_d_boom = !has_teammate(obs) && my_tanks >= 6 && fac_double_q && obs.oil_derricks.iter().filter(|d| d.team == obs.team_id).count() >= 4 && obs.economy.credits >= 1550.0;
-        let surplus = high_supply_bank || four_d_boom || (fac_busy && obs.economy.credits >= 2200.0) || (fac_double_q && obs.economy.credits >= 1850.0) || obs.economy.credits >= 2600.0;
+        let high_supply_bank = obs.effective_supply_used() >= 96 && self.committed_attackers.is_empty() && fac_busy && obs.economy.credits >= if arty_ready_soon { 1500.0 } else { 1150.0 };
+        let owned_d = obs.oil_derricks.iter().filter(|d| d.team == obs.team_id).count();
+        let derrick_boom = my_tanks >= 5 && fac_busy && (if has_teammate(obs) {
+            owned_d >= 5 && fac_double_q && obs.economy.credits >= 1350.0
+        } else {
+            (owned_d >= 4 && obs.economy.credits >= 850.0) || (owned_d >= 3 && my_tanks >= 7 && fac_double_q && obs.economy.credits >= 850.0)
+        });
+        let surplus = high_supply_bank || derrick_boom || (fac_busy && obs.economy.credits >= 1950.0) || (fac_double_q && obs.economy.credits >= 1550.0) || obs.economy.credits >= 2350.0;
         self.saving_second_factory = own_facs == 1 && own_complete_facs == 1 && !base_sieged && !air_unanswered && my_tanks >= 4 && surplus && {
             let eng_pos = obs.my_units.iter().find(|u| u.kind == UnitKind::Engineer).map(|u| (u.x, u.z));
             find_build_site_with_fallback(obs, BuildingKind::Factory, hx, hz, eng_pos, obs.player_id, self.build_retry_count, &self.failed_build_sites).is_some()
@@ -501,11 +509,11 @@ fn refresh_enemy_intel(&mut self, obs: &BotObservation<'_>, hx: f32, hz: f32) ->
             if let Some(&old_hp) = self.prev_own_hp.get(&u.id) {
                 let dmg = old_hp - u.hp;
                 if dmg >= 8.0 { self.last_hit_tick.insert(u.id, obs.tick); }
-                let unexplained_bunker = dmg >= 11.5 && !obs.enemy_units.iter().any(|e| dist_sq(u.x, u.z, e.x, e.z) <= 55.0 * 55.0)
-                    && !self.recent_shell_shooters.iter().any(|&(sx, sz, _)| dist_sq(u.x, u.z, sx, sz) <= 58.0 * 58.0)
+                let unexplained_bunker = dmg >= 11.5 && !obs.enemy_units.iter().any(|e| dist_sq(u.x, u.z, e.x, e.z) <= 49.5 * 49.5)
+                    && !self.recent_shell_shooters.iter().any(|&(sx, sz, _)| dist_sq(u.x, u.z, sx, sz) <= 52.0 * 52.0)
                     && (u.kind.is_air() || if matches!(u.kind, UnitKind::Infantry | UnitKind::Engineer) { dmg <= 40.0 } else { dmg >= 38.0 });
                 if unexplained_bunker {
-                    let br = if matches!(u.kind, UnitKind::Infantry | UnitKind::Engineer) { 18.8 } else { 28.8 };
+                    let br = if matches!(u.kind, UnitKind::Infantry | UnitKind::Engineer) { 18.8 } else { 31.8 };
                     if let Some(civ) = obs.civilian_buildings.iter().filter(|c| c.team != obs.team_id && c.hp > c.max_hp * 0.25 && dist_sq(u.x, u.z, c.x, c.z) <= (br + civ_extra_r(c)).powi(2)).min_by(|a, b| dist_sq(u.x, u.z, a.x, a.z).total_cmp(&dist_sq(u.x, u.z, b.x, b.z))) {
                         self.contested_civ_buildings.insert(civ.id, obs.tick);
                     }

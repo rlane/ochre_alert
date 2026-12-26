@@ -19,12 +19,22 @@ const INF_SCREEN: usize = 10;
 const TEAM_SCREEN: usize = 14;
 /// Most Tanks we build; the money beyond that goes into Infantry.
 const TANK_CAP: usize = 32;
+/// Helicopters built before we save for a Factory.
+const AIR_FIRST: usize = 1;
+/// Most Helicopters per player.
+const HELI_CAP: usize = 8;
 /// Enemies this close to one of our buildings count as attackers.
 const UNDER_ATTACK_R: f32 = 38.0;
 
+/// Whether we open with Helicopters: in teams one player does, behind the other's Tanks.
+fn flies_first(obs: &BotObservation<'_>) -> bool {
+    let ally = obs.ally_units.iter().map(|u| u.owner).chain(obs.ally_buildings.iter().map(|b| b.owner)).min();
+    ally.is_none_or(|a| obs.player_id < a)
+}
+
 /// The next production building we want, if any.
-pub fn desired_next_building(obs: &BotObservation<'_>, credits: f32, full_tech: bool) -> Option<BuildingKind> {
-    use BuildingKind::{Barracks, Factory};
+pub fn desired_next_building(obs: &BotObservation<'_>, credits: f32, full_tech: bool, helis_built: usize) -> Option<BuildingKind> {
+    use BuildingKind::{Barracks, Factory, Helipad};
     let count = |kind| obs.my_buildings.iter().filter(|b| b.kind == kind).count();
     let (barracks, factories) = (count(Barracks), count(Factory));
     if barracks == 0 {
@@ -33,10 +43,16 @@ pub fn desired_next_building(obs: &BotObservation<'_>, credits: f32, full_tech: 
     if !has_complete(obs, Barracks) {
         return None;
     }
-    // A second Factory as soon as one line cannot spend the income. Teams save for it from the
-    // fourth Tank on, which also keeps spare credits out of Infantry.
+    // A second Factory only once credits pile up: income hardly feeds one that never stops.
     let tanks = of_kind(&obs.my_units, UnitKind::Tank).count();
-    let expand = full_tech && factories < 2 && tanks >= 4 && (has_team(obs) || credits >= 1600.0);
+    let flies = full_tech && flies_first(obs);
+    if flies && count(Helipad) == 0 {
+        return Some(Helipad);
+    }
+    if flies && factories == 0 && helis_built < AIR_FIRST {
+        return None;
+    }
+    let expand = full_tech && factories < 2 && tanks >= 4 && credits >= 1600.0;
     if factories == 0 || expand {
         Some(Factory)
     } else if full_tech && barracks < 2 && credits >= 3400.0 {
@@ -152,10 +168,11 @@ pub fn plan_production(
         return;
     }
     let mut c = Census::take(obs, mem, unit_cap - used);
-    let saving = tech_savings(obs, &c, credits, full_tech);
+    let saving = tech_savings(obs, mem.helis_built.len(), &c, credits, full_tech);
     let avail = if c.serious_attack { credits } else { (credits - saving).max(0.0) };
     let chest = war_chest(obs, mem, c.tanks);
     let mut purse = Purse { budget: (credits - chest).max(0.0), avail: (avail - chest).max(0.0) };
+    queue_helicopters(obs, mem, &mut c, &mut purse, out);
     let reserve = queue_heavy(obs, &mut c, &mut purse, saving, full_tech, out);
 
     // Behind a basic screen, Infantry leave the money for an idle heavy line.
@@ -192,14 +209,33 @@ fn set_rally_points(obs: &BotObservation<'_>, mem: &mut TacticalMemory, out: &mu
 
 /// Credits to bank for the next building behind a minimal screen. Once 650 are banked, losing a
 /// scout no longer makes the Barracks spend them.
-fn tech_savings(obs: &BotObservation<'_>, c: &Census, credits: f32, full_tech: bool) -> f32 {
-    match desired_next_building(obs, credits, full_tech) {
+fn tech_savings(obs: &BotObservation<'_>, helis_built: usize, c: &Census, credits: f32, full_tech: bool) -> f32 {
+    match desired_next_building(obs, credits, full_tech, helis_built) {
         Some(next) if next != BuildingKind::Barracks && !c.under_attack && !c.behind => {
             let screened = c.infs + c.queued >= 3 && c.engs >= 2;
             let locked_in = credits >= 650.0 && c.engs >= 1 && c.infs >= 2;
             if screened || locked_in { next.credit_cost() as f32 } else { 0.0 }
         }
         _ => 0.0,
+    }
+}
+
+/// Queues Helicopters ahead of Tanks, one at a time per Helipad.
+fn queue_helicopters(
+    obs: &BotObservation<'_>, mem: &TacticalMemory, c: &mut Census, purse: &mut Purse, out: &mut Vec<PlayerCommand>,
+) {
+    let kind = UnitKind::Helicopter;
+    let (cost, supply) = (kind.credit_cost() as f32, kind.supply_cost() as usize);
+    let helis = of_kind(&obs.my_units, kind).count();
+    let pads = obs.my_buildings.iter().filter(|b| b.kind == BuildingKind::Helipad && b.is_complete());
+    for b in pads.filter(|b| b.queue_len == 0) {
+        let share = mem.helis_built.len() < AIR_FIRST || c.tanks > helis;
+        if share && helis < HELI_CAP && c.supply_left >= supply && purse.budget >= cost {
+            out.push(PlayerCommand::QueueUnit { player_id: obs.player_id, building_id: b.id, kind });
+            purse.avail = (purse.avail - cost).max(0.0);
+            purse.budget -= cost;
+            c.supply_left -= supply;
+        }
     }
 }
 

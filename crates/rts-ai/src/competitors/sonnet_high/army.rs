@@ -25,6 +25,8 @@ const WAVE_MEMORY: u32 = 2400;
 const LEFT_MEMORY: u32 = 900;
 /// 1v1: reserve Tanks that attack regardless once theirs seen lately are a third or less.
 const OVERWHELM: usize = 22;
+/// Enemy Tanks we must have watched die before attacking on our own initiative (both modes).
+const PRESS_KILLS: usize = 14;
 /// `WaveCall` reason for calling a strike off to save the base.
 pub const BASE_RECALL: &str = "base cannot hold alone";
 
@@ -298,6 +300,10 @@ impl Army {
             .filter(|s| s.kind == tank && obs.tick.saturating_sub(s.tick) <= LEFT_MEMORY)
             .count();
         let ours = reserve.iter().filter(|u| u.kind == tank).count();
+        // Armor that hides is never seen: only believe it is gone after watching it die.
+        if intel.tank_kills < PRESS_KILLS {
+            return false;
+        }
         // Overwhelming armor finishes the game even if their wave never showed up in numbers.
         if self.solo && ours >= OVERWHELM && ours >= left * 3 {
             return true;
@@ -365,7 +371,7 @@ impl Army {
                 && (join
                     || press
                     // Alone, a count of our own Tanks says nothing about theirs: wait for `press`.
-                    || (!self.solo
+                    || (!self.solo && intel.tank_kills >= PRESS_KILLS
                         && ((tanks >= min_tanks && ready >= needed)
                             || tanks >= self.params.strike_min_tanks + 2
                             || (near_cap && ready >= 8.0))))

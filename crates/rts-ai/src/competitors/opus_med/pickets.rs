@@ -1,4 +1,4 @@
-//! Forward pickets. Cannons reach 54 tiles but Tanks see 30, so an army waiting at home is shelled
+//! Forward pickets. Cannons reach 48 tiles but Tanks see 30, so an army waiting at home is shelled
 //! out of the fog by anyone who brings a spotter. Two hidden Infantry ahead of the Tank line see
 //! the attackers first and let our cannons open fire at full range.
 //!

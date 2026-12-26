@@ -8,8 +8,8 @@ use crate::observe::{BotObservation, ObservedUnit};
 
 use super::genes::Params;
 use super::geom::{
-    angle_between, best_flank_sign, best_tank_ground, dist, dist_sq, flank_point, local_power,
-    route_water_tiles, step_toward, tank_centroid, wrap_angle, Pt,
+    angle_between, best_flank_sign, best_tank_ground, dist, dist_sq, flank_point, height_at,
+    local_power, route_water_tiles, step_toward, tank_centroid, wrap_angle, Pt,
 };
 use super::macro_plan::CmdList;
 use super::state::{Memory, RaidMission, StrategyMode};
@@ -98,7 +98,7 @@ pub fn micro_pincer_assault(
         mem.pincer_committed = true;
     }
 
-    let close_dist = (params.standoff_dist - 5.0).clamp(28.0, 39.0);
+    let close_dist = (params.standoff_dist - 4.0).clamp(28.0, 38.0);
     let has_visible_target = obs
         .enemy_units
         .iter()
@@ -112,7 +112,7 @@ pub fn micro_pincer_assault(
     let mut focused_any = false;
     if !anvil.is_empty() {
         let anvil_dest = if !mem.pincer_committed {
-            step_toward(target, home, 60.0)
+            step_toward(target, home, 54.0)
         } else if has_visible_target {
             step_toward(target, home, close_dist)
         } else {
@@ -285,9 +285,71 @@ pub fn issue_tank_formation(
     ));
 }
 
+/// Backs up threatened Tanks in short `<= 10t` reverse steps toward `retreat_goal`, keeping
+/// their `0.65x` front armor facing `threat_pt` instead of pivoting 180° into `1.65x` rear fire.
+pub fn issue_short_reverse(
+    obs: &BotObservation<'_>,
+    mem: &mut Memory,
+    tanks: &[&ObservedUnit],
+    retreat_goal: Pt,
+    threat_pt: Pt,
+    cmds: &mut CmdList,
+) {
+    if tanks.is_empty() {
+        return;
+    }
+    let tick = obs.tick;
+    let pid = obs.player_id;
+    let Some((cx, cz)) = tank_centroid(tanks) else {
+        return;
+    };
+    let urgent = tick.saturating_sub(mem.mode_since_tick) <= 12
+        && mem.last_form_tick < mem.mode_since_tick;
+    let (core, stragglers): (Vec<&ObservedUnit>, Vec<&ObservedUnit>) = tanks
+        .iter()
+        .copied()
+        .partition(|t| dist_sq(t.x, t.z, cx, cz) <= 18.0 * 18.0);
+    if !core.is_empty() && (urgent || tick.saturating_sub(mem.last_form_tick) >= 38) {
+        let raw = step_toward((cx, cz), retreat_goal, 9.5);
+        let safe = obs.find_nearest_fair_passable(UnitKind::Tank, raw.0, raw.1, 3);
+        let facing = angle_between(safe, threat_pt);
+        mem.last_form_tick = tick;
+        mem.last_form_anchor = Some((safe, facing));
+        cmds.push((
+            CommandPriority::CriticalSurvival,
+            PlayerCommand::FormationMove {
+                player_id: pid,
+                unit_ids: core.iter().map(|t| t.id).collect(),
+                center_x: safe.0,
+                center_z: safe.1,
+                facing_rad: facing,
+                spacing: 4.8,
+                shift_queue: false,
+            },
+        ));
+    }
+    for t in stragglers {
+        if mem.can_order(t.id, tick, 38) {
+            let raw = step_toward((t.x, t.z), retreat_goal, 9.5);
+            let safe = obs.find_nearest_fair_passable(UnitKind::Tank, raw.0, raw.1, 3);
+            mem.mark_ordered(&[t.id], tick);
+            cmds.push((
+                CommandPriority::CriticalSurvival,
+                PlayerCommand::Move {
+                    player_id: pid,
+                    unit_ids: vec![t.id],
+                    x: safe.0,
+                    z: safe.1,
+                    shift_queue: false,
+                },
+            ));
+        }
+    }
+}
+
 /// Facing-aware stationary Focus Fire with strict Tank-first tiering.
 /// Never shoots fortified Infantry (`0.095x` dmg) while any enemy Tank is in cannon range,
-/// and only assigns Tanks within 49.5t with clear LOF so nobody breaks front-armor formation.
+/// and only assigns Tanks within effective cannon range (46.5t + high ground) with clear LOF.
 pub fn issue_focus_fire(
     obs: &BotObservation<'_>,
     mem: &mut Memory,
@@ -310,7 +372,7 @@ pub fn issue_focus_fire(
             continue;
         }
         let d = dist(cx, cz, eu.x, eu.z);
-        if d > 53.5 {
+        if d > 50.0 {
             continue;
         }
         let hp_frac = (eu.hp / eu.max_hp.max(1.0)).clamp(0.05, 1.0);
@@ -354,7 +416,7 @@ pub fn issue_focus_fire(
     let best_prod = obs
         .enemy_buildings
         .iter()
-        .filter(|b| b.kind.is_production() && dist_sq(b.x, b.z, cx, cz) <= 52.0 * 52.0)
+        .filter(|b| b.kind.is_production() && dist_sq(b.x, b.z, cx, cz) <= 48.0 * 48.0)
         .min_by(|a, b| {
             let pa = if a.kind == BuildingKind::Factory { 0.0 } else { 300.0 };
             let pb = if b.kind == BuildingKind::Factory { 0.0 } else { 300.0 };
@@ -370,7 +432,7 @@ pub fn issue_focus_fire(
             b.team != obs.team_id
                 && b.team != NEUTRAL_ID
                 && b.garrison_count > 0
-                && dist_sq(b.x, b.z, cx, cz) <= 52.5 * 52.5
+                && dist_sq(b.x, b.z, cx, cz) <= 48.5 * 48.5
         })
         .max_by(|a, b| {
             let sa = 92.0 + (a.garrison_count as f32) * 10.0 - a.hp * 0.012;
@@ -398,7 +460,10 @@ pub fn issue_focus_fire(
     if let Some((target_id, tpt)) = chosen {
         let shooters: Vec<u32> = tanks
             .iter()
-            .filter(|t| !t.is_lof_blocked() && dist_sq(t.x, t.z, tpt.0, tpt.1) <= 49.5 * 49.5)
+            .filter(|t| {
+                let eff_r = 46.5 + (height_at(obs, t.x, t.z) - 1.0).max(0.0) * 2.2;
+                !t.is_lof_blocked() && dist_sq(t.x, t.z, tpt.0, tpt.1) <= eff_r * eff_r
+            })
             .map(|t| t.id)
             .collect();
         if !shooters.is_empty() {
@@ -484,7 +549,7 @@ pub fn update_raid_mission(mem: &mut Memory, obs: &BotObservation<'_>, params: &
         + obs.ally_units.iter().filter(|u| u.kind == UnitKind::Tank && !u.is_docked()).count();
     if my_healthy_tanks.len() < params.raid_min_tanks
         || my_eng_count < 2
-        || (team_tanks_now as f32) < mem.est_enemy_tanks * 0.78
+        || (team_tanks_now as f32) < mem.est_enemy_tanks * 0.90
     {
         return;
     }

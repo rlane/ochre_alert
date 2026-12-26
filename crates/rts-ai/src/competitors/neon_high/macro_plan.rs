@@ -44,7 +44,7 @@ pub fn desired_building(obs: &BotObservation<'_>, _mem: &Memory) -> Option<Build
         .count();
     if factories_n == 1
         && my_tanks >= 6
-        && obs.economy.credits >= 2500.0
+        && obs.economy.credits >= 2300.0
         && obs.remaining_supply() >= 18
     {
         return Some(BuildingKind::Factory);
@@ -97,11 +97,11 @@ pub fn plan_production(
 
     let reserve = building_credit_reserve(obs, mem);
     let mut credits = obs.economy.credits;
-    // Brief Artillery / Smoke save latches when high-value support calls are queued!
+    // Brief Artillery (850 cr) / Smoke (250 cr) save latches when high-value support calls are queued!
     if obs.tick < mem.saving_for_arty_until && obs.economy.artillery_cooldown_sec <= 4.0 {
-        credits = (credits - 1020.0).max(0.0);
+        credits = (credits - 870.0).max(0.0);
     } else if obs.tick < mem.saving_for_smoke_until && obs.economy.smoke_cooldown_sec <= 2.5 {
-        credits = (credits - 520.0).max(0.0);
+        credits = (credits - 270.0).max(0.0);
     }
 
     let factories: Vec<_> = obs
@@ -121,8 +121,9 @@ pub fn plan_production(
     // 1. TANK PRODUCTION (top priority once Factory exists — pre-queue even while under construction!)
     let mut tank_budget_rem = rem_supply;
     let mut idle_facs_after = 0usize;
+    let mut hungry_facs_after = 0usize;
     for fac in &factories {
-        // Keep queue at 1-2 so Factory NEVER goes idle for even a single tick!
+        // Keep queue at 2 so Factory NEVER goes idle for even a single tick!
         let desired_q = if fac.is_complete() { 2 } else { 1 };
         let mut q_after = fac.queue_len;
         if fac.queue_len < desired_q && credits >= 400.0 && tank_budget_rem >= 3 {
@@ -141,11 +142,19 @@ pub fn plan_production(
         if q_after == 0 {
             idle_facs_after += 1;
         }
+        if q_after < desired_q {
+            hungry_facs_after += 1;
+        }
     }
 
-    // Reserve 400 cr ONLY for Factories still idle after Tank queuing so Barracks can train
-    // Engineers/Infantry whenever Factories are already busy.
+    // Reserve 400 cr for any Factory that doesn't yet have its next Tank buffered (q < 2),
+    // preventing Barracks from draining Tank money into Infantry #5..#10 right after Factory finishes!
     let tank_upkeep_reserve = if has_any_factory {
+        (hungry_facs_after as f32) * 400.0
+    } else {
+        0.0
+    };
+    let fac_idle_reserve = if has_any_factory {
         (idle_facs_after as f32) * 400.0
     } else {
         0.0
@@ -163,7 +172,7 @@ pub fn plan_production(
     } else {
         plan_post_factory_barracks(
             obs, mem, params, brk, complete_factories, credits, reserve, tank_upkeep_reserve,
-            tank_budget_rem, cmds,
+            fac_idle_reserve, tank_budget_rem, cmds,
         );
     }
 }
@@ -222,6 +231,7 @@ fn plan_post_factory_barracks(
     credits: f32,
     reserve: f32,
     tank_upkeep_reserve: f32,
+    fac_idle_reserve: f32,
     tank_budget_rem: usize,
     cmds: &mut CmdList,
 ) {
@@ -246,14 +256,13 @@ fn plan_post_factory_barracks(
     let live_inf = obs.my_units.iter().filter(|u| u.kind == UnitKind::Infantry).count();
     let inf_total = live_inf + brk_q.saturating_sub(eng_queued);
 
-    // Replace lost Engineers cleanly: 0-Engineer emergency bypasses Tank reserve immediately;
-    // 2nd Engineer trains as soon as Factory has a Tank in queue (tank_upkeep_reserve == 0)
-    // or in 1v1 when credits >= 220 so we NEVER starve Tanks or get deadlocked at 1 Engineer!
+    let my_tanks_n = obs.my_units.iter().filter(|u| u.kind == UnitKind::Tank).count();
+    let besieged_low = mem.base_threat.is_some() && my_tanks_n < 3;
+    // Replace lost Engineers cleanly: 0-Engineer emergency bypasses Tank reserve; 2nd Engineer
+    // trains once every Factory is busy (unless base is overrun with <3 Tanks).
     if eng_total < desired_eng && tank_budget_rem >= 1 {
-        let urgent_second = eng_total < 2 && (!mem.is_team_mode || credits >= 240.0);
-        let eff_reserve = if eng_total < 1 || (urgent_second && tank_upkeep_reserve <= 0.0) {
-            0.0
-        } else if eng_total < 2 && !mem.is_team_mode && credits >= 260.0 {
+        let urgent_second = eng_total < 2 && complete_factories > 0 && fac_idle_reserve <= 0.0 && !besieged_low;
+        let eff_reserve = if eng_total < 1 || urgent_second {
             0.0
         } else {
             reserve.max(tank_upkeep_reserve)
@@ -268,13 +277,21 @@ fn plan_post_factory_barracks(
     }
 
     let max_inf = if mem.is_team_mode {
-        params.inf_screen_target.saturating_sub(3).max(6)
+        params.inf_screen_target.saturating_sub(1).max(6)
     } else {
         params.inf_screen_target
     };
-    let spotter_floor = if complete_factories > 0 { 4 } else { 3 };
+    // Keep 4 spotters early so first 5 Tanks roll out with zero delay, then grow combat Bazooka /
+    // anti-spotter screen to 6-7 whenever Factories are actively training!
+    let active_floor = if complete_factories == 0 {
+        0
+    } else if my_tanks_n >= 5 {
+        max_inf.min(7)
+    } else {
+        4
+    };
     if inf_total < max_inf && tank_budget_rem >= 1 {
-        let eff_reserve = if inf_total < spotter_floor && complete_factories > 0 {
+        let eff_reserve = if inf_total < active_floor && fac_idle_reserve <= 0.0 && credits >= 140.0 {
             0.0
         } else {
             reserve.max(tank_upkeep_reserve)

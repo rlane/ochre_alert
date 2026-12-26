@@ -4,7 +4,7 @@
 - `memory.rs` — sightings, kill/loss booking; `refresh`, `track_enemies`, `enemy_army_prior`, `falls_back`, `issue`
 - `waves.rs` — attack timing; `update_wave`, `launch_need`, `break_off`, `lies_in_wait`, `should_launch`, `ping_wave`
 - `targets.rs` — group objectives; `pick_ground_combat_target`, `pick_exploration_target`, `drop_settled`
-- `planner.rs` — buildings and queues; `desired_next_building`, `find_build_site`, `plan_production`, `queue_heavy`, `queue_barracks`
+- `planner.rs` — buildings and queues; `desired_next_building`, `find_build_site`, `plan_production`, `flies_first`, `queue_helicopters`, `queue_heavy`, `queue_barracks`
 - `engineers.rs` — Engineer jobs; `micro_engineers`, `construct`, `flee`, `capture_derrick`, `salvage`
 - `derricks.rs` — Derrick choice, escorted raids on the enemy half (1v1); `pick_derrick`, `open_derricks`, `raid_site`, `escort_raid`
 - `infantry.rs` — per-soldier rules; `assign`, `wants_to_dig`, `screen_post`, `enter_house`, `pick_shot`, `screen_armor`
@@ -12,6 +12,7 @@
 - `flank.rs` — side road for one of two team waves, two-wing pincer of a lone player; `wing_point`, `ally_lags`, `update_pincer`, `pincer_post`
 - `guns.rs` — charge at cannons heard in the fog; `hear_guns`, `storm_guns`
 - `barrage.rs` — artillery on parked armies; `call_barrage`, `shell_camp` (idle credits), `war_chest`
+- `helicopters.rs` — air strikes from spots few Bazookas reach, reloads; `micro_helicopters`, `pick_strike`, `flak`
 - `spy.rs` — hidden lookout beside the enemy camp, covered route by Dijkstra; `micro_spy`, `covert_route`, `their_camp`
 - `pickets.rs` — two hidden spotters ahead of the gun line, outposts at the midline (8 in teams, 4 in duels nobody contests); `micro_pickets`, `hiding_place`, `release_outposts`
 - `scout.rs` — early Derrick search by Infantry and Engineers; `scout_home_half`, `scout_with_engineer`, `next_goal`
@@ -20,23 +21,30 @@
 - `geom.rs` — distances, filters, `siege_arc_point`, `blast_zone`
 - `thoughts.rs` — what the bot says about its strategy (reads state only, playbook 2c); `Mind::reflect`, `LINES`
 
-## Round 21 (current state; `hof:prev1` = our own Round 20 code, so 50% means no change)
-  | build | opponent | score (W-L-TO) |
-  | :-- | :-- | :--: |
-  | parked Tanks hop to turn their front to the guns (REVERTED) | prev1 1v1, 128 | 45.0% (42-55-31) |
-  | smaller screen before Tank 5, no first march while more rival Tanks are known | prev1 1v1, 256 | 51.4% (99-96-61) |
-  | + Infantry 23 tiles ahead of the Tanks instead of 14 (REVERTED) | prev1 1v1, 256 | 50.7% (98-96-62) |
-  | Factory before Barracks, 3 Tanks raid at 160s (REVERTED) | prev1 1v1, 128 | 18.4% (13-91-24) |
-  | **+ hurt Tanks at the midfield drive home for repair** | prev1 1v1, 256 | **66.7%** (143-60-53) |
-  | + the same for waves and teams (shipped) | prev1 2v2, 128 | 55.3% (24-11-93) |
-  | + `team_hold_sec` 1150 -> 950 (REVERTED) | prev1 2v2, 128 | 46.5% (11-21-96) |
-  | shipped | carbon 1v1, 128 | 55.5% (62-45-21) |
-- **Why repair works:** docking reached only 50 tiles, but the duel army stands ~100 tiles out, so no front Tank was
-  ever repaired. A full repair costs 18% of a new Tank.
-- **Hull facing hardly matters:** the side/rear share stayed at 55%. Missed shells count by where they land.
-- **The rush** beat carbon in 2 of 2 traces, then failed: 8 dug-in Infantry stop it. Never trust two traces.
-- **Unmeasured:** shipped 1v1 against prev1 (waves got repair after the 66.7% run), and boss and exploiters by eval.
-  One trace each: 4 of 4 boss duels timed out with fewer Tanks than the boss (17-32, 6-32, 5-21, 1-25).
+## Round 22 (current state): Helicopters
+- **Opening:** Barracks, Helipad (~105s), one Helicopter, Factory, then a Helicopter whenever Tanks outnumber them (max 8).
+  In teams only the lower player id flies. Tanks cannot shoot back, and rivals spend on Helipads and Infantry.
+- **Strikes** start only where remembered Infantry (25s) does not reach: none for 1-2 Helicopters, up to n/2 from 3 on.
+- Paired `ab` against the Round 21 code (16 games per cell, SE 8-15 points; base -> new). Boss was measured one step
+  earlier, with two Helicopters before the Factory:
+  | opponent | 1v1 | 2v2 |
+  | :-- | :--: | :--: |
+  | hof:prev1 (carbon) | 56 -> 89% | 47 -> 65% |
+  | neon_high | 94 -> 88% | 45 -> 74% (one step earlier) |
+  | sonnet_high | 72 -> 78% | **82 -> 65%** (regression, z=-2.0) |
+  | hof:boss | 40 -> 63% | 17 -> 45% |
+  | exp:ambush | 33 -> 64% (first version) | 66 -> 69% |
+- **Steps that mattered:** Factory after 1 Helicopter instead of 2 (neon 65 -> 88%, credits lay idle at t=225s);
+  `CONTEST_TANKS` 3 -> 7 (three Tanks walked into ten; sonnet 63 -> 85%).
+- **No effect:** new balance numbers alone (cannon 48 etc.) 53.7 -> 51.8%.
+- **REVERTED:** waiting for 3 living Helicopters before a Factory (lost 2 of 2 traces); both teammates flying
+  (2v2 sonnet 57%, carbon 40%); Infantry float 900 -> 1800 in teams (62.9% vs 65.0%).
+- Teams no longer save for a second Factory from Tank 4 on: income (~20 cr/s) hardly feeds one (25 cr/s).
+
+## Round 21 lessons
+- Hurt Tanks at the midfield drive home for repair: 51 -> 67% against our Round 20 code; docking reached only 50 tiles.
+- REVERTED: hopping to turn the front to the guns (45%); Factory before Barracks rush (18%); `team_hold_sec` 950 (47%).
+- Never trust two traces: the rush won 2 of 2 and then lost 91 of 128.
 
 ## Round 20 lessons
 - All Infantry dug in ahead of the creeping Tanks: 29.8 -> 53.2% vs neon_high. A dug-in soldier takes ~0.1x from shells.
@@ -73,13 +81,13 @@
 - `trace` defaults to 18 min (`--help`): pass `--max-mins 25`.
 
 ## Older rounds (condensed)
-- R13: scouting Engineers, `storm_guns`, `falls_back`; teams save for a 2nd Factory from Tank 4 on.
+- R13: scouting Engineers, `storm_guns`, `falls_back`.
 - R12: accurate kill booking needs higher launch margins; no Derrick detours for waves.
 - R11: pickets, no ruin shelling, no kiting in Tank duels. R10: `screen_hold` is 1v1 only.
 - REJECTED: idle reserve raiding Derricks (R6), rush all-in, no regrouping near known enemies (R12).
 
 ## Ideas for Next Round
-- Tune the repair runs: `FRONT_HP` (0.5) and `FRONT_R` (150) are guesses and could be genes; a forward second Factory.
-- 2v2 times out in 93 of 128 games. Teams sit at home with 60+ Tanks from ~1000s: find a gain that is not an early march.
-- Boss: we survive to the end but far behind on Tanks. Spend APM (40 of 80) on Derricks or its Engineers.
-- We lose 82 units per duel to carbon's 58, mostly Infantry: find out where they die.
+- 2v2 against sonnet_high: it has 23 Tanks to our 14 at t=525s while our team holds ~25 Infantry and ~1000 credits.
+- Helicopters often idle over the army when Infantry screen the enemy Tanks: more of them, or clear the screen first.
+- Make `AIR_FIRST`, `CONTEST_TANKS`, `HELI_CAP` and the flak allowance genes (12 is the maximum: drop unused ones).
+- No drops or smoke yet. Exploiter flanker is unmeasured with the new opening.

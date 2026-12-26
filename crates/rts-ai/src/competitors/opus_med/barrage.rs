@@ -1,5 +1,5 @@
 //! Off-map artillery on parked gun lines. A Tank duel is fought standing still in close ranks, and
-//! a barrage lands 15 seconds after the call with shells that splash 8 tiles. A single one wounds what
+//! a barrage lands 8 seconds after the call with shells that splash 8 tiles. A single one wounds what
 //! the Factory then repairs, so teammates shell a parked army in the same few seconds.
 
 use rts_sim::types::{FowState, PlayerCommand, UnitKind};
@@ -9,7 +9,7 @@ use super::memory::TacticalMemory;
 use super::spy::their_camp;
 use crate::observe::BotObservation;
 
-const COST: f32 = 1000.0;
+const COST: f32 = 850.0;
 /// Scatter of a visible target plus most of the splash.
 const REACH: f32 = 16.0;
 /// Own Tanks from which on credits for a barrage are held back.
@@ -17,7 +17,7 @@ const CHEST_TANKS: usize = 16;
 /// Standing enemy Tanks in one cluster that are worth a barrage.
 const WORTH: f32 = 4.0;
 /// Our own Tanks stay out of this circle, or the call is off.
-const DANGER: f32 = 24.0;
+const DANGER: f32 = 20.0;
 
 /// How long the money stays reserved after the parked army was last seen.
 const SIEGE_MEMORY: u32 = 500;
@@ -35,7 +35,7 @@ pub fn war_chest(obs: &BotObservation<'_>, mem: &TacticalMemory, tanks: usize) -
     // One chest per team: two of them kept five Tanks out of the decisive battle.
     let first = !obs.ally_units.iter().any(|u| u.owner < obs.player_id);
     let saves = has_team(obs) && first && tanks >= CHEST_TANKS;
-    if saves && obs.economy.artillery_cooldown_sec <= 15.0 { COST } else { 0.0 }
+    if saves && obs.economy.artillery_cooldown_sec <= 8.0 { COST } else { 0.0 }
 }
 
 /// Calls a barrage on the densest visible cluster of standing Tanks and production buildings.

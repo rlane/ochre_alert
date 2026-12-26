@@ -382,36 +382,34 @@ impl Memory {
         self.prev_eng_count = eng_now;
     }
 
-    /// Refreshes estimated enemy Tank count from FoW-safe Derrick share, time prior, and recent kills.
+    /// Refreshes estimated enemy Tank count from symmetric FoW-safe Derrick share, time prior, and kills.
     fn refresh_enemy_estimate(&mut self, obs: &BotObservation<'_>, tick: u32) {
         let sec = tick as f32 / SIM_TICK_HZ as f32;
         let team_scale = if self.is_team_mode { 2.0 } else { 1.0 };
-        let total_d = obs.oil_derricks.len().max(2) as f32;
+        let home = self.home_pt(obs);
+        let enemy = self.enemy_base_guess;
+        let map_min_d = if obs.map_width >= 320 { 6.0 } else if obs.map_width >= 256 { 4.0 } else { 2.0 };
+        let my_half_d = obs.oil_derricks.iter()
+            .filter(|d| axis_progress((d.x, d.z), home, enemy) <= 0.52)
+            .count() as f32;
+        let total_d = (obs.oil_derricks.len() as f32).max(my_half_d * 2.0).max(map_min_d);
         let my_d = obs.oil_derricks.iter().filter(|d| d.team == obs.team_id).count() as f32;
-        let opp_d = obs
-            .oil_derricks
-            .iter()
+        let opp_d = obs.oil_derricks.iter()
             .filter(|d| d.team != obs.team_id && d.team != rts_sim::types::NEUTRAL_ID)
             .count() as f32;
-        // After t=130s assume unseen Derricks belong to the enemy so FoW never underestimates them.
+        // Symmetric FoW-safe estimate: unexplored enemy-half Derricks count as enemy-owned after t=130s!
         let est_opp_d = if sec >= 130.0 { (total_d - my_d).max(opp_d) } else { opp_d };
-        let econ_mult = if my_d >= est_opp_d + 2.0 { 0.85 } else if my_d > est_opp_d { 0.93 } else { 1.0 };
-        let prior_tanks = if sec < 165.0 {
-            0.0
-        } else {
-            ((sec - 165.0) / 22.0 * team_scale * econ_mult).min(34.0 * team_scale)
-        };
-        let seen_enemy_tanks = self
-            .enemy_units
-            .values()
-            .filter(|e| e.kind == UnitKind::Tank)
-            .count() as f32;
+        let derrick_pay = if self.is_team_mode { 5.0 } else { 4.0 };
+        let est_opp_inc = 10.0 * team_scale + est_opp_d * derrick_pay;
+        let tanks_per_sec = (est_opp_inc / 460.0).min(team_scale / 16.5);
+        let prior_tanks = if sec < 160.0 { 0.0 } else { ((sec - 160.0) * tanks_per_sec).min(34.0 * team_scale) };
+        let seen_et = self.enemy_units.values().filter(|e| e.kind == UnitKind::Tank).count() as f32;
         let prior_adj = (prior_tanks - self.enemy_tanks_killed_recent * 0.85).max(0.0);
-        if seen_enemy_tanks > self.est_enemy_tanks {
-            self.est_enemy_tanks = seen_enemy_tanks;
+        if seen_et > self.est_enemy_tanks {
+            self.est_enemy_tanks = seen_et;
         } else {
-            let target_est = seen_enemy_tanks.max(prior_adj * 0.88);
-            self.est_enemy_tanks = self.est_enemy_tanks * 0.94 + target_est * 0.06;
+            let target_est = seen_et.max(prior_adj * 0.95);
+            self.est_enemy_tanks = self.est_enemy_tanks * 0.92 + target_est * 0.08;
         }
     }
 
@@ -437,7 +435,7 @@ impl Memory {
                 let d2 = dist_sq(b.x, b.z, eu.x, eu.z);
                 // Opening guard: ignore a lone distant scout (> 28t) so it never delays our Factory!
                 let max_r = if eu.kind == UnitKind::Tank {
-                    58.0
+                    52.0
                 } else if !has_factory {
                     if nearby_inf >= 2 { 44.0 } else { 28.0 }
                 } else if nearby_inf >= 2 {
@@ -465,38 +463,17 @@ impl Memory {
         let home = self.home_pt(obs);
         let enemy = self.enemy_base_guess;
 
-        let my_tanks: Vec<_> = obs
-            .my_units
-            .iter()
-            .filter(|u| u.kind == UnitKind::Tank && !u.is_docked())
-            .collect();
-        let ally_tanks_n = obs
-            .ally_units
-            .iter()
-            .filter(|u| u.kind == UnitKind::Tank && !u.is_docked())
-            .count();
+        let my_tanks: Vec<_> = obs.my_units.iter().filter(|u| u.kind == UnitKind::Tank && !u.is_docked()).collect();
+        let ally_tanks_n = obs.ally_units.iter().filter(|u| u.kind == UnitKind::Tank && !u.is_docked()).count();
         let team_tanks = my_tanks.len() + ally_tanks_n;
-        let my_healthy_tanks = my_tanks
-            .iter()
-            .filter(|u| u.hp >= u.max_hp * params.dock_hp_frac)
-            .count();
+        let my_healthy_tanks = my_tanks.iter().filter(|u| u.hp >= u.max_hp * params.dock_hp_frac).count();
 
-        // Check base defense first.
         if self.base_threat.is_some() && !my_tanks.is_empty() {
-            let near_threat_enemies = self
-                .base_threat
-                .map(|(tx, tz)| {
-                    obs.enemy_units
-                        .iter()
-                        .filter(|e| dist_sq(e.x, e.z, tx, tz) <= 45.0 * 45.0)
-                        .count()
-                })
-                .unwrap_or(0);
+            let near_threat_enemies = self.base_threat.map_or(0, |(tx, tz)| {
+                obs.enemy_units.iter().filter(|e| dist_sq(e.x, e.z, tx, tz) <= 45.0 * 45.0).count()
+            });
             if near_threat_enemies >= 2
-                || obs
-                    .enemy_units
-                    .iter()
-                    .any(|e| e.kind == UnitKind::Tank && dist_sq(e.x, e.z, home.0, home.1) < 62.0 * 62.0)
+                || obs.enemy_units.iter().any(|e| e.kind == UnitKind::Tank && dist_sq(e.x, e.z, home.0, home.1) < 62.0 * 62.0)
             {
                 if self.mode != StrategyMode::BaseDefense {
                     self.mode = StrategyMode::BaseDefense;
@@ -507,14 +484,10 @@ impl Memory {
             }
         }
 
-        // Still in opening until we have at least 4 team Tanks (prevents early 2-Tank feeding!).
-        let has_factory = obs
-            .my_buildings
-            .iter()
-            .any(|b| b.kind == BuildingKind::Factory && b.is_complete());
+        let has_factory = obs.my_buildings.iter().any(|b| b.kind == BuildingKind::Factory && b.is_complete());
         let min_exit_opening = if self.is_team_mode { 6 } else { 3 };
         if !self.exited_opening {
-            if !has_factory || team_tanks < min_exit_opening {
+            if (!has_factory && team_tanks < min_exit_opening) || team_tanks < min_exit_opening {
                 self.mode = StrategyMode::Opening;
                 return;
             }
@@ -559,7 +532,7 @@ impl Memory {
                 .iter()
                 .any(|e| e.kind == UnitKind::Tank && dist_sq(e.x, e.z, cx, cz) <= 50.0 * 50.0);
             if tick >= self.regroup_until_tick {
-                if pursued && enemy_local > friendly_local * 1.15 && elapsed < 440 {
+                if (pursued || enemy_tanks_near >= my_tanks_near + 3) && enemy_local > friendly_local * 1.12 && elapsed < 520 {
                     self.regroup_until_tick = tick + 60;
                 } else {
                     self.mode = StrategyMode::CreepAmbush;
@@ -572,34 +545,37 @@ impl Memory {
             return;
         }
 
-        // Retreat check: break off WITH SURVIVORS before a losing battle wipes our army,
-        // without hair-trigger retreating during even skirmishes or 2v2 split sightings!
+        // Retreat check: break off WITH SURVIVORS before a losing battle wipes our army!
         let close_brawl = obs
             .enemy_units
             .iter()
-            .any(|e| e.kind == UnitKind::Tank && dist_sq(e.x, e.z, cx, cz) <= 32.0 * 32.0);
+            .any(|e| e.kind == UnitKind::Tank && dist_sq(e.x, e.z, cx, cz) <= 30.0 * 30.0);
         let winning_globally = team_tanks as f32 >= (self.est_enemy_tanks * 1.32).max(9.0);
-        let team_retreat_mult = if self.is_team_mode { 1.16 } else { 1.0 };
+        let team_retreat_mult = if self.is_team_mode { 1.06 } else { 1.0 };
         let eff_retreat = params.retreat_ratio
             * team_retreat_mult
-            * if winning_globally { 1.10 } else { 1.0 }
-            * if close_brawl { 1.05 } else { 1.0 };
+            * if winning_globally { 1.08 } else { 1.0 }
+            * if close_brawl { 1.04 } else { 1.0 };
+        let out_tanked = enemy_tanks_near >= 3
+            && enemy_tanks_near >= my_tanks_near + 3
+            && enemy_local > friendly_local * 1.15;
         let early_outnumbered = ((!self.is_team_mode
             && my_tanks.len() <= 3
             && enemy_tanks_near >= my_tanks_near + 2)
             || (self.is_team_mode
                 && my_tanks_near <= 3
                 && enemy_tanks_near >= my_tanks_near + 3))
-            && enemy_local > friendly_local * 1.25;
+            && enemy_local > friendly_local * 1.22;
         let losing_badly = enemy_local > 12.0
-            && enemy_local > friendly_local * 1.16
-            && self.my_tanks_lost_recent >= 3.0
-            && self.my_tanks_lost_recent >= self.enemy_tanks_killed_recent + 2.5;
-        let can_retreat = tick.saturating_sub(self.mode_since_tick) >= 180 || my_tanks_near <= 2;
+            && enemy_local > friendly_local * 1.14
+            && self.my_tanks_lost_recent >= 2.5
+            && self.my_tanks_lost_recent >= self.enemy_tanks_killed_recent + 2.0;
+        let can_retreat = tick.saturating_sub(self.mode_since_tick) >= 140 || my_tanks_near <= 2;
         if can_retreat
             && enemy_tanks_near >= 2
             && enemy_local > 10.0
             && (enemy_local > friendly_local * eff_retreat
+                || out_tanked
                 || early_outnumbered
                 || losing_badly)
         {
@@ -695,8 +671,10 @@ impl Memory {
         let max_army_push = ((if self.is_team_mode { team_tanks >= 36 } else { my_healthy_tanks >= 20 })
             && ratio >= 1.05)
             || (team_tanks >= if self.is_team_mode { 44 } else { 24 } && seen_et <= 4);
+        // Never blindly pincer-charge into an unspotted ambush army unless near max mass!
+        let blind_ok = seen_et > 0 || team_tanks >= if self.is_team_mode { 34 } else { 22 };
 
-        if (strong_enough && ratio >= params.strike_advantage)
+        if (strong_enough && blind_ok && ratio >= params.strike_advantage)
             || battle_won_push
             || ally_called
             || late_decisive

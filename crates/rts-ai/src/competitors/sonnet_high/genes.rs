@@ -19,7 +19,7 @@ crate::gene::genes! {
         /// Screen size multiplier in team games.
         team_screen_scale: f32 = 1.5, 1.0..=2.0;
         /// Tanks open fire on units within this distance (cannon range is the upper limit).
-        engage_range: f32 = 40.0, 28.0..=53.0;
+        engage_range: f32 = 40.0, 28.0..=48.0;
         /// Infantry trained as insurance before the first Factory (three more against a crowd).
         hedge_infantry: usize = 4, 2..=6;
         /// Reserve strength that is sent after an ongoing strike.
@@ -41,7 +41,7 @@ pub const JOIN_DISCOUNT: usize = 3;
 pub const SIDESTEP: f32 = 5.6295;
 /// 1v1 values of `retreat_ratio`, `engage_range`, `screen_infantry` and `forward_hold`.
 const SOLO_RETREAT_RATIO: f32 = 1.3;
-const SOLO_ENGAGE_RANGE: f32 = 52.0;
+const SOLO_ENGAGE_RANGE: f32 = 48.0;
 const SOLO_SCREEN: usize = 6;
 /// 1v1 holding line: closer to the Factory, so reinforcements and repairs are near.
 const SOLO_FORWARD: f32 = 0.32;

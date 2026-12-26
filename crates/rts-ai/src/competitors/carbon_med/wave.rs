@@ -58,16 +58,16 @@ fn check_wave_regroup(mem: &mut TacticalMemory, obs: &BotObservation<'_>, params
                 if d2 < 66.0 * 66.0 || fwd_tank_pts.iter().any(|&(tx, tz)| dist_sq(e.x, e.z, tx, tz) <= cr2) { vis_et_cnt += 1; vis_et_healthy += hp_w; }
             }
             UnitKind::Helicopter if d2 < 34.0 * 34.0 => enemy_pwr += (if e.rocket_count > 0 { 3.8 } else { 1.8 }) * hp_w,
-            UnitKind::Infantry if d2 < 35.0 * 35.0 => {
-                let in_baz = fwd_tank_pts.iter().any(|&(tx, tz)| dist_sq(tx, tz, e.x, e.z) <= 29.0 * 29.0);
-                enemy_pwr += (if in_baz { if e.is_fortified() { 1.25 } else { 0.90 } } else { 0.32 }) * hp_w;
+            UnitKind::Infantry if d2 < 36.0 * 36.0 => {
+                let in_baz = fwd_tank_pts.iter().any(|&(tx, tz)| dist_sq(tx, tz, e.x, e.z) <= 31.5 * 31.5);
+                enemy_pwr += (if in_baz { if e.is_fortified() { 1.35 } else { 1.05 } } else { 0.35 }) * hp_w;
             }
             _ => {}
         }
     }
     for &(sx, sz, _) in &mem.recent_shell_shooters {
         let cr2 = (cannon_range_at(obs, sx, sz) + 4.5).powi(2);
-        if dist_sq(sx, sz, fcx, fcz) < 67.0 * 67.0 || fwd_tank_pts.iter().any(|&(tx, tz)| dist_sq(sx, sz, tx, tz) <= cr2) {
+        if dist_sq(sx, sz, fcx, fcz) < 62.0 * 62.0 || fwd_tank_pts.iter().any(|&(tx, tz)| dist_sq(sx, sz, tx, tz) <= cr2) {
             shroud_et_cnt += 1;
         }
     }
@@ -86,7 +86,7 @@ fn check_wave_regroup(mem: &mut TacticalMemory, obs: &BotObservation<'_>, params
     let closeout = !heavy_attrition && shroud_et_cnt < 3 * tm_n && team_tanks >= 7 * tm_n && team_tanks >= (vis_tanks + shroud_et_cnt) * 2 + 3 * tm_n && team_tanks >= mem.recent_enemy_tanks + 3 * tm_n;
     if in_eb && enemy_pwr >= 4.2 && !closeout { enemy_pwr += if !tm && fwd_tanks <= 5 { 3.5 } else { 2.8 }; }
 
-    let sieging_eb = obs.enemy_buildings.iter().any(|b| b.kind.is_production() && obs.my_units.iter().any(|t| t.kind == UnitKind::Tank && mem.committed_attackers.contains(&t.id) && dist_sq(t.x, t.z, b.x, b.z) <= 55.0 * 55.0));
+    let sieging_eb = obs.enemy_buildings.iter().any(|b| b.kind.is_production() && obs.my_units.iter().any(|t| t.kind == UnitKind::Tank && mem.committed_attackers.contains(&t.id) && dist_sq(t.x, t.z, b.x, b.z) <= 49.5 * 49.5));
     let safe_siege = fwd_healthy >= 3.5 && fwd_tanks >= enemy_tanks + 2 && sieging_eb;
     let near_cap = obs.effective_supply_used() >= 114 && fwd_healthy >= enemy_healthy + 4.0;
     let base_ratio = if tm { params.retreat_power_ratio.min(1.08) } else { params.retreat_power_ratio };
@@ -94,11 +94,12 @@ fn check_wave_regroup(mem: &mut TacticalMemory, obs: &BotObservation<'_>, params
         else if in_eb { if tm { (base_ratio * 0.94).max(0.78) } else { (base_ratio * 0.88).max(0.76) } }
         else { base_ratio };
     let whittled = !near_cap && fwd_tanks > 0 && fwd_tanks <= 2 * tm_n && (enemy_tanks >= 3 * tm_n || (deep_enemy && mem.recent_enemy_tanks >= 4 * tm_n));
-    let hit_tanks = obs.my_units.iter().filter(|u| u.kind == UnitKind::Tank && mem.committed_attackers.contains(&u.id) && mem.last_hit_tick.get(&u.id).is_some_and(|&t| obs.tick.saturating_sub(t) <= 48)).count();
-    let killzone_wipe = tm && !sieging_eb && mem.wave_peak_healthy >= 24.0 && hit_tanks >= 6 && enemy_pwr >= fwd_pwr * 0.85;
-    let bloodied_turn = !near_cap && !closeout && !safe_siege && mem.wave_peak_healthy >= (if tm { 12.0 } else { 10.0 })
+    let hit_tanks = obs.my_units.iter().filter(|u| u.kind == UnitKind::Tank && mem.committed_attackers.contains(&u.id) && mem.last_hit_tick.get(&u.id).is_some_and(|&t| obs.tick.saturating_sub(t) <= 52)).count();
+    let killzone_wipe = tm && !sieging_eb && mem.wave_peak_healthy >= 18.0 && hit_tanks >= 5 && enemy_pwr >= fwd_pwr * 0.82;
+    let unseen_ambush = !sieging_eb && hit_tanks >= 2 && wave_healthy <= mem.wave_peak_healthy * params.wave_keep_frac;
+    let bloodied_turn = !near_cap && !closeout && !safe_siege && mem.wave_peak_healthy >= (if tm { 6.5 } else { 3.8 })
         && wave_healthy <= mem.wave_peak_healthy * params.wave_keep_frac
-        && ((enemy_healthy >= fwd_healthy && enemy_pwr >= fwd_pwr * if tm { 0.99 } else { 1.14 }) || killzone_wipe);
+        && ((enemy_healthy >= fwd_healthy * 0.92 && enemy_pwr >= fwd_pwr * if tm { 0.96 } else { 1.04 }) || killzone_wipe || unseen_ambush);
     let ally_pulled = tm && mem.wave_peak_tanks >= 12 && ally_fwd_tanks <= 1 && ally_total_tanks >= 5 && enemy_pwr >= fwd_pwr * 0.96;
     let ally_retreat = tm && !near_cap && !closeout && !safe_siege
         && (ally_pulled || (enemy_pwr >= fwd_pwr * 0.84 && obs.team_pings.iter().any(|p| p.player_id != obs.player_id && p.kind == MapPingKind::Repair && p.age_ticks <= 64)));
@@ -169,12 +170,14 @@ pub fn refresh_wave_controller(mem: &mut TacticalMemory, obs: &BotObservation<'_
         && team_tanks >= vis_tanks * 2 + 2 * tm_n && team_tanks >= mem.recent_enemy_tanks.max(post_ret) + 3 * tm_n;
     let owned_d = obs.oil_derricks.iter().filter(|d| d.team == obs.team_id).count();
     let enemy_d = obs.oil_derricks.iter().filter(|d| d.team != obs.team_id && d.team != rts_sim::types::NEUTRAL_ID).count();
-    let (t2_t0, t_rate) = if enemy_d >= 4 || enemy_d > owned_d { (3050, 295) } else if owned_d > enemy_d && owned_d >= 3 { (3250, 365) } else if owned_d >= 4 { (3150, 325) } else { (3450, 355) };
+    let (t2_t0, t_rate) = if enemy_d >= 4 || enemy_d > owned_d { (3050, 290) } else if owned_d >= 4 { (3200, 340) } else { (3250, 320) };
+    let eff_rate = if obs.tick >= 9600 { (t_rate * 4) / 5 } else { t_rate };
     let unseen_lull = obs.tick.saturating_sub(mem.last_armor_clash_tick);
     let est_rebuilt = if !mem.blunted_enemy_rush && !enemy_air && obs.tick >= t2_t0 && obs.enemy_buildings.is_empty() {
-        if mem.last_armor_clash_tick == 0 { ((obs.tick.saturating_sub(t2_t0) / t_rate) as usize).min(29) * tm_n }
-        else if unseen_lull >= 520 { (3 + (unseen_lull / t_rate) as usize).min(28) * tm_n }
-        else if tm_n == 1 && unseen_lull >= 220 { (2 + (unseen_lull / t_rate) as usize).min(24) } else { 0 }
+        let time_floor = if mem.retreat_enemy_tanks == 0 { ((obs.tick.saturating_sub(t2_t0) / (t_rate + 65)) as usize).min(24) * tm_n } else { 0 };
+        let lull_est = if mem.last_armor_clash_tick == 0 { ((obs.tick.saturating_sub(t2_t0) / eff_rate) as usize).min(28) * tm_n }
+            else if unseen_lull >= 180 { (mem.retreat_enemy_tanks.max(3 * tm_n) + (unseen_lull / eff_rate) as usize * tm_n).min(28 * tm_n) } else { 0 };
+        lull_est.max(time_floor)
     } else { 0 };
     let est_team_tanks = mem.recent_enemy_tanks.max(post_ret).max(est_rebuilt);
     let est_enemy_tanks = est_team_tanks.div_ceil(tm_n);

@@ -167,13 +167,13 @@ const LINES: Script = &[
             "Helicopters overhead. An unhedged risk, until now.",
     ]),
     ("artillery", &[
-            "Authorizing one thousand credits of artillery. Itemize the craters.",
+            "Authorizing off-map artillery. Itemize the craters.",
             "Artillery approved. The return on this should be immediate.",
             "A sizeable deposit is being made at your location.",
     ]),
     ("smoke", &[
             "Smoke deployed. We value our privacy.",
-            "Five hundred credits of discretion, please.",
+            "Off-the-books smoke screen, please.",
             "Obscuring the books. I mean, the battlefield.",
     ]),
     ("attack", &[

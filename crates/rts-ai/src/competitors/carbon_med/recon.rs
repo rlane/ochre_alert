@@ -1,7 +1,7 @@
 //! Shared FoW geometry helpers, terrain cover/frontier search, and combat objective targeting.
 
 use rts_sim::types::{BuildingKind, FowState, MapPingKind, TerrainCell, UnitKind, NEUTRAL_ID};
-use rts_sim::vars::DefaultStats;
+use rts_sim::vars::{defaults, DefaultStats};
 use crate::observe::{BotObservation, ObservedBuilding, ObservedUnit};
 
 use super::memory::TacticalMemory;
@@ -14,7 +14,10 @@ use super::placement::team_role_info;
 #[inline] pub fn clamp_map(obs: &BotObservation<'_>, x: f32, z: f32, m: f32) -> (f32, f32) { (x.clamp(m, obs.map_width as f32 - m), z.clamp(m, obs.map_height as f32 - m)) }
 #[inline] pub fn opp_base(obs: &BotObservation<'_>, hx: f32, hz: f32) -> (f32, f32) { clamp_map(obs, obs.map_width as f32 - hx, obs.map_height as f32 - hz, 16.0) }
 #[inline] pub fn civ_extra_r(c: &ObservedBuilding) -> f32 { ((c.footprint_x.max(c.footprint_z) as f32) - 3.0).max(0.0) * 0.5 }
-#[inline] pub fn cannon_range_at(obs: &BotObservation<'_>, x: f32, z: f32) -> f32 { 54.0 * (1.0 + (obs.terrain.sample_height(x, z) - 1.0).max(0.0) * 0.05) }
+#[inline] pub fn cannon_range_at(obs: &BotObservation<'_>, x: f32, z: f32) -> f32 {
+    let v = defaults();
+    v.weapons.tank_cannon.range * (1.0 + (obs.terrain.sample_height(x, z) - 1.0).max(0.0) * v.fog.high_ground_range)
+}
 
 #[inline] #[allow(clippy::too_many_arguments)]
 pub fn step_clamped(obs: &BotObservation<'_>, ox: f32, oz: f32, dx: f32, dz: f32, min_d: f32, dist: f32, margin: f32) -> (f32, f32) {
@@ -141,12 +144,12 @@ pub fn find_nearby_forest_tile(obs: &BotObservation<'_>, cx: f32, cz: f32, radiu
 pub fn optimal_tank_siege_standoff(obs: &BotObservation<'_>, bldg: &ObservedBuilding) -> f32 {
     let team_tanks = obs.my_units.iter().chain(obs.ally_units.iter()).filter(|u| u.kind == UnitKind::Tank && !u.is_docked()).count();
     let vis_et = obs.enemy_units.iter().filter(|e| e.kind == UnitKind::Tank).count();
-    let fort_near = obs.enemy_units.iter().filter(|e| e.kind == UnitKind::Infantry && e.is_fortified() && dist_sq(e.x, e.z, bldg.x, bldg.z) < 30.0 * 30.0).count();
-    if (team_tanks >= 5 && vis_et == 0 && fort_near <= 3) || (team_tanks >= 7 && team_tanks >= vis_et * 2 + 2) { return 31.0; }
+    let fort_near = obs.enemy_units.iter().filter(|e| e.kind == UnitKind::Infantry && e.is_fortified() && dist_sq(e.x, e.z, bldg.x, bldg.z) < 32.5 * 32.5).count();
+    if (team_tanks >= 5 && vis_et == 0 && fort_near <= 3) || (team_tanks >= 7 && team_tanks >= vis_et * 2 + 2) { return 29.5; }
     let spotted = obs.my_units.iter().chain(obs.ally_units.iter()).any(|u| {
         !u.is_docked() && dist_sq(u.x, u.z, bldg.x, bldg.z) <= if u.kind == UnitKind::Tank { 29.6 * 29.6 } else { (u.kind.vision_radius() - 0.8).powi(2) }
     });
-    if obs.fow_at(bldg.x, bldg.z) == FowState::Visible && spotted { 36.8 } else { 29.2 }
+    if obs.fow_at(bldg.x, bldg.z) == FowState::Visible && spotted { 35.5 } else { 28.5 }
 }
 
 pub fn siege_arc_point(obs: &BotObservation<'_>, bx: f32, bz: f32, home_x: f32, home_z: f32, standoff: f32, flank_wings: bool) -> (f32, f32) {
@@ -160,7 +163,7 @@ pub fn siege_arc_point(obs: &BotObservation<'_>, bx: f32, bz: f32, home_x: f32, 
             if dist_sq(rx, rz, bx, bz) < min_d2 { continue; }
             let (px, pz) = obs.find_nearest_fair_passable(nav_kind, rx, rz, 6);
             let keep_standoff = flank_wings || dist_sq(px, pz, bx, bz) >= (standoff - 1.5).powi(2);
-            let clear_baz = flank_wings || !obs.enemy_units.iter().any(|e| e.kind == UnitKind::Infantry && e.is_fortified() && dist_sq(px, pz, e.x, e.z) < 29.2 * 29.2) || dist_sq(px, pz, bx, bz) > 51.5 * 51.5;
+            let clear_baz = flank_wings || !obs.enemy_units.iter().any(|e| e.kind == UnitKind::Infantry && e.is_fortified() && dist_sq(px, pz, e.x, e.z) < 32.2 * 32.2) || dist_sq(px, pz, bx, bz) > 46.5 * 46.5;
             if keep_standoff && clear_baz && obs.is_fair_passable(nav_kind, px, pz) { return (px, pz); }
         }
     }
@@ -171,7 +174,7 @@ pub fn siege_arc_point(obs: &BotObservation<'_>, bx: f32, bz: f32, home_x: f32, 
 /// Selects anti-shelling, anti-raider, or progressive midfield-hold targets for non-attacking units.
 fn pick_defensive_or_staging_target(obs: &BotObservation<'_>, mem: &TacticalMemory, home_x: f32, home_z: f32, prefer_buildings: bool) -> (f32, f32) {
     if prefer_buildings {
-        if let Some(&(sx, sz, _)) = mem.recent_shell_shooters.iter().filter(|&&(sx, sz, _)| dist_sq(sx, sz, home_x, home_z) < 68.0 * 68.0 || obs.my_buildings.iter().chain(obs.ally_buildings.iter()).any(|b| b.kind.is_production() && dist_sq(sx, sz, b.x, b.z) < 58.0 * 58.0)).min_by(|a, b| dist_sq(a.0, a.1, home_x, home_z).total_cmp(&dist_sq(b.0, b.1, home_x, home_z))) {
+        if let Some(&(sx, sz, _)) = mem.recent_shell_shooters.iter().filter(|&&(sx, sz, _)| dist_sq(sx, sz, home_x, home_z) < 62.0 * 62.0 || obs.my_buildings.iter().chain(obs.ally_buildings.iter()).any(|b| b.kind.is_production() && dist_sq(sx, sz, b.x, b.z) < 52.5 * 52.5)).min_by(|a, b| dist_sq(a.0, a.1, home_x, home_z).total_cmp(&dist_sq(b.0, b.1, home_x, home_z))) {
             let d = dist_sq(sx, sz, home_x, home_z).sqrt().max(1.0);
             let (tx, tz) = step_clamped(obs, home_x, home_z, sx - home_x, sz - home_z, 1.0, (d - 24.0).clamp(10.0, 38.0), 6.0);
             return obs.find_nearest_fair_passable(UnitKind::Tank, tx, tz, 6);
@@ -208,7 +211,7 @@ fn pick_defensive_or_staging_target(obs: &BotObservation<'_>, mem: &TacticalMemo
     if midfield_creep_stage {
         let (mhx, mhz) = mem.midfield_hold_point(obs, prefer_buildings);
         let intercept_r = if has_teammate(obs) { 112.0 } else { 84.0 };
-        let (mut wx, mut wz, mut wsum, mut any_vis, mut max_shroud_cr) = (0.0_f32, 0.0_f32, 0.0_f32, false, 54.0_f32);
+        let (mut wx, mut wz, mut wsum, mut any_vis, mut max_shroud_cr) = (0.0_f32, 0.0_f32, 0.0_f32, false, defaults().weapons.tank_cannon.range);
         for (ex, ez, is_vis) in obs.enemy_units.iter().filter(|e| e.kind == UnitKind::Tank).map(|e| (e.x, e.z, true))
             .chain(mem.recent_shell_shooters.iter().map(|&(sx, sz, _)| (sx, sz, false)))
         {
@@ -220,8 +223,8 @@ fn pick_defensive_or_staging_target(obs: &BotObservation<'_>, mem: &TacticalMemo
         }
         if wsum > 0.0 {
             let (ex, ez) = (wx / wsum, wz / wsum);
-            let shroud_tank_r = if has_teammate(obs) { 50.5 } else { (max_shroud_cr + 3.0).max(57.0) };
-            let hold_r = if prefer_buildings { if any_vis { 44.5 } else { shroud_tank_r } } else if any_vis { 31.5 } else { 36.0 };
+            let shroud_tank_r = if has_teammate(obs) { (max_shroud_cr + 3.0).max(51.0) } else { (max_shroud_cr + 3.5).max(51.5) };
+            let hold_r = if prefer_buildings { if any_vis { 41.0 } else { shroud_tank_r } } else if any_vis { 30.5 } else { 34.5 };
             let (ax, az) = if has_teammate(obs) {
                 obs.ally_buildings.iter().find(|b| b.kind.is_production()).map(|b| ((home_x + b.x) * 0.5, (home_z + b.z) * 0.5)).unwrap_or((home_x, home_z))
             } else { (home_x, home_z) };
@@ -260,7 +263,7 @@ pub fn pick_ground_combat_target(obs: &BotObservation<'_>, mem: &TacticalMemory,
     }
     let intruders: Vec<&ObservedUnit> = obs.enemy_units.iter().filter(|e| {
         !((is_attacker && e.kind == UnitKind::Engineer) || (prefer_buildings && e.kind.is_air()))
-            && (dist_sq(e.x, e.z, home_x, home_z) < 54.0 * 54.0 || obs.my_buildings.iter().chain(obs.ally_buildings.iter()).any(|b| b.kind.is_production() && dist_sq(e.x, e.z, b.x, b.z) < 48.0 * 48.0))
+            && (dist_sq(e.x, e.z, home_x, home_z) < 50.0 * 50.0 || obs.my_buildings.iter().chain(obs.ally_buildings.iter()).any(|b| b.kind.is_production() && dist_sq(e.x, e.z, b.x, b.z) < 45.0 * 45.0))
     }).collect();
 
     let ignore_minor_raid = is_attacker && !intruders.is_empty() && {
@@ -279,7 +282,7 @@ pub fn pick_ground_combat_target(obs: &BotObservation<'_>, mem: &TacticalMemory,
                 let near_bldg = obs.my_buildings.iter().chain(obs.ally_buildings.iter()).any(|b| b.kind.is_production() && dist_sq(threat.x, threat.z, b.x, b.z) < 34.0 * 34.0);
                 let d = dist_sq(threat.x, threat.z, home_x, home_z).sqrt().max(1.0);
                 if prefer_buildings {
-                    let (tx, tz) = step_clamped(obs, home_x, home_z, threat.x - home_x, threat.z - home_z, 1.0, (d - 31.5).clamp(7.5, 16.5), 6.0);
+                    let (tx, tz) = step_clamped(obs, home_x, home_z, threat.x - home_x, threat.z - home_z, 1.0, (d - 32.5).clamp(7.5, 16.5), 6.0);
                     return obs.find_nearest_fair_passable(UnitKind::Tank, tx, tz, 6);
                 }
                 let hold_d = if !has_complete_t2(obs) && !near_bldg { (d - 13.0).clamp(8.5, 14.5) } else { (d - 12.2).clamp(6.5, 24.0) };
@@ -315,7 +318,7 @@ pub fn pick_ground_combat_target(obs: &BotObservation<'_>, mem: &TacticalMemory,
         if let Some(et) = obs.enemy_units.iter().filter(|e| e.kind == UnitKind::Tank && front_relevant(e.x, e.z)).min_by(|a, b| dist_sq(a.x, a.z, sort_pt.0, sort_pt.1).total_cmp(&dist_sq(b.x, b.z, sort_pt.0, sort_pt.1))) {
             return (et.x, et.z);
         }
-        if let Some(&(sx, sz, _)) = mem.recent_shell_shooters.iter().filter(|&&(sx, sz, _)| front_relevant(sx, sz) && obs.my_units.iter().any(|u| u.kind == UnitKind::Tank && mem.is_attacker(u.id) && dist_sq(u.x, u.z, sx, sz) < 70.0 * 70.0)).min_by(|a, b| dist_sq(a.0, a.1, sort_pt.0, sort_pt.1).total_cmp(&dist_sq(b.0, b.1, sort_pt.0, sort_pt.1))) {
+        if let Some(&(sx, sz, _)) = mem.recent_shell_shooters.iter().filter(|&&(sx, sz, _)| front_relevant(sx, sz) && obs.my_units.iter().any(|u| u.kind == UnitKind::Tank && mem.is_attacker(u.id) && dist_sq(u.x, u.z, sx, sz) < 64.0 * 64.0)).min_by(|a, b| dist_sq(a.0, a.1, sort_pt.0, sort_pt.1).total_cmp(&dist_sq(b.0, b.1, sort_pt.0, sort_pt.1))) {
             return obs.find_nearest_fair_passable(UnitKind::Tank, sx, sz, 8);
         }
     }
@@ -335,7 +338,7 @@ pub fn pick_ground_combat_target(obs: &BotObservation<'_>, mem: &TacticalMemory,
         return (enemy.x, enemy.z);
     }
     if prefer_buildings {
-        if let Some(&(sx, sz, _)) = mem.recent_shell_shooters.iter().filter(|&&(sx, sz, _)| obs.my_units.iter().any(|u| u.kind == UnitKind::Tank && mem.is_attacker(u.id) && dist_sq(u.x, u.z, sx, sz) < 68.0 * 68.0)).min_by(|a, b| dist_sq(a.0, a.1, home_x, home_z).total_cmp(&dist_sq(b.0, b.1, home_x, home_z))) {
+        if let Some(&(sx, sz, _)) = mem.recent_shell_shooters.iter().filter(|&&(sx, sz, _)| obs.my_units.iter().any(|u| u.kind == UnitKind::Tank && mem.is_attacker(u.id) && dist_sq(u.x, u.z, sx, sz) < 62.0 * 62.0)).min_by(|a, b| dist_sq(a.0, a.1, home_x, home_z).total_cmp(&dist_sq(b.0, b.1, home_x, home_z))) {
             return obs.find_nearest_fair_passable(UnitKind::Tank, sx, sz, 8);
         }
     }

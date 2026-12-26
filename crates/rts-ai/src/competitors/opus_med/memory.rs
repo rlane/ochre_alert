@@ -16,14 +16,14 @@ pub const WAVE_REACH: f32 = 70.0;
 
 /// Where the creeping army stands: share of the way to the map center.
 const CREEP: f32 = 0.82;
-/// It keeps this far from the enemy base, whose Tanks park 20 tiles in front and reach 54.
-const CAMP_GAP: f32 = 118.0;
+/// It keeps this far from the enemy base, whose Tanks park 20 tiles in front and reach 48.
+const CAMP_GAP: f32 = 112.0;
 /// The same while the rival's Tanks are at the midfield rather than parked at home.
 const CONTEST_GAP: f32 = 80.0;
 /// Own Tanks from which on it leaves the base: rivals who attack at all have come by then.
 const CREEP_TANKS: usize = 30;
 /// The same against a rival whose Tanks take the midfield early and would shell us at home from there.
-const CONTEST_TANKS: usize = 3;
+const CONTEST_TANKS: usize = 7;
 /// Estimated enemy army, as a multiple of ours, from which a lone player gives up the midfield.
 const OUTMATCHED: f32 = 1.4;
 /// A lone player holds the midfield until this tick, and goes home if no rival Tank came out by then.
@@ -113,6 +113,10 @@ pub struct TacticalMemory {
     pub camp_mark: Option<(f32, f32)>,
     /// Last tick with a parked enemy army in view of nobody but our lookouts.
     pub siege_seen: Option<u32>,
+    /// Helicopters on their way to or on a Helipad.
+    pub reloading_helis: BTreeSet<u32>,
+    /// Every Helicopter we ever had.
+    pub helis_built: BTreeSet<u32>,
     /// Last focus-fire target ordered per Tank.
     pub tank_targets: BTreeMap<u32, u32>,
     /// Engineer -> Oil Derrick capture assignments.

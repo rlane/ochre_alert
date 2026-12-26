@@ -22,8 +22,8 @@ pub struct SupportState {
 }
 
 impl SupportState {
-    /// Sends the nearest battered Tank to a free Factory: 70 HP/s to full beats losing 400 credits.
-    /// Between fights even lightly damaged reserve Tanks go: a full repair costs 18% of a new one.
+    /// Sends the nearest battered Tank to a free Factory: 50 HP/s to full beats losing 400 credits.
+    /// Between fights even lightly damaged reserve Tanks go: a full repair costs 25% of a new one.
     pub fn dock_tanks(&mut self, obs: &BotObservation<'_>, mem: &TacticalMemory, out: &mut Vec<PlayerCommand>) {
         let tick = obs.tick;
         self.docking.retain(|id, sent| {

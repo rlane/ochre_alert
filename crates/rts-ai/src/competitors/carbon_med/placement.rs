@@ -67,9 +67,9 @@ pub fn desired_next_building(obs: &BotObservation<'_>, mem: &TacticalMemory, foc
 
     let (my_tanks, enemy_air) = (obs.my_units.iter().filter(|u| u.kind == UnitKind::Tank).count(), mem.enemy_has_active_air(obs.tick));
     let want_helipad_now = if is_2v2 {
-        (enemy_air && bc.ally_helipads == 0 && (team_slot == 1 || obs.ally_buildings.is_empty())) || (bc.factories >= 2 && my_tanks >= 6 && obs.economy.credits >= 1850.0)
+        (enemy_air && bc.ally_helipads == 0 && (team_slot == 1 || obs.ally_buildings.is_empty())) || (bc.factories >= 2 && my_tanks >= 6 && obs.economy.credits >= 1350.0)
     } else {
-        enemy_air || (bc.factories >= 2 && my_tanks >= 6 && obs.economy.credits >= 1650.0) || obs.economy.credits >= 2450.0
+        enemy_air || (bc.factories >= 2 && my_tanks >= 6 && obs.economy.credits >= 1250.0) || obs.economy.credits >= 1950.0
     };
     let _ = focus;
     if bc.factories == 0 { return cost_of(BuildingKind::Factory); }

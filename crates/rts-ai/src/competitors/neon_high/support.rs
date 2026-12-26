@@ -64,11 +64,11 @@ pub fn micro_support(
         return;
     }
 
-    // 2. ARTILLERY CALL (1000 cr, 60s cd, 15s delay, 6 x 260 dmg shells, 11.25t visible scatter!).
-    let arty_min_tanks = if mem.is_team_mode { 9 } else { 10 };
+    // 2. ARTILLERY CALL (850 cr, 50s cd, 8s delay, 6 x 260 dmg shells, 8.5t visible scatter!).
+    let arty_min_tanks = if mem.is_team_mode { 7 } else { 8 };
     if obs.economy.artillery_cooldown_sec <= 3.0 {
         if let Some((tx, tz)) = find_artillery_target(obs, mem, params.arty_min_value) {
-            if obs.economy.artillery_cooldown_sec <= 0.05 && obs.economy.credits >= 1000.0 {
+            if obs.economy.artillery_cooldown_sec <= 0.05 && obs.economy.credits >= 850.0 {
                 mem.saving_for_arty_until = 0;
                 cmds.push((
                     CommandPriority::TacticalMicro,
@@ -79,17 +79,17 @@ pub fn micro_support(
                     },
                 ));
                 return;
-            } else if my_tanks_n >= arty_min_tanks && obs.economy.credits >= 320.0 {
-                mem.saving_for_arty_until = tick + 300;
+            } else if my_tanks_n >= arty_min_tanks && obs.economy.credits >= 420.0 {
+                mem.saving_for_arty_until = tick + 240;
             }
         }
     }
 
-    // 3. TACTICAL SMOKE CALL (500 cr, 30s cd, 6s delay, 25s blind wall!).
+    // 3. TACTICAL SMOKE CALL (250 cr, 25s cd, 3.5s delay, 25s blind wall!).
     // High-value defensive save: cover retreating/outnumbered Tanks or a sieged Factory!
     if obs.economy.smoke_cooldown_sec <= 2.0 {
         if let Some((sx, sz)) = find_smoke_target(obs, mem) {
-            if obs.economy.smoke_cooldown_sec <= 0.05 && obs.economy.credits >= 500.0 {
+            if obs.economy.smoke_cooldown_sec <= 0.05 && obs.economy.credits >= 250.0 {
                 mem.saving_for_smoke_until = 0;
                 cmds.push((
                     CommandPriority::CriticalSurvival,
@@ -99,8 +99,8 @@ pub fn micro_support(
                         z: sz,
                     },
                 ));
-            } else if obs.economy.credits >= 200.0 {
-                mem.saving_for_smoke_until = tick + 180;
+            } else if obs.economy.credits >= 120.0 {
+                mem.saving_for_smoke_until = tick + 120;
             }
         }
     }
@@ -117,7 +117,7 @@ fn find_artillery_target(obs: &BotObservation<'_>, mem: &Memory, min_value: f32)
             let still = mem
                 .enemy_units
                 .get(&eu.id)
-                .is_some_and(|tr| tr.stationary_ticks >= 18);
+                .is_some_and(|tr| tr.stationary_ticks >= 12);
             if still {
                 centers.push((eu.x, eu.z));
             }
@@ -133,13 +133,13 @@ fn find_artillery_target(obs: &BotObservation<'_>, mem: &Memory, min_value: f32)
         if !is_visible(obs, cx, cz) {
             continue;
         }
-        // Strict friendly-fire exclusion within 21 tiles!
+        // Strict friendly-fire exclusion within 18 tiles (visible scatter is 8.5t + 8t splash)!
         let friendly_near = obs
             .my_units
             .iter()
             .chain(obs.ally_units.iter())
             .filter(|u| !u.is_docked() && u.kind != UnitKind::Infantry)
-            .any(|u| dist_sq(u.x, u.z, cx, cz) < 21.0 * 21.0);
+            .any(|u| dist_sq(u.x, u.z, cx, cz) < 18.0 * 18.0);
         if friendly_near {
             continue;
         }
@@ -192,18 +192,18 @@ fn find_smoke_target(obs: &BotObservation<'_>, mem: &Memory) -> Option<Pt> {
     if my_tanks.len() >= 3 {
         if let Some(mc) = tank_centroid(&my_tanks) {
             let outnumbered_duel = {
-                let fl = local_power(obs, mc.0, mc.1, 54.0, true);
-                let el = local_power(obs, mc.0, mc.1, 58.0, false);
-                el > 10.0 && el > fl * 1.22
+                let fl = local_power(obs, mc.0, mc.1, 48.0, true);
+                let el = local_power(obs, mc.0, mc.1, 52.0, false);
+                el > 10.0 && el > fl * 1.18
             };
             if mem.mode == StrategyMode::Regroup || outnumbered_duel {
                 if let Some(et) = obs
                     .enemy_units
                     .iter()
-                    .filter(|e| e.kind == UnitKind::Tank && dist_sq(e.x, e.z, mc.0, mc.1) < 56.0 * 56.0)
+                    .filter(|e| e.kind == UnitKind::Tank && dist_sq(e.x, e.z, mc.0, mc.1) < 52.0 * 52.0)
                     .min_by(|a, b| dist_sq(a.x, a.z, mc.0, mc.1).total_cmp(&dist_sq(b.x, b.z, mc.0, mc.1)))
                 {
-                    let mid = step_toward(mc, (et.x, et.z), 18.0);
+                    let mid = step_toward(mc, (et.x, et.z), 16.0);
                     if is_explored(obs, mid.0, mid.1)
                         && !obs.smoke_clouds.iter().any(|c| dist_sq(c.x, c.z, mid.0, mid.1) < 16.0 * 16.0)
                     {
@@ -219,7 +219,7 @@ fn find_smoke_target(obs: &BotObservation<'_>, mem: &Memory) -> Option<Pt> {
             let enemy_sieging = obs
                 .enemy_units
                 .iter()
-                .any(|e| e.kind == UnitKind::Tank && dist_sq(e.x, e.z, b.x, b.z) < 56.0 * 56.0);
+                .any(|e| e.kind == UnitKind::Tank && dist_sq(e.x, e.z, b.x, b.z) < 52.0 * 52.0);
             if enemy_sieging
                 && !obs.smoke_clouds.iter().any(|c| dist_sq(c.x, c.z, b.x, b.z) < 16.0 * 16.0)
             {

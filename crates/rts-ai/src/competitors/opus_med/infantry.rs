@@ -12,8 +12,8 @@ use super::targets::{drop_settled, pick_ground_combat_target};
 use crate::observe::{BotObservation, ObservedUnit};
 
 /// Infantry dig in once armor or air comes within Bazooka reach.
-const DIG_IN_R: f32 = 25.0;
-/// Infantry lead: they see 27 tiles, so this spots targets for the 54-tile cannons.
+const DIG_IN_R: f32 = 29.0;
+/// Infantry lead: they see 27 tiles, so this spots targets for the 48-tile cannons.
 const SCREEN_LEAD: f32 = 14.0;
 const GARRISON_R: f32 = 18.0;
 const SPACING: f32 = 2.8;
@@ -296,7 +296,7 @@ fn screen_armor(
     let Some(a) = centroid(armor()) else { return };
     let Some(foe) = nearest(enemy_fighters(obs).filter(|e| !e.kind.is_air()), a) else { return };
     let d = dist(foe, a);
-    if d >= 52.0 {
+    if d >= 48.0 {
         return;
     }
     let step = SCREEN_LEAD.min(d * 0.5) / d.max(1.0);

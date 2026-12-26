@@ -167,6 +167,11 @@ const LINES: Script = &[
             "Factory complete. I had prepared remarks, but tanks are more concise.",
             "A Factory at last. The hypothesis now has treads.",
     ]),
+    ("helipad_up", &[
+            "A Helipad. I have decided to think in three dimensions.",
+            "The Helipad is ready. Tanks cannot look up, which I find persuasive.",
+            "Up, then. Most of my objections were about mud anyway.",
+    ]),
     ("charge_guns", &[
             "Shells from nowhere. Nowhere has an address, and we are driving there.",
             "I cannot see their guns, but I can hear them. Forward, reluctantly!",
