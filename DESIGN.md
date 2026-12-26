@@ -292,15 +292,15 @@ flowchart TB
 - **Multi-Match Hosting & Reconnect:** Supports multiple concurrent lobbies/matches on a single server (`--max-matches`), preserves active matches for `--empty-match-grace-secs 300` if all humans disconnect, and restores returning clients via `match_session` → `MatchStart` → `FullBaselineSnapshot` without AI takeover.
 
 ### FoW-Honest AI Roster (`rts-ai` & `rts-arena`)
-All bots observe strictly their own team's Fog of War (`BotObservation`), issue identical validated `PlayerCommand` payloads, and obey a human-fair **`80 APM`** rolling rate limiter (`<= 6` commands/sec burst). Players can choose among five bots, offline and in the slots of a multiplayer lobby. The order comes from the newest self-play tournament ([Round 25](ai_arena/tournaments/round_25.md)), over both `1v1` and `2v2` games:
+All bots observe strictly their own team's Fog of War (`BotObservation`), issue identical validated `PlayerCommand` payloads, and obey a human-fair **`80 APM`** rolling rate limiter (`<= 6` commands/sec burst). Players can choose among five bots, offline and in the slots of a multiplayer lobby. The order comes from the newest self-play tournament ([Round 26](ai_arena/tournaments/round_26.md)), over both `1v1` and `2v2` games:
 
 | Profile ID | Display Name | Elo | Playstyle |
 | :--- | :--- | :---: | :--- |
-| `neon_high` | **Neon High** (default) | 1912 | Best of the five in 1v1 and 2v2; early Factory into massed Tanks, most wins in both modes and most Derricks in 2v2 |
-| `opus_med` | **Opus Med** | 1858 | Second of the five in 1v1 and 2v2; highest oil income in both modes and most games to the time limit in 2v2, but a late Factory in 1v1 |
-| `carbon_med` | **Carbon Med** | 1814 | Third of the five in 1v1 and 2v2; earliest Factory and most Derricks in 1v1, near-earliest Factory in 2v2 |
-| `sonnet_high` | **Sonnet High** | 1761 | Fourth of the five in 1v1 and 2v2; second-highest oil income despite few Derricks, but most units lost in both modes |
-| `helium_high` | **Helium High** | 1557 | Last of the five in 1v1 and 2v2; latest Factory and lowest oil income in both modes, though also fewest units lost |
+| `neon_high` | **Neon High** (default) | 1939 | Best of the five in 1v1 and 2v2; masses Tanks from its Factory, with most wins in both modes and fewest units lost in 2v2 |
+| `carbon_med` | **Carbon Med** | 1870 | Second of the five in 1v1 and 2v2; earliest Factory and most Derricks in both modes |
+| `opus_med` | **Opus Med** | 1810 | Third of the five in 1v1 and 2v2; second-earliest Factory in both modes, with highest oil income and most games to the time limit in 2v2 |
+| `sonnet_high` | **Sonnet High** | 1762 | Fourth of the five in 1v1 and 2v2; highest oil income and most games to the time limit in 1v1, but latest Factory in 2v2 and most units lost in both modes |
+| `helium_high` | **Helium High** | 1594 | Last of the five in 1v1 and 2v2; fewest Derricks and lowest oil income in both modes and latest Factory in 1v1, though also fewest units lost in 1v1 |
 
 The descriptions are in `BotProfile` (`crates/rts-ai/src/lib.rs`), from which the client's copy is generated. A test fails when `ai_arena/tournaments` has a newer round than they are based on. One retired competitor, `hydrogen_high`, is no longer developed and only plays in `rts-arena`.
 
