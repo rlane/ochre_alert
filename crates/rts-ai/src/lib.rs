@@ -67,16 +67,16 @@ impl BotDifficulty {
 /// The round of `ai_arena/tournaments` that the order of [`BotProfile::ALL`], the ratings and the
 /// taglines are based on. A test fails when there is a newer round: read its report, then update all
 /// of them (`docs/WORKER_PLAYBOOK.md`, section 4).
-pub const TOURNAMENT_ROUND: u32 = 18;
+pub const TOURNAMENT_ROUND: u32 = 19;
 
 /// An AI that players can choose, offline (`rts-wasm`) and on a server (`rts-server`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, serde::Serialize, serde::Deserialize)]
 pub enum BotProfile {
     #[default]
-    OpusMed,
     NeonHigh,
-    SonnetHigh,
     CarbonMed,
+    OpusMed,
+    SonnetHigh,
 }
 
 #[derive(serde::Serialize)]
@@ -98,10 +98,10 @@ struct ActiveBotProfileEntry {
 impl BotProfile {
     /// Best first, by mean score over the 1v1 and 2v2 games of [`TOURNAMENT_ROUND`].
     pub const ALL: &'static [BotProfile] = &[
-        Self::OpusMed,
         Self::NeonHigh,
-        Self::SonnetHigh,
         Self::CarbonMed,
+        Self::OpusMed,
+        Self::SonnetHigh,
     ];
 
     /// The profiles that are compiled into this build.
@@ -139,10 +139,10 @@ impl BotProfile {
     /// Where it is strong and how it plays, from the report of [`TOURNAMENT_ROUND`].
     fn style(self) -> &'static str {
         match self {
-            Self::OpusMed => "Best in 1v1 and 2v2 · Fastest 1v1 Factory",
-            Self::NeonHigh => "Second in 2v2 · Most Derricks, Massed Tanks",
-            Self::SonnetHigh => "Second in 1v1 · Latest Factory",
-            Self::CarbonMed => "Easiest Opponent · Fastest 2v2 Factory",
+            Self::NeonHigh => "Best in 2v2 · Most Derricks, Fewest Losses",
+            Self::CarbonMed => "Second in 2v2 · Top 2v2 Oil, Long Games",
+            Self::OpusMed => "Best in 1v1 · Fastest Factory",
+            Self::SonnetHigh => "Easiest Opponent · Latest Factory",
         }
     }
 
@@ -155,10 +155,10 @@ impl BotProfile {
     /// Mean of the 1v1 and 2v2 ratings of [`TOURNAMENT_ROUND`].
     pub fn elo(self) -> u32 {
         match self {
-            Self::OpusMed => 1923,
-            Self::NeonHigh => 1896,
-            Self::SonnetHigh => 1852,
-            Self::CarbonMed => 1785,
+            Self::NeonHigh => 1932,
+            Self::CarbonMed => 1915,
+            Self::OpusMed => 1907,
+            Self::SonnetHigh => 1844,
         }
     }
 
