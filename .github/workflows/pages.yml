@@ -5,8 +5,8 @@
 # 1. `release` builds both and attaches them to the GitHub release `build-<commit>`.
 # 2. The agent on the game server (deploy/host/agent.py) sees that `live` moved, and starts the
 #    server of that release next to the ones already running.
-# 3. `publish` waits for that, and then puts the web client online. The agent sees that too, makes
-#    the new server the default, and lets the old one finish its matches.
+# 3. `assemble` waits for that and uploads the site; `publish` puts it online. The agent sees that
+#    too, makes the new server the default, and lets the old one finish its matches.
 #
 # To roll back, move `live` back. A commit that has a release already is not built again. If the
 # commit is so old that its own copy of this file does not know `live`, then also run this workflow
@@ -146,25 +146,20 @@ jobs:
             --jq '[.[] | select(.tagName | startswith("build-"))] | sort_by(.publishedAt) | reverse | .[30:][].tagName' |
             while read -r tag; do gh release delete "$tag" --cleanup-tag --yes; done
 
-  publish:
+  # Uploaded in a separate job from `publish` so GitHub's artifact metadata index settles before
+  # `deploy-pages` queries it (actions/deploy-pages#451) and re-running a failed deploy does not
+  # upload a duplicate `github-pages` artifact.
+  assemble:
     needs: [version, release]
     # `release` is skipped if there is one already, but also if the tests failed.
     if: >-
       ${{ !cancelled() && needs.version.outputs.version
       && (needs.release.result == 'success' || needs.version.outputs.build == 'false') }}
     runs-on: ubuntu-latest
-    concurrency:
-      group: pages
-      cancel-in-progress: false
     env:
       VERSION: ${{ needs.version.outputs.version }}
     permissions:
       contents: read
-      pages: write
-      id-token: write
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -195,10 +190,23 @@ jobs:
         run: node scripts/wait-for-server.mjs "$GAME_SERVER" "$VERSION" 900
 
       - name: Upload Pages artifact
-        uses: actions/upload-pages-artifact@v3
+        uses: actions/upload-pages-artifact@v5
         with:
           path: site
 
+  publish:
+    needs: assemble
+    runs-on: ubuntu-latest
+    concurrency:
+      group: pages
+      cancel-in-progress: false
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
       - name: Deploy to GitHub Pages
         id: deployment
-        uses: actions/deploy-pages@v4
+        uses: actions/deploy-pages@v5

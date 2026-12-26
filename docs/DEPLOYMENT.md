@@ -27,4 +27,4 @@ The web client and the server must come from the same commit, but they cannot be
 
 GitHub has to allow deployments from both `master` and `live` (repository settings, *Environments*, `github-pages`).
 
-At most 3 versions run at once, unless the website needs another one. If old versions still have matches, a release may have to wait and fail; run its `publish` job again later. Crashes and reboots still end the matches of that server. Whoever can push to `live` can run programs as `gameserver` on the host.
+At most 3 versions run at once, unless the website needs another one. If old versions still have matches, a release may have to wait and fail; re-run its failed jobs later. Crashes and reboots still end the matches of that server. Whoever can push to `live` can run programs as `gameserver` on the host.
