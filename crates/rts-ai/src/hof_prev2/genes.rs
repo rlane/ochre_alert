@@ -1,27 +1,31 @@
-//! Frozen gene table of `hof_r21_carbon`; `genome.json` holds the values evolved for Round 21.
+//! Frozen gene table of `hof_r22_neon`; `genome.json` is empty, so the defaults below are used.
 //! Do not edit: changing a default would change how the anchor plays.
 
 crate::gene::genes! {
     pub struct Params {
-        /// Minimum Tanks required before launching a main ground offensive wave.
-        wave_min_tanks: usize = 11, 6..=16;
-        /// Extra army power margin over estimated enemy force required to launch a wave.
-        wave_power_lead: usize = 9, 2..=18;
-        /// Local enemy-to-friendly power ratio that triggers a tactical regroup pullback.
-        retreat_power_ratio: f32 = 1.02, 0.88..=1.35;
-        /// Healthy-Tank retention fraction of wave peak below which an outgunned wave retreats.
-        wave_keep_frac: f32 = 0.60, 0.44..=0.76;
-        /// Cooldown ticks spent consolidating with reinforcements after breaking off a push.
-        regroup_ticks: u32 = 240, 160..=380;
-        /// Midfield hold offset back from map center as fraction of home-to-center distance.
-        midfield_hold_frac: f32 = 0.14, 0.02..=0.26;
-        /// HP fraction below which an out-of-combat Tank docks at a nearby free Factory.
-        combat_dock_hp: f32 = 0.56, 0.32..=0.66;
-        /// Post-T2 combined-arms Infantry screen cap in ground armor wars.
-        infantry_screen_cap: usize = 10, 6..=16;
-        /// HP fraction below which an unfocused Tank steps behind healthier allied Tanks.
-        wounded_kite_hp: f32 = 0.52, 0.35..=0.68;
-        /// Target post-T2 Engineer count when unclaimed Derricks, scrap, or 2+ Factories exist.
-        field_engineer_cap: usize = 4, 2..=5;
+        /// Initial forward holding line along home->enemy axis (0.50+ scores full territory).
+        hold_line_frac: f32 = 0.50, 0.36..=0.72;
+        /// Forward creep increment (percent of map axis) when spotters confirm clear ground ahead.
+        creep_step_pct: usize = 5, 0..=10;
+        /// Own-to-estimated-enemy power ratio required to launch a synchronized pincer assault.
+        strike_advantage: f32 = 1.38, 0.90..=2.20;
+        /// Local enemy-to-friendly power ratio that triggers a tactical pullback / ambush lure.
+        retreat_ratio: f32 = 1.24, 1.05..=1.85;
+        /// Share of attacking Tanks routed onto the lateral Hammer flanking wing.
+        flank_share: f32 = 0.36, 0.0..=0.55;
+        /// Flanking arc offset (radians) for the Hammer wing around the target.
+        flank_angle: f32 = 0.62, 0.20..=1.05;
+        /// Desired Tank engagement standoff (tiles) when stealth spotters provide vision (cannon=48t).
+        standoff_dist: f32 = 39.5, 30.0..=45.0;
+        /// Distance (tiles) ahead of our Tank line where HoldFire stealth spotters position.
+        spotter_lead: f32 = 25.0, 14.0..=34.0;
+        /// Target post-Factory Infantry count (stealth spotters + flank watchers + bazookas).
+        inf_screen_target: usize = 8, 5..=13;
+        /// Tank HP fraction below which damaged Tanks dock at Factory for 50 HP/s repair.
+        dock_hp_frac: f32 = 0.44, 0.25..=0.65;
+        /// Minimum healthy Tanks before detaching a 2-3 Tank + 1 Eng Derrick raid squad.
+        raid_min_tanks: usize = 7, 5..=20;
+        /// Minimum stationary enemy cluster credit value to call ArtilleryCall (850 cr, 8s delay).
+        arty_min_value: f32 = 950.0, 600.0..=1800.0;
     }
 }
