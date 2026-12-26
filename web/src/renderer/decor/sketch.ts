@@ -22,6 +22,8 @@ export type Spots = 'fork' | 'corner' | 'square' | 'building' | 'street' | 'trac
 
 export interface DecorDesign {
   id: string;
+  /** Variants sharing a family count as the same kind for spacing and caps. */
+  family?: string;
   name: string;
   layer: DecorLayer;
   /** Falls over in one piece when a tank hits its trunk. */

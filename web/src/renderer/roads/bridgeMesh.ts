@@ -4,11 +4,14 @@ import { vertex, type MeshBuilder, type Rgb } from './meshBuilder';
 import type { RoadBuilders } from './roadBuilders';
 import {
   ASPHALT_TEXTURE_SCALE,
+  BRICK_CURB,
   CENTER_LINE_HALF_WIDTH,
   CENTER_LINE_PAINT,
   CENTER_LINES,
+  CURB_HEIGHT,
   CURB_INNER_SIDE,
   CURB_SIDE,
+  CURB_SKIRT,
   CURB_TOP,
   EDGE_LINE_HALF_WIDTH,
   EDGE_LINE_INSET,
@@ -117,6 +120,61 @@ function addRampOrDeck(
     }
   }
 
+  // Cobbled village bridge ramps end their tall deck parapets at the stone end piers so no flat
+  // grey side-wall slabs jut out over the snow or dirt beside bridge entrances.
+  if (isCobbled && !isDeck) {
+    const rampEnd = from.along < 0 ? from : to;
+    const hasBrickCurb = rampEnd.roadKind === 'BrickStreet';
+    const bottom = Math.min(from.y, to.y) - 0.45;
+    for (const side of [1, -1]) {
+      const outward = side > 0 ? bridge.left : reverse(bridge.left);
+      if (hasBrickCurb) {
+        // Continue the village street's low warm tan brick curb cleanly up to the stone pier.
+        const cw = rampEnd.curbWidth;
+        const edge = ({ along, y, halfWidth }: BridgeSection) => ({
+          inner: bridge.at(along, side * halfWidth),
+          outer: bridge.at(along, side * (halfWidth + cw)),
+          asphaltY: y,
+          y: y + CURB_HEIGHT,
+          u: (along + bridge.rampLength) * WALL_TEXTURE_SCALE,
+        });
+        const [a, b] = [edge(from), edge(to)];
+        addStrip(curbs, a, b, BRICK_CURB.top);
+        addWall(
+          curbs,
+          { at: a.inner, bottom: a.asphaltY, top: a.y },
+          { at: b.inner, bottom: b.asphaltY, top: b.y },
+          BRICK_CURB.side,
+          reverse(outward)
+        );
+        addWall(
+          curbs,
+          { at: a.outer, bottom: a.asphaltY - CURB_SKIRT, top: a.y },
+          { at: b.outer, bottom: b.asphaltY - CURB_SKIRT, top: b.y },
+          BRICK_CURB.side,
+          outward
+        );
+      } else {
+        // Dirt-track entrance: no protruding grey curb; just a flush stone edge beneath the cobbles.
+        const edge = ({ along, y, halfWidth }: BridgeSection) => ({
+          at: bridge.at(along, side * halfWidth),
+          y,
+          u: (along + bridge.rampLength) * WALL_TEXTURE_SCALE,
+        });
+        const [a, b] = [edge(from), edge(to)];
+        masonry.quad(
+          vertex(a.at, bottom, a.u, 0),
+          vertex(b.at, bottom, b.u, 0),
+          vertex(b.at, b.y, b.u, 1),
+          vertex(a.at, a.y, a.u, 1),
+          WALL_COLOR,
+          outward
+        );
+      }
+    }
+    return;
+  }
+
   // The curbs of the ramps rise to the parapets of the deck.
   const bottom = isDeck ? WALL_BOTTOM : Math.min(from.y, to.y) - 0.45;
   for (const side of [1, -1]) {
@@ -145,6 +203,23 @@ function addRampOrDeck(
       isDeck ? WALL_COLOR : CURB_SIDE,
       outward
     );
+    // Close both ends of the cobbled deck parapet cleanly where the ramp drops down.
+    if (isCobbled && isDeck) {
+      addWall(
+        curbs,
+        { at: a.inner, bottom: a.asphaltY, top: a.y },
+        { at: a.outer, bottom: a.asphaltY, top: a.y },
+        CURB_SIDE,
+        reverse(bridge.forward)
+      );
+      addWall(
+        curbs,
+        { at: b.inner, bottom: b.asphaltY, top: b.y },
+        { at: b.outer, bottom: b.asphaltY, top: b.y },
+        CURB_SIDE,
+        bridge.forward
+      );
+    }
   }
 }
 

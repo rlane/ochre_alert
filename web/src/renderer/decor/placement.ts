@@ -138,13 +138,14 @@ export function placeDecor(all: readonly DecorDesign[], current: DecorMap, build
   };
 
   const items: DecorItem[] = [];
-  const used = new Map<DecorDesign, number>();
+  const familyOf = (d: DecorDesign): string => d.family ?? d.id;
+  const used = new Map<string, number>();
   const isTooClose = (item: DecorItem, gapToSame: number): boolean =>
     items.some((other) => {
       const [dx, dz] = [other.x - item.x, other.z - item.z];
       if (Math.abs(dx) + Math.abs(dz) > FAR) return false;
       const gap = Math.hypot(dx, dz);
-      if (other.design === item.design && gap < gapToSame) return true;
+      if (familyOf(other.design) === familyOf(item.design) && gap < gapToSame) return true;
       return gap < 0.01 || gap < reachOf(item, dx / gap, dz / gap) + reachOf(other, dx / gap, dz / gap);
     });
 
@@ -173,7 +174,7 @@ export function placeDecor(all: readonly DecorDesign[], current: DecorMap, build
           const fits = designs.filter(
             (d) =>
               (d.near.some((n) => near.has(n)) || (!d.spots && d.beside?.some((b) => neighbours.includes(b)))) &&
-              (used.get(d) ?? 0) < (d.most ?? Infinity)
+              (used.get(familyOf(d)) ?? 0) < (d.most ?? Infinity)
           );
           let pick = rnd(k + 3) * fits.reduce((sum, { weight }) => sum + weight, 0);
           const design = fits.find(({ weight }) => (pick -= weight) <= 0);
@@ -190,7 +191,7 @@ export function placeDecor(all: readonly DecorDesign[], current: DecorMap, build
           const gapToSame = isFavoured ? FAVOURED_SPACING : spacing(design);
           if (isTooClose(item, gapToSame) || !isFree(item)) continue;
           items.push(item);
-          used.set(design, (used.get(design) ?? 0) + 1);
+          used.set(familyOf(design), (used.get(familyOf(design)) ?? 0) + 1);
           break;
         }
       }
@@ -200,12 +201,12 @@ export function placeDecor(all: readonly DecorDesign[], current: DecorMap, build
   const forks = findForks(map.features.roads);
   for (const design of all) {
     for (const spot of findSpots(design, map, buildings, forks)) {
-      if ((used.get(design) ?? 0) >= (design.most ?? Infinity)) break;
+      if ((used.get(familyOf(design)) ?? 0) >= (design.most ?? Infinity)) break;
       for (const way of spot) {
         const pieces = way.map(({ x, z, angle, scale }) => ({ design, x, z, angle: design.turn === 'fixed' ? 0 : angle, scale }));
         if (pieces.some((item) => isTooClose(item, SPOT_SPACING[design.id] ?? 0) || !isFree(item))) continue;
         items.push(...pieces);
-        used.set(design, (used.get(design) ?? 0) + pieces.length);
+        used.set(familyOf(design), (used.get(familyOf(design)) ?? 0) + pieces.length);
         break;
       }
     }
