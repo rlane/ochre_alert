@@ -377,6 +377,7 @@ with open("ai_arena/current_leaders.env", "w") as f:
         f"TOP1=bot:{winner[2]}\n"
         f"TOP2=bot:{runner_up[2]}\n"
         f"MAX_EVALS=8\n"
+        f"MAX_GAMES=512\n"
     )
 
 print("\n".join(lines[7:]))

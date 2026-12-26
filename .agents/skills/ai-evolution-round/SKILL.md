@@ -31,8 +31,8 @@ Execute a complete competitive AI evolution round (`Round N`) for the 4 active m
 2. **Prep & Dual-HoF Rotation (Claude Opus)** — Rotate `hof_prev1`/`hof_prev2`, write `round_<N>_brief.md` + launch prompts, commit.
 3. **Parallel Competitor Execution** — Launch all 4 bots in fresh sessions (`scripts/run-gemini-worker.sh` / `agy -p` for Gemini, `claude` CLI for Claude).
 4. **Audit & Integrate** — Verify strict per-folder ownership, fair-play/APM/gene tests (0 warnings), commit.
-5. **Genetic Evolution** — Run `scripts/evolve-round.sh <N>` to tune declared `genes.rs` constants and commit accepted genomes.
-6. **Official 1v1 + 2v2 Tournaments** — Run 120 unseen 1v1 games + 120 unseen 2v2 games (`--suite round:<N+1>`), build combined standings.
+5. **Genetic Evolution (optional via `--evolve`)** — Run `scripts/evolve-round.sh <N>` (`1.25 SE` gate, 1v1/2v2 split) to tune declared `genes.rs` constants and commit accepted genomes.
+6. **Official 1v1 + 2v2 Tournaments** — Run unseen-seed 1v1 + 2v2 tournaments (`--suite round:<N+1>`, 9-bot pool incl. `hof:boss`, `exp:flanker`, `exp:ambush`), build combined standings.
 7. **Catalog, Goldens, Commit & Sync** — Update `BotProfile` / `DESIGN.md` / `aiCatalog.ts` / golden logs, commit, sync worktrees, report.
 
 For prompt templates and exact markdown formats, read [references/brief-and-prompts.md](./references/brief-and-prompts.md).
@@ -77,7 +77,7 @@ Delegate Phase 2 to headless **Claude Opus** (`--model opus --effort medium`) us
 3. **Write `ai_arena/reports/round_<N>_brief.md`** (strictly behavioral/telemetry — **never** read or spoil competitor `.rs` strategy internals, including the `why` reasons in bot thoughts; the public thought lines and shift counts are fine):
    - **Part 1:** Merged `master` gameplay/sim/AI bugfixes (if any), current `MAX_APM` cap, dual-HoF anchors (`hof:prev1` = `1900.0`, `hof:prev2`), and reminder to declare 6–8 tunable constants in `<bot>/genes.rs` (see `docs/WORKER_PLAYBOOK.md` Section 2b).
    - **Part 2:** Round `N-1` Combined + 1v1 + 2v2 standings, H2H cross-tables, Round `N-1` genetic evolution summaries (`ai_arena/evolution/round_<N-1>/<bot>.txt` when present, highlighting any `"At range limit"` flags), and per-bot behavioral post-mortems.
-   - **Part 3:** Round `N` rules (`ARENA_ROUND=<N>`, `512`-game eval budget + 1 reserved free `final-check` paired gate; `trace`/`test` FREE; `ab`/`check`/`check2v2` benchmark vs `hof:prev1` + leader; edit only inside `crates/rts-ai/src/competitors/<bot>/`; never hand-edit `genome.json`; update `NOTES.md` `<= 100` lines; **must run `final-check` + `test` and `git commit`** in worktree).
+   - **Part 3:** Round `N` rules (`ARENA_ROUND=<N>`, `512`-game eval budget + 1 reserved free `final-check` paired gate; `drill`/`trace`/`test` FREE; `ab`/`check`/`check2v2` benchmark vs `hof:prev1` + leader; `crate::geo` shared helpers; edit only inside `crates/rts-ai/src/competitors/<bot>/`; never hand-edit `genome.json` — bump `genome_epoch()` to reset evolved values after a rewrite; update `NOTES.md` `<= 100` lines; **must run `final-check` + `test` and `git commit`** in worktree).
 4. **Update `ai_arena/current_leaders.env`** (`CURRENT_ROUND=<N>`, `TOP1=bot:<r(N-1)_#1>`, `TOP2=bot:<r(N-1)_#2>`, `MAX_EVALS=8`, `MAX_GAMES=512`).
 5. **Write Claude launch prompts** (`r<N>_opus_prompt.md`, `r<N>_sonnet_prompt.md`) to a scratch folder (never pass markdown containing backticks inline in double-quoted bash).
 
@@ -174,7 +174,8 @@ Run genetic evolution **after** integrating the 4 submissions and **before** the
    ```
    - Builds a frozen snapshot binary `target/evolve/rts-arena-round-<N>` so all bots evolve against the same opponents (`bot:*` + `hof:prev1,hof:prev2`).
    - Runs all bots with `genes.rs` concurrently across all CPU cores under `/tmp/rts_arena_compute.lock`.
-   - Applies a held-out statistical acceptance gate, runs `competitor` fair-play tests (including genes at `0.0` and `1.0`), commits updated `genome.json` + `ai_arena/evolution/round_<N>/`, and prints `ai_arena/evolution/round_<N>/<bot>.txt`.
+   - Applies a held-out **`1.25 SE`** statistical acceptance gate (reporting both 1v1 and 2v2 splits in `<bot>.txt`), respects `genome_epoch()` invalidation, runs `competitor` fair-play tests (including genes at `0.0` and `1.0`), commits updated `genome.json` + `ai_arena/evolution/round_<N>/`, and prints `ai_arena/evolution/round_<N>/<bot>.txt`.
+   - Note: `scripts/run-round.sh` skips evolution by default (`SKIP_EVOLVE=1`); pass `--evolve` to enable it.
    - If interrupted, resume cleanly with `scripts/evolve-round.sh <N> --resume`.
    - Save the short `<bot>.txt` reports to include in Round `N+1`'s brief (and in the final user report).
 
@@ -182,14 +183,14 @@ Run genetic evolution **after** integrating the 4 submissions and **before** the
 
 ## Phase 6: Official Round `N` 1v1 + 2v2 Tournaments
 
-1. Build `rts-arena` with **only** the 4 active bots + `hof_anchors` (excluding inactive `helium_high` / `hydrogen_high`):
+1. Build `rts-arena` with **only** the 4 active bots + `hof_anchors,exploiters` (excluding inactive `helium_high` / `hydrogen_high`):
    ```bash
    export PATH="$HOME/.cargo/bin:$PATH"
    export CARGO_INCREMENTAL=0
    cargo build -p rts-arena --profile arena --no-default-features \
-     --features bot_neon_high,bot_carbon_med,bot_opus_med,bot_sonnet_high,hof_anchors
+     --features bot_neon_high,bot_carbon_med,bot_opus_med,bot_sonnet_high,hof_anchors,exploiters
    ```
-2. Run BOTH unseen-seed tournaments on `--suite round:<N+1>` (always pass distinct `--md-out` and `--json-out` paths!):
+2. Run BOTH unseen-seed tournaments on `--suite round:<N+1>` (9-bot field: 4 active + `hof:prev1` + `hof:prev2` + `hof:boss` + `exp:flanker` + `exp:ambush`; always pass distinct `--md-out` and `--json-out` paths!):
    ```bash
    target/arena/rts-arena tournament --round <N> --mode 1v1 --suite round:<N+1> --max-mins 25 \
      --md-out ai_arena/tournaments/round_<N>_1v1.md \

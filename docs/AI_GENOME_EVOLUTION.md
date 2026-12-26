@@ -113,8 +113,9 @@ It stores real values by name, not positions in `[0, 1]`, so it survives edits t
 | Removes a gene | Entry is ignored |
 | Changes the range | Value is re-encoded and clamped |
 | Changes the default | **The new default wins** and the evolved value is dropped |
+| Bumps `fn genome_epoch() -> u32` | **All evolved entries are ignored** and every gene resets to its `genes.rs` default |
 
-The last rule is why the file records the default. Without it, a worker could edit a default and see no effect because an old evolved value was hiding it.
+The last two rules prevent stale evolved values from masking behavioral edits: changing one default overrides that gene, and bumping `genome_epoch()` cleanly invalidates the whole `genome.json` after a major strategy rewrite. Evolution writes `"epoch": N` into `genome.json` and enforces a **`1.25 SE`** held-out acceptance gate, reporting separate 1v1 and 2v2 score deltas in `ai_arena/evolution/round_<N>/<bot>.txt`.
 
 Hall of Fame snapshots copy the whole bot folder, so they keep their genome with no extra work.
 
