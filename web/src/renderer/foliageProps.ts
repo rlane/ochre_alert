@@ -250,9 +250,9 @@ function buildGrainGeometry(): THREE.BufferGeometry {
       tuft.rotateY(hash2D(i, row, 12) * Math.PI);
       tuft.rotateZ((hash2D(i, row, 13) - 0.5) * 0.3);
       tuft.translate(
-        -0.75 + i * 0.5 + (hash2D(i, row, 14) - 0.5) * 0.2,
+        -0.75 + i * 0.5 + (hash2D(i, row, 14) - 0.5) * 0.16,
         h * 0.5,
-        -0.75 + row * 0.5 + (hash2D(i, row, 15) - 0.5) * 0.08
+        -0.75 + row * 0.5 + (hash2D(i, row, 15) - 0.5) * 0.16
       );
       parts.push({ geo: tuft, color: (i + row) % 3 ? 0xffffff : 0xf0e2c0 });
     }
@@ -260,22 +260,101 @@ function buildGrainGeometry(): THREE.BufferGeometry {
   return shadeByHeight(mergeSimpleParts(parts), 0.6, 0.5);
 }
 
-/** Two rows of separate corn plants with dark leafy bases and tan tassels. */
+/** Double-sided arching corn leaf blade extending along +x, rising then drooping at the tip. */
+function buildCornLeafBlade(len: number, midWidth: number): THREE.BufferGeometry {
+  const w0 = midWidth * 0.36;
+  const r0 = 0.02;
+  const r1 = len * 0.54;
+  const y1 = len * 0.34;
+  const r2 = len;
+  const y2 = -len * 0.12;
+  const bl: [number, number, number] = [r0, 0, -w0];
+  const br: [number, number, number] = [r0, 0, w0];
+  const ml: [number, number, number] = [r1, y1, -midWidth];
+  const mr: [number, number, number] = [r1, y1, midWidth];
+  const tip: [number, number, number] = [r2, y2, 0];
+  // Top face (+Y normal) and bottom face (-Y normal) so leaves remain visible from every camera angle.
+  const verts = [
+    ...bl, ...mr, ...ml,
+    ...bl, ...br, ...mr,
+    ...ml, ...mr, ...tip,
+    ...bl, ...ml, ...mr,
+    ...bl, ...mr, ...br,
+    ...ml, ...tip, ...mr,
+  ];
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(verts, 3));
+  return geo;
+}
+
+/**
+ * Symmetric jittered 3x3 clump of corn stalks with slender stems, splayed arching leaf blades,
+ * occasional golden ears, and feathery tan tassels. Symmetric base spacing lets 90° clump
+ * rotations tile seamlessly without checkerboard seams.
+ */
 function buildCornGeometry(): THREE.BufferGeometry {
   const parts: PartSpec[] = [];
-  for (const row of [-0.5, 0.5]) {
-    for (let i = 0; i < 3; i++) {
-      const x = -0.67 + i * 0.67 + (row > 0 ? 0.12 : -0.08);
-      const leaves = new THREE.ConeGeometry(0.4, 0.95, 5, 1, true);
-      leaves.rotateY(i * 1.3 + row);
-      leaves.translate(x, 0.47, row);
-      parts.push({ geo: leaves, color: i === 1 ? 0xffffff : 0xdce8c8 });
-      const tassel = new THREE.ConeGeometry(0.11, 0.34, 3, 1, true);
-      tassel.translate(x, 1.0, row);
-      parts.push({ geo: tassel, color: 0xd8b86a, tintMask: 0 });
+  const leafFracs = [0.18, 0.34, 0.5, 0.66, 0.8];
+  const leafColors = [0xd4e6b4, 0xe8f4ce, 0xffffff, 0xe0eeb4, 0xd8eab8];
+  for (let gz = 0; gz < 3; gz++) {
+    for (let gx = 0; gx < 3; gx++) {
+      const x = -0.67 + gx * 0.67 + (hash2D(gx, gz, 21) - 0.5) * 0.22;
+      const z = -0.67 + gz * 0.67 + (hash2D(gx, gz, 22) - 0.5) * 0.22;
+      const h = 0.92 + hash2D(gx, gz, 23) * 0.28;
+      const leanX = (hash2D(gx, gz, 24) - 0.5) * 0.12;
+      const leanZ = (hash2D(gx, gz, 25) - 0.5) * 0.12;
+      const baseAngle = hash2D(gx, gz, 26) * Math.PI * 2;
+
+      const stalk = new THREE.CylinderGeometry(0.044, 0.068, h, 4, 1, true);
+      stalk.translate(0, h * 0.5, 0);
+      stalk.rotateX(leanX);
+      stalk.rotateZ(leanZ);
+      stalk.translate(x, 0, z);
+      parts.push({ geo: stalk, color: 0xcbe09e });
+
+      for (let k = 0; k < leafFracs.length; k++) {
+        const yFrac = leafFracs[k];
+        const len = (0.44 + hash2D(gx * 5 + k, gz, 27) * 0.12) * (1.12 - yFrac * 0.25);
+        const blade = buildCornLeafBlade(len, 0.145);
+        blade.rotateY(baseAngle + k * 2.25 + (hash2D(gx, gz * 5 + k, 28) - 0.5) * 0.35);
+        blade.translate(0, yFrac * h, 0);
+        blade.rotateX(leanX);
+        blade.rotateZ(leanZ);
+        blade.translate(x, 0, z);
+        parts.push({ geo: blade, color: leafColors[(k + gx + gz) % leafColors.length] });
+      }
+
+      // Occasional golden corn ear peeking out from the mid-stalk
+      if ((gx + gz) % 2 === 0) {
+        const ear = new THREE.ConeGeometry(0.055, 0.2, 4, 1, true);
+        ear.translate(0, 0.1, 0);
+        ear.rotateZ(-0.55);
+        ear.rotateY(baseAngle + 1.1);
+        ear.translate(0, h * 0.48, 0);
+        ear.rotateX(leanX);
+        ear.rotateZ(leanZ);
+        ear.translate(x, 0, z);
+        parts.push({ geo: ear, color: 0xecc84e, tintMask: 0 });
+      }
+
+      // Three-spike feathery tan tassel at the top of the stalk
+      const topX = x - Math.sin(leanZ) * h;
+      const topY = Math.cos(leanX) * Math.cos(leanZ) * h;
+      const topZ = z + Math.sin(leanX) * h;
+      for (let t = 0; t < 3; t++) {
+        const spikeH = t === 0 ? 0.26 : 0.2;
+        const spike = new THREE.ConeGeometry(0.03, spikeH, 3, 1, true);
+        spike.translate(0, spikeH * 0.5, 0);
+        if (t > 0) {
+          spike.rotateZ(0.45);
+          spike.rotateY(baseAngle + t * Math.PI + 0.4);
+        }
+        spike.translate(topX, topY - 0.02, topZ);
+        parts.push({ geo: spike, color: 0xe4c878, tintMask: 0 });
+      }
     }
   }
-  return shadeByHeight(mergeSimpleParts(parts), 0.8, 0.6);
+  return shadeByHeight(mergeSimpleParts(parts), 1.05, 0.52);
 }
 
 /** Position relative to the field's edge: below 1 inside its rectangle, larger further out. */
@@ -579,11 +658,12 @@ export function buildFoliagePropsVisuals(
         const own = fieldDistance(field, x, z);
         if (fields.some((o) => o !== field && fieldDistance(o, x, z) < own)) continue;
         const tints = CROP_TINTS[field.kind];
+        const quarterTurn = Math.floor(hash2D(ix, iz, 419) * 4) * (Math.PI / 2);
         crops[field.kind].push(
           x,
           sampleH(x, z),
           z,
-          -field.angle_rad,
+          -field.angle_rad + quarterTurn,
           1,
           0.88 + hash2D(ix, iz, 401) * 0.26,
           1,

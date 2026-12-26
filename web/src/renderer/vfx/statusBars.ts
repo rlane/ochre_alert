@@ -111,16 +111,24 @@ export class StatusBars {
             float innerWorldW = max(vBarSize.x - 2.0 * borderW, 0.001);
             float segWorldW = innerWorldW / segs;
             float divHalf = min(0.18, (borderW * 0.5) / max(segWorldW, 0.001));
-            float cellPos = fract(innerX * segs);
-            if (cellPos < divHalf || cellPos > 1.0 - divHalf) {
-              gl_FragColor = vec4(0.04, 0.06, 0.10, 0.96 * uOpacity);
-              return;
-            }
-            if (innerX > vRatio) {
-              gl_FragColor = vec4(0.11, 0.15, 0.21, 0.88 * uOpacity);
-              return;
-            }
-            gl_FragColor = vec4(vCustomColor, 0.99 * uOpacity);
+            float segCoord = innerX * segs;
+            float segStep = max(fwidth(segCoord), 1e-5);
+            float segPx = 1.0 / segStep;
+            // Fade out vertical dividers once each segment becomes narrow in screen pixels so zoomed-out bars never shimmer.
+            float divFade = smoothstep(3.2, 5.5, segPx);
+            float nearest = clamp(floor(segCoord + 0.5), 1.0, segs - 1.0);
+            float distToDiv = abs(segCoord - nearest);
+            float aa = segStep * 0.65;
+            float divMask = (1.0 - smoothstep(divHalf - aa, divHalf + aa, distToDiv)) * divFade;
+            float ratioAa = max(fwidth(innerX) * 0.5, 1e-4);
+            float isEmpty = vRatio >= 0.999 ? 0.0 : (vRatio <= 0.001 ? 1.0 : smoothstep(vRatio - ratioAa, vRatio + ratioAa, innerX));
+            vec4 fillCol = mix(
+              vec4(vCustomColor, 0.99 * uOpacity),
+              vec4(0.11, 0.15, 0.21, 0.88 * uOpacity),
+              isEmpty
+            );
+            vec4 divCol = vec4(0.04, 0.06, 0.10, 0.96 * uOpacity);
+            gl_FragColor = mix(fillCol, divCol, divMask);
             return;
           }
           if (innerX > vRatio) {

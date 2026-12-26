@@ -10,6 +10,10 @@ const SUN_RIGHT = new THREE.Vector3()
   .crossVectors(SUN_FORWARD, THREE.Object3D.DEFAULT_UP)
   .normalize();
 const SUN_UP = new THREE.Vector3().crossVectors(SUN_RIGHT, SUN_FORWARD).normalize();
+/** Distance from the shadow target back toward the sun along `SUN_FORWARD`. */
+const SUN_DISTANCE = 200;
+/** Quantization step along `SUN_FORWARD` so panning never shifts shadow depth quantization. */
+const SHADOW_DEPTH_STEP = 32;
 /** Shadows are drawn again after this time, even if the view doesn't move. */
 const SHADOW_INTERVAL_SEC = 1 / 62;
 
@@ -20,8 +24,9 @@ export class Lighting {
   private readonly sun = new THREE.DirectionalLight();
   /** Brightens the sides that face the camera, which are in the shade. */
   private readonly fill = new THREE.DirectionalLight();
-  private shadowX = NaN;
-  private shadowZ = NaN;
+  private shadowU = NaN;
+  private shadowV = NaN;
+  private shadowW = NaN;
   /** When the shadows were drawn last, or -1 if they must be drawn now. */
   private shadowTime = -1;
 
@@ -88,20 +93,36 @@ export class Lighting {
       shadowCamera.updateProjectionMatrix();
     }
 
-    // Moves in whole pixels of the shadow map, or else the edges of the shadows would flicker.
-    const pixel = (Math.max(halfX, halfY) * 2) / SHADOW_MAP_SIZE;
-    const x = Math.round(camera.targetX / pixel) * pixel;
-    const z = Math.round(camera.targetZ / pixel) * pixel;
-    const isMoved = Math.abs(x - this.shadowX) > 1e-3 || Math.abs(z - this.shadowZ) > 1e-3;
+    // Snap in light-view space using exact per-axis shadow texel sizes, and keep depth offset
+    // quantized coarsely along SUN_FORWARD so shadows stay pixel-locked while panning.
+    const texelX = (shadowCamera.right * 2) / SHADOW_MAP_SIZE;
+    const texelY = (shadowCamera.top * 2) / SHADOW_MAP_SIZE;
+    const rawU = camera.targetX * SUN_RIGHT.x + camera.targetZ * SUN_RIGHT.z;
+    const rawV = camera.targetX * SUN_UP.x + camera.targetZ * SUN_UP.z;
+    const rawW = camera.targetX * SUN_FORWARD.x + camera.targetZ * SUN_FORWARD.z;
+    const u = Math.round(rawU / texelX) * texelX;
+    const v = Math.round(rawV / texelY) * texelY;
+    const w =
+      Number.isNaN(this.shadowW) || Math.abs(rawW - this.shadowW) > SHADOW_DEPTH_STEP
+        ? Math.round(rawW / SHADOW_DEPTH_STEP) * SHADOW_DEPTH_STEP
+        : this.shadowW;
+    const isMoved =
+      Math.abs(u - this.shadowU) > 1e-4 ||
+      Math.abs(v - this.shadowV) > 1e-4 ||
+      Math.abs(w - this.shadowW) > 1e-4;
     const isOld = this.shadowTime < 0 || seconds - this.shadowTime >= SHADOW_INTERVAL_SEC;
     if (!isResized && !isMoved && !isOld) return false;
 
-    const distance = Math.max(1, Math.max(halfX, halfY) / 96);
-    sun.position.set(x, 0, z).addScaledVector(SUN_DIRECTION, -distance);
-    sun.target.position.set(x, 0, z);
+    sun.target.position
+      .set(0, 0, 0)
+      .addScaledVector(SUN_RIGHT, u)
+      .addScaledVector(SUN_UP, v)
+      .addScaledVector(SUN_FORWARD, w);
+    sun.position.copy(sun.target.position).addScaledVector(SUN_FORWARD, -SUN_DISTANCE);
     sun.target.updateMatrixWorld();
-    this.shadowX = x;
-    this.shadowZ = z;
+    this.shadowU = u;
+    this.shadowV = v;
+    this.shadowW = w;
     this.shadowTime = seconds;
     return true;
   }

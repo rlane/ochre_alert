@@ -245,7 +245,7 @@ describe('ground decorations', () => {
   it('make way for a building: a stack as a whole, a meadow only under it', () => {
     const { decor, wear } = build();
     const stack = decor.items.find(({ design }) => design.id === 'round-bales')!;
-    const meadow = decor.items.find(({ design }) => design.id === 'wildflowers')!;
+    const meadow = decor.items.find(({ design }) => (design.family ?? design.id) === 'wildflowers')!;
     const beside = (item: typeof stack) => {
       const [c, s] = [Math.cos(item.angle), -Math.sin(item.angle)];
       const reach = item.design.halfSize[0] * item.scale;

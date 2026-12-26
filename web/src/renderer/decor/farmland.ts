@@ -53,11 +53,12 @@ function scarecrow(s: Sketch): void {
 export const FARMLAND_DECOR: readonly DecorDesign[] = [
   {
     id: 'wildflowers',
+    family: 'wildflowers',
     name: 'Wildflower meadow',
     layer: 'ground',
     halfSize: [5.8, 4.6],
     near: ['open', 'forest', 'road'],
-    weight: 2.2,
+    weight: 0.8,
     isGrouped: true,
     draw(s) {
       s.patch(0x4a6a24, [6.2, 4.8], [0, 0], 0.85, 0.5, 5, 0.4);
@@ -72,6 +73,58 @@ export const FARMLAND_DECOR: readonly DecorDesign[] = [
         });
       });
       spread(64, 4.8, 6).forEach(([x, z], i) => s.tuft(GRASS, 2.4 * FT, [x, 0, z * 0.75], 4, i));
+    },
+  },
+  {
+    id: 'wildflowers-b',
+    family: 'wildflowers',
+    name: 'Buttercup swale',
+    layer: 'ground',
+    halfSize: [6.2, 3.3],
+    near: ['open', 'forest', 'road'],
+    weight: 0.75,
+    isGrouped: true,
+    draw(s) {
+      // Elongated curving meadow ribbon rich in buttercups and daisies
+      s.patch(0x527528, [6.4, 3.4], [0, 0], 0.84, 0.48, 33, 0.42);
+      s.patch(0x889e3c, [3.6, 1.5], [-1.3, 0.4], 0.68, 0.3, 35, 0.4);
+      s.patch(0x7c9436, [2.4, 1.2], [2.4, -0.5], 0.65, 0.3, 37, 0.4);
+      const colors = [YELLOW_FLOWER, WHITE, YELLOW_FLOWER, 0x828ee8];
+      spread(24, 4.6, 14).forEach(([cx, cz, k], d) => {
+        const px = cx * 1.05;
+        const pz = cz * 0.52 + Math.sin(cx * 0.7) * 0.35;
+        s.patch(colors[d % 4], [0.75 + k * 0.55, 0.42 + k * 0.35], [px, pz], d % 4 === 1 ? 0.22 : 0.34, 0.2, d + 110, 0.5);
+        spread(20, 0.5 + k * 0.55, d + 17).forEach(([x, z, m], i) => {
+          s.fleck(colors[(i % 5 ? d : d + 1) % 4], (0.85 + m * 0.65) * FT, [px + x * 1.15, 1.1 * FT, pz + z * 0.65]);
+        });
+      });
+      spread(58, 5.1, 18).forEach(([x, z], i) => s.tuft(GRASS, 2.5 * FT, [x, 0, z * 0.52], 4, i + 90));
+    },
+  },
+  {
+    id: 'wildflowers-c',
+    family: 'wildflowers',
+    name: 'Poppy glade',
+    layer: 'ground',
+    halfSize: [5.2, 4.7],
+    near: ['open', 'forest', 'road'],
+    weight: 0.65,
+    isGrouped: true,
+    draw(s) {
+      // Twin-lobed clover-shaped glade accented with crimson poppies and cornflowers
+      s.patch(0x3f6420, [3.8, 3.5], [-1.3, 0.7], 0.85, 0.5, 43, 0.4);
+      s.patch(0x4b7026, [3.4, 3.1], [1.6, -0.9], 0.85, 0.5, 47, 0.4);
+      s.patch(0x728e34, [2.1, 1.7], [0.2, 0.2], 0.65, 0.3, 49, 0.4);
+      const colors = [RED, 0x5478e8, RED, WHITE, 0x6f8af0];
+      spread(22, 3.8, 25).forEach(([cx, cz, k], d) => {
+        const px = cx * 0.98 + (d % 2 ? 0.4 : -0.4);
+        const pz = cz * 0.92 + (d % 2 ? -0.3 : 0.3);
+        s.patch(colors[d % 5], [0.68 + k * 0.55, 0.54 + k * 0.45], [px, pz], colors[d % 5] === WHITE ? 0.2 : 0.35, 0.22, d + 150, 0.48);
+        spread(20, 0.5 + k * 0.55, d + 31).forEach(([x, z, m], i) => {
+          s.fleck(colors[(i % 6 ? d : d + 1) % 5], (0.9 + m * 0.7) * FT, [px + x, 1.1 * FT, pz + z * 0.9]);
+        });
+      });
+      spread(68, 4.2, 29).forEach(([x, z], i) => s.tuft(GRASS, 2.5 * FT, [x, 0, z * 0.88], 4, i + 170));
     },
   },
   {
