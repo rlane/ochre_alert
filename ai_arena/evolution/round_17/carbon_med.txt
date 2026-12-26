@@ -1,0 +1,7 @@
+carbon_med R17: ACCEPTED  35.2% -> 38.9% (+3.7 +/- 2.8, 256 gate games each)
+  wave_min_tanks 10 -> 12 | wave_power_lead 9 -> 0
+  retreat_power_ratio 1.128 -> 1.087 | wave_keep_frac 0.62 -> 0.554
+  regroup_ticks 260 -> 205 | midfield_hold_frac 0.19 -> 0.214
+  combat_dock_hp 0.493 -> 0.62 | infantry_screen_cap 14 (unchanged)
+  wounded_kite_hp 0.48 -> 0.65 | max_field_engineers 5 -> 6
+  At range limit: wave_power_lead, combat_dock_hp, infantry_screen_cap, wounded_kite_hp

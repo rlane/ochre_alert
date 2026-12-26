@@ -1,0 +1,303 @@
+{
+  "bot": "sonnet_high",
+  "round": 17,
+  "fingerprint": 5153215528227358165,
+  "search": {
+    "generation": 4,
+    "population": [
+      {
+        "genome": [
+          1.0,
+          0.8715834,
+          0.1559118,
+          0.11111111,
+          0.25,
+          1.0,
+          0.60541594,
+          0.0,
+          0.8073072,
+          1.0,
+          0.31462276,
+          0.84288883
+        ],
+        "total": 34.055813,
+        "games": 64
+      },
+      {
+        "genome": [
+          1.0,
+          1.0,
+          0.21436368,
+          0.0,
+          0.0,
+          1.0,
+          0.60541594,
+          0.0940083,
+          0.7613588,
+          0.76371425,
+          0.24287379,
+          0.9177166
+        ],
+        "total": 32.325947,
+        "games": 64
+      },
+      {
+        "genome": [
+          1.0,
+          0.8715834,
+          0.0,
+          0.11111111,
+          0.25,
+          0.96659994,
+          0.60541594,
+          0.0,
+          0.64577055,
+          0.922,
+          0.25,
+          0.84288883
+        ],
+        "total": 61.270237,
+        "games": 128
+      },
+      {
+        "genome": [
+          1.0,
+          0.7875697,
+          0.21436368,
+          0.0,
+          0.0,
+          1.0,
+          0.3808928,
+          0.0,
+          0.88110226,
+          0.8562441,
+          0.24287379,
+          0.9177166
+        ],
+        "total": 14.020651,
+        "games": 32
+      }
+    ],
+    "rng": 15040777412174729084
+  },
+  "finalists": [
+    {
+      "round": 17,
+      "genes": {
+        "abort_loss": {
+          "default": 0.3,
+          "value": 0.8
+        },
+        "engage_range": {
+          "default": 40.0,
+          "value": 43.1354
+        },
+        "forward_hold": {
+          "default": 0.42,
+          "value": 0.4793
+        },
+        "hedge_infantry": {
+          "default": 4.0,
+          "value": 2.0
+        },
+        "press_tanks": {
+          "default": 12.0,
+          "value": 14.0
+        },
+        "reinforce_power": {
+          "default": 9.0,
+          "value": 16.7242
+        },
+        "retreat_ratio": {
+          "default": 1.1,
+          "value": 0.8715
+        },
+        "screen_infantry": {
+          "default": 6.0,
+          "value": 4.0
+        },
+        "strike_infantry": {
+          "default": 4.0,
+          "value": 4.0
+        },
+        "strike_min_tanks": {
+          "default": 20.0,
+          "value": 26.0
+        },
+        "strike_power_ratio": {
+          "default": 1.2,
+          "value": 1.8459
+        },
+        "team_screen_scale": {
+          "default": 1.5,
+          "value": 2.0
+        }
+      }
+    },
+    {
+      "round": 17,
+      "genes": {
+        "abort_loss": {
+          "default": 0.3,
+          "value": 0.6346
+        },
+        "engage_range": {
+          "default": 40.0,
+          "value": 43.1354
+        },
+        "forward_hold": {
+          "default": 0.42,
+          "value": 0.513
+        },
+        "hedge_infantry": {
+          "default": 4.0,
+          "value": 2.0
+        },
+        "press_tanks": {
+          "default": 12.0,
+          "value": 12.0
+        },
+        "reinforce_power": {
+          "default": 9.0,
+          "value": 15.9431
+        },
+        "retreat_ratio": {
+          "default": 1.1,
+          "value": 0.9358
+        },
+        "screen_infantry": {
+          "default": 6.0,
+          "value": 3.0
+        },
+        "strike_infantry": {
+          "default": 4.0,
+          "value": 0.0
+        },
+        "strike_min_tanks": {
+          "default": 20.0,
+          "value": 26.0
+        },
+        "strike_power_ratio": {
+          "default": 1.2,
+          "value": 2.0
+        },
+        "team_screen_scale": {
+          "default": 1.5,
+          "value": 2.0
+        }
+      }
+    },
+    {
+      "round": 17,
+      "genes": {
+        "abort_loss": {
+          "default": 0.3,
+          "value": 0.7454
+        },
+        "engage_range": {
+          "default": 40.0,
+          "value": 43.1354
+        },
+        "forward_hold": {
+          "default": 0.42,
+          "value": 0.4793
+        },
+        "hedge_infantry": {
+          "default": 4.0,
+          "value": 2.0
+        },
+        "press_tanks": {
+          "default": 12.0,
+          "value": 12.0
+        },
+        "reinforce_power": {
+          "default": 9.0,
+          "value": 13.9781
+        },
+        "retreat_ratio": {
+          "default": 1.1,
+          "value": 0.7
+        },
+        "screen_infantry": {
+          "default": 6.0,
+          "value": 4.0
+        },
+        "strike_infantry": {
+          "default": 4.0,
+          "value": 4.0
+        },
+        "strike_min_tanks": {
+          "default": 20.0,
+          "value": 26.0
+        },
+        "strike_power_ratio": {
+          "default": 1.2,
+          "value": 1.8459
+        },
+        "team_screen_scale": {
+          "default": 1.5,
+          "value": 1.9666
+        }
+      }
+    },
+    {
+      "round": 17,
+      "genes": {
+        "abort_loss": {
+          "default": 0.3,
+          "value": 0.6994
+        },
+        "engage_range": {
+          "default": 40.0,
+          "value": 37.5223
+        },
+        "forward_hold": {
+          "default": 0.42,
+          "value": 0.513
+        },
+        "hedge_infantry": {
+          "default": 4.0,
+          "value": 2.0
+        },
+        "press_tanks": {
+          "default": 12.0,
+          "value": 12.0
+        },
+        "reinforce_power": {
+          "default": 9.0,
+          "value": 17.9787
+        },
+        "retreat_ratio": {
+          "default": 1.1,
+          "value": 0.9358
+        },
+        "screen_infantry": {
+          "default": 6.0,
+          "value": 3.0
+        },
+        "strike_infantry": {
+          "default": 4.0,
+          "value": 0.0
+        },
+        "strike_min_tanks": {
+          "default": 20.0,
+          "value": 26.0
+        },
+        "strike_power_ratio": {
+          "default": 1.2,
+          "value": 1.7451
+        },
+        "team_screen_scale": {
+          "default": 1.5,
+          "value": 2.0
+        }
+      }
+    }
+  ],
+  "gate": {
+    "shipped": 0.45376664,
+    "candidate": 0.4401289,
+    "standard_error": 0.026257638,
+    "games": 256
+  }
+}

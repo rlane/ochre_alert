@@ -1,0 +1,8 @@
+neon_high R17: ACCEPTED  20.7% -> 22.0% (+1.3 +/- 2.4, 256 gate games each)
+  strike_min_tanks 14 (unchanged) | wave_retreat_ratio 1.02 -> 1.059
+  regroup_ticks 200 -> 208 | combat_dock_hp 0.56 (unchanged)
+  wounded_pullback_hp 0.288 -> 0.55 | min_inf_screen 5 -> 4
+  infantry_cap 8 -> 6 | scrap_tank_clearance 34 (unchanged)
+  midfield_stage_frac 0.72 -> 0.718 | team_wave_min_tanks 24 -> 28
+  press_advantage_ratio 1.28 -> 1.291 | flank_wing_share 0.25 (unchanged)
+  At range limit: wounded_pullback_hp

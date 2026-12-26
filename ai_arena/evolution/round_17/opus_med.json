@@ -1,0 +1,303 @@
+{
+  "bot": "opus_med",
+  "round": 17,
+  "fingerprint": 11109215795936081269,
+  "search": {
+    "generation": 4,
+    "population": [
+      {
+        "genome": [
+          0.4166667,
+          0.6476153,
+          0.9296665,
+          0.6420833,
+          0.17713928,
+          0.0,
+          0.5747713,
+          0.10902144,
+          0.33657402,
+          0.7777778,
+          0.5,
+          0.36363637
+        ],
+        "total": 64.919075,
+        "games": 96
+      },
+      {
+        "genome": [
+          0.89369285,
+          0.6237445,
+          1.0,
+          0.6420833,
+          0.17713928,
+          0.0,
+          0.1775443,
+          0.3280469,
+          0.6072311,
+          0.7777778,
+          0.39497328,
+          0.1914467
+        ],
+        "total": 64.695114,
+        "games": 96
+      },
+      {
+        "genome": [
+          0.33158648,
+          0.6975954,
+          0.9296665,
+          0.6420833,
+          0.17713928,
+          0.0,
+          0.5747713,
+          0.0,
+          0.15759188,
+          0.7777778,
+          0.5,
+          0.36363637
+        ],
+        "total": 21.249752,
+        "games": 32
+      },
+      {
+        "genome": [
+          0.4166667,
+          0.6476153,
+          0.9296665,
+          0.6420833,
+          0.17713928,
+          0.0,
+          0.5747713,
+          0.07934533,
+          0.15759188,
+          0.7777778,
+          0.5,
+          0.36363637
+        ],
+        "total": 42.04368,
+        "games": 64
+      }
+    ],
+    "rng": 10191926067746277829
+  },
+  "finalists": [
+    {
+      "round": 17,
+      "genes": {
+        "dock_hp": {
+          "default": 0.75,
+          "value": 0.7515
+        },
+        "give_up": {
+          "default": 0.55,
+          "value": 0.55
+        },
+        "hold_sec": {
+          "default": 1300.0,
+          "value": 1300.0
+        },
+        "picket_lead": {
+          "default": 24.0,
+          "value": 16.9599
+        },
+        "press_margin": {
+          "default": 1.6,
+          "value": 1.2417
+        },
+        "prior_margin": {
+          "default": 1.65,
+          "value": 1.9419
+        },
+        "retreat_ratio": {
+          "default": 1.2,
+          "value": 1.5705
+        },
+        "storm_odds": {
+          "default": 1.5,
+          "value": 0.6
+        },
+        "strike_edge": {
+          "default": 25.0,
+          "value": 25.0
+        },
+        "team_hold_sec": {
+          "default": 1000.0,
+          "value": 1000.0
+        },
+        "team_parity_sec": {
+          "default": 850.0,
+          "value": 761.5556
+        },
+        "team_power_scale": {
+          "default": 1.2,
+          "value": 1.9156
+        }
+      }
+    },
+    {
+      "round": 17,
+      "genes": {
+        "dock_hp": {
+          "default": 0.75,
+          "value": 0.5777
+        },
+        "give_up": {
+          "default": 0.55,
+          "value": 0.8362
+        },
+        "hold_sec": {
+          "default": 1300.0,
+          "value": 1300.0
+        },
+        "picket_lead": {
+          "default": 24.0,
+          "value": 16.9599
+        },
+        "press_margin": {
+          "default": 1.6,
+          "value": 1.5265
+        },
+        "prior_margin": {
+          "default": 1.65,
+          "value": 1.9109
+        },
+        "retreat_ratio": {
+          "default": 1.2,
+          "value": 1.5705
+        },
+        "storm_odds": {
+          "default": 1.5,
+          "value": 0.6
+        },
+        "strike_edge": {
+          "default": 25.0,
+          "value": 15.5296
+        },
+        "team_hold_sec": {
+          "default": 1000.0,
+          "value": 915.9786
+        },
+        "team_parity_sec": {
+          "default": 850.0,
+          "value": 891.4709
+        },
+        "team_power_scale": {
+          "default": 1.2,
+          "value": 2.0
+        }
+      }
+    },
+    {
+      "round": 17,
+      "genes": {
+        "dock_hp": {
+          "default": 0.75,
+          "value": 0.7515
+        },
+        "give_up": {
+          "default": 0.55,
+          "value": 0.499
+        },
+        "hold_sec": {
+          "default": 1300.0,
+          "value": 1300.0
+        },
+        "picket_lead": {
+          "default": 24.0,
+          "value": 16.9599
+        },
+        "press_margin": {
+          "default": 1.6,
+          "value": 1.1
+        },
+        "prior_margin": {
+          "default": 1.65,
+          "value": 2.0069
+        },
+        "retreat_ratio": {
+          "default": 1.2,
+          "value": 1.5705
+        },
+        "storm_odds": {
+          "default": 1.5,
+          "value": 0.6
+        },
+        "strike_edge": {
+          "default": 25.0,
+          "value": 25.0
+        },
+        "team_hold_sec": {
+          "default": 1000.0,
+          "value": 1000.0
+        },
+        "team_parity_sec": {
+          "default": 850.0,
+          "value": 675.6441
+        },
+        "team_power_scale": {
+          "default": 1.2,
+          "value": 1.9156
+        }
+      }
+    },
+    {
+      "round": 17,
+      "genes": {
+        "dock_hp": {
+          "default": 0.75,
+          "value": 0.7515
+        },
+        "give_up": {
+          "default": 0.55,
+          "value": 0.55
+        },
+        "hold_sec": {
+          "default": 1300.0,
+          "value": 1300.0
+        },
+        "picket_lead": {
+          "default": 24.0,
+          "value": 16.9599
+        },
+        "press_margin": {
+          "default": 1.6,
+          "value": 1.2031
+        },
+        "prior_margin": {
+          "default": 1.65,
+          "value": 1.9419
+        },
+        "retreat_ratio": {
+          "default": 1.2,
+          "value": 1.5705
+        },
+        "storm_odds": {
+          "default": 1.5,
+          "value": 0.6
+        },
+        "strike_edge": {
+          "default": 25.0,
+          "value": 25.0
+        },
+        "team_hold_sec": {
+          "default": 1000.0,
+          "value": 1000.0
+        },
+        "team_parity_sec": {
+          "default": 850.0,
+          "value": 675.6441
+        },
+        "team_power_scale": {
+          "default": 1.2,
+          "value": 1.9156
+        }
+      }
+    }
+  ],
+  "gate": {
+    "shipped": 0.6394031,
+    "candidate": 0.6605439,
+    "standard_error": 0.009654294,
+    "games": 256
+  }
+}

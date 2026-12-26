@@ -1,0 +1,8 @@
+opus_med R17: ACCEPTED  63.9% -> 66.1% (+2.1 +/- 1.0, 256 gate games each)
+  give_up 0.55 (unchanged) | prior_margin 1.942 (unchanged)
+  team_power_scale 1.916 (unchanged) | retreat_ratio 1.571 (unchanged)
+  picket_lead 16.96 (unchanged) | storm_odds 0.6 (unchanged)
+  dock_hp 0.73 -> 0.752 | press_margin 1.413 -> 1.242
+  team_parity_sec 874.306 -> 761.556 | hold_sec 1300 (unchanged)
+  team_hold_sec 1000 (unchanged) | strike_edge 25 (unchanged)
+  At range limit: storm_odds

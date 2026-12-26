@@ -1,49 +1,53 @@
 {
-  "round": 15,
+  "round": 17,
   "genes": {
     "combat_dock_hp": {
-      "default": 0.64,
-      "value": 0.64
+      "default": 0.56,
+      "value": 0.56
+    },
+    "flank_wing_share": {
+      "default": 0.25,
+      "value": 0.25
     },
     "infantry_cap": {
-      "default": 9.0,
-      "value": 9.0
+      "default": 8.0,
+      "value": 6.0
     },
     "midfield_stage_frac": {
-      "default": 0.56,
-      "value": 0.362
+      "default": 0.72,
+      "value": 0.718
     },
     "min_inf_screen": {
       "default": 5.0,
-      "value": 5.0
+      "value": 4.0
     },
     "press_advantage_ratio": {
       "default": 1.28,
-      "value": 1.28
+      "value": 1.2911
     },
     "regroup_ticks": {
-      "default": 300.0,
-      "value": 244.0
+      "default": 200.0,
+      "value": 208.0
     },
     "scrap_tank_clearance": {
-      "default": 38.0,
-      "value": 37.2394
+      "default": 34.0,
+      "value": 34.0
     },
     "strike_min_tanks": {
-      "default": 11.0,
-      "value": 15.0
+      "default": 14.0,
+      "value": 14.0
     },
     "team_wave_min_tanks": {
-      "default": 22.0,
-      "value": 18.0
+      "default": 24.0,
+      "value": 28.0
     },
     "wave_retreat_ratio": {
-      "default": 0.94,
-      "value": 0.9231
+      "default": 1.02,
+      "value": 1.0585
     },
     "wounded_pullback_hp": {
       "default": 0.34,
-      "value": 0.2884
+      "value": 0.55
     }
   }
 }
