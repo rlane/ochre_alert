@@ -159,7 +159,14 @@ var_structs! {
         bullet_garrison_chance: f32,
         blast_garrison_chance: f32,
     }
-    StealthVars { detect_radius: f32, crops_detect_radius: f32, fire_reveal_time: f32 }
+    StealthVars {
+        detect_radius: f32,
+        infantry_detect_radius: f32,
+        heli_forest_detect_radius: f32,
+        crops_detect_radius: f32,
+        heli_crops_detect_radius: f32,
+        fire_reveal_time: f32,
+    }
     SuppressionVars {
         threshold: f32,
         radius: f32,
@@ -322,13 +329,41 @@ impl GameVars {
         }
     }
 
-    /// How close an enemy must come to reveal a hidden unit with these `flags`.
+    /// How close an enemy of `observer` kind must come to reveal a hidden unit with `target_flags`.
     #[inline]
-    pub(crate) fn stealth_detect_radius(&self, flags: u32) -> f32 {
-        if flags & UNIT_FLAG_LIGHT_COVER != 0 && flags & UNIT_FLAG_GARRISONED == 0 {
-            self.stealth.crops_detect_radius
+    pub(crate) fn stealth_detect_radius_for(&self, observer: UnitKind, target_flags: u32) -> f32 {
+        let in_crops =
+            target_flags & UNIT_FLAG_LIGHT_COVER != 0 && target_flags & UNIT_FLAG_GARRISONED == 0;
+        if in_crops {
+            match observer {
+                UnitKind::Helicopter => self.stealth.heli_crops_detect_radius,
+                _ => self.stealth.crops_detect_radius,
+            }
         } else {
-            self.stealth.detect_radius
+            match observer {
+                UnitKind::Infantry => self.stealth.infantry_detect_radius,
+                UnitKind::Helicopter => self.stealth.heli_forest_detect_radius,
+                UnitKind::Tank | UnitKind::Engineer => self.stealth.detect_radius,
+            }
+        }
+    }
+
+    /// Maximum distance at which any ground or air enemy could reveal a hidden unit with `flags`.
+    #[inline]
+    pub(crate) fn stealth_search_radii(&self, flags: u32) -> (f32, f32) {
+        let in_crops = flags & UNIT_FLAG_LIGHT_COVER != 0 && flags & UNIT_FLAG_GARRISONED == 0;
+        if in_crops {
+            (
+                self.stealth.crops_detect_radius,
+                self.stealth.heli_crops_detect_radius,
+            )
+        } else {
+            (
+                self.stealth
+                    .detect_radius
+                    .max(self.stealth.infantry_detect_radius),
+                self.stealth.heli_forest_detect_radius,
+            )
         }
     }
 
@@ -513,7 +548,10 @@ pub(crate) fn limits(path: &str) -> (f64, f64) {
         "splash_radius"
         | "fuze_radius"
         | "detect_radius"
+        | "infantry_detect_radius"
+        | "heli_forest_detect_radius"
         | "crops_detect_radius"
+        | "heli_crops_detect_radius"
         | "high_ground_vision"
         | "reverse_max_dist" => (0.0, 100.0),
         "high_ground_range" => (0.0, 1.0),

@@ -228,33 +228,37 @@ impl World {
                 let px = self.units.pos_x[i];
                 let pz = self.units.pos_z[i];
                 let my_team = self.units.team[i];
-                let detect_r = self.vars.stealth_detect_radius(flags);
-                let det_sq = detect_r * detect_r;
+                let (ground_r, air_r) = self.vars.stealth_search_radii(flags);
                 let mut enemy_close = false;
 
-                self.spatial
-                    .for_each_ground_unit(px, pz, detect_r + 0.5, |oi| {
-                        if enemy_close || oi == i || self.units.team[oi] == my_team {
+                if ground_r > 0.0 {
+                    self.spatial
+                        .for_each_ground_unit(px, pz, ground_r + 0.5, |oi| {
+                            if enemy_close || oi == i || self.units.team[oi] == my_team {
+                                return;
+                            }
+                            let observer = crate::types::UnitKind::from_u8(self.units.kind[oi])
+                                .unwrap_or(crate::types::UnitKind::Tank);
+                            let det_r = self.vars.stealth_detect_radius_for(observer, flags);
+                            let d_sq = (self.units.pos_x[oi] - px).powi(2)
+                                + (self.units.pos_z[oi] - pz).powi(2);
+                            if d_sq <= det_r * det_r {
+                                enemy_close = true;
+                            }
+                        });
+                }
+                if !enemy_close && air_r > 0.0 {
+                    let air_sq = air_r * air_r;
+                    self.spatial.for_each_air_unit(px, pz, air_r + 0.5, |oi| {
+                        if enemy_close || self.units.team[oi] == my_team {
                             return;
                         }
                         let d_sq = (self.units.pos_x[oi] - px).powi(2)
                             + (self.units.pos_z[oi] - pz).powi(2);
-                        if d_sq <= det_sq {
+                        if d_sq <= air_sq {
                             enemy_close = true;
                         }
                     });
-                if !enemy_close {
-                    self.spatial
-                        .for_each_air_unit(px, pz, detect_r + 0.5, |oi| {
-                            if enemy_close || self.units.team[oi] == my_team {
-                                return;
-                            }
-                            let d_sq = (self.units.pos_x[oi] - px).powi(2)
-                                + (self.units.pos_z[oi] - pz).powi(2);
-                            if d_sq <= det_sq {
-                                enemy_close = true;
-                            }
-                        });
                 }
 
                 if enemy_close || self.units.reveal_timer[i] > 0.0 {

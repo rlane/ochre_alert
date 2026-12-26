@@ -836,12 +836,13 @@ fn unfortified_infantry_attack_entity_walks_into_bazooka_range_of_building_tank_
                     .count();
         }
 
+        let max_stop = defaults().weapons.bazooka.range - 1.5;
         for (idx, &uid) in squad.iter().enumerate() {
             let ui = w.units.index_of(uid).expect("squad Infantry alive");
             let d = ((w.units.pos_x[ui] - tx).powi(2) + (w.units.pos_z[ui] - tz).powi(2)).sqrt();
             assert!(
-                d <= 24.5,
-                "Infantry #{idx} ordered AttackEntity on distant {target_kind} must walk inside Bazooka range (<= 24.5, ended at {d:.2} tiles, pos=({:.1},{:.1}))",
+                d <= max_stop,
+                "Infantry #{idx} ordered AttackEntity on distant {target_kind} must walk inside Bazooka range (<= {max_stop:.1}, ended at {d:.2} tiles, pos=({:.1},{:.1}))",
                 w.units.pos_x[ui],
                 w.units.pos_z[ui]
             );

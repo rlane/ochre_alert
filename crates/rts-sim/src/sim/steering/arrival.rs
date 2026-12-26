@@ -48,7 +48,18 @@ impl Steering<'_> {
                             )
                         });
                     if is_baz_target {
-                        (self.ctx.vars.weapons.bazooka.range - 3.5).max(16.0)
+                        let my_team = units.team[i];
+                        let target_vis = units
+                            .index_of(target_id)
+                            .is_some_and(|ti| fow.is_unit_visible_to_team(units, ti, my_team))
+                            || buildings.index_of(target_id).is_some_and(|bi| {
+                                fow.is_live_visible(my_team, buildings.pos_x[bi], buildings.pos_z[bi])
+                            });
+                        if target_vis {
+                            (self.ctx.vars.weapons.bazooka.range - 3.5).max(16.0)
+                        } else {
+                            (self.ctx.vars.units.infantry.vision - 2.5).max(16.0)
+                        }
                     } else {
                         (self.ctx.vars.weapons.rifle.range - 2.5).max(10.0)
                     }

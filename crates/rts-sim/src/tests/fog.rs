@@ -325,3 +325,96 @@ defaults(),
     assert_eq!(wf.fow.state_at(0, 108.0, 128.0), FowState::Visible);
     assert!(wf.is_unit_visible_to_team(wf.units.index_of(tgt_f).unwrap(), 0));
 }
+
+#[test]
+fn infantry_and_helicopters_detect_stealthed_infantry_further_than_tanks() {
+    // 1. Forest stealth: Tank blind at 5.0t (detect_radius 3.2t), Infantry spots at 5.5t (6.5t),
+    //    Helicopter spots at 7.5t (8.0t) but not at 9.5t.
+    let mut w = new_open_arena();
+    for z in 125usize..=131 {
+        for x in 125usize..=131 {
+            let idx = z * w.terrain.width as usize + x;
+            w.terrain.cells[idx] = TerrainCell::Forest as u8;
+        }
+    }
+    let hidden = w.spawn_match_unit(UnitKind::Infantry, 1, 1, 128.0, 128.0, 0.0);
+    let hi = w.units.index_of(hidden).unwrap();
+    w.units.flags[hi] |= UNIT_FLAG_HOLD_FIRE;
+
+    let tank = w.spawn_match_unit(UnitKind::Tank, 0, 0, 123.0, 128.0, 0.0); // 5.0t away
+    let ti = w.units.index_of(tank).unwrap();
+    w.units.flags[ti] |= UNIT_FLAG_HOLD_FIRE;
+    w.step();
+    let hi = w.units.index_of(hidden).unwrap();
+    assert!(
+        !w.is_unit_visible_to_team(hi, 0),
+        "Tank at 5.0t must NOT detect Forest-stealthed infantry (detect_radius = 3.2t)"
+    );
+
+    // Friendly Infantry at 5.5t DOES reveal the Forest-stealthed infantry (infantry_detect_radius = 6.5t)
+    let scout_inf = w.spawn_match_unit(UnitKind::Infantry, 0, 0, 128.0, 122.5, 0.0);
+    let si = w.units.index_of(scout_inf).unwrap();
+    w.units.flags[si] |= UNIT_FLAG_HOLD_FIRE;
+    w.step();
+    let hi = w.units.index_of(hidden).unwrap();
+    assert!(
+        w.is_unit_visible_to_team(hi, 0),
+        "Infantry at 5.5t MUST reveal Forest-stealthed infantry (infantry_detect_radius = 6.5t)"
+    );
+
+    // Helicopter test on Forest: blind at 9.5t, spots at 7.5t (heli_forest_detect_radius = 8.0t)
+    let mut wh = new_open_arena();
+    for z in 125usize..=131 {
+        for x in 125usize..=131 {
+            let idx = z * wh.terrain.width as usize + x;
+            wh.terrain.cells[idx] = TerrainCell::Forest as u8;
+        }
+    }
+    let h_inf = wh.spawn_match_unit(UnitKind::Infantry, 1, 1, 128.0, 128.0, 0.0);
+    let h_ii = wh.units.index_of(h_inf).unwrap();
+    wh.units.flags[h_ii] |= UNIT_FLAG_HOLD_FIRE;
+    let heli_far = wh.spawn_match_unit(UnitKind::Helicopter, 0, 0, 118.5, 128.0, 0.0); // 9.5t away
+    let hfi = wh.units.index_of(heli_far).unwrap();
+    wh.units.flags[hfi] |= UNIT_FLAG_HOLD_FIRE;
+    wh.step();
+    assert!(
+        !wh.is_unit_visible_to_team(wh.units.index_of(h_inf).unwrap(), 0),
+        "Helicopter at 9.5t must NOT reveal Forest-stealthed infantry (8.0t)"
+    );
+    let hfi = wh.units.index_of(heli_far).unwrap();
+    wh.units.pos_x[hfi] = 120.5; // 7.5t away
+    wh.step();
+    assert!(
+        wh.is_unit_visible_to_team(wh.units.index_of(h_inf).unwrap(), 0),
+        "Helicopter at 7.5t MUST reveal Forest-stealthed infantry (8.0t)"
+    );
+
+    // 2. Crops stealth: Tank/Infantry blind at 15.0t (crops_detect_radius 12.0t),
+    //    Helicopter spots at 16.0t (heli_crops_detect_radius 18.0t).
+    let mut wc = new_open_arena();
+    for z in 125usize..=131 {
+        for x in 125usize..=131 {
+            let idx = z * wc.terrain.width as usize + x;
+            wc.terrain.cells[idx] = TerrainCell::Crops as u8;
+        }
+    }
+    let c_inf = wc.spawn_match_unit(UnitKind::Infantry, 1, 1, 128.0, 128.0, 0.0);
+    let c_ii = wc.units.index_of(c_inf).unwrap();
+    wc.units.flags[c_ii] |= UNIT_FLAG_HOLD_FIRE;
+    let ground_obs = wc.spawn_match_unit(UnitKind::Infantry, 0, 0, 113.0, 128.0, 0.0); // 15.0t away
+    let goi = wc.units.index_of(ground_obs).unwrap();
+    wc.units.flags[goi] |= UNIT_FLAG_HOLD_FIRE;
+    wc.step();
+    assert!(
+        !wc.is_unit_visible_to_team(wc.units.index_of(c_inf).unwrap(), 0),
+        "Ground infantry at 15.0t must NOT reveal Crops-stealthed infantry (12.0t)"
+    );
+    let heli_crops = wc.spawn_match_unit(UnitKind::Helicopter, 0, 0, 112.0, 128.0, 0.0); // 16.0t away
+    let hci = wc.units.index_of(heli_crops).unwrap();
+    wc.units.flags[hci] |= UNIT_FLAG_HOLD_FIRE;
+    wc.step();
+    assert!(
+        wc.is_unit_visible_to_team(wc.units.index_of(c_inf).unwrap(), 0),
+        "Helicopter at 16.0t MUST reveal Crops-stealthed infantry (18.0t)"
+    );
+}

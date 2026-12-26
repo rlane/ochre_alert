@@ -302,8 +302,11 @@ bullet_garrison_chance = 0.15 # that a bullet hitting a building also hits one o
 blast_garrison_chance = 0.15 # ... that an explosion damaging it also hits each of them
 
 [stealth]
-detect_radius = 3.2          # how close enemies notice infantry hidden in forests and buildings
-crops_detect_radius = 12.0   # ... among crops
+detect_radius = 3.2          # how close vehicles/engineers notice infantry hidden in forests and buildings
+infantry_detect_radius = 6.5 # how close infantry notice infantry hidden in forests and buildings
+heli_forest_detect_radius = 8.0 # how close helicopters notice infantry hidden in forests and buildings
+crops_detect_radius = 12.0   # how close ground units notice infantry hidden among crops
+heli_crops_detect_radius = 18.0 # how close helicopters notice infantry hidden among crops
 fire_reveal_time = 2.5       # how long firing gives them away
 
 [suppression]                # 0 is calm, 1 is pinned down
