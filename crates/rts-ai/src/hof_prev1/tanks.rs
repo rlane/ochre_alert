@@ -113,7 +113,15 @@ pub fn micro_tanks(
             .filter(|n| n.kind == ProjectileKind::TankShell && tick.saturating_sub(n.tick) <= 60)
             .last()
             .map(|n| (n.x, n.z));
-        let threat_pt = tank_centroid(&enemy_tanks).or(shell_threat).unwrap_or(enemy);
+        let threat_pt = tank_centroid(&enemy_tanks)
+            .or(shell_threat)
+            .or_else(|| {
+                obs.enemy_units.iter()
+                    .filter(|e| matches!(e.kind, UnitKind::Infantry | UnitKind::Helicopter))
+                    .min_by(|a, b| dist_sq(a.x, a.z, ground.0, ground.1).total_cmp(&dist_sq(b.x, b.z, ground.0, ground.1)))
+                    .map(|e| (e.x, e.z))
+            })
+            .unwrap_or(enemy);
         let (under_fire, safe_retreat): (Vec<&ObservedUnit>, Vec<&ObservedUnit>) = combat_tanks
             .iter()
             .copied()
@@ -121,10 +129,15 @@ pub fn micro_tanks(
                 dist_sq(t.x, t.z, ground.0, ground.1) > 16.0 * 16.0
                     && (just_broke
                         || enemy_tanks.iter().any(|e| dist_sq(e.x, e.z, t.x, t.z) <= 56.0 * 56.0)
+                        || obs.enemy_units.iter().any(|e| {
+                            (e.kind == UnitKind::Infantry && dist_sq(e.x, e.z, t.x, t.z) <= 36.0 * 36.0)
+                                || (e.kind == UnitKind::Helicopter && dist_sq(e.x, e.z, t.x, t.z) <= 38.0 * 38.0)
+                        })
                         || mem.heard_noises.iter().any(|n| {
-                            n.kind == ProjectileKind::TankShell
-                                && tick.saturating_sub(n.tick) <= 60
-                                && dist_sq(n.x, n.z, t.x, t.z) <= 60.0 * 60.0
+                            tick.saturating_sub(n.tick) <= 60
+                                && ((n.kind == ProjectileKind::TankShell && dist_sq(n.x, n.z, t.x, t.z) <= 60.0 * 60.0)
+                                    || (matches!(n.kind, ProjectileKind::Bazooka | ProjectileKind::HeliRocket)
+                                        && dist_sq(n.x, n.z, t.x, t.z) <= 42.0 * 42.0))
                         }))
             });
         if !under_fire.is_empty() {
@@ -306,37 +319,45 @@ fn micro_factory_docking(
         (complete_factories.len() * 2).min((all_tanks.len() / 3).max(2))
     };
     let mut dock_slots = max_dock.saturating_sub(already_docked);
-    let mut rev_slots = (all_tanks.len() / 4).clamp(1, 2);
+    let mut rev_slots = (all_tanks.len() / 4).clamp(1, 3);
     let dock_thresh = if mem.mode == StrategyMode::PincerAssault {
         (params.dock_hp_frac * 0.72).max(0.28)
     } else {
         params.dock_hp_frac
     };
-    let home = mem.home_pt(obs);
-    let mut wounded: Vec<&ObservedUnit> = all_tanks.iter().copied().filter(|t| t.hp < t.max_hp * dock_thresh).collect();
+    let rev_thresh = dock_thresh.max(0.48);
+    let mut wounded: Vec<&ObservedUnit> = all_tanks.iter().copied().filter(|t| t.hp < t.max_hp * rev_thresh).collect();
     wounded.sort_by(|a, b| a.hp.total_cmp(&b.hp));
 
     for t in wounded {
-        // NEVER pivot 180° to dock while inside 48t enemy cannon range! Instead, up to 2 critically
-        // wounded Tanks (< 40% HP) reverse <= 9.5t out of cannon range with front armor first.
-        let nearest_et = obs.enemy_units.iter()
-            .filter(|e| e.kind == UnitKind::Tank && dist_sq(e.x, e.z, t.x, t.z) < 48.0 * 48.0)
+        // NEVER pivot 180° to dock while inside 49t enemy Tank, 32t fortified Bazooka, or 33t Heli
+        // range! Instead reverse wounded Tanks (< 48% HP) <= 9.0t straight back from the threat.
+        let nearest_threat = obs.enemy_units.iter()
+            .filter(|e| match e.kind {
+                UnitKind::Tank => dist_sq(e.x, e.z, t.x, t.z) < 49.0 * 49.0,
+                UnitKind::Infantry => (e.is_fortified() || e.is_garrisoned()) && dist_sq(e.x, e.z, t.x, t.z) < 32.0 * 32.0,
+                UnitKind::Helicopter => dist_sq(e.x, e.z, t.x, t.z) < 33.0 * 33.0,
+                UnitKind::Engineer => false,
+            })
             .min_by(|a, b| dist_sq(a.x, a.z, t.x, t.z).total_cmp(&dist_sq(b.x, b.z, t.x, t.z)))
             .map(|e| (e.x, e.z))
             .or_else(|| {
                 mem.heard_noises.iter()
-                    .filter(|n| n.kind == ProjectileKind::TankShell && tick.saturating_sub(n.tick) <= 45 && dist_sq(n.x, n.z, t.x, t.z) < 48.0 * 48.0)
+                    .filter(|n| tick.saturating_sub(n.tick) <= 45 && match n.kind {
+                        ProjectileKind::TankShell => dist_sq(n.x, n.z, t.x, t.z) < 49.0 * 49.0,
+                        ProjectileKind::Bazooka | ProjectileKind::HeliRocket => dist_sq(n.x, n.z, t.x, t.z) < 34.0 * 34.0,
+                        _ => false,
+                    })
                     .min_by(|a, b| dist_sq(a.x, a.z, t.x, t.z).total_cmp(&dist_sq(b.x, b.z, t.x, t.z)))
                     .map(|n| (n.x, n.z))
             });
-        if let Some(et) = nearest_et {
-            if t.hp < t.max_hp * 0.40 && rev_slots > 0 {
+        if let Some(et) = nearest_threat {
+            if rev_slots > 0 {
                 rev_slots -= 1;
                 handled.insert(t.id);
                 if mem.can_order(t.id, tick, 40) {
-                    let away = step_toward(et, (t.x, t.z), dist(et.0, et.1, t.x, t.z) + 9.5);
-                    let raw = step_toward((t.x, t.z), (away.0 * 0.7 + home.0 * 0.3, away.1 * 0.7 + home.1 * 0.3), 9.5);
-                    let safe = obs.find_nearest_fair_passable(UnitKind::Tank, raw.0, raw.1, 3);
+                    let away = step_toward(et, (t.x, t.z), dist(et.0, et.1, t.x, t.z) + 9.0);
+                    let safe = obs.find_nearest_fair_passable(UnitKind::Tank, away.0, away.1, 3);
                     mem.mark_ordered(&[t.id], tick);
                     cmds.push((CommandPriority::CriticalSurvival, PlayerCommand::Move {
                         player_id: pid, unit_ids: vec![t.id], x: safe.0, z: safe.1, shift_queue: false,
@@ -345,7 +366,7 @@ fn micro_factory_docking(
             }
             continue;
         }
-        if dock_slots == 0 {
+        if dock_slots == 0 || t.hp >= t.max_hp * dock_thresh {
             continue;
         }
         if let Some(fac) = complete_factories.iter().min_by(|a, b| dist_sq(a.x, a.z, t.x, t.z).total_cmp(&dist_sq(b.x, b.z, t.x, t.z))) {
@@ -517,23 +538,43 @@ fn micro_engaged_duel(
         }
     }
 
+    // Back out of enemy fortified/garrisoned Bazooka ambush walls (>= 3, 31t range) in short steps!
+    let close_bazookas: Vec<_> = obs.enemy_units.iter()
+        .filter(|e| e.kind == UnitKind::Infantry && (e.is_fortified() || e.is_garrisoned()) && dist_sq(e.x, e.z, cx, cz) <= 33.0 * 33.0)
+        .collect();
+    if close_bazookas.len() >= 3 {
+        let bz_pt = (
+            close_bazookas.iter().map(|e| e.x).sum::<f32>() / close_bazookas.len() as f32,
+            close_bazookas.iter().map(|e| e.z).sum::<f32>() / close_bazookas.len() as f32,
+        );
+        let in_bz_range: Vec<&ObservedUnit> = combat_tanks.iter().copied()
+            .filter(|t| dist_sq(t.x, t.z, bz_pt.0, bz_pt.1) <= 32.0 * 32.0)
+            .collect();
+        if !in_bz_range.is_empty() {
+            let goal = step_toward(bz_pt, home, 40.0);
+            issue_short_reverse(obs, mem, &in_bz_range, goal, bz_pt, cmds);
+            issue_focus_fire(obs, mem, combat_tanks, true, cmds);
+            return true;
+        }
+    }
+
     let recent_shell = mem
         .heard_noises
         .iter()
         .filter(|n| {
-            n.kind == ProjectileKind::TankShell
+            matches!(n.kind, ProjectileKind::TankShell | ProjectileKind::Bazooka)
                 && tick.saturating_sub(n.tick) <= 40
-                && dist_sq(n.x, n.z, cx, cz) <= 54.0 * 54.0
+                && dist_sq(n.x, n.z, cx, cz) <= if n.kind == ProjectileKind::Bazooka { 38.0 * 38.0 } else { 54.0 * 54.0 }
         })
         .min_by(|a, b| dist_sq(a.x, a.z, cx, cz).total_cmp(&dist_sq(b.x, b.z, cx, cz)));
     if let Some(noise) = recent_shell {
-        if combat_tanks.len() >= 6 {
+        if noise.kind == ProjectileKind::TankShell && combat_tanks.len() >= 6 {
             let dest = step_toward((noise.x, noise.z), (cx, cz), 22.0);
             let ground = best_tank_ground(obs, dest.0, dest.1, 8);
             let facing = angle_between(ground, (noise.x, noise.z));
             issue_tank_formation(obs, mem, combat_tanks, ground, facing, 4.8, false, false, cmds);
         } else {
-            // Back up in short front-armor steps away from unseen shell fire instead of turning 180°!
+            // Back up in short front-armor steps away from unseen shell/Bazooka fire instead of turning 180°!
             let goal = step_toward((noise.x, noise.z), home, 58.0);
             issue_short_reverse(obs, mem, combat_tanks, goal, (noise.x, noise.z), cmds);
         }
@@ -600,11 +641,9 @@ fn micro_creep_staging(
         (home, enemy)
     };
     let shared_ground = best_dry_staging_ground(obs, anchor_home, anchor_enemy, eff_hold_frac);
-    let dx = anchor_enemy.0 - anchor_home.0;
-    let dz = anchor_enemy.1 - anchor_home.1;
+    let (dx, dz) = (anchor_enemy.0 - anchor_home.0, anchor_enemy.1 - anchor_home.1);
     let len = dx.hypot(dz).max(1.0);
-    let fwd = (dx / len, dz / len);
-    let perp = (-dz / len, dx / len);
+    let (fwd, perp) = ((dx / len, dz / len), (-dz / len, dx / len));
 
     let enemy_near_stage = obs
         .enemy_units
@@ -630,7 +669,17 @@ fn micro_creep_staging(
             }
         }
         let facing = angle_between(ground, anchor_enemy);
-        issue_tank_formation(obs, mem, combat_tanks, ground, facing, 5.4, false, false, cmds);
+        // Never turn 180° when staging pulls backward while enemies or shells are nearby!
+        let pulling_back = tank_centroid(combat_tanks).is_some_and(|c| {
+            let d_back = dist(c.0, c.1, home.0, home.1) - dist(ground.0, ground.1, home.0, home.1);
+            d_back > 11.0 && (obs.enemy_units.iter().any(|e| !e.kind.is_air() && dist_sq(e.x, e.z, c.0, c.1) <= 60.0 * 60.0)
+                || mem.heard_noises.iter().any(|n| obs.tick.saturating_sub(n.tick) <= 60 && dist_sq(n.x, n.z, c.0, c.1) <= 60.0 * 60.0))
+        });
+        if pulling_back {
+            issue_short_reverse(obs, mem, combat_tanks, ground, anchor_enemy, cmds);
+        } else {
+            issue_tank_formation(obs, mem, combat_tanks, ground, facing, 5.4, false, false, cmds);
+        }
         issue_focus_fire(obs, mem, combat_tanks, true, cmds);
     } else if combat_tanks.len() >= 10 && !enemy_near_stage && params.flank_share > 0.12 {
         // PROACTIVE STANDING FLANK WING (1v1): pre-position ~35% Hammer wing 24t laterally + 6t

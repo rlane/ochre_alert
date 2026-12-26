@@ -30,9 +30,13 @@ pub fn desired_building(obs: &BotObservation<'_>, mem: &Memory) -> Option<Buildi
         return Some(BuildingKind::Factory);
     }
     let my_tanks = obs.my_units.iter().filter(|u| u.kind == UnitKind::Tank).count();
+    let ally_helipads = obs.ally_buildings.iter().filter(|b| b.kind == BuildingKind::Helipad).count();
+    let team_pad_owner = !mem.is_team_mode
+        || (ally_helipads == 0 && (mem.teammate_rank == 0 || obs.economy.credits >= 2000.0));
     // Strictly air-reactive Helipad (1400 cr): build once Factory is pumping Tanks and enemy air
-    // is active so we counter enemy Helis, fortified Bazookas & spies without hurting Tank mirrors!
+    // is active (in 2v2, only 1 teammate builds it so the partner keeps pure Tank output!).
     let want_air_counter = mem.enemy_air_active(obs.tick)
+        && team_pad_owner
         && my_tanks >= if mem.is_team_mode { 6 } else { 5 }
         && obs.economy.credits >= 1400.0;
     if helipads_n == 0 && want_air_counter && obs.remaining_supply() >= 10 {
@@ -103,13 +107,20 @@ pub fn plan_production(
     let complete_factories = factories.iter().filter(|b| b.is_complete()).count();
     let my_tanks_n = obs.my_units.iter().filter(|u| u.kind == UnitKind::Tank).count();
     let air_active = mem.enemy_air_active(obs.tick);
-    let saving_for_helipad = !mem.is_team_mode && complete_factories >= 1 && helipads.is_empty()
-        && air_active && my_tanks_n >= 8 && mem.base_threat.is_none() && rem_supply >= 12;
+    let ally_helipads = obs.ally_buildings.iter().filter(|b| b.kind == BuildingKind::Helipad).count();
+    let live_enemy_helis = obs.enemy_units.iter().filter(|e| e.kind == UnitKind::Helicopter).count();
+    let want_pad_save = if mem.is_team_mode {
+        mem.teammate_rank == 0 && ally_helipads == 0 && my_tanks_n >= 6
+    } else {
+        my_tanks_n >= 8 || (live_enemy_helis >= 2 && my_tanks_n >= 6)
+    };
+    let saving_for_helipad = want_pad_save && complete_factories >= 1 && helipads.is_empty()
+        && air_active && mem.base_threat.is_none() && rem_supply >= 12;
 
     let mut tank_budget_rem = rem_supply;
     let live_helis = obs.my_units.iter().filter(|u| u.kind == UnitKind::Helicopter).count();
     let mut total_helis = live_helis + helipads.iter().map(|h| h.queue_len).sum::<usize>();
-    let want_helis = if helipads.is_empty() || my_tanks_n < 3 { 0 } else if air_active { if mem.is_team_mode { 2 } else { 3 } } else { 1 };
+    let want_helis = if helipads.is_empty() || my_tanks_n < 3 { 0 } else if air_active { 3 } else { 1 };
     let mut saving_for_heli = false;
     if air_active && total_helis < 2.min(want_helis) {
         if let Some(pad) = helipads.iter().min_by_key(|h| h.queue_len) {
@@ -260,22 +271,30 @@ fn plan_post_factory_barracks(
     }
 
     let air_active = mem.enemy_air_active(obs.tick);
+    let inf_heavy = mem.enemy_inf_heavy(obs.tick);
     let live_air_n = obs.enemy_units.iter().filter(|e| e.kind == UnitKind::Helicopter).count();
-    let base_max_inf = if mem.is_team_mode {
+    let base_max_inf = if mem.is_team_mode && !air_active && !inf_heavy {
         params.inf_screen_target.saturating_sub(1).max(6)
     } else {
         params.inf_screen_target
     };
     let max_inf = if air_active {
-        (base_max_inf + 4).min(if mem.is_team_mode { 11 } else { 13 })
+        (base_max_inf + 4).min(12)
+    } else if inf_heavy {
+        (base_max_inf + 2).min(11)
     } else {
         base_max_inf
     };
-    // Never go blind (0 Inf) or defenseless vs Helicopters: emergency floor bypasses Factory idle reserve!
+    // Keep pure-Tank mirrors lean (2 spotters), but scale Infantry floor up to 4-6 when enemy
+    // fields heavy Bazooka walls or Helicopters so our Tanks always have a screen!
     let emergency_floor = if complete_factories == 0 {
         0
     } else if air_active {
         if live_air_n >= 2 { 6 } else { 5 }
+    } else if inf_heavy && my_tanks_n >= 3 {
+        4
+    } else if my_tanks_n >= 3 {
+        2
     } else {
         1
     };

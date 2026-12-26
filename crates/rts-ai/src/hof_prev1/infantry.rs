@@ -471,25 +471,33 @@ fn micro_combat_screen(
             return;
         }
 
-        // If taking unseen Tank shells without spotting enemy Tanks, push combat Infantry slightly
-        // further forward to sweep enemy HoldFire Forest/Garrison spotters at 6.5t detect radius!
-        let unseen_shells = !obs.enemy_units.iter().any(|e| e.kind == UnitKind::Tank)
-            && mem.heard_noises.iter().any(|n| {
-                n.kind == rts_sim::types::ProjectileKind::TankShell
-                    && tick.saturating_sub(n.tick) <= 60
-                    && dist_sq(n.x, n.z, tank_anchor.0, tank_anchor.1) < 62.0 * 62.0
-            });
-        // Position combat Infantry +14t AHEAD of our Tank line (+6t under air threat so Bazookas
-        // umbrella our Tanks; +22t when sweeping unseen spotters)!
+        // If taking unseen Tank shells or losing Tanks without visible enemy armor nearby
+        // (Artillery / spy-guided fire!), push combat Infantry ahead to sweep enemy Forest/Crops
+        // spotters at 6.5t detect radius!
+        let enemy_tank_near = obs.enemy_units.iter().any(|e| {
+            e.kind == UnitKind::Tank && dist_sq(e.x, e.z, tank_anchor.0, tank_anchor.1) < 52.0 * 52.0
+        });
+        let unseen_shells = !enemy_tank_near
+            && (mem.my_tanks_lost_recent >= 1.2
+                || mem.heard_noises.iter().any(|n| {
+                    n.kind == rts_sim::types::ProjectileKind::TankShell
+                        && tick.saturating_sub(n.tick) <= 60
+                        && dist_sq(n.x, n.z, tank_anchor.0, tank_anchor.1) < 62.0 * 62.0
+                }));
+        let live_enemy_helis = obs.enemy_units.iter().any(|e| e.kind == UnitKind::Helicopter);
+        // Position combat Infantry +16t AHEAD during PincerAssault (scouting Bazookas & screening
+        // Tanks!), +22t when sweeping unseen spies, +8t under live Heli raids, +14t otherwise.
         let screen_pos = if let Some(threat) = mem.base_threat {
             step_toward(threat, home, 12.0)
         } else if let Some(sc) = enemy_scout {
             step_toward((sc.x, sc.z), tank_anchor, 8.0)
         } else {
-            let offset = if mem.mode == StrategyMode::PincerAssault || mem.enemy_air_active(tick) {
-                6.0
-            } else if unseen_shells {
+            let offset = if unseen_shells {
                 22.0
+            } else if mem.mode == StrategyMode::PincerAssault {
+                16.0
+            } else if live_enemy_helis {
+                8.0
             } else {
                 14.0
             };

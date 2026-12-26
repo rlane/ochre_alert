@@ -53,9 +53,10 @@ pub fn micro_helis(obs: &BotObservation<'_>, mem: &mut Memory, cmds: &mut CmdLis
             if mem.can_order(h.id, tick, 22) { focus_groups.entry(tgt_id).or_default().push(h.id); }
             continue;
         }
-        let lat = match ((tick / 180) as usize + active_idx) % 3 { 0 => 0.0, 1 => 22.0, _ => -22.0 };
-        let lead = if mem.mode == StrategyMode::Regroup { 2.0 } else { 15.0 };
-        let patrol = clamp_map(obs, anchor.0 + fwd.0 * lead + right.0 * lat, anchor.1 + fwd.1 * lead + right.1 * lat, 12.0);
+        let lat = match ((tick / 140) as usize + active_idx) % 4 { 0 => 0.0, 1 => 24.0, 2 => -24.0, _ => 14.0 };
+        let lead = if mem.mode == StrategyMode::Regroup { 2.0 } else if ((tick / 140) as usize + active_idx) % 4 == 3 { 24.0 } else { 15.0 };
+        let raw_patrol = clamp_map(obs, anchor.0 + fwd.0 * lead + right.0 * lat, anchor.1 + fwd.1 * lead + right.1 * lat, 12.0);
+        let patrol = super::geom::find_stealth_cover(obs, raw_patrol.0, raw_patrol.1, 12);
         if dist_sq(h.x, h.z, patrol.0, patrol.1) > 14.0 * 14.0 && !h.is_moving() && mem.can_order(h.id, tick, 48) {
             mem.mark_ordered(&[h.id], tick);
             cmds.push((CommandPriority::ArmyMovement, PlayerCommand::Move {
