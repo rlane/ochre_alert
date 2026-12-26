@@ -9,6 +9,7 @@ pub mod apm;
 pub mod competitors;
 pub mod gene;
 pub mod genome;
+pub mod geo;
 #[cfg(feature = "hof_anchors")]
 pub mod hof_prev1;
 #[cfg(feature = "hof_anchors")]
