@@ -1504,7 +1504,10 @@ pub mod benchmark {
         // 3. Explicit wheel depth = 1 -> wide single line; depth = 9 -> single-file column
         let line_pts = world.preview_formation_slots(0, 110.0, 120.0, 110.0, 117.0, 1);
         let (line_lat, line_depth, _, _) = span(&line_pts);
-        assert!(line_depth < 0.1, "depth=1 must be a single rank, got {line_depth:.2}");
+        assert!(
+            line_depth < 0.1,
+            "depth=1 must be a single rank, got {line_depth:.2}"
+        );
         assert!(
             (line_lat - 8.0 * super::archetype_min_spacing(UnitKind::Infantry)).abs() < 0.25,
             "depth=1 must place 9 abreast, got lat={line_lat:.2}"
@@ -1512,7 +1515,10 @@ pub mod benchmark {
 
         let col_pts = world.preview_formation_slots(0, 110.0, 120.0, 110.0, 117.0, 9);
         let (col_lat, col_depth, _, _) = span(&col_pts);
-        assert!(col_lat < 0.1, "depth=9 must be single-file, got lat={col_lat:.2}");
+        assert!(
+            col_lat < 0.1,
+            "depth=9 must be single-file, got lat={col_lat:.2}"
+        );
         assert!(
             (col_depth - 8.0 * super::archetype_row_depth(UnitKind::Infantry)).abs() < 0.25,
             "depth=9 must be 9 deep, got depth={col_depth:.2}"

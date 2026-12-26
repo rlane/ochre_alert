@@ -611,7 +611,10 @@ impl EvalSummary {
         );
         println!(
             "  Tank LOF Blocked (s / %eng)   | {:5.1}s ({:4.1}%)    | {:5.1}s ({:4.1}%)",
-            lof_s_a, lof_pct(lof_s_a, eng_s_a), lof_s_b, lof_pct(lof_s_b, eng_s_b)
+            lof_s_a,
+            lof_pct(lof_s_a, eng_s_a),
+            lof_s_b,
+            lof_pct(lof_s_b, eng_s_b)
         );
         println!(
             "  Spotter Fire (>vision)        | {:4.1}h / {:6.0}d | {:4.1}h / {:6.0}d",
@@ -699,9 +702,7 @@ impl EvalSummary {
         let mut losses: Vec<&MatchReport> = self
             .reports
             .iter()
-            .filter(|r| {
-                r.side_a_won == Some(false) || (r.side_a_won.is_none() && r.score_a < 0.5)
-            })
+            .filter(|r| r.side_a_won == Some(false) || (r.side_a_won.is_none() && r.score_a < 0.5))
             .collect();
         losses.sort_by(|a, b| {
             a.score_a
@@ -709,7 +710,9 @@ impl EvalSummary {
                 .then_with(|| a.duration_sec.total_cmp(&b.duration_sec))
         });
         if !losses.is_empty() {
-            println!("--------------------------------------------------------------------------------");
+            println!(
+                "--------------------------------------------------------------------------------"
+            );
             println!("WORST / FASTEST LOSSES FOR SIDE A (top 3 seeds for `trace --seed <S>`):");
             for r in losses.iter().take(3) {
                 let fac = r
@@ -743,10 +746,7 @@ impl EvalSummary {
                 );
             }
             if dump_losses > 0 {
-                println!(
-                    "WORST LOSS TIMELINES FOR SIDE A (up to {}):",
-                    dump_losses
-                );
+                println!("WORST LOSS TIMELINES FOR SIDE A (up to {}):", dump_losses);
                 for r in losses.into_iter().take(dump_losses) {
                     println!(
                         "  Match seed={} map={} size={}x{} swapped={} dur={:.0}s score_a={:.2} (A bldg_hp={:.0} arm={:.0} vs B bldg_hp={:.0} arm={:.0})",

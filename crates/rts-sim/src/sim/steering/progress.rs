@@ -263,15 +263,16 @@ impl World {
                             });
                         if is_baz_target {
                             let my_team = self.units.team[i];
-                            let target_vis = self.units.index_of(target_id).is_some_and(|ti| {
-                                self.fow.is_unit_visible_to_team(&self.units, ti, my_team)
-                            }) || self.buildings.index_of(target_id).is_some_and(|bi| {
-                                self.fow.is_live_visible(
-                                    my_team,
-                                    self.buildings.pos_x[bi],
-                                    self.buildings.pos_z[bi],
-                                )
-                            });
+                            let target_vis =
+                                self.units.index_of(target_id).is_some_and(|ti| {
+                                    self.fow.is_unit_visible_to_team(&self.units, ti, my_team)
+                                }) || self.buildings.index_of(target_id).is_some_and(|bi| {
+                                    self.fow.is_live_visible(
+                                        my_team,
+                                        self.buildings.pos_x[bi],
+                                        self.buildings.pos_z[bi],
+                                    )
+                                });
                             if target_vis {
                                 (self.vars.weapons.bazooka.range - 3.5).max(16.0)
                             } else {

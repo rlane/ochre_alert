@@ -243,8 +243,7 @@ fn building_repair_rate_35hps_coop_scaling_credit_cost_and_broke_half_speed() {
         w.step();
     }
     let uf_gained = w.buildings.hp[w.buildings.index_of(bid).unwrap()] - hp_before_uf;
-    let expected_uf =
-        defaults().repair.building_per_sec * 1.5 * defaults().repair.under_fire_mult;
+    let expected_uf = defaults().repair.building_per_sec * 1.5 * defaults().repair.under_fire_mult;
     assert!(
         (uf_gained - expected_uf).abs() < 1.0,
         "under-fire building repair should be throttled to {expected_uf:.2} HP/s, got {uf_gained:.2}"

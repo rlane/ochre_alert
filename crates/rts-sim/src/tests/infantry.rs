@@ -602,7 +602,8 @@ fn fortified_only_bazooka_unfortified_ground_infantry_never_fire_bazookas() {
 
         let mut baz_shots = 0usize;
         let mut rifle_shots = 0usize;
-        let wait_ticks = ((defaults().infantry.bazooka_wait * SIM_TICK_HZ as f32) as usize).saturating_sub(2);
+        let wait_ticks =
+            ((defaults().infantry.bazooka_wait * SIM_TICK_HZ as f32) as usize).saturating_sub(2);
         for _ in 0..wait_ticks {
             w.step();
             baz_shots +=
@@ -909,7 +910,8 @@ fn bazooka_range_28_and_unfortified_3s_wait_vs_fortified_0s() {
     w.refresh_spatial_and_fow();
 
     let mut early_baz = 0usize;
-    let wait_ticks = ((defaults().infantry.bazooka_wait * SIM_TICK_HZ as f32) as usize).saturating_sub(2);
+    let wait_ticks =
+        ((defaults().infantry.bazooka_wait * SIM_TICK_HZ as f32) as usize).saturating_sub(2);
     for _ in 0..wait_ticks {
         w.step();
         early_baz +=

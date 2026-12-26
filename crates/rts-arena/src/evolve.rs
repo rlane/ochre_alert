@@ -563,7 +563,12 @@ fn evolve(cfg: &EvolveConfig, entrant: &Entrant, play: &Play) -> Result<String, 
         }
     };
     if gate.accepted() {
-        write_json(&cfg.genome_path.clone().unwrap_or_else(|| id.genome_json_path()), winner)?;
+        write_json(
+            &cfg.genome_path
+                .clone()
+                .unwrap_or_else(|| id.genome_json_path()),
+            winner,
+        )?;
     }
     state.gate = Some(gate);
     write_json(&path, &state)?;
@@ -824,10 +829,30 @@ mod tests {
         );
         // Mode breakdown splits 1v1 and 2v2 cleanly.
         let cases = [
-            Case { opponent: 0, mode: MatchMode::OneVsOne, seed: 1, swapped: false },
-            Case { opponent: 0, mode: MatchMode::OneVsOne, seed: 1, swapped: true },
-            Case { opponent: 0, mode: MatchMode::TwoVsTwo, seed: 2, swapped: false },
-            Case { opponent: 0, mode: MatchMode::TwoVsTwo, seed: 2, swapped: true },
+            Case {
+                opponent: 0,
+                mode: MatchMode::OneVsOne,
+                seed: 1,
+                swapped: false,
+            },
+            Case {
+                opponent: 0,
+                mode: MatchMode::OneVsOne,
+                seed: 1,
+                swapped: true,
+            },
+            Case {
+                opponent: 0,
+                mode: MatchMode::TwoVsTwo,
+                seed: 2,
+                swapped: false,
+            },
+            Case {
+                opponent: 0,
+                mode: MatchMode::TwoVsTwo,
+                seed: 2,
+                swapped: true,
+            },
         ];
         let gm = GateResult::from_cases(&cases, &[0.0, 0.0, 1.0, 1.0], &[1.0, 1.0, 0.0, 1.0]);
         let m1 = gm.mode_1v1.unwrap();

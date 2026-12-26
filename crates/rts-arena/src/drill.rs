@@ -78,12 +78,22 @@ fn run_loop(
     spec_b: &BotSpec,
     team_a_id: u8,
     max_ticks: u32,
-) -> ([CommandRejections; 2], [[u32; 4]; 2], [f32; 2], [[Option<f32>; 2]; 2], [f32; 2]) {
+) -> (
+    [CommandRejections; 2],
+    [[u32; 4]; 2],
+    [f32; 2],
+    [[Option<f32>; 2]; 2],
+    [f32; 2],
+) {
     let mut bots: Vec<Box<dyn CompetitorBot>> = world
         .players
         .iter()
         .map(|p| {
-            let spec = if p.team_id == team_a_id { spec_a } else { spec_b };
+            let spec = if p.team_id == team_a_id {
+                spec_a
+            } else {
+                spec_b
+            };
             spec.instantiate(p.player_id, p.team_id, BotDifficulty::Hard)
         })
         .collect();
@@ -201,7 +211,15 @@ fn build_tank_concave_world(seed: u64) -> World {
     world.players[0].credits = 1000.0;
     world.players[1].credits = 1000.0;
 
-    let spawn_side = |w: &mut World, team: u8, bx: f32, bz: f32, fx: f32, fz: f32, ux: f32, uz: f32, heading: f32| {
+    let spawn_side = |w: &mut World,
+                      team: u8,
+                      bx: f32,
+                      bz: f32,
+                      fx: f32,
+                      fz: f32,
+                      ux: f32,
+                      uz: f32,
+                      heading: f32| {
         let (sbx, sbz) = w.terrain.find_nearest_passable(UnitKind::Tank, bx, bz, 16);
         let (sfx, sfz) = w.terrain.find_nearest_passable(UnitKind::Tank, fx, fz, 16);
         w.spawn_match_building(BuildingKind::Barracks, team, team, sbx, sbz, 1.0);
@@ -217,13 +235,27 @@ fn build_tank_concave_world(seed: u64) -> World {
         for s in [-1.0_f32, 1.0] {
             let ix = ux + s * 10.0;
             let iz = uz + if team == 0 { 8.0 } else { -8.0 };
-            let (px, pz) = w.terrain.find_nearest_passable(UnitKind::Infantry, ix, iz, 12);
+            let (px, pz) = w
+                .terrain
+                .find_nearest_passable(UnitKind::Infantry, ix, iz, 12);
             w.spawn_match_unit(UnitKind::Infantry, team, team, px, pz, heading);
         }
     };
 
-    spawn_side(&mut world, 0, 52.0, 52.0, 64.0, 52.0, 102.0, 102.0, FRAC_PI_4);
-    spawn_side(&mut world, 1, 204.0, 204.0, 192.0, 204.0, 154.0, 154.0, -3.0 * FRAC_PI_4);
+    spawn_side(
+        &mut world, 0, 52.0, 52.0, 64.0, 52.0, 102.0, 102.0, FRAC_PI_4,
+    );
+    spawn_side(
+        &mut world,
+        1,
+        204.0,
+        204.0,
+        192.0,
+        204.0,
+        154.0,
+        154.0,
+        -3.0 * FRAC_PI_4,
+    );
     world.refresh_spatial_and_fow();
     world
 }
@@ -238,23 +270,36 @@ fn build_urban_skirmish_world(seed: u64) -> World {
     world.players[1].credits = 1200.0;
 
     let spawn_side = |w: &mut World, team: u8, anchor: f32, army: f32, heading: f32| {
-        let (sbx, sbz) = w.terrain.find_nearest_passable(UnitKind::Tank, anchor, anchor, 16);
-        let (sfx, sfz) = w.terrain.find_nearest_passable(UnitKind::Tank, anchor + 12.0, anchor, 16);
+        let (sbx, sbz) = w
+            .terrain
+            .find_nearest_passable(UnitKind::Tank, anchor, anchor, 16);
+        let (sfx, sfz) = w
+            .terrain
+            .find_nearest_passable(UnitKind::Tank, anchor + 12.0, anchor, 16);
         w.spawn_match_building(BuildingKind::Barracks, team, team, sbx, sbz, 1.0);
         w.spawn_match_building(BuildingKind::Factory, team, team, sfx, sfz, 1.0);
         for idx in 0..6 {
             let off = (idx as f32 - 2.5) * 3.8;
-            let (px, pz) = w.terrain.find_nearest_passable(UnitKind::Tank, army + off, army, 12);
+            let (px, pz) = w
+                .terrain
+                .find_nearest_passable(UnitKind::Tank, army + off, army, 12);
             w.spawn_match_unit(UnitKind::Tank, team, team, px, pz, heading);
         }
         for idx in 0..8 {
             let off = (idx as f32 - 3.5) * 2.4;
             let fwd = if team == 0 { 8.0 } else { -8.0 };
-            let (px, pz) = w.terrain.find_nearest_passable(UnitKind::Infantry, army + off, army + fwd, 12);
+            let (px, pz) =
+                w.terrain
+                    .find_nearest_passable(UnitKind::Infantry, army + off, army + fwd, 12);
             w.spawn_match_unit(UnitKind::Infantry, team, team, px, pz, heading);
         }
         for idx in 0..2 {
-            let (px, pz) = w.terrain.find_nearest_passable(UnitKind::Engineer, anchor + idx as f32 * 4.0, anchor + 6.0, 12);
+            let (px, pz) = w.terrain.find_nearest_passable(
+                UnitKind::Engineer,
+                anchor + idx as f32 * 4.0,
+                anchor + 6.0,
+                12,
+            );
             w.spawn_match_unit(UnitKind::Engineer, team, team, px, pz, heading);
         }
     };
@@ -411,7 +456,9 @@ pub fn run_drills(spec_a: &BotSpec, spec_b: &BotSpec, scenario: DrillScenario) {
                 r.avg_float, r.peak_apm, r.rejected
             );
         }
-        println!("--------------------------------------------------------------------------------");
+        println!(
+            "--------------------------------------------------------------------------------"
+        );
     }
 
     if matches!(

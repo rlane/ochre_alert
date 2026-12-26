@@ -59,7 +59,10 @@ fn artillery_call_validation_fow_flare_scatter_damage_suppression_and_checkpoint
             .abs()
             < 1e-3
     );
-    assert_eq!(snap.hud[HUD_ARTILLERY_COST], defaults().artillery.cost as u32);
+    assert_eq!(
+        snap.hud[HUD_ARTILLERY_COST],
+        defaults().artillery.cost as u32
+    );
     assert!((f32::from_bits(snap.hud[HUD_SMOKE_COOLDOWN_SEC]) - 0.0).abs() < 1e-6);
     assert_eq!(snap.hud[HUD_SMOKE_CLOUD_COUNT], 0);
     assert!(snap.hud[HUD_FX_EVENT_COUNT] >= 1);
@@ -322,15 +325,16 @@ fn smoke_barrage_cost_cooldown_fow_scatter_timing_zero_damage_duration_and_cap()
     w.local_player_id = 0;
     w.local_team_id = 0;
     snap.write_from_world(&w, 1.0);
-    assert!((f32::from_bits(snap.hud[HUD_SMOKE_COOLDOWN_SEC]) - defaults().smoke.cooldown).abs() < 1e-3);
+    assert!(
+        (f32::from_bits(snap.hud[HUD_SMOKE_COOLDOWN_SEC]) - defaults().smoke.cooldown).abs() < 1e-3
+    );
     assert_eq!(snap.hud[HUD_SMOKE_CLOUD_COUNT], 0);
     assert!(snap.hud[HUD_FX_EVENT_COUNT] >= 1);
     let meta = snap.fx_events[FX_META_PACKED];
     assert_eq!((meta & 0xFF) as u8, FX_KIND_ARTILLERY_FLARE);
     assert_eq!(((meta >> 8) & 0xFF) as u8, 1); // sub_kind = 1 (Smoke)
     assert!(
-        (f32::from_bits(snap.fx_events[FX_END_X]) - defaults().smoke.scatter_visible).abs()
-            < 1e-3
+        (f32::from_bits(snap.fx_events[FX_END_X]) - defaults().smoke.scatter_visible).abs() < 1e-3
     );
     assert!((f32::from_bits(snap.fx_events[FX_END_Y]) - defaults().smoke.delay).abs() < 1e-3);
     assert!((f32::from_bits(snap.fx_events[FX_END_Z]) - 1.0).abs() < 1e-3);

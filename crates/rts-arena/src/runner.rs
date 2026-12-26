@@ -711,8 +711,16 @@ fn team_spawn_anchors(world: &World) -> [(f32, f32); 2] {
         }
     }
     [
-        if cnt[0] > 0 { (sum[0].0 / cnt[0] as f32, sum[0].1 / cnt[0] as f32) } else { (0.0, 0.0) },
-        if cnt[1] > 0 { (sum[1].0 / cnt[1] as f32, sum[1].1 / cnt[1] as f32) } else { (w, h) },
+        if cnt[0] > 0 {
+            (sum[0].0 / cnt[0] as f32, sum[0].1 / cnt[0] as f32)
+        } else {
+            (0.0, 0.0)
+        },
+        if cnt[1] > 0 {
+            (sum[1].0 / cnt[1] as f32, sum[1].1 / cnt[1] as f32)
+        } else {
+            (w, h)
+        },
     ]
 }
 
@@ -747,7 +755,12 @@ fn territory_unit_value(
             continue;
         }
         if let Some(uk) = UnitKind::from_u8(world.units.kind[ui]) {
-            let wt = territory_weight(world.units.pos_x[ui], world.units.pos_z[ui], own_home, enemy_home);
+            let wt = territory_weight(
+                world.units.pos_x[ui],
+                world.units.pos_z[ui],
+                own_home,
+                enemy_home,
+            );
             sum += wt * uk.credit_cost() as f32;
         }
     }
@@ -777,7 +790,9 @@ fn print_ascii_minimap(world: &World, team_a_id: u8, team_b_id: u8) {
         for cx in 0..N {
             let tx = (cx * w + w / 2) / N;
             let tz = (cz * h + h / 2) / N;
-            let cell = world.terrain.cell_at(tx.min(w - 1) as u32, tz.min(h - 1) as u32);
+            let cell = world
+                .terrain
+                .cell_at(tx.min(w - 1) as u32, tz.min(h - 1) as u32);
             grid[cz][cx] = match cell {
                 rts_sim::types::TerrainCell::Water => '~',
                 rts_sim::types::TerrainCell::Forest => '^',
@@ -786,7 +801,12 @@ fn print_ascii_minimap(world: &World, team_a_id: u8, team_b_id: u8) {
             };
         }
     }
-    let set = |grid: &mut [[char; N]; N], prio: &mut [[u8; N]; N], cx: usize, cz: usize, p: u8, ch: char| {
+    let set = |grid: &mut [[char; N]; N],
+               prio: &mut [[u8; N]; N],
+               cx: usize,
+               cz: usize,
+               p: u8,
+               ch: char| {
         if p > prio[cz][cx] {
             prio[cz][cx] = p;
             grid[cz][cx] = ch;
@@ -803,7 +823,13 @@ fn print_ascii_minimap(world: &World, team_a_id: u8, team_b_id: u8) {
         let t = world.buildings.team[bi];
         let (p, ch) = match bk {
             BuildingKind::OilDerrick => {
-                let c = if t == team_a_id { 'D' } else if t == team_b_id { 'd' } else { 'o' };
+                let c = if t == team_a_id {
+                    'D'
+                } else if t == team_b_id {
+                    'd'
+                } else {
+                    'o'
+                };
                 (2, c)
             }
             BuildingKind::Factory => (3, if t == team_a_id { 'F' } else { 'f' }),
@@ -1151,8 +1177,18 @@ pub fn run_trace_match(
             if sec_u > 0 && sec_u.is_multiple_of(step_sec) {
                 let pa = capture_timeline(&world, team_a_id, sec_u);
                 let pb = capture_timeline(&world, team_b_id, sec_u);
-                let ta_pres = territory_unit_value(&world, team_a_id, home[team_a_id as usize], home[team_b_id as usize]);
-                let tb_pres = territory_unit_value(&world, team_b_id, home[team_b_id as usize], home[team_a_id as usize]);
+                let ta_pres = territory_unit_value(
+                    &world,
+                    team_a_id,
+                    home[team_a_id as usize],
+                    home[team_b_id as usize],
+                );
+                let tb_pres = territory_unit_value(
+                    &world,
+                    team_b_id,
+                    home[team_b_id as usize],
+                    home[team_a_id as usize],
+                );
                 let spread = |tid: u8| -> f32 {
                     let pts: Vec<(f32, f32)> = (0..world.units.len())
                         .filter(|&ui| {
@@ -1233,14 +1269,32 @@ pub fn run_trace_match(
     );
     let ta_idx = team_a_id as usize;
     let tb_idx = team_b_id as usize;
-    let avg_terr = |t: usize| if territory_samples > 0 { territory_presence_sum[t] / territory_samples as f32 } else { 0.0 };
+    let avg_terr = |t: usize| {
+        if territory_samples > 0 {
+            territory_presence_sum[t] / territory_samples as f32
+        } else {
+            0.0
+        }
+    };
     let flank_pct = |t: usize| {
-        let tot = world.counters.tank_dmg_front[t] + world.counters.tank_dmg_side[t] + world.counters.tank_dmg_rear[t];
-        if tot > 0.0 { (world.counters.tank_dmg_side[t] + world.counters.tank_dmg_rear[t]) * 100.0 / tot } else { 0.0 }
+        let tot = world.counters.tank_dmg_front[t]
+            + world.counters.tank_dmg_side[t]
+            + world.counters.tank_dmg_rear[t];
+        if tot > 0.0 {
+            (world.counters.tank_dmg_side[t] + world.counters.tank_dmg_rear[t]) * 100.0 / tot
+        } else {
+            0.0
+        }
     };
     let rear_pct = |t: usize| {
-        let tot = world.counters.tank_dmg_front[t] + world.counters.tank_dmg_side[t] + world.counters.tank_dmg_rear[t];
-        if tot > 0.0 { world.counters.tank_dmg_rear[t] * 100.0 / tot } else { 0.0 }
+        let tot = world.counters.tank_dmg_front[t]
+            + world.counters.tank_dmg_side[t]
+            + world.counters.tank_dmg_rear[t];
+        if tot > 0.0 {
+            world.counters.tank_dmg_rear[t] * 100.0 / tot
+        } else {
+            0.0
+        }
     };
     let lof_stats = |t: usize| {
         let eng = world.counters.tank_engaged_ticks[t] as f32 * SIM_TICK_DT;
@@ -1256,8 +1310,15 @@ pub fn run_trace_match(
     let (lof_b, lof_pb) = lof_stats(tb_idx);
     println!("--------------------------------------------------------------------------------");
     println!("SPATIAL & COMBAT:");
-    println!("  Derricks stolen: A={} B={}", derricks_stolen[ta_idx], derricks_stolen[tb_idx]);
-    println!("  Avg territory presence (fwd): A={:.0} cr | B={:.0} cr", avg_terr(ta_idx), avg_terr(tb_idx));
+    println!(
+        "  Derricks stolen: A={} B={}",
+        derricks_stolen[ta_idx], derricks_stolen[tb_idx]
+    );
+    println!(
+        "  Avg territory presence (fwd): A={:.0} cr | B={:.0} cr",
+        avg_terr(ta_idx),
+        avg_terr(tb_idx)
+    );
     println!(
         "  Tank dmg taken F/S/R: A={:.0}/{:.0}/{:.0} ({:.1}% flank / {:.1}% rear) | B={:.0}/{:.0}/{:.0} ({:.1}% flank / {:.1}% rear)",
         world.counters.tank_dmg_front[ta_idx], world.counters.tank_dmg_side[ta_idx], world.counters.tank_dmg_rear[ta_idx], flank_pct(ta_idx), rear_pct(ta_idx),
@@ -1269,8 +1330,10 @@ pub fn run_trace_match(
     );
     println!(
         "  Spotter-assisted fire (>vision): A={} hits ({:.0} dmg) | B={} hits ({:.0} dmg)",
-        world.counters.spotter_assisted_hits[ta_idx], world.counters.spotter_assisted_dmg[ta_idx],
-        world.counters.spotter_assisted_hits[tb_idx], world.counters.spotter_assisted_dmg[tb_idx],
+        world.counters.spotter_assisted_hits[ta_idx],
+        world.counters.spotter_assisted_dmg[ta_idx],
+        world.counters.spotter_assisted_hits[tb_idx],
+        world.counters.spotter_assisted_dmg[tb_idx],
     );
     println!(
         "  Rejected A (tot={}): BldInv={} BldFail={} Q={} Bar={} Scr={} Tgt={} Tog={} NoU={} Png={}",
@@ -1374,7 +1437,8 @@ pub(crate) fn audit_and_apply_command(
                 let team = world.player_state(*player_id).map_or(0, |p| p.team_id);
                 let cx = x.clamp(4.0, world.terrain.width as f32 - 4.0);
                 let cz = z.clamp(4.0, world.terrain.height as f32 - 4.0);
-                if !kind.is_production() || !world.can_place_building_at_for_team(*kind, cx, cz, team)
+                if !kind.is_production()
+                    || !world.can_place_building_at_for_team(*kind, cx, cz, team)
                 {
                     rej.build_invalid += 1;
                 }
@@ -1609,7 +1673,9 @@ mod tests {
 
     #[test]
     fn audit_and_apply_command_classifies_rejected_and_wasted_commands() {
-        use super::{audit_and_apply_command, CommandRejections, MapId, MatchConfig, PlayerCommand, World};
+        use super::{
+            audit_and_apply_command, CommandRejections, MapId, MatchConfig, PlayerCommand, World,
+        };
         use rts_sim::types::{BuildingKind, UnitKind};
 
         let mut cfg = MatchConfig::symmetric_sized(101, 2, 2, 256, 256);

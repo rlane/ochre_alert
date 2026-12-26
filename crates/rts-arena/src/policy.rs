@@ -4,11 +4,11 @@ use std::fs;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use rts_ai::gene::{Gene, GenomeFile};
 #[cfg(feature = "exploiters")]
 use rts_ai::competitors::{shipped_genome, EvolvableBot};
 #[cfg(feature = "exploiters")]
 use rts_ai::gene::default_genome;
+use rts_ai::gene::{Gene, GenomeFile};
 use rts_ai::{BotDifficulty, CompetitorBot, CompetitorId};
 
 #[cfg(feature = "exploiters")]
@@ -154,7 +154,9 @@ impl EvolvableTarget {
 
     pub fn genome_json_path(self) -> PathBuf {
         match self {
-            Self::Competitor(id) => format!("crates/rts-ai/src/competitors/{}/genome.json", id.as_str()).into(),
+            Self::Competitor(id) => {
+                format!("crates/rts-ai/src/competitors/{}/genome.json", id.as_str()).into()
+            }
             #[cfg(feature = "exploiters")]
             Self::ExploiterFlanker => "crates/rts-ai/src/exploiters/flanker/genome.json".into(),
             #[cfg(feature = "exploiters")]
@@ -186,15 +188,35 @@ impl EvolvableTarget {
         match self {
             Self::Competitor(id) => BotSpec::Evolved { id, genome, label },
             #[cfg(feature = "exploiters")]
-            Self::ExploiterFlanker => BotSpec::EvolvedExploiter { kind: ExploiterKind::Flanker, genome, label },
+            Self::ExploiterFlanker => BotSpec::EvolvedExploiter {
+                kind: ExploiterKind::Flanker,
+                genome,
+                label,
+            },
             #[cfg(feature = "exploiters")]
-            Self::ExploiterAmbush => BotSpec::EvolvedExploiter { kind: ExploiterKind::Ambush, genome, label },
+            Self::ExploiterAmbush => BotSpec::EvolvedExploiter {
+                kind: ExploiterKind::Ambush,
+                genome,
+                label,
+            },
             #[cfg(feature = "exploiters")]
-            Self::ExploiterRush => BotSpec::EvolvedExploiter { kind: ExploiterKind::Rush, genome, label },
+            Self::ExploiterRush => BotSpec::EvolvedExploiter {
+                kind: ExploiterKind::Rush,
+                genome,
+                label,
+            },
             #[cfg(feature = "exploiters")]
-            Self::ExploiterUrban => BotSpec::EvolvedExploiter { kind: ExploiterKind::Urban, genome, label },
+            Self::ExploiterUrban => BotSpec::EvolvedExploiter {
+                kind: ExploiterKind::Urban,
+                genome,
+                label,
+            },
             #[cfg(feature = "exploiters")]
-            Self::ExploiterGreed => BotSpec::EvolvedExploiter { kind: ExploiterKind::Greed, genome, label },
+            Self::ExploiterGreed => BotSpec::EvolvedExploiter {
+                kind: ExploiterKind::Greed,
+                genome,
+                label,
+            },
         }
     }
 }
@@ -416,31 +438,29 @@ impl BotSpec {
             )),
             #[cfg(feature = "exploiters")]
             Self::EvolvedExploiter { kind, genome, .. } => match kind {
-                ExploiterKind::Flanker => Box::new(
-                    rts_ai::exploiters::flanker::Competitor::from_genome(
+                ExploiterKind::Flanker => {
+                    Box::new(rts_ai::exploiters::flanker::Competitor::from_genome(
                         player_id, team_id, difficulty, genome,
-                    ),
-                ),
-                ExploiterKind::Ambush => Box::new(
-                    rts_ai::exploiters::ambush::Competitor::from_genome(
+                    ))
+                }
+                ExploiterKind::Ambush => {
+                    Box::new(rts_ai::exploiters::ambush::Competitor::from_genome(
                         player_id, team_id, difficulty, genome,
-                    ),
-                ),
-                ExploiterKind::Rush => Box::new(
-                    rts_ai::exploiters::rush::Competitor::from_genome(
+                    ))
+                }
+                ExploiterKind::Rush => Box::new(rts_ai::exploiters::rush::Competitor::from_genome(
+                    player_id, team_id, difficulty, genome,
+                )),
+                ExploiterKind::Urban => {
+                    Box::new(rts_ai::exploiters::urban::Competitor::from_genome(
                         player_id, team_id, difficulty, genome,
-                    ),
-                ),
-                ExploiterKind::Urban => Box::new(
-                    rts_ai::exploiters::urban::Competitor::from_genome(
+                    ))
+                }
+                ExploiterKind::Greed => {
+                    Box::new(rts_ai::exploiters::greed::Competitor::from_genome(
                         player_id, team_id, difficulty, genome,
-                    ),
-                ),
-                ExploiterKind::Greed => Box::new(
-                    rts_ai::exploiters::greed::Competitor::from_genome(
-                        player_id, team_id, difficulty, genome,
-                    ),
-                ),
+                    ))
+                }
             },
             #[cfg(not(feature = "exploiters"))]
             Self::ExploiterFlanker
@@ -478,11 +498,20 @@ mod tests {
                 assert!((parsed.income_multiplier() - 1.0).abs() < 1e-5);
             }
         }
-        for spec in ["hof:boss", "hof:prev1_boost", "hof:prev1+20", "hof_boss", "hof_prev1_boost"] {
+        for spec in [
+            "hof:boss",
+            "hof:prev1_boost",
+            "hof:prev1+20",
+            "hof_boss",
+            "hof_prev1_boost",
+        ] {
             let parsed = BotSpec::parse(spec).unwrap();
             assert_eq!(parsed.label(), "hof_boss");
             assert!((parsed.income_multiplier() - 1.20).abs() < 1e-5);
-            assert_eq!(parsed.instantiate(0, 0, BotDifficulty::Hard).id(), "hof_r21_carbon");
+            assert_eq!(
+                parsed.instantiate(0, 0, BotDifficulty::Hard).id(),
+                "hof_r21_carbon"
+            );
         }
     }
 
@@ -507,8 +536,14 @@ mod tests {
     #[test]
     fn exploiter_specs_parse_and_labels_match_bot_ids() {
         for (specs, label) in [
-            (["exp:flanker", "exploiter:flanker", "exp_flanker"], "exp_flanker"),
-            (["exp:ambush", "exploiter:ambush", "exp_ambush"], "exp_ambush"),
+            (
+                ["exp:flanker", "exploiter:flanker", "exp_flanker"],
+                "exp_flanker",
+            ),
+            (
+                ["exp:ambush", "exploiter:ambush", "exp_ambush"],
+                "exp_ambush",
+            ),
             (["exp:rush", "exploiter:rush", "exp_rush"], "exp_rush"),
             (["exp:urban", "exploiter:urban", "exp_urban"], "exp_urban"),
             (["exp:greed", "exploiter:greed", "exp_greed"], "exp_greed"),
@@ -520,11 +555,20 @@ mod tests {
                 assert!((parsed.income_multiplier() - 1.10).abs() < 1e-5);
             }
         }
-        for spec in ["hof:boss", "hof:prev1_boost", "hof:prev1+20", "hof_boss", "hof_prev1_boost"] {
+        for spec in [
+            "hof:boss",
+            "hof:prev1_boost",
+            "hof:prev1+20",
+            "hof_boss",
+            "hof_prev1_boost",
+        ] {
             let parsed = BotSpec::parse(spec).unwrap();
             assert_eq!(parsed.label(), "hof_boss");
             assert!((parsed.income_multiplier() - 1.20).abs() < 1e-5);
-            assert_eq!(parsed.instantiate(0, 0, BotDifficulty::Hard).id(), "hof_r21_carbon");
+            assert_eq!(
+                parsed.instantiate(0, 0, BotDifficulty::Hard).id(),
+                "hof_r21_carbon"
+            );
         }
     }
 

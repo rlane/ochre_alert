@@ -890,7 +890,10 @@ mod tests {
             &names("bot:opus_med,bot:sonnet_high,bot:neon_high"),
         );
         let labels = |e: &Entrant| e.opponents.iter().map(BotSpec::label).collect::<Vec<_>>();
-        assert_eq!(entrants[0].bot, EvolvableTarget::Competitor(CompetitorId::SonnetHigh));
+        assert_eq!(
+            entrants[0].bot,
+            EvolvableTarget::Competitor(CompetitorId::SonnetHigh)
+        );
         assert_eq!(labels(&entrants[0]), ["opus_med", "neon_high"]);
         assert_eq!(labels(&entrants[1]), ["sonnet_high", "neon_high"]);
 
