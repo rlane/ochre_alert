@@ -69,14 +69,50 @@ function cart(s: Sketch, cloth: number): void {
   s.parasol([-0.1, 1.76, -0.1], 1.02, 0.38, [cloth, BONE]);
 }
 
+/** Draws a jittered honeycomb of dried-clay cracks inside the given inclusion test. */
+function crackedClay(
+  s: Sketch,
+  size: number,
+  maxRow: number,
+  maxCol: number,
+  inside: (x: number, z: number) => number,
+  seed: number,
+  color = 0x7d5a34,
+  width = 0.028
+): void {
+  const lines: [number, number, number, number][] = [];
+  const done = new Set<string>();
+  const corner = (x: number, z: number): [number, number] => {
+    const j = Math.sin(Math.round(x * 50) * 12.9 + Math.round(z * 50) * 78.2 + seed) * 43758.5;
+    const f = j - Math.floor(j);
+    return [x + (f - 0.5) * size * 0.88, z + (((f * 7) % 1) - 0.5) * size * 0.88];
+  };
+  for (let row = -maxRow; row <= maxRow; row++) for (let col = -maxCol; col <= maxCol; col++) {
+    const [cx, cz] = [(col + (row % 2 ? 0.5 : 0)) * size * 1.732, row * size * 1.5];
+    for (let i = 0; i < 6; i++) {
+      const at = (k: number): [number, number] => [cx + Math.sin((k * Math.PI) / 3) * size, cz + Math.cos((k * Math.PI) / 3) * size];
+      const [a, b] = [at(i), at(i + 1)];
+      const mid = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
+      const key = mid.map((v) => Math.round(v * 50)).join();
+      const out = inside(mid[0], mid[1]);
+      if (done.has(key) || out > 1) continue;
+      done.add(key);
+      const [p, q] = [corner(...a), corner(...b)];
+      if (random(done.size + seed * 17) > out * 0.75 - 0.2) lines.push([...p, ...q]);
+    }
+  }
+  s.cracks(color, lines, width, 0.8);
+}
+
 export const DESERT_DECOR: readonly DecorDesign[] = [
   {
     id: 'sand-drift',
+    family: 'sand-drift',
     name: 'Crescent dune',
     layer: 'ground',
     halfSize: [2.6, 3.1],
     near: ['open', 'house', 'road'],
-    weight: 1.8,
+    weight: 0.65,
     turn: 'fixed',
     draw(s) {
       const crescent = (cx: number, cz: number, k: number) => {
@@ -94,48 +130,125 @@ export const DESERT_DECOR: readonly DecorDesign[] = [
     },
   },
   {
+    id: 'sand-drift-b',
+    family: 'sand-drift',
+    name: 'Wind-rippled ridge',
+    layer: 'ground',
+    halfSize: [3.3, 2.3],
+    near: ['open', 'house', 'road'],
+    weight: 0.6,
+    turn: 'fixed',
+    draw(s) {
+      // Sweeping gently curved sand ridge with parallel wind-ripple ribs trailing behind
+      const ridge = (cx: number, cz: number, len: number, curve: number, w: number) => {
+        const line = (dx: number) => Array.from({ length: 13 }, (_, i): [number, number] => {
+          const t = i / 12 - 0.5;
+          return [cx + (0.25 - t * t) * curve + t * len * 0.22 + dx, cz + t * len];
+        });
+        s.track(SAND_SHADE, line(w * 0.24), w * 1.0, 0.72);
+        s.track(SAND_LIGHT, line(-w * 0.22), w * 1.12, 0.94);
+        s.track(0xe6c68e, line(0), w * 0.26, 0.9);
+      };
+      ridge(-0.45, 0.0, 3.9, 1.35, 0.98);
+      ridge(1.15, -0.4, 2.6, 0.85, 0.66);
+      ridge(-1.85, 0.5, 2.1, 0.65, 0.56);
+    },
+  },
+  {
+    id: 'sand-drift-c',
+    family: 'sand-drift',
+    name: 'Twin barchan dunes',
+    layer: 'ground',
+    halfSize: [3.1, 2.7],
+    near: ['open', 'house', 'road'],
+    weight: 0.55,
+    turn: 'fixed',
+    draw(s) {
+      s.patch(0xd7b377, [2.8, 2.2], [-0.2, 0.1], 0.45, 0.25, 63, 0.4);
+      const crescent = (cx: number, cz: number, k: number, span: number) => {
+        const arc = (r: number, dx: number) => Array.from({ length: 13 }, (_, i): [number, number] => {
+          const a = -span + (i / 12) * span * 2;
+          return [cx + (Math.cos(a) * r + dx) * k, cz + Math.sin(a) * r * 1.1 * k];
+        });
+        s.track(SAND_SHADE, arc(1.65, 0.18), 0.95 * k, 0.74);
+        s.track(SAND_LIGHT, arc(1.5, -0.24), 1.1 * k, 0.94);
+        s.track(0xe4c288, arc(1.58, -0.02), 0.26 * k, 0.9);
+      };
+      crescent(-1.25, 0.75, 0.88, 1.25);
+      crescent(0.85, -0.85, 0.92, 1.3);
+      for (const [x, z, i] of [[-0.2, 1.7, 1], [1.9, -1.65, 2], [-1.9, -0.6, 3]] as const) {
+        s.tuft(DRY, 2.4 * FT, [x, 0, z], 5, i + 77);
+      }
+    },
+  },
+  {
     id: 'clay-pan',
+    family: 'clay-pan',
     name: 'Cracked clay pan',
     layer: 'ground',
     halfSize: [3.1, 2.4],
     near: ['open'],
-    weight: 1.5,
+    weight: 0.55,
     draw(s) {
       s.patch(0xdcc7a0, [3.2, 2.5], [0, 0], 0.95, 0.75, 41, 0.25);
       s.patch(0xc7a97c, [1.7, 1.2], [0.2, 0], 0.6, 0.3, 42);
-      // Edges of a jittered honeycomb, each drawn once
-      const size = 0.19;
-      const lines: [number, number, number, number][] = [];
-      const done = new Set<string>();
-      const corner = (x: number, z: number): [number, number] => {
-        const j = Math.sin(Math.round(x * 50) * 12.9 + Math.round(z * 50) * 78.2) * 43758.5;
-        const f = j - Math.floor(j);
-        return [x + (f - 0.5) * 0.17, z + (((f * 7) % 1) - 0.5) * 0.17];
-      };
-      for (let row = -8; row <= 8; row++) for (let col = -9; col <= 9; col++) {
-        const [cx, cz] = [(col + (row % 2 ? 0.5 : 0)) * size * 1.732, row * size * 1.5];
-        for (let i = 0; i < 6; i++) {
-          const at = (k: number): [number, number] => [cx + Math.sin((k * Math.PI) / 3) * size, cz + Math.cos((k * Math.PI) / 3) * size];
-          const [a, b] = [at(i), at(i + 1)];
-          const mid = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
-          const key = mid.map((v) => Math.round(v * 50)).join();
-          const out = Math.hypot(mid[0] / 2.45, mid[1] / 1.9);
-          if (done.has(key) || out > 1) continue;
-          done.add(key);
-          const [p, q] = [corner(...a), corner(...b)];
-          if (random(done.size) > out * 0.75 - 0.2) lines.push([...p, ...q]);
-        }
-      }
-      s.cracks(0x7d5a34, lines, 0.028, 0.8);
+      crackedClay(s, 0.19, 8, 9, (x, z) => Math.hypot(x / 2.45, z / 1.9), 0);
+    },
+  },
+  {
+    id: 'clay-pan-b',
+    family: 'clay-pan',
+    name: 'Alkali flat',
+    layer: 'ground',
+    halfSize: [3.8, 1.9],
+    near: ['open'],
+    weight: 0.5,
+    draw(s) {
+      // Long sun-bleached playa strip with wider mud plates and dry rim pebbles
+      s.patch(0xe4d4b2, [3.9, 1.95], [0, 0], 0.94, 0.74, 71, 0.28);
+      s.patch(0xcfb284, [2.6, 1.05], [-0.25, 0.05], 0.62, 0.32, 73, 0.3);
+      crackedClay(s, 0.25, 6, 9, (x, z) => Math.hypot(x / 3.15, z / 1.45), 11, 0x745330, 0.032);
+      spread(14, 3.2, 19).forEach(([x, z, k], i) => {
+        if (Math.hypot(x / 2.6, z / 1.2) < 0.85) return;
+        const r = (1.1 + k * 2.2) * FT;
+        s.pebble(i % 2 ? LIME_SHADE : ROCK, [r * 1.3, r * 0.65, r], [x, 0, z * 0.48], i + 40);
+      });
+    },
+  },
+  {
+    id: 'clay-pan-c',
+    family: 'clay-pan',
+    name: 'Twin baked pools',
+    layer: 'ground',
+    halfSize: [2.9, 2.7],
+    near: ['open'],
+    weight: 0.45,
+    draw(s) {
+      // Two overlapping irregular dried-up mud pools with denser fine cracks
+      s.patch(0xd8c196, [2.1, 1.8], [-0.75, 0.55], 0.94, 0.72, 79, 0.28);
+      s.patch(0xdcc8a2, [1.75, 1.55], [1.05, -0.75], 0.94, 0.72, 83, 0.28);
+      s.patch(0xc29e6c, [1.2, 0.95], [-0.8, 0.55], 0.62, 0.32, 89);
+      s.patch(0xc8a676, [0.95, 0.8], [1.1, -0.75], 0.58, 0.32, 97);
+      crackedClay(
+        s,
+        0.165,
+        9,
+        10,
+        (x, z) => Math.min(Math.hypot((x + 0.75) / 1.65, (z - 0.55) / 1.38), Math.hypot((x - 1.05) / 1.38, (z + 0.75) / 1.18)),
+        23,
+        0x7a5632,
+        0.024
+      );
     },
   },
   {
     id: 'gravel',
+    family: 'gravel',
     name: 'Stony ground',
     layer: 'ground',
     halfSize: [2.7, 2.1],
     near: ['open', 'road', 'house'],
-    weight: 2,
+    weight: 0.72,
     draw(s) {
       s.patch(0xa98760, [2.9, 2.2], [0, 0], 0.75, 0.4, 44, 0.4);
       s.patch(0x94714a, [1.3, 0.8], [-0.6, 0.2], 0.6, 0.3, 45, 0.4);
@@ -144,6 +257,57 @@ export const DESERT_DECOR: readonly DecorDesign[] = [
         s.pebble([ROCK, ROCK_DARK, LIME_SHADE][i % 3], [r * 1.3, r * 0.7, r], [x, 0, z * 0.75], i);
       });
       spread(16, 2.1, 8).forEach(([x, z], i) => s.tuft(DRY, 2.6 * FT, [x, 0, z * 0.75], 6, i));
+    },
+  },
+  {
+    id: 'gravel-b',
+    family: 'gravel',
+    name: 'Rocky scree strip',
+    layer: 'ground',
+    halfSize: [3.5, 1.7],
+    near: ['open', 'road', 'house'],
+    weight: 0.68,
+    draw(s) {
+      // Elongated desert pavement with low limestone boulders anchoring one flank
+      s.patch(0xa48058, [3.6, 1.75], [0, 0], 0.76, 0.42, 62, 0.4);
+      s.patch(0x8e6b46, [2.1, 0.75], [0.5, -0.2], 0.62, 0.32, 64, 0.38);
+      for (const [x, z, w, h, c] of [[-1.6, -0.35, 0.56, 0.24, ROCK], [-1.25, -0.1, 0.34, 0.16, LIME_SHADE], [1.45, 0.32, 0.5, 0.22, ROCK_DARK], [0.25, -0.5, 0.38, 0.18, LIMESTONE]] as const) {
+        s.lump(c, [w, h, w * 0.82], [x, 0, z], x * 2 + z);
+      }
+      spread(72, 3.0, 17).forEach(([x, z, k], i) => {
+        const r = (1 + k * k * k * 3.8) * FT;
+        s.pebble([ROCK_DARK, ROCK, LIME_SHADE][i % 3], [r * 1.35, r * 0.68, r], [x, 0, z * 0.45], i + 30);
+      });
+      spread(12, 2.8, 22).forEach(([x, z], i) => s.tuft(DRY, 2.5 * FT, [x, 0, z * 0.46], 5, i + 50));
+    },
+  },
+  {
+    id: 'gravel-c',
+    family: 'gravel',
+    name: 'Boulder scree',
+    layer: 'ground',
+    halfSize: [2.5, 2.5],
+    near: ['open', 'road', 'house'],
+    weight: 0.6,
+    draw(s) {
+      // Twin-lobed rocky patch with clustered angular desert stones and hardy dry scrub
+      s.patch(0xb29068, [2.2, 1.9], [-0.45, 0.45], 0.74, 0.42, 68, 0.4);
+      s.patch(0x9a7852, [1.8, 1.6], [0.75, -0.55], 0.7, 0.38, 70, 0.42);
+      for (const [x, z, w, h, c] of [
+        [-0.75, 0.5, 0.62, 0.28, ROCK],
+        [-0.35, 0.78, 0.38, 0.18, LIMESTONE],
+        [-1.1, 0.22, 0.34, 0.16, ROCK_DARK],
+        [0.9, -0.6, 0.54, 0.24, ROCK_DARK],
+        [1.22, -0.35, 0.32, 0.16, LIME_SHADE],
+        [0.2, -1.2, 0.36, 0.18, ROCK],
+      ] as const) {
+        s.lump(c, [w, h, w * 0.85], [x, 0, z], x * 3 - z);
+      }
+      spread(56, 2.1, 29).forEach(([x, z, k], i) => {
+        const r = (1.1 + k * k * 3.2) * FT;
+        s.pebble([ROCK, LIME_SHADE, ROCK_DARK][i % 3], [r * 1.25, r * 0.7, r], [x, 0, z * 0.9], i + 80);
+      });
+      spread(14, 1.95, 33).forEach(([x, z], i) => s.tuft(i % 3 ? DRY : 0x8e9148, 2.8 * FT, [x, 0, z * 0.9], 6, i + 110));
     },
   },
   {

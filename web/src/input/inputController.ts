@@ -15,6 +15,7 @@ import {
   isCivilian,
 } from '../bridge/abi';
 import { buildingCost, vars } from '../bridge/gameVars';
+import { selectedFormationBounds } from '../bridge/formationMemory';
 import { footprintOf, roofHeightOf } from '../bridge/looks';
 import { isProductionBuilding } from '../bridge/production';
 import { heliPassengers } from '../bridge/records';
@@ -88,6 +89,7 @@ export class InputController {
     x1: 0,
     z1: 0,
     unitCount: 0,
+    depth: 0,
   };
 
   public readonly buildGhost: BuildGhostState = {
@@ -431,8 +433,36 @@ export class InputController {
     e.preventDefault();
   };
 
+  private adjustFormationDepth(delta: number): void {
+    const { maxGroup, defaultDepth } = selectedFormationBounds(this.sim);
+    const cur = this.formationPreview.depth > 0 ? this.formationPreview.depth : defaultDepth;
+    this.formationPreview.depth = Math.max(1, Math.min(maxGroup, cur + delta));
+  }
+
   private readonly onKeyDown = (e: KeyboardEvent): void => {
     if (this.callbacks.isModalOpen?.() || this.isTypingInInput(e)) return;
+    if (this.isRightDragging && this.formationPreview.active) {
+      if (
+        e.code === 'KeyE' ||
+        e.code === 'Equal' ||
+        e.code === 'BracketRight' ||
+        e.code === 'NumpadAdd'
+      ) {
+        e.preventDefault();
+        this.adjustFormationDepth(1);
+        return;
+      }
+      if (
+        e.code === 'KeyQ' ||
+        e.code === 'Minus' ||
+        e.code === 'BracketLeft' ||
+        e.code === 'NumpadSubtract'
+      ) {
+        e.preventDefault();
+        this.adjustFormationDepth(-1);
+        return;
+      }
+    }
     this.keysDown.add(e.code);
     // Some keyboards have the slash on a digit.
     const digit = e.key === '/' ? undefined : /^Digit([1-9])$/.exec(e.code)?.[1];
@@ -527,6 +557,14 @@ export class InputController {
   private readonly onWheel = (e: WheelEvent): void => {
     if (this.callbacks.isModalOpen?.()) return;
     e.preventDefault();
+    if (this.isRightDragging && this.formationPreview.active) {
+      if (e.deltaY < 0) {
+        this.adjustFormationDepth(1);
+      } else if (e.deltaY > 0) {
+        this.adjustFormationDepth(-1);
+      }
+      return;
+    }
     const rect = this.canvas.getBoundingClientRect();
     this.isoCamera.zoomAtCursor(e.deltaY, e.clientX, e.clientY, rect);
   };
@@ -654,6 +692,13 @@ export class InputController {
         return;
       }
 
+      const unitIds = this.sim.selection.unitIds();
+      const { maxGroup, defaultDepth } = selectedFormationBounds(this.sim);
+      const remembered = this.sim.commands.formationMemory.lookup(unitIds);
+      const initialDepth = remembered
+        ? Math.max(1, Math.min(maxGroup, remembered.depth))
+        : defaultDepth;
+
       this.isRightDragging = true;
       this.rightShiftQueued = e.shiftKey;
       this.formationPreview.active = true;
@@ -662,6 +707,7 @@ export class InputController {
       this.formationPreview.x1 = this.groundHit.x;
       this.formationPreview.z1 = this.groundHit.z;
       this.formationPreview.unitCount = this.sim.selection.count;
+      this.formationPreview.depth = initialDepth;
     }
   };
 
@@ -767,7 +813,7 @@ export class InputController {
       this.isRightDragging = false;
       const p = this.formationPreview;
       if (p.active) {
-        this.sim.commands.formationLine(p.x0, p.z0, p.x1, p.z1, this.rightShiftQueued);
+        this.sim.commands.formationLine(p.x0, p.z0, p.x1, p.z1, this.rightShiftQueued, p.depth);
         this.callbacks.onOrderRipple?.(p.x0, p.z0, false);
         p.active = false;
       }

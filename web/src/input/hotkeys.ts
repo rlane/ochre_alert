@@ -91,13 +91,19 @@ const TRAIN_ACTIONS: Action[] = PRODUCTION_KEYS.map((key, slot) => ({
       const unit = unitInSlot(ctx, slot)!;
       return `${UNIT_NAMES[unit]} ($${unitVars(unit).cost})`;
     },
+    title: 'Queue 1 unit · Shift: queue 5',
     isShown: (ctx) => unitInSlot(ctx, slot) !== undefined,
     isEnabled: (ctx) => canAfford(ctx, unitInSlot(ctx, slot)!),
   },
   applies: (ctx) => unitInSlot(ctx, slot) !== undefined,
-  run: (ctx) => {
+  run: (ctx, shift) => {
     const unit = unitInSlot(ctx, slot)!;
-    if (canAfford(ctx, unit)) ctx.sim.commands.queueUnitInSelected(unit);
+    if (!canAfford(ctx, unit)) return;
+    if (shift) {
+      ctx.sim.commands.queueUnitInSelected(unit, 5);
+    } else {
+      ctx.sim.commands.queueUnitInSelected(unit);
+    }
   },
 }));
 
@@ -470,6 +476,7 @@ export const HELP_SECTIONS: readonly { title: string; rows: readonly HelpRow[] }
       { keys: 'LMB / Drag', text: 'Select unit(s) or building' },
       { keys: 'Double-Click', text: 'All visible of same type' },
       { keys: 'Shift + Click', text: 'Add / remove unit or building' },
+      { keys: 'Click / Shift + Badge', text: 'Select only / remove unit type' },
       { keys: 'Ctrl + 1..9', text: 'Bind units or buildings' },
       { keys: '1..9', text: 'Recall control group' },
       { keys: 'Double-Tap 1..9', text: 'Recall & center camera' },
@@ -478,8 +485,8 @@ export const HELP_SECTIONS: readonly { title: string; rows: readonly HelpRow[] }
   {
     title: 'Unit Orders',
     rows: [
-      { keys: 'RMB', text: 'Move (fires while moving) / Context' },
-      { keys: 'RMB Drag', text: 'Formation line move' },
+      { keys: 'RMB', text: 'Move (preserves last formation, or ~square)' },
+      { keys: 'RMB Drag + Wheel / Q,E / -,+', text: 'Formation move (distance = spacing, wheel/keys = rows)' },
       { keys: 'Shift + RMB', text: 'Queue order' },
       { actions: ['fortify'] },
       { keys: 'Cover', text: 'Forests & houses hide Infantry well, crops lightly' },
@@ -513,6 +520,7 @@ export const HELP_SECTIONS: readonly { title: string; rows: readonly HelpRow[] }
     title: 'Production Buildings',
     rows: [
       { keys: PRODUCTION_KEYS.join(' / '), text: 'Queue unit (Barracks: Z=Inf, X=Eng)' },
+      { keys: `Shift + ${PRODUCTION_KEYS.join(' / ')}`, text: 'Queue 5 units (or Shift + Click button)' },
       { keys: 'RMB Ground', text: 'Set rally point on selected' },
     ],
   },

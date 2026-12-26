@@ -12,7 +12,8 @@ window.drawSheet = (biome) => {
   const out = document.createElement('canvas');
   const g = out.getContext('2d');
   const [W, H, CAP, TOP] = [480, 400, 52, 64];
-  [out.width, out.height] = [W * 4, TOP + (H + CAP) * 3];
+  const rows = Math.ceil(DECOR[biome].length / 4);
+  [out.width, out.height] = [W * 4, TOP + (H + CAP) * rows];
   g.fillStyle = '#1b2026';
   g.fillRect(0, 0, out.width, out.height);
   g.fillStyle = '#fff';

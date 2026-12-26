@@ -72,11 +72,12 @@ function lamp(s: Sketch): void {
 export const ALPINE_DECOR: readonly DecorDesign[] = [
   {
     id: 'frozen-pond',
+    family: 'frozen-pond',
     name: 'Frozen pond',
     layer: 'ground',
     halfSize: [3.4, 2.7],
     near: ['open'],
-    weight: 0.7,
+    weight: 0.25,
     draw(s) {
       s.patch(0xffffff, [3.4, 2.7], [0, 0], 0.85, 0.75, 3, 0.18);
       s.patch(ICE, [2.9, 2.2], [0, 0], 0.95, 0.88, 3, 0.18);
@@ -92,17 +93,118 @@ export const ALPINE_DECOR: readonly DecorDesign[] = [
     },
   },
   {
+    id: 'frozen-pond-b',
+    family: 'frozen-pond',
+    name: 'Frozen tarn',
+    layer: 'ground',
+    halfSize: [4.1, 2.2],
+    near: ['open'],
+    weight: 0.23,
+    draw(s) {
+      // Elongated kidney-shaped tarn made from two offset ice lobes
+      s.patch(0xffffff, [2.7, 1.85], [-1.1, 0.25], 0.85, 0.72, 11, 0.2);
+      s.patch(0xffffff, [2.4, 1.75], [1.25, -0.25], 0.85, 0.72, 13, 0.2);
+      s.patch(ICE, [2.25, 1.45], [-1.1, 0.25], 0.95, 0.86, 11, 0.2);
+      s.patch(ICE, [2.0, 1.38], [1.25, -0.25], 0.95, 0.86, 13, 0.2);
+      s.patch(0x63a3c4, [1.5, 0.85], [-0.9, 0.15], 0.55, 0.3, 17);
+      s.patch(0x74b2d0, [1.1, 0.7], [1.1, -0.2], 0.5, 0.3, 19);
+      // Wind-blown snow drift partially crossing the narrow waist
+      s.patch(0xeef5fc, [1.05, 0.55], [0.15, 0.85], 0.82, 0.45, 21, 0.35);
+      s.track(0xf2fbff, [[-2.7, 0.45], [-1.5, 0.1], [-0.2, 0.22], [1.0, -0.32], [2.4, -0.1]], 0.11, 0.95);
+      s.track(0xf2fbff, [[-1.5, 0.1], [-1.9, -0.55], [-1.6, -1.0]], 0.09, 0.88);
+      s.track(0xf2fbff, [[1.0, -0.32], [1.45, 0.35], [1.8, 0.75]], 0.09, 0.88);
+      for (const [x, z, k] of [[-3.1, -0.3, 0.62], [-2.8, -0.65, 0.36], [-0.2, -1.1, 0.38], [3.0, 0.55, 0.5], [2.7, 0.82, 0.28], [1.3, -1.45, 0.32]] as const) {
+        s.lump(STONE, [0.64 * k, 0.36 * k, 0.52 * k], [x, 0, z], x + z);
+        s.lump(SNOW, [0.48 * k, 0.15 * k, 0.42 * k], [x, 0.32 * k, z], x + z, true);
+      }
+    },
+  },
+  {
+    id: 'frozen-pond-c',
+    family: 'frozen-pond',
+    name: 'Ice pool',
+    layer: 'ground',
+    halfSize: [2.7, 2.6],
+    near: ['open'],
+    weight: 0.22,
+    draw(s) {
+      // Compact rounded alpine pool with deep center and radial pressure cracks
+      s.patch(0xffffff, [2.65, 2.55], [0, 0], 0.86, 0.76, 29, 0.16);
+      s.patch(0x88bed8, [2.2, 2.1], [0, 0], 0.96, 0.88, 29, 0.16);
+      s.patch(0x5c9cbe, [1.25, 1.15], [-0.15, 0.1], 0.65, 0.35, 31);
+      const hub: readonly [number, number] = [-0.25, 0.15];
+      for (const branch of [
+        [hub, [0.45, 0.45], [1.1, 0.85], [1.55, 0.95]],
+        [hub, [0.35, -0.35], [0.85, -0.95], [1.2, -1.4]],
+        [hub, [-0.95, 0.6], [-1.55, 0.8]],
+        [hub, [-0.75, -0.55], [-1.35, -1.1]],
+        [hub, [0.0, 0.9], [0.15, 1.55]],
+      ] as const) {
+        s.track(0xf4fcff, branch, 0.1, 0.92);
+      }
+      for (const [x, z, k] of [[-2.05, 0.4, 0.45], [1.9, 1.0, 0.48], [1.75, 1.25, 0.28], [1.65, -1.35, 0.38], [-1.4, -1.65, 0.42], [-0.2, 2.05, 0.32]] as const) {
+        s.lump(STONE, [0.58 * k, 0.32 * k, 0.5 * k], [x, 0, z], x * 2);
+        s.lump(SNOW, [0.44 * k, 0.13 * k, 0.38 * k], [x, 0.28 * k, z], x * 2, true);
+      }
+      // Sparse winter reeds poking through the snowy bank
+      for (const [x, z, i] of [[-1.95, 0.95, 1], [-1.75, 1.2, 2], [1.65, -1.6, 3], [1.85, -1.2, 4], [-1.1, -1.85, 5]] as const) {
+        s.tuft(0x9a8448, 3.2 * FT, [x, 0, z], 4, i + 40);
+      }
+    },
+  },
+  {
     id: 'thawed-meadow',
+    family: 'thawed-meadow',
     name: 'Thawed meadow',
     layer: 'ground',
     halfSize: [6, 4.5],
     near: ['open', 'forest', 'road'],
-    weight: 2.6,
+    weight: 0.95,
     draw(s) {
       s.patch(0x9d9a86, [6.2, 4.6], [0, 0], 0.7, 0.5, 8, 0.45);
       for (const [x, z, k] of [[-1.6, 0.4, 2.7], [2.6, -1.1, 2], [1.7, 1.9, 1.5], [-3.9, -1.2, 1.1]] as const) s.patch(0x7d7455, [k, k * 0.68], [x, z], 0.85, 0.5, k * 10, 0.45);
       spread(150, 4.9, 4).forEach(([x, z, k], i) => s.tuft(i % 3 ? 0x66572c : 0xd2b566, (2.2 + k * 1.6) * FT, [x, 0, z * 0.72], 4, i));
       spread(22, 4.4, 9).forEach(([x, z, k], i) => s.pebble(STONE, [(2 + k * 4) * FT, (1.2 + k * 2) * FT, (2 + k * 3) * FT], [x, 0, z * 0.7], i));
+    },
+  },
+  {
+    id: 'thawed-meadow-b',
+    family: 'thawed-meadow',
+    name: 'Wind-scoured ridge',
+    layer: 'ground',
+    halfSize: [6.4, 3.1],
+    near: ['open', 'forest', 'road'],
+    weight: 0.85,
+    draw(s) {
+      // Narrow wind-swept strip of bare turf and scree
+      s.patch(0xa49f8a, [6.5, 3.1], [0, 0], 0.72, 0.48, 37, 0.42);
+      for (const [x, z, rx, rz, sd] of [[-2.4, -0.35, 2.5, 1.25, 41], [1.4, 0.45, 2.9, 1.35, 43], [4.1, -0.3, 1.4, 0.9, 47]] as const) {
+        s.patch(0x766c4e, [rx, rz], [x, z], 0.82, 0.48, sd, 0.45);
+      }
+      spread(120, 5.4, 19).forEach(([x, z, k], i) => s.tuft(i % 2 ? 0xcab060 : 0x6a5c30, (2.0 + k * 1.5) * FT, [x, 0, z * 0.45], 4, i + 70));
+      spread(34, 5.0, 23).forEach(([x, z, k], i) => s.pebble(i % 3 ? STONE : 0x767f8c, [(2.2 + k * 4.2) * FT, (1.2 + k * 2.2) * FT, (2 + k * 3.2) * FT], [x, 0, z * 0.46], i + 30));
+    },
+  },
+  {
+    id: 'thawed-meadow-c',
+    family: 'thawed-meadow',
+    name: 'Twin thawed clearings',
+    layer: 'ground',
+    halfSize: [5.4, 4.3],
+    near: ['open', 'forest', 'road'],
+    weight: 0.8,
+    draw(s) {
+      // Two offset mossy-brown lobes leaving a snowy indentation on the flanks
+      s.patch(0x96937c, [3.6, 3.1], [-1.7, 0.7], 0.72, 0.48, 53, 0.44);
+      s.patch(0x9b9680, [3.2, 2.7], [1.9, -0.8], 0.72, 0.48, 59, 0.44);
+      s.patch(0x706d48, [2.1, 1.7], [-1.9, 0.85], 0.84, 0.48, 61, 0.42);
+      s.patch(0x7d7250, [1.85, 1.45], [2.1, -0.75], 0.84, 0.48, 67, 0.42);
+      spread(80, 2.8, 31).forEach(([x, z, k], i) => s.tuft(i % 3 ? 0x625e2e : 0xc8ac5c, (2.1 + k * 1.7) * FT, [-1.7 + x, 0, 0.7 + z * 0.82], 4, i + 120));
+      spread(65, 2.4, 37).forEach(([x, z, k], i) => s.tuft(i % 3 ? 0x6e6032 : 0xd6ba6a, (2.0 + k * 1.5) * FT, [1.9 + x, 0, -0.8 + z * 0.8], 4, i + 210));
+      for (const [x, z, k] of [[-2.6, 1.4, 0.45], [-0.9, -0.3, 0.35], [1.8, -1.5, 0.4], [3.1, -0.2, 0.3]] as const) {
+        s.lump(STONE, [0.55 * k, 0.3 * k, 0.48 * k], [x, 0, z], x * 3);
+      }
+      spread(16, 4.2, 41).forEach(([x, z, k], i) => s.pebble(STONE, [(1.8 + k * 3.5) * FT, (1.1 + k * 1.8) * FT, (1.8 + k * 2.8) * FT], [x, 0, z * 0.72], i + 90));
     },
   },
   {

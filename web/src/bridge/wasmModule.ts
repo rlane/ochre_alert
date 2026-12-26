@@ -69,6 +69,7 @@ export interface WasmSim {
   game_vars_json(): string;
 
   map_features_json(): string;
+  map_buildings_json(): string;
   active_bot_profiles_json(): string;
   /** `BotThought[]`, or an empty string if there are none since the last call. */
   take_bot_thoughts_json(): string;
@@ -79,7 +80,13 @@ export interface WasmSim {
   select_entity_ids(ids: Uint32Array): number;
   select_building_ids(ids: Uint32Array): number;
   selected_order_chains_json(): string;
-  preview_formation_slots(x0: number, z0: number, x1: number, z1: number): Float32Array;
+  preview_formation_slots(
+    x0: number,
+    z0: number,
+    x1: number,
+    z1: number,
+    depth: number
+  ): Float32Array;
   placement_problem(
     gx: number,
     gz: number,

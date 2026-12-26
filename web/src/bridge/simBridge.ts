@@ -22,7 +22,13 @@ import { pushRingCommand, toRingCommand, type RingCommand } from './commandRing'
 import { Commands } from './commands';
 import { FormationPreview } from './formationPreview';
 import type { CommandSink, GameCommand } from './gameCommand';
-import { emptyMapFeatures, parseMapFeaturesJson, type MapFeatures } from './mapFeatures';
+import {
+  emptyMapFeatures,
+  parseMapBuildingsJson,
+  parseMapFeaturesJson,
+  type MapBuilding,
+  type MapFeatures,
+} from './mapFeatures';
 import { OrderChains } from './orderChains';
 import { BuildingPlacement } from './placement';
 import type { ProductionQueueItem } from './production';
@@ -155,6 +161,7 @@ export class SimBridge extends SnapshotReader {
   private viewCache: [SnapshotViews | null, SnapshotViews | null] = [null, null];
 
   private cachedMapFeatures: MapFeatures = emptyMapFeatures();
+  private cachedMapBuildings: MapBuilding[] = [];
   private cachedAiCatalog: AiProfileInfo[] = [...DEFAULT_AI_CATALOG];
   private cachedActiveBotProfiles: ActiveBotProfileInfo[] = [];
   private cachedCheatsAllowed = false;
@@ -273,6 +280,7 @@ export class SimBridge extends SnapshotReader {
     this.selection.reset();
     this.orders.reset();
     this.formationPreview.reset();
+    this.commands.formationMemory.clear();
     this.placement.reset();
     this.buildingQueues.clear();
     this.buildingRallyPoints.clear();
@@ -299,6 +307,7 @@ export class SimBridge extends SnapshotReader {
     this.cachedPlayerIncomes = playerIncomes;
     if (world) {
       this.cachedMapFeatures = parseMapFeaturesJson(world.mapFeaturesJson) ?? emptyMapFeatures();
+      this.cachedMapBuildings = parseMapBuildingsJson(world.mapBuildingsJson);
       this.cachedActiveBotProfiles = parseActiveBotProfilesJson(world.activeBotProfilesJson);
       this.cachedCheatsAllowed = world.cheatsAllowed;
       setGameVars(JSON.parse(world.gameVarsJson) as GameVars);
@@ -568,15 +577,21 @@ export class SimBridge extends SnapshotReader {
     this.telemetry.winnerTeam = winTeam === 255 ? null : winTeam;
 
     const selBldgId = hu[HudWord.SelectedBuildingId];
-    const qLen = Math.min(8, hu[HudWord.SelectedBuildingQueueLen]);
+    const qLen = Math.min(20, hu[HudWord.SelectedBuildingQueueLen]);
     if (selBldgId > 0) {
       const prog = hf[HudWord.SelectedBuildingProgress];
       const p0 = hu[HudWord.SelectedBuildingQueuePacked0];
       const p1 = hu[HudWord.SelectedBuildingQueuePacked1];
+      const prevQueue = this.buildingQueues.get(selBldgId);
       const items: ProductionQueueItem[] = [];
       for (let i = 0; i < qLen; i++) {
-        const word = i < 4 ? p0 : p1;
-        const kind = ((word >>> ((i & 3) * 8)) & 0xff) as UnitKind;
+        let kind: UnitKind;
+        if (i < 8) {
+          const word = i < 4 ? p0 : p1;
+          kind = (word >>> ((i & 3) * 8)) & 0xff;
+        } else {
+          kind = prevQueue?.[i]?.unitKind ?? (p0 & 0xff);
+        }
         items.push({ unitKind: kind, progress: i === 0 ? prog : 0 });
       }
       this.buildingQueues.set(selBldgId, items);
@@ -587,6 +602,10 @@ export class SimBridge extends SnapshotReader {
 
   public getMapFeatures(): MapFeatures {
     return this.cachedMapFeatures;
+  }
+
+  public getMapBuildings(): readonly MapBuilding[] {
+    return this.cachedMapBuildings;
   }
 
   public getGitCommit(): string | null {

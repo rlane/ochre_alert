@@ -124,6 +124,53 @@ export function emptyMapFeatures(): MapFeatures {
   };
 }
 
+/** Initial neutral building on a map (civilian building or oil derrick), for ground decor placement. */
+export interface MapBuilding {
+  x: number;
+  z: number;
+  halfX: number;
+  halfZ: number;
+  /** Civilian design name, or `'oil-derrick'`. */
+  design?: string;
+}
+
+interface RawMapBuilding {
+  x: number;
+  z: number;
+  half_x: number;
+  half_z: number;
+  design?: string;
+}
+
+export function parseMapBuildingsJson(json: string | null | undefined): MapBuilding[] {
+  if (!json || json.length < 2) return [];
+  try {
+    const parsed = JSON.parse(json) as unknown;
+    if (!Array.isArray(parsed)) return [];
+    const out: MapBuilding[] = [];
+    for (const raw of parsed as RawMapBuilding[]) {
+      if (
+        typeof raw?.x !== 'number' ||
+        typeof raw?.z !== 'number' ||
+        typeof raw?.half_x !== 'number' ||
+        typeof raw?.half_z !== 'number'
+      ) {
+        continue;
+      }
+      out.push({
+        x: raw.x,
+        z: raw.z,
+        halfX: raw.half_x,
+        halfZ: raw.half_z,
+        ...(typeof raw.design === 'string' ? { design: raw.design } : {}),
+      });
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
 export function parseMapFeaturesJson(json: string | null | undefined): MapFeatures | null {
   if (!json || json.length < 2) return null;
   try {

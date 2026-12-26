@@ -10,8 +10,8 @@ alpine_village 320 8p 4t seed=0 terrain=8ee60467bff6cc5c features=cb2f5dd2086eb3
 alpine_village 384 4p 2t seed=0 terrain=12d561ebfe628de3 features=fd4b0e4df4787ea0 metadata=90e01f3587d68d8c buildings=0a420b6b71d7afc2 units=02fa4f7b152fd3c4
 alpine_village 384 6p 3t seed=0 terrain=6129ad958612f6fc features=e03a7f6f76b6b70b metadata=880a07145a06d01a buildings=fd4d24b8365b0fb5 units=cf24e30a169deac2
 alpine_village 384 8p 4t seed=0 terrain=0ef60ec270182909 features=bec886e65381f7a9 metadata=3661da6d709fc438 buildings=e46bea3f04a2fe62 units=1b4622d3d7ec241d
-alpine_village 256 32p 2t seed=1 terrain=2fb1371a15d6777d features=c233b3487ea2d409 metadata=d626e117b09aebea buildings=67569d58c2758be0 units=5a443ef6ce5225ea
-alpine_village 256 32p 4t seed=2 terrain=26c19d5f62e1854d features=1ffedfec42a7211c metadata=b9196c8ae76ee0c1 buildings=ae68d1702dbc3902 units=a4a5f2731df0c70b
+alpine_village 256 32p 2t seed=1 terrain=2c96aab11b40ce67 features=729c05c0cbdb68d9 metadata=6f3046872275f945 buildings=497ff91ddc8c75ac units=8dd3dd8a554b0f55
+alpine_village 256 32p 4t seed=2 terrain=141271f51f39e678 features=b8b1973b5c8f147a metadata=84da28cc94951806 buildings=a409818593fe2f0e units=a9d03ceb8ee1ed57
 urban_desert 192 4p 2t seed=0 terrain=d99ffa6c618db1b6 features=3efc2aaebb95ccaa metadata=34cdeede49569fd8 buildings=c0a6379174bc0268 units=4d37b0d39ece9d1d
 urban_desert 192 6p 3t seed=0 terrain=1f6302f996830210 features=a0015e8c45d26523 metadata=d72b48a1dd5505b2 buildings=265567c575b40cdb units=629ae4bcc7443a33
 urban_desert 192 8p 4t seed=0 terrain=9df861ed3b3e1d8d features=decd1b6ffb0e7f4f metadata=e1fc9dc951230612 buildings=916efac20f0efa6e units=c3ad0e64cf260e2b
@@ -24,8 +24,8 @@ urban_desert 320 8p 4t seed=0 terrain=d182ee7318c09c0b features=931646112735902b
 urban_desert 384 4p 2t seed=0 terrain=cd949b8ea5539046 features=90c09e72aaa0edab metadata=0479356a802e0444 buildings=2b1ec227be5250aa units=217d5c56b5285a61
 urban_desert 384 6p 3t seed=0 terrain=47d45e9c64e0e066 features=f22031f70561d930 metadata=834f45294be7d026 buildings=6e152a8a68c0c6fe units=58ef936d66ba32a8
 urban_desert 384 8p 4t seed=0 terrain=5acea06c8b9f8d1b features=fc14f03cda7f901d metadata=72e174593814720f buildings=08c150e5f54dc16e units=ddcf7304ddcd3209
-urban_desert 256 32p 2t seed=1 terrain=48a88dd265524734 features=46f7b699181258d4 metadata=14e3b73ac355a506 buildings=725b8e18dc82c5cc units=3f90e4e516cfa7ad
-urban_desert 256 32p 4t seed=2 terrain=b21215ccdf948642 features=ec5a17ced1163bd1 metadata=7be9f924bcbd13ef buildings=fb576ff4ab2a3ac0 units=8abc93f96092da34
+urban_desert 256 32p 2t seed=1 terrain=7ba9486ce04fdda1 features=f305a8f974a0a629 metadata=7c6f78f2d06a43e6 buildings=6ed6eaf6c428191f units=bef363a0fa6f9fbf
+urban_desert 256 32p 4t seed=2 terrain=90538ac216d2e0d6 features=30fadc2bbf56ad7e metadata=91f4fc1e3f03d788 buildings=692e586754610661 units=b80a65d3473868d6
 farmland 192 4p 2t seed=0 terrain=112b2b8e37586534 features=d5623c8665696265 metadata=6ebdb243213d99e7 buildings=4c210b25d1846354 units=f9e22f7036e2da51
 farmland 192 6p 3t seed=0 terrain=74ed6915f6af2ca1 features=70e2ec54f46f5e56 metadata=90bfe5ac35900f99 buildings=858c9a03d15ea3da units=c1c5dfc285f9f931
 farmland 192 8p 4t seed=0 terrain=9144dace503176c3 features=98d6dfbf18646271 metadata=c1cdcb3d49294128 buildings=0696013b0de7be46 units=689d8ca033fe8794
@@ -38,5 +38,5 @@ farmland 320 8p 4t seed=0 terrain=75209738aa4d0c0e features=178ecba4f97643e4 met
 farmland 384 4p 2t seed=0 terrain=dbfffdd1a0a06701 features=0165e797dda2ea3d metadata=54bf74c94bbba692 buildings=0465bfdfad8d3bf8 units=2d10367c07b9b87b
 farmland 384 6p 3t seed=0 terrain=350c2c5e0276aa8c features=ddd1832a39c3f18d metadata=005bf28b6165345a buildings=3d050a5dab3ffaaa units=c679c5e17b979a78
 farmland 384 8p 4t seed=0 terrain=e64d6bf55edf7261 features=394bea70a31b2da4 metadata=86a470df23cd4023 buildings=5aa37685baadae9d units=c3fb1b57d4ee830b
-farmland 256 32p 2t seed=1 terrain=2f98bdfaa1370427 features=dea284961077a379 metadata=3708d68871e348d9 buildings=f517d4c40ae7f215 units=bf20e26f6a1f63bb
-farmland 256 32p 4t seed=2 terrain=fb6281c97c4a6a39 features=d1d4e5972f411f5b metadata=e612e9ce44e89e4b buildings=b331243f7d3fea68 units=bcffe17e43b196aa
+farmland 256 32p 2t seed=1 terrain=8c9a4af7c13b23bb features=1fda8c39c43594ab metadata=729fa450108a8491 buildings=7d7cca7cf0d5dd31 units=75ae56ff5fd7182a
+farmland 256 32p 4t seed=2 terrain=6d524dd61fbb0dac features=71b8c06f56fc5d8a metadata=f6b5e358057c60b3 buildings=3936019dfedf6bbe units=2ca1ca1635d85fdb

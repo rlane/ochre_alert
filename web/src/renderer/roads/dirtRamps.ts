@@ -27,7 +27,8 @@ export interface RampToe {
 export function rampToesOf(bridge: BridgeShape): RampToe[] {
   const reach = bridge.halfWidth + 4;
   const [start, , , end] = bridge.sections;
-  const width = (section: BridgeSection) => section.halfWidth + section.curbWidth;
+  const width = (section: BridgeSection) =>
+    section.halfWidth + (section.roadKind ? section.curbWidth : 0);
   return [
     { center: bridge.at(start.along), outward: reverse(bridge.forward), y: start.y, halfWidth: width(start), reach },
     { center: bridge.at(end.along), outward: bridge.forward, y: end.y, halfWidth: width(end), reach },

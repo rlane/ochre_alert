@@ -1048,10 +1048,17 @@ impl SimBridge {
 
     /// Computes the exact multi-row, radius-aware, terrain-snapped formation preview slots
     /// (`Float32Array` of `[x0, z0, x1, z1, ...]`) for the local player's currently selected units
-    /// along reversed-axis right-drag vector `(x0, z0) -> (x1, z1)`.
-    pub fn preview_formation_slots(&self, x0: f32, z0: f32, x1: f32, z1: f32) -> Vec<f32> {
+    /// along right-drag vector `(x0, z0) -> (x1, z1)` with optional row `depth` (`0` = ~square).
+    pub fn preview_formation_slots(
+        &self,
+        x0: f32,
+        z0: f32,
+        x1: f32,
+        z1: f32,
+        depth: u32,
+    ) -> Vec<f32> {
         self.world
-            .preview_formation_slots(self.world.local_player_id, x0, z0, x1, z1)
+            .preview_formation_slots(self.world.local_player_id, x0, z0, x1, z1, depth)
     }
 
     /// Why `team_id` can't place a building with its center at `(gx, gz)`, or `undefined` if it can.
@@ -1283,6 +1290,45 @@ impl SimBridge {
             .map_features
             .to_json()
             .unwrap_or_else(|_| "{}".to_string())
+    }
+
+    /// Initial neutral buildings on the map (civilian buildings and oil derricks), as JSON for
+    /// placing client-side ground decorations before those buildings are scouted.
+    pub fn map_buildings_json(&self) -> String {
+        let buildings: Vec<serde_json::Value> = self
+            .world
+            .map_metadata
+            .as_ref()
+            .map(|meta| {
+                meta.civilian_buildings
+                    .iter()
+                    .map(|b| {
+                        let (fx, fz) = b.footprint();
+                        let design = if b.kind.is_oil_derrick() {
+                            Some("oil-derrick")
+                        } else {
+                            b.look.design().map(|d| d.id)
+                        };
+                        match design {
+                            Some(design) => serde_json::json!({
+                                "x": b.x,
+                                "z": b.z,
+                                "half_x": fx as f32 * 0.5,
+                                "half_z": fz as f32 * 0.5,
+                                "design": design,
+                            }),
+                            None => serde_json::json!({
+                                "x": b.x,
+                                "z": b.z,
+                                "half_x": fx as f32 * 0.5,
+                                "half_z": fz as f32 * 0.5,
+                            }),
+                        }
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        serde_json::Value::Array(buildings).to_string()
     }
 
     /// Weighted supply currently used by `player_id` (live units + queued production).
@@ -1724,7 +1770,7 @@ mod tests {
         let sel = bridge.select_entity_ids(&team0_ids);
         assert_eq!(sel, 12);
 
-        let slots = bridge.preview_formation_slots(92.0, 146.0, 114.0, 146.0);
+        let slots = bridge.preview_formation_slots(92.0, 146.0, 114.0, 146.0, 0);
         assert_eq!(slots.len(), 24, "expected 12 * 2 f32 coordinates");
         for pair in slots.as_chunks::<2>().0 {
             assert!(pair[0].is_finite() && pair[1].is_finite());
@@ -2347,6 +2393,15 @@ mod tests {
             bridge.map_features_json(),
             alpine.map_features.to_json().unwrap()
         );
+
+        // Sanity check: map_buildings_json() exposes all neutral map buildings even before any are scouted.
+        let map_buildings: Vec<serde_json::Value> =
+            serde_json::from_str(&bridge.map_buildings_json()).expect("valid map_buildings JSON");
+        assert_eq!(
+            map_buildings.len(),
+            alpine.map_metadata.as_ref().unwrap().civilian_buildings.len()
+        );
+        assert!(!map_buildings.is_empty());
 
         // Local tick() stays paused at tick 0
         bridge.tick();

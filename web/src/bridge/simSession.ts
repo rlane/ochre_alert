@@ -45,7 +45,7 @@ export interface SimRequests {
   reset_motion_metrics: { args: Record<string, never>; result: void };
   /** `x, z` per selected unit. */
   preview_formation_slots: {
-    args: { x0: number; z0: number; x1: number; z1: number };
+    args: { x0: number; z0: number; x1: number; z1: number; depth: number };
     result: Float32Array;
   };
   get_selected_order_chains: { args: Record<string, never>; result: string };
@@ -78,6 +78,7 @@ export interface SimUpdate {
   /** Set when the match or map was replaced. */
   world?: {
     mapFeaturesJson: string;
+    mapBuildingsJson: string;
     activeBotProfilesJson: string;
     gameVarsJson: string;
     cheatsAllowed: boolean;
@@ -125,8 +126,8 @@ const HANDLERS: Handlers = {
   },
   get_pathing_telemetry: ({ sim }) => sim.pathing_telemetry_json(),
   reset_motion_metrics: ({ sim }) => sim.reset_motion_metrics(),
-  preview_formation_slots: ({ sim }, { x0, z0, x1, z1 }) =>
-    sim.preview_formation_slots(x0, z0, x1, z1),
+  preview_formation_slots: ({ sim }, { x0, z0, x1, z1, depth }) =>
+    sim.preview_formation_slots(x0, z0, x1, z1, depth),
   get_selected_order_chains: ({ sim }) => sim.selected_order_chains_json(),
   run_console_command: ({ sim }, { input }) => {
     const text = sim.run_console_command(input);
@@ -194,6 +195,7 @@ export class SimSession {
     const world = includeWorld
       ? {
           mapFeaturesJson: this.sim.map_features_json(),
+          mapBuildingsJson: this.sim.map_buildings_json(),
           activeBotProfilesJson: this.sim.active_bot_profiles_json(),
           gameVarsJson: this.sim.game_vars_json(),
           cheatsAllowed: this.sim.cheats_allowed(),

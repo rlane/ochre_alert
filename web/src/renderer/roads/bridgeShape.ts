@@ -1,4 +1,4 @@
-import type { BridgeSpan } from '../../bridge/mapFeatures';
+import type { BridgeSpan, RoadKind } from '../../bridge/mapFeatures';
 import { direction, distance, leftOf, lerp, locate, move, type Vec2 } from './geom2d';
 import type { RoadGround } from './ground';
 import type { RoadNetwork } from './roadNetwork';
@@ -17,6 +17,8 @@ export interface BridgeSection {
   /** Of the curb of a ramp, or the parapet of the deck. */
   readonly curbWidth: number;
   readonly curbHeight: number;
+  /** Kind of paved road meeting this ramp end, if any. */
+  readonly roadKind?: RoadKind;
 }
 
 /** A flat deck with a sloped ramp at each end, which is as wide as the road that leads to it. */
@@ -52,6 +54,7 @@ export class BridgeShape {
         halfWidth: Math.min(this.halfWidth, road?.halfWidth ?? Infinity),
         curbWidth: road?.curbWidth ?? curbWidth('Highway', bridge.width),
         curbHeight: CURB_HEIGHT,
+        roadKind: road?.kind,
       };
     };
     const deckEnd = (along: number): BridgeSection => ({
