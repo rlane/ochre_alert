@@ -1,35 +1,33 @@
 //! Tunable strategic & tactical constants ("genes") for Gemini Neon High (`neon_high`).
 //!
-//! Evolved offline between rounds by `scripts/evolve-round.sh` (`rts-arena evolve`).
-//! Every value in every `[min, max]` range is strictly playable under FoW + 80 APM.
+//! Evolved offline by `rts-arena evolve`. Every `[min, max]` range is strictly
+//! playable under FoW and the 80 APM / 6-per-sec burst budget.
 
 crate::gene::genes! {
     pub struct Params {
-        /// Minimum reserve Tanks required before launching a blind strike wave
-        /// (counter-punches after won fights launch earlier; large >= 300 maps add +1).
-        strike_min_tanks: usize = 14, 9..=19;
-        /// Enemy-to-friendly local power ratio that triggers a forward wave abort & regroup.
-        wave_retreat_ratio: f32 = 1.02, 0.85..=1.35;
-        /// Cooldown ticks after aborting a wave before launching the next assault.
-        regroup_ticks: u32 = 200, 100..=360;
-        /// Tank HP fraction below which a wounded Tank disengages to dock at a Factory.
-        combat_dock_hp: f32 = 0.56, 0.30..=0.72;
-        /// Tank HP fraction below which an engaged Tank pulls back out of 54t cannon range.
-        wounded_pullback_hp: f32 = 0.34, 0.15..=0.55;
-        /// Core post-Factory Infantry screen floor protected before Tank credit reserves.
-        min_inf_screen: usize = 5, 3..=9;
-        /// Maximum post-Factory Infantry trained from genuine surplus credits above Tank upkeep.
-        infantry_cap: usize = 8, 5..=12;
-        /// Minimum tile clearance from enemy Tanks for shielded Engineer scrap reclamation
-        /// (unshielded adds +10 tiles).
-        scrap_tank_clearance: f32 = 34.0, 24.0..=50.0;
-        /// Fraction from home toward map center where a healthy Tank pack stages for midfield control.
-        midfield_stage_frac: f32 = 0.72, 0.48..=0.95;
-        /// Minimum combined healthy team Tanks in 2v2 before both teammates launch together.
-        team_wave_min_tanks: usize = 24, 16..=34;
-        /// Retreat ratio multiplier when globally ahead in Tanks to press and close won games.
-        press_advantage_ratio: f32 = 1.28, 1.05..=1.60;
-        /// Fraction of attacking Tanks routed onto a coordinated lateral flanking wing.
-        flank_wing_share: f32 = 0.25, 0.0..=0.45;
+        /// Initial forward holding line along home->enemy axis (0.50+ scores full territory).
+        hold_line_frac: f32 = 0.54, 0.36..=0.72;
+        /// Forward creep increment (percent of map axis) when spotters confirm clear ground ahead.
+        creep_step_pct: usize = 5, 0..=10;
+        /// Own-to-estimated-enemy power ratio required to launch a synchronized pincer assault.
+        strike_advantage: f32 = 1.38, 0.90..=2.20;
+        /// Local enemy-to-friendly power ratio that triggers a tactical pullback / ambush lure.
+        retreat_ratio: f32 = 1.55, 1.05..=1.95;
+        /// Share of attacking Tanks routed onto the lateral Hammer flanking wing.
+        flank_share: f32 = 0.40, 0.0..=0.55;
+        /// Flanking arc offset (radians) for the Hammer wing around the target.
+        flank_angle: f32 = 0.52, 0.20..=1.05;
+        /// Desired Tank engagement standoff (tiles) when stealth spotters provide vision.
+        standoff_dist: f32 = 41.5, 32.0..=50.0;
+        /// Distance (tiles) ahead of our Tank line where HoldFire stealth spotters position.
+        spotter_lead: f32 = 26.0, 14.0..=36.0;
+        /// Target post-Factory Infantry count (stealth spotters + flank watchers + bazookas).
+        inf_screen_target: usize = 8, 5..=14;
+        /// Tank HP fraction below which damaged Tanks dock at Factory for 70 HP/s repair.
+        dock_hp_frac: f32 = 0.52, 0.28..=0.70;
+        /// Minimum healthy Tanks before detaching a 2-3 Tank + 1 Eng Derrick raid squad.
+        raid_min_tanks: usize = 7, 5..=20;
+        /// Minimum stationary enemy cluster credit value to call ArtilleryCall.
+        arty_min_value: f32 = 1100.0, 600.0..=2000.0;
     }
 }
