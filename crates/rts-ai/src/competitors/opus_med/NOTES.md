@@ -21,25 +21,35 @@
 - `geom.rs` — distances, filters, `siege_arc_point`, `blast_zone`
 - `thoughts.rs` — what the bot says about its strategy (reads state only, playbook 2c); `Mind::reflect`, `LINES`
 
+## Round 24: 2v2 against neon_high, ten variants measured, none kept (bot code = Round 23)
+- **How we lose (seed 109, `trace --interval 8`):** not by marching out. neon's Infantry stand forward and its Tanks
+  shell our army parked at home from 48 tiles; ours sees 30 (spotter hits 922 vs 311). New Tanks die one by one.
+- All 2v2, paired `ab` against Round 23. neon_high on `check` (32 games, base 33.9%); others on `screen` (16 each).
+  **`screen` flatters us against neon (72.8%): use `check`.**
+  | idea | neon_high | others |
+  | :-- | :--: | :-- |
+  | Helipad at 7 Tanks, not 3 | -12.5 +/- 6.8 | |
+  | Helipad at 1 Tank | -1.7 +/- 6.4 | |
+  | Save for the next Tank before more Infantry (to 7 Tanks) | -4.7 +/- 4.7 | |
+  | No wave while lookouts count more Tanks than the team has | 0.0, never triggered | |
+  | Teams contest the midfield unless outnumbered | -8.9 +/- 7.5 | |
+  | Infantry dug in 24 tiles ahead of the waiting Tanks | **+8.9 +/- 5.4** | carbon -11.2, ambush -9.8, boss +2.4 |
+  | the same, only once besieged by as many Tanks as ours | -8.5 +/- 6.0 | carbon +3.2, ambush -2.7, boss +1.1 |
+  | the same, until 450s, longer if besieged by then | +8.9 +/- 5.4 | carbon -9.6, ambush -15.1, boss -1.9 |
+- The first and third together gave 10 vs 10 Tanks at 300s instead of 7 vs 10 and still lost 11.0 +/- 6.0 (neon and
+  boss, `screen`). More Tanks at 300s is not the fix. A lead of 34 tiles: +2.3; screen plus saving for Tanks: -5.8.
+
 ## Round 23 (current state): Tanks make room for Helicopters
 - A Factory that never stops costs 25 cr/s and income is ~22, so no second Helicopter was ever paid for.
   Now Tanks wait for one at 3 Tanks per living Helicopter (`TANKS_PER_HELI`), and in teams also for the Helipad.
 - **1v1 opening:** Barracks, Helipad (~105s), one Helicopter, Factory (~250s). **Teams:** both build the Factory
   first; the lower player id adds the Helipad at 3 Tanks (`PAD_TANKS`).
-- Paired `ab` against the Round 22 code (`screen`, 16 games per cell, SE 5-10 points; base -> new):
-  | opponent | 1v1 | 2v2 |
-  | :-- | :--: | :--: |
-  | hof:prev1 (neon) | 67 -> 91% | 74 -> 85% |
-  | hof:boss | 61 -> 81% | 57 -> 56% |
-  | exp:ambush | 27 -> 42% | 41 -> 58% |
-  | exp:flanker | 39 -> 43% | 47 -> 47% |
-  | carbon_med | 94 -> 87% | 63 -> 68% |
-  | sonnet_high | 72 -> 94% | 65 -> 77% |
+- Paired `ab` against the Round 22 code (`screen`, 16 games per cell, SE 5-10 points), 1v1 and 2v2: neon 67 -> 91%,
+  74 -> 85%; boss 61 -> 81%, 57 -> 56%; ambush 27 -> 42%, 41 -> 58%; sonnet 72 -> 94%, 65 -> 77%; carbon 94 -> 87%, 63 -> 68%.
 - **Earlier 1v1 Factory, three tries (48 games each: prev1, boss, ambush; base 51.5%, kept version 71.5%), all REVERTED:**
   - Factory first, Helipad at 3 Tanks but never paid for: 43.0% (ambush 60%, boss 19%).
   - Helipad, then Factory before the Helicopter: 33.1%.
   - Factory first, Tanks wait for the Helipad: 63.7%. Close; it lost all 4 neon/boss games on seed 111 (urban_desert 256).
-- 4 Tanks per Helicopter was too rare to matter against neon (55.9%).
 
 ## Round 22 lessons
 - Strikes start only where remembered Infantry (25s) does not reach: none for 1-2 Helicopters, up to n/2 from 3 on.
@@ -50,20 +60,17 @@
 ## Round 21 lessons
 - Hurt Tanks at the midfield drive home for repair: 51 -> 67% against our Round 20 code; docking reached only 50 tiles.
 - REVERTED: hopping to turn the front to the guns (45%); Factory before Barracks rush (18%); `team_hold_sec` 950 (47%).
-- Never trust two traces: the rush won 2 of 2 and then lost 91 of 128.
 
 ## Round 20 lessons
 - All Infantry dug in ahead of the creeping Tanks: 29.8 -> 53.2% vs neon_high. A dug-in soldier takes ~0.1x from shells.
+- Never trust two traces: a rush won 2 of 2, then lost 91 of 128 (R21).
 - `outmatched`: beaten armies rebuild at home instead of walking back out in threes.
-- Escorted Derrick raids: no gain, Derricks level. `scouts_needed`: each half has at least 3 Derricks (4 at 320).
 - REVERTED: teams contest the midfield (22.6%); `TEAM_SCREEN` 8; no outposts once rival Tanks are out.
 
 ## Round 18-19 lessons
-- R19: `contested` takes the forward line from 3 Tanks on; at 360s it goes home unless rival Tanks came out (`armor_met`).
-  Giving ground when shelled: 21.8% (REVERTED). Contesting from 2 Tanks: 27.0% (REVERTED).
-- Spy + salvo: Tanks have no armor against artillery; most spies die on the way. `shell_camp` spends credits above 2600.
-- Creep from 30 Tanks at ~41% of the way; from 12 or 22 it lost to the old boss.
-- `lies_in_wait` + 1v1 pincer (R17): 35.6 -> 63.4% vs the old boss.
+- `contested` takes the forward line; at 360s it goes home unless rival Tanks came out (`armor_met`).
+  REVERTED: giving ground when shelled (21.8%), contesting from 2 Tanks (27.0%), creeping from 12 or 22 Tanks.
+- Spy + salvo: Tanks have no armor against artillery. `shell_camp` spends credits above 2600.
 
 ## Carried over from Round 16
 - **Identity:** three Engineers (1v1) that find Derricks themselves, Factory ~160-185s, small Infantry
@@ -76,25 +83,16 @@
 - **Attack together (2v2):** a teammate who leaves is followed at 95% of the estimated enemy army.
   Before, the supply-cap rule sent one army 40s ahead of the other.
 - **Barrages (2v2):** 1000 cr at >= 4 standing Tanks in view; only the lower player id saves for one.
-- **Retreat "wave depleted"** also needs less than 90% of the estimated enemy army.
-- **`closing` (1425-1500s):** the reserve goes to the edge of the midfield. **`may_raid`:** one idle
-  Engineer captures enemy-half Derricks already in view; pauses 60s after a loss.
-
-## Round 16 lessons
-- 2v2 vs carbon_med 46.8 -> 64.6% (outposts, two fronts, wreck crews, following the teammate; bundled).
-- REVERTED: flanking only over open ground. Wreck crews did not visibly raise scrap: whoever holds the
-  field gets it.
-- `trace` defaults to 18 min (`--help`): pass `--max-mins 25`.
+- **`closing` (1425-1500s):** the reserve goes to the edge of the midfield.
 
 ## Older rounds (condensed)
-- R13: scouting Engineers, `storm_guns`, `falls_back`.
-- R12: accurate kill booking needs higher launch margins; no Derrick detours for waves.
-- R11: pickets, no ruin shelling, no kiting in Tank duels. R10: `screen_hold` is 1v1 only.
-- REJECTED: idle reserve raiding Derricks (R6), rush all-in, no regrouping near known enemies (R12).
+- R16: outposts, two fronts and following the teammate: 2v2 carbon 46.8 -> 64.6%. `trace` stops at 18 min: pass `--max-mins 25`.
+- R12-13: scouting Engineers, `storm_guns`, `falls_back`; accurate kill booking needs higher launch margins.
+- REJECTED: flanking only over open ground, idle reserve raiding Derricks, rush all-in, kiting in Tank duels.
 
 ## Ideas for Next Round
-- 2v2 against the exploiters (our own code base) still times out in most games at ~0.5: collect more scrap in teams
-  (3300 vs 6475 cr in a trace), or strike earlier. Neither was tested this round.
-- 2v2 losses to neon and the boss sit on seed 111 (urban_desert 256) and 114 (farmland 192), before t=900s.
-- Choose the 1v1 opening by map or by what the scouts see; make `TANKS_PER_HELI` and `PAD_TANKS` genes.
-- No drops or smoke yet.
+- The forward screen helps only against neon, and must stand before it arrives. Find an early sign of a forward gun
+  line (Tanks at the midfield by ~200s), or make its lead a gene and let `evolve` weigh the field.
+- Not tried: hunt the forward spotters (Helicopter chin guns, a Tank pair), or smoke on their line of sight.
+- 2v2 against the exploiters still times out at ~0.5: collect more scrap (3300 vs 6475 cr in a trace) or strike earlier.
+- 1v1 opening by map size; make `TANKS_PER_HELI` and `PAD_TANKS` genes.

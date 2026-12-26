@@ -38,6 +38,8 @@ pub struct Intel {
     pub base_seen_at: Option<u32>,
     armor_seen: bool,
     pub factory_seen: bool,
+    /// Most enemy Helicopters ever in view at once.
+    pub air: usize,
     /// Enemy Tanks we watched die: nearly dead when last seen, then gone from ground in view.
     pub tank_kills: usize,
 }
@@ -103,6 +105,8 @@ impl Intel {
         }
 
         self.detect_rush(obs);
+        let air = obs.enemy_units.iter().filter(|e| e.kind == UnitKind::Helicopter).count();
+        self.air = self.air.max(air);
 
         for b in &obs.enemy_buildings {
             if b.kind.is_production() {

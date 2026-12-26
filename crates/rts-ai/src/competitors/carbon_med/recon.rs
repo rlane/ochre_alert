@@ -208,15 +208,16 @@ fn pick_defensive_or_staging_target(obs: &BotObservation<'_>, mem: &TacticalMemo
     let active_enemy_armor = (vis_et + mem.recent_shell_shooters.len()).max(if vis_et + mem.recent_shell_shooters.len() > 0 { mem.recent_enemy_tanks } else { 0 });
     let owned_d = obs.oil_derricks.iter().filter(|d| d.team == obs.team_id).count();
     let enemy_d = obs.oil_derricks.iter().filter(|d| d.team != obs.team_id && d.team != NEUTRAL_ID).count();
-    let est_clock_et = if enemy_d > owned_d && !mem.enemy_has_active_air(obs.tick) && obs.tick >= 3600 {
-        (((obs.tick - 3300) / 360) as usize * tm_n).min(10 * tm_n)
+    let air_delay = if mem.enemy_has_active_air(obs.tick) && mem.recent_enemy_tanks == 0 { 1400 } else { 0 };
+    let est_clock_et = if enemy_d > owned_d && obs.tick >= 3600 + air_delay {
+        (((obs.tick - (3300 + air_delay)) / 360) as usize * tm_n).min(10 * tm_n)
     } else { 0 };
     let outnumbered_mid = obs.tick < mem.staging_pullback_until
         || active_enemy_armor > team_tanks + tm_n
         || (active_enemy_armor > team_tanks && team_tanks < 6 * tm_n)
         || (enemy_d > owned_d && team_tanks + tm_n <= est_clock_et);
-    let enemy_close_home = team_tanks < 3 * tm_n && obs.enemy_units.iter().any(|e| e.kind != UnitKind::Engineer && dist_sq(e.x, e.z, home_x, home_z) < 62.0 * 62.0);
-    let midfield_creep_stage = has_complete_t2(obs) && !mem.enemy_rush_detected && !mem.enemy_has_active_air(obs.tick)
+    let enemy_close_home = team_tanks < 3 * tm_n && obs.enemy_units.iter().any(|e| e.kind != UnitKind::Engineer && !e.kind.is_air() && dist_sq(e.x, e.z, home_x, home_z) < 62.0 * 62.0);
+    let midfield_creep_stage = has_complete_t2(obs) && !mem.enemy_rush_detected
         && !enemy_close_home && obs.tick >= mem.base_attack_until && obs.tick >= mem.regroup_until_tick && (team_tanks >= 2 * tm_n || obs.tick >= 25_200);
     if midfield_creep_stage {
         let (mut mhx, mut mhz) = mem.midfield_hold_point(obs, prefer_buildings);
@@ -286,8 +287,9 @@ pub fn pick_ground_combat_target(obs: &BotObservation<'_>, mem: &TacticalMemory,
             }
         }
     }
+    let home_aa_guards = obs.my_units.iter().filter(|u| u.kind == UnitKind::Infantry && !mem.is_attacker(u.id) && dist_sq(u.x, u.z, home_x, home_z) < 56.0 * 56.0).count();
     let intruders: Vec<&ObservedUnit> = obs.enemy_units.iter().filter(|e| {
-        !((is_attacker && e.kind == UnitKind::Engineer) || (prefer_buildings && e.kind.is_air()))
+        !((is_attacker && e.kind == UnitKind::Engineer) || ((prefer_buildings || (is_attacker && home_aa_guards >= 2)) && e.kind.is_air()))
             && (dist_sq(e.x, e.z, home_x, home_z) < 50.0 * 50.0 || obs.my_buildings.iter().chain(obs.ally_buildings.iter()).any(|b| b.kind.is_production() && dist_sq(e.x, e.z, b.x, b.z) < 45.0 * 45.0))
     }).collect();
 

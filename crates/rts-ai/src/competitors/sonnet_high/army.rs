@@ -21,6 +21,9 @@ const REGROUP_TICKS: u32 = 140;
 /// 1v1: enemy Tanks seen at once that count as their army, and how long that is remembered.
 const WAVE_TANKS: usize = 5;
 const WAVE_MEMORY: u32 = 2400;
+/// The reserve's post moves in steps short enough to reverse, one every few seconds.
+const POST_STEP: f32 = 10.0;
+const POST_PERIOD: u32 = 60;
 /// 1v1: how long an unseen enemy Tank still counts as alive.
 const LEFT_MEMORY: u32 = 900;
 /// 1v1: reserve Tanks that attack regardless once theirs seen lately are a third or less.
@@ -38,6 +41,8 @@ pub struct Army {
     wave: (usize, u32),
     /// The reserve's post is out in the midfield (for `thoughts.rs` only).
     pub holding: bool,
+    /// How far out from home the reserve's post stands, and when it last moved.
+    post: (f32, u32),
     /// Infantry on picket duty, in post order.
     pub(super) picket: Vec<u32>,
     pub(super) strike: BTreeSet<u32>,
@@ -111,6 +116,7 @@ impl Army {
             solo: false,
             wave: (0, 0),
             holding: false,
+            post: (24.0, 0),
             picket: Vec::new(),
             strike: BTreeSet::new(),
             regroup_until: 0,
@@ -232,7 +238,7 @@ impl Army {
     /// Where the reserve waits: forward in the midfield once it has armor, near home while it is
     /// small, regrouping or outmatched.
     fn rally(
-        &self,
+        &mut self,
         obs: &BotObservation<'_>,
         intel: &Intel,
         reserve: &[&ObservedUnit],
@@ -240,7 +246,6 @@ impl Army {
         if intel.rush {
             return intel.along_axis(obs, 7.0);
         }
-        let home = intel.along_axis(obs, 24.0);
         // Team games count both armies, so that the two bots go forward and come back together.
         let allies = obs.ally_units.iter().filter(|u| u.kind == UnitKind::Tank).count();
         let tanks = reserve.iter().filter(|u| u.kind == UnitKind::Tank).count() + allies;
@@ -252,14 +257,27 @@ impl Army {
         if self.holding {
             need = (need * 3 / 4).max(floor);
         }
-        if tanks < need || obs.tick < self.regroup_until {
-            return home;
-        }
         let (hx, hz) = intel.home();
         let (ex, ez) = intel.enemy_anchor(obs);
-        // Never turn round in front of an army: rear armor takes two and a half times the damage.
-        let own = intel.along_axis(obs, dist(hx, hz, ex, ez) * self.params.forward_hold);
-        match team_line(obs, (ex, ez), self.params.forward_hold) {
+        let len = dist(hx, hz, ex, ez).max(1.0);
+        let target = if tanks < need || obs.tick < self.regroup_until {
+            24.0
+        } else {
+            len * self.params.forward_hold
+        };
+        // Team games: never turn round in front of an army (rear armor takes two and a half times
+        // the damage). Alone, stepping measured worse, so the 1v1 post moves at once.
+        if self.solo {
+            self.post = (target, obs.tick);
+        } else if obs.tick >= self.post.1 + POST_PERIOD {
+            let depth = self.post.0 + (target - self.post.0).clamp(-POST_STEP, POST_STEP);
+            self.post = (depth, obs.tick);
+        }
+        let own = intel.along_axis(obs, self.post.0);
+        if self.post.0 <= 30.0 {
+            return own;
+        }
+        match team_line(obs, (ex, ez), self.post.0 / len) {
             Some((ax, az)) => {
                 let (x, z) = (lerp(own.0, ax, TEAM_PULL), lerp(own.1, az, TEAM_PULL));
                 obs.find_nearest_fair_passable(UnitKind::Tank, x, z, 10)

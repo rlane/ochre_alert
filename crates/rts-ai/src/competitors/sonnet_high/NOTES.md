@@ -54,11 +54,26 @@ to 4 under spotter fire (boss 36k spotter damage, ours 14k). 65% of hits land on
 
 The fall-back drives Tanks home with their backs turned and gives up forward territory.
 
-## Next (Round 24)
-- The spotter gap is the main 2v2 problem: try more pickets per bot, or a sweep of theirs.
-- `genome.json` predates epoch 1, so every gene runs at its default; run `--evolve` or test
-  team `retreat_ratio` and `team_screen_scale` by hand.
-- `tank_kills` only counts Tanks under 40% health that vanish in view; check how many it misses.
+## Round 24 (paired `ab --suite screen`, 16 games per opponent; boss, flanker, opus_med)
+| Shipped | Result |
+| :--- | :--- |
+| Screen grows 3 Infantry per enemy Helicopter met (max +12, `intel.air`) | 1v1 10% -> 25% (z 3.4; opus 6 -> 33) |
+| Team post moves in 10-tile steps every 3 s, so Tanks reverse | 2v2 +1.3 ±4.6; 1v1 -2.6, so team only |
+| Both together at 2 per Heli (max +8) | 2v2 19.4% -> 22.9% (boss 6 -> 18) |
+
+`final-check` as shipped (3/12, opus_med only): 1v1 5.8% -> 32.5%, 2v2 22.5% -> 36.7%.
+Helicopters had been killing Tanks that cannot shoot up.
+
+Rejected (2v2): ignore lone enemy Engineers as intruders (opus -17, chasing them protects
+Derricks); `DOCK_HP` 0.0 / 0.3 (-8) and 0.6 (+1); dock only when near and unchased (-8); team
+`forward_hold` 0.38 (-3).
+
+## Next (Round 25)
+- Most lost Tanks die on the way to repair (debug print of last position); a safer repair trip
+  (reverse first, or Engineer field repair) may pay, but plain distance limits did not.
+- In the t=300-480 window 2v2 Tank counts stall at 3-5 per bot: the post still flips between home
+  and midfield when the known enemy Tank count crosses `need`. Try a minimum dwell time.
+- Test `TEAM_SCREEN` against the boss's 28 Infantry.
 
 ## Older findings (R6-R16)
 - Flank sweepers replaced without limit cost ~50 Infantry a game; now 3 losses with growing delay.

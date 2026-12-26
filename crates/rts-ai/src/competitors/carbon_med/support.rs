@@ -13,9 +13,9 @@ use super::recon::{clamp_map, dist_sq, has_complete_t2, has_teammate, pick_groun
 #[allow(clippy::too_many_arguments)]
 fn try_call_artillery(obs: &BotObservation<'_>, mem: &TacticalMemory, home_x: f32, home_z: f32, has_t2: bool, my_active_tanks: usize, banking_major_tech: bool, distinct_allies: usize, team_slot: usize, avail_credits: &mut f32, out_cmds: &mut Vec<PrioritizedCmd>) -> Option<(f32, f32)> {
     let arty_cost = defaults().artillery.cost;
-    let block_for_tech = banking_major_tech && !(mem.saving_second_factory && my_active_tanks >= 9 && *avail_credits < 1850.0) && *avail_credits < 2800.0;
+    let block_for_tech = banking_major_tech && !(mem.saving_second_factory && my_active_tanks >= 8 && *avail_credits < 1850.0) && *avail_credits < 2800.0;
+    let _ = (distinct_allies, team_slot);
     if !has_t2 || (my_active_tanks < 3 && *avail_credits < 2200.0) || block_for_tech
-        || (distinct_allies != 0 && !(((obs.tick / 24) as usize) + team_slot).is_multiple_of(2))
         || mem.pending_build.is_some() || obs.economy.artillery_cooldown_sec > 0.0
         || *avail_credits < arty_cost || !mem.last_artillery_strike.is_none_or(|(_, _, t)| obs.tick.saturating_sub(t) > 100)
     { return None; }
@@ -175,7 +175,7 @@ pub fn micro_support_abilities(obs: &BotObservation<'_>, mem: &mut TacticalMemor
     let (home_x, home_z) = mem.home(obs);
     let (has_t2, my_active_tanks) = (has_complete_t2(obs), obs.my_units.iter().filter(|u| u.kind == UnitKind::Tank && !u.is_docked()).count());
     let (distinct_allies_sup, team_slot_sup) = team_role_info(obs);
-    let banking_major_tech = mem.saving_second_factory || (mem.enemy_has_active_air(obs.tick) && !obs.my_buildings.iter().chain(obs.ally_buildings.iter()).any(|b| b.kind == BuildingKind::Helipad));
+    let banking_major_tech = mem.saving_second_factory || (mem.recent_enemy_helis >= 3 && mem.recent_enemy_tanks == 0 && !obs.my_buildings.iter().chain(obs.ally_buildings.iter()).any(|b| b.kind == BuildingKind::Helipad));
 
     let just_fired_arty = try_call_artillery(obs, mem, home_x, home_z, has_t2, my_active_tanks, banking_major_tech, distinct_allies_sup, team_slot_sup, &mut avail_credits, out_cmds);
     try_call_smoke(obs, mem, home_x, home_z, has_t2, banking_major_tech, avail_credits, out_cmds);

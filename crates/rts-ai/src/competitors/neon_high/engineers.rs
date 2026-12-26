@@ -166,7 +166,7 @@ fn assist_and_build_structures(
         if mem.pending_build_eng.is_none() && obs.economy.credits >= cost {
             if let Some(site) = choose_home_build_site(obs, mem, bkind) {
                 let site_safe = obs.tick <= 5000
-                    || bkind != BuildingKind::Factory
+                    || bkind == BuildingKind::Barracks
                     || is_point_safe_for_eng(obs, mem, site.0, site.1);
                 let builder = if site_safe {
                     engineers.iter().copied().filter(|e| !assigned.contains(&e.id)).min_by(|a, b| {

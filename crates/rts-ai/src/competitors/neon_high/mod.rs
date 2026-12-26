@@ -4,6 +4,7 @@
 pub mod engineers;
 pub mod genes;
 pub mod geom;
+pub mod helis;
 pub mod infantry;
 pub mod infantry_aa;
 pub mod macro_plan;
@@ -115,6 +116,7 @@ impl CompetitorBot for Competitor {
         engineers::micro_engineers(obs, &mut self.memory, &self.params, &mut cmds);
         infantry::micro_infantry(obs, &mut self.memory, &self.params, &mut cmds);
         tanks::micro_tanks(obs, &mut self.memory, &self.params, &mut cmds);
+        helis::micro_helis(obs, &mut self.memory, &mut cmds);
 
         let admitted = self.apm.admit_prioritized(tick, cmds);
         self.memory.record_admitted(&admitted, tick);

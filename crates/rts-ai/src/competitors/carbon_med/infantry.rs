@@ -195,15 +195,15 @@ fn try_micro_scout_or_spotter(obs: &BotObservation<'_>, mem: &mut TacticalMemory
     let tank_backing = obs.my_units.iter().chain(obs.ally_units.iter()).any(|t| t.kind == UnitKind::Tank && !t.is_docked() && dist_sq(t.x, t.z, inf.x, inf.z) < 28.0 * 28.0);
     let is_2v2_spot = team_role_info(obs).0 >= 1;
     let has_garrison_spotter = obs.my_units.iter().any(|u| u.is_garrisoned() && (Some(u.id) == mem.spotter_id || Some(u.id) == mem.sweeper_2_id || Some(u.id) == mem.picket_3_id));
-    let keep_open_lead_1v1 = !is_2v2_spot && is_sweeper_1 && !recently_hit && !has_garrison_spotter
-        && obs.my_units.iter().filter(|u| u.kind == UnitKind::Tank && !u.is_docked()).count() >= 4
-        && !obs.enemy_units.iter().any(|e| e.kind == UnitKind::Infantry && dist_sq(inf.x, inf.z, e.x, e.z) <= 22.0 * 22.0);
+    let keep_open_lead = (is_sweeper_1 || is_sweeper_2) && !recently_hit && !has_garrison_spotter
+        && obs.my_units.iter().chain(obs.ally_units.iter()).filter(|u| u.kind == UnitKind::Tank && !u.is_docked()).count() >= 4
+        && !obs.enemy_units.iter().any(|e| e.kind == UnitKind::Infantry && dist_sq(inf.x, inf.z, e.x, e.z) <= 21.0 * 21.0);
     let has_nearby_civ_bunker = obs.civilian_buildings.iter().any(|c| {
         c.hp > c.max_hp * 0.45 && (c.team == NEUTRAL_ID || (c.team == obs.team_id && c.garrison_count == 0))
             && dist_sq(c.x, c.z, inf.x, inf.z) <= 22.0 * 22.0
             && !obs.enemy_units.iter().any(|e| e.kind == UnitKind::Tank && dist_sq(e.x, e.z, c.x, c.z) < 25.0 * 25.0)
     });
-    if has_t2 && tank_backing && !in_forest_stealth && !in_crops_stealth && !keep_open_lead_1v1 && !has_nearby_civ_bunker
+    if has_t2 && tank_backing && !in_forest_stealth && !in_crops_stealth && !keep_open_lead && !has_nearby_civ_bunker
         && (obs.enemy_units.iter().any(|e| e.kind == UnitKind::Tank && dist_sq(inf.x, inf.z, e.x, e.z) <= 44.0 * 44.0)
             || mem.recent_shell_shooters.iter().any(|&(sx, sz, _)| dist_sq(inf.x, inf.z, sx, sz) <= 46.0 * 46.0))
         && find_nearby_stealth_cover(obs, inf.x, inf.z, 8, claimed_forest).is_none()
@@ -258,8 +258,8 @@ fn try_micro_scout_or_spotter(obs: &BotObservation<'_>, mem: &mut TacticalMemory
         }
         let open_armor_danger = obs.enemy_units.iter().any(|e| e.kind == UnitKind::Tank && dist_sq(desired_spot.0, desired_spot.1, e.x, e.z) <= 54.0 * 54.0)
             || mem.recent_shell_shooters.iter().any(|&(sx, sz, _)| dist_sq(desired_spot.0, desired_spot.1, sx, sz) <= 54.0 * 54.0);
-        let keep_lead_1v1_spotter = !is_2v2_spot && is_sweeper_1 && forward_tanks.len() >= 2 && !recently_hit;
-        if spot_for_tanks && open_armor_danger && !in_forest_stealth && !in_crops_stealth && !keep_lead_1v1_spotter {
+        let keep_lead_spotter = (is_sweeper_1 || is_sweeper_2) && forward_tanks.len() >= 2 && !recently_hit;
+        if spot_for_tanks && open_armor_danger && !in_forest_stealth && !in_crops_stealth && !keep_lead_spotter {
             return false;
         }
     }
@@ -417,7 +417,19 @@ fn march_infantry_groups(obs: &BotObservation<'_>, mem: &TacticalMemory, infantr
     }
 
     if !staging_group.is_empty() {
+        let mut staging_group = staging_group;
         let (base_tx, base_tz) = pick_ground_combat_target(obs, mem, false, false);
+        if !base_under_threat && attacking_tanks.is_empty() && staging_group.len() >= 3 {
+            let sentry_id = staging_group.pop().unwrap();
+            if let Some(sentry) = infantry.iter().find(|u| u.id == sentry_id) {
+                let sec = (((obs.tick / 110) as usize) + (obs.player_id as usize * 3)) % 8;
+                let ang = (sec as f32) * (std::f32::consts::TAU / 8.0);
+                let (anc_x, anc_z) = if sec.is_multiple_of(2) { (base_tx, base_tz) } else { (home_x, home_z) };
+                let (sx, sz) = clamp_map(obs, anc_x + ang.cos() * 25.0, anc_z + ang.sin() * 25.0, 7.0);
+                let (px, pz) = find_nearby_stealth_cover(obs, sx, sz, 11, claimed_forest).unwrap_or_else(|| obs.find_nearest_fair_passable(UnitKind::Infantry, sx, sz, 6));
+                mem.push_move(obs, out_cmds, CommandPriority::TacticalMicro, sentry, px, pz, 48, 3.5);
+            }
+        }
         let (tx, tz) = if !base_under_threat { find_nearby_stealth_cover(obs, base_tx, base_tz, 9, claimed_forest).unwrap_or((base_tx, base_tz)) } else { (base_tx, base_tz) };
         let filtered = mem.filter_stale_moves(infantry, staging_group, tx, tz, obs.tick, |u| if u.is_fortified() { 58 } else { 52 }, 4.0);
         if !filtered.is_empty() {
