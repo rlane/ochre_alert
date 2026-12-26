@@ -23,6 +23,9 @@ pub enum BotSpec {
     /// Winner of the round before that (Round 10 `sonnet_high` @ `b9ed198`).
     #[cfg_attr(not(feature = "hof_anchors"), allow(dead_code))]
     HofPrev2,
+    /// Most recent league winner (`hof:prev1`) with a +20% base passive income multiplier (`1.20x`).
+    #[cfg_attr(not(feature = "hof_anchors"), allow(dead_code))]
+    HofPrev1Boost,
     /// Specialist sparring exploiter: two-wing flanker & derrick raider (`exp:flanker`).
     #[cfg_attr(not(feature = "exploiters"), allow(dead_code))]
     ExploiterFlanker,
@@ -39,6 +42,9 @@ impl BotSpec {
             }
             "hof:prev2" | "hof:r12_carbon" | "hof_prev2" | "hof_r12_carbon" => {
                 Self::require_hof(spec, Self::HofPrev2)
+            }
+            "hof:boss" | "hof:prev1_boost" | "hof:prev1+20" | "hof_boss" | "hof_prev1_boost" => {
+                Self::require_hof(spec, Self::HofPrev1Boost)
             }
             "exp:flanker" | "exploiter:flanker" | "exp_flanker" | "exploiter_flanker" => {
                 Self::require_exploiters(spec, Self::ExploiterFlanker)
@@ -115,12 +121,21 @@ impl BotSpec {
         }
     }
 
+    /// Base passive income multiplier applied to this bot's players (matches AI difficulty scaling).
+    pub fn income_multiplier(&self) -> f32 {
+        match self {
+            Self::HofPrev1Boost => 1.20,
+            _ => 1.0,
+        }
+    }
+
     pub fn label(&self) -> String {
         match self {
             Self::Competitor(cid) => cid.as_str().to_string(),
             Self::Evolved { label, .. } => label.clone(),
             Self::HofPrev1 => "hof_r15_opus".to_string(),
             Self::HofPrev2 => "hof_r12_carbon".to_string(),
+            Self::HofPrev1Boost => "hof_boss".to_string(),
             Self::ExploiterFlanker => "exp_flanker".to_string(),
             Self::ExploiterAmbush => "exp_ambush".to_string(),
         }
@@ -138,7 +153,7 @@ impl BotSpec {
                 id.create_with_genome(player_id, team_id, difficulty, genome)
             }
             #[cfg(feature = "hof_anchors")]
-            Self::HofPrev1 => Box::new(rts_ai::hof_prev1::Competitor::new(
+            Self::HofPrev1 | Self::HofPrev1Boost => Box::new(rts_ai::hof_prev1::Competitor::new(
                 player_id, team_id, difficulty,
             )),
             #[cfg(feature = "hof_anchors")]
@@ -146,7 +161,7 @@ impl BotSpec {
                 player_id, team_id, difficulty,
             )),
             #[cfg(not(feature = "hof_anchors"))]
-            Self::HofPrev1 | Self::HofPrev2 => {
+            Self::HofPrev1 | Self::HofPrev2 | Self::HofPrev1Boost => {
                 panic!("{} requires --features hof_anchors", self.label())
             }
             #[cfg(feature = "exploiters")]
@@ -186,7 +201,14 @@ mod tests {
                 let parsed = BotSpec::parse(spec).unwrap();
                 assert_eq!(parsed.label(), label);
                 assert_eq!(parsed.instantiate(0, 0, BotDifficulty::Hard).id(), label);
+                assert!((parsed.income_multiplier() - 1.0).abs() < 1e-5);
             }
+        }
+        for spec in ["hof:boss", "hof:prev1_boost", "hof:prev1+20", "hof_boss", "hof_prev1_boost"] {
+            let parsed = BotSpec::parse(spec).unwrap();
+            assert_eq!(parsed.label(), "hof_boss");
+            assert!((parsed.income_multiplier() - 1.20).abs() < 1e-5);
+            assert_eq!(parsed.instantiate(0, 0, BotDifficulty::Hard).id(), "hof_r15_opus");
         }
     }
 
@@ -218,7 +240,14 @@ mod tests {
                 let parsed = BotSpec::parse(spec).unwrap();
                 assert_eq!(parsed.label(), label);
                 assert_eq!(parsed.instantiate(0, 0, BotDifficulty::Hard).id(), label);
+                assert!((parsed.income_multiplier() - 1.0).abs() < 1e-5);
             }
+        }
+        for spec in ["hof:boss", "hof:prev1_boost", "hof:prev1+20", "hof_boss", "hof_prev1_boost"] {
+            let parsed = BotSpec::parse(spec).unwrap();
+            assert_eq!(parsed.label(), "hof_boss");
+            assert!((parsed.income_multiplier() - 1.20).abs() < 1e-5);
+            assert_eq!(parsed.instantiate(0, 0, BotDifficulty::Hard).id(), "hof_r15_opus");
         }
     }
 

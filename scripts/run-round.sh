@@ -309,12 +309,15 @@ evo_line = f"- **Genetic Evolution:** `{evo_dir}/`" + (
     f" ({len([b for b in evo_bits if 'ACCEPTED' in b])}/{len(evo_bits)} accepted)" if evo_bits else ""
 )
 
+games_1v1 = sum(m["games"] for m in r1["pairwise"])
+games_2v2 = sum(m["games"] for m in r2["pairwise"])
+boss_note = ", plus `hof_boss` (`hof:prev1` with +20% base income)" if "hof_boss" in s1 else ""
 lines = [
     f"# Competitive Model League — Round {round_n} Combined Summary (`80 APM`, `suite={suite}`)",
     "",
-    f"Official Round {round_n} evaluated all 4 active competitors + dual Hall-of-Fame anchors (`{hof_prev1}` frozen at **`1900.0` Elo**, plus `{hof_prev2}`) after genetic constant evolution across **240 unseen-seed games**:",
-    f"- **1v1 (`120` games):** [round_{round_n}_1v1.md](round_{round_n}_1v1.md) (`--mode 1v1 --suite {suite}`)",
-    f"- **2v2 (`120` games, single bot type per team):** [round_{round_n}_2v2.md](round_{round_n}_2v2.md) (`--mode 2v2 --suite {suite}`)",
+    f"Official Round {round_n} evaluated all 4 active competitors + dual Hall-of-Fame anchors (`{hof_prev1}` frozen at **`1900.0` Elo**, plus `{hof_prev2}`{boss_note}) after genetic constant evolution across **{games_1v1 + games_2v2} unseen-seed games**:",
+    f"- **1v1 (`{games_1v1}` games):** [round_{round_n}_1v1.md](round_{round_n}_1v1.md) (`--mode 1v1 --suite {suite}`)",
+    f"- **2v2 (`{games_2v2}` games, single bot type per team):** [round_{round_n}_2v2.md](round_{round_n}_2v2.md) (`--mode 2v2 --suite {suite}`)",
     evo_line,
     "",
     "## Combined 1v1 + 2v2 Standings (Sorted by Mean Score%)",
@@ -329,6 +332,8 @@ for idx, (ms, me, name, rk1, d1, rk2, d2, papm, drops) in enumerate(rows, 1):
         disp = f"`{name}` *(R{round_n - 1} #1 anchor)*"
     elif name == hof_prev2:
         disp = f"`{name}` *(R{round_n - 2} #1 HoF)*"
+    elif name == "hof_boss":
+        disp = f"`{name}` *(R{round_n - 1} #1 +20% income boss)*"
     else:
         disp = f"**`{name}`**"
     ov = f"**#{idx}**" if not is_hof else f"#{idx}"

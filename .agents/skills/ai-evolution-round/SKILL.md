@@ -62,6 +62,7 @@ Delegate Phase 2 to headless **Claude Opus** (`--model opus --effort medium`) us
 1. **Rotate the Dual Hall of Fame (`hof_prev1` & `hof_prev2`):**
    - `hof_prev1` = **Round `N-1` Overall Winner** (frozen at **`1900.0` Elo** in `crates/rts-arena/src/elo.rs`).
    - `hof_prev2` = **Previous distinct-line winner** (if Round `N-1`'s winner is a *different* bot line than the previous `hof_prev1`, move `hof_prev1` -> `hof_prev2`; if it is the **same** bot line / repeat winner, keep the existing `hof_prev2` so both HoF slots are never occupied by the same bot line). Elo floats.
+   - `hof:boss` (`hof_boss`) = **Permanent boss opponent** — always `hof:prev1` with a **`+20%` base passive income multiplier** (`12.0 cr/s` vs `10.0 cr/s`, matching AI difficulty scaling). Automatically plays in every official 1v1/2v2 tournament, `evolve-round.sh`, and `scripts/arena-worker.sh <bot> eval|trace --b hof:boss`. Elo floats (`hof_r<N>_*` remains the `1900.0` anchor).
    - Then snapshot Round `N-1`'s winning competitor folder into `crates/rts-ai/src/hof_prev1/`.
    - Update `id()` / `display_name()` in both `mod.rs` files (e.g., `hof_r10_sonnet` and `hof_r9_neon`), update `BotSpec` labels/aliases in `crates/rts-arena/src/policy.rs`, and ensure `hof_prev1`/`hof_prev2` compile cleanly with any `genes.rs`/`genome.json` intact and zero references to `crate::competitors::*`.
    - `champion_v3` and `baseline_v0` stay retired from official tournaments.

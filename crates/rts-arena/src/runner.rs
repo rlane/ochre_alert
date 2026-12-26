@@ -301,6 +301,7 @@ pub fn run_single_match(
     let team_b_id: u8 = if swapped { 0 } else { 1 };
 
     let mut world = World::new_match(cfg.clone());
+    apply_spec_income_multipliers(&mut world, &cfg, team_a_id, spec_a, spec_b);
     let mut bots: Vec<Box<dyn CompetitorBot>> = cfg
         .players
         .iter()
@@ -944,6 +945,7 @@ pub fn run_trace_match(
     };
 
     let mut world = World::new_match(cfg.clone());
+    apply_spec_income_multipliers(&mut world, &cfg, team_a_id, spec_a, spec_b);
     let mut bots: Vec<Box<dyn CompetitorBot>> = cfg
         .players
         .iter()
@@ -1255,6 +1257,28 @@ pub fn run_trace_match(
     println!("================================================================================");
 }
 
+/// Applies per-spec base passive income multipliers (e.g., `hof:boss` = `1.20x`, matching AI difficulty scaling).
+fn apply_spec_income_multipliers(
+    world: &mut World,
+    cfg: &MatchConfig,
+    team_a_id: u8,
+    spec_a: &BotSpec,
+    spec_b: &BotSpec,
+) {
+    for p in &cfg.players {
+        let mult = if p.team_id == team_a_id {
+            spec_a.income_multiplier()
+        } else {
+            spec_b.income_multiplier()
+        };
+        if (mult - 1.0).abs() > 1e-5 {
+            let ps = &mut world.players[p.player_id as usize];
+            ps.base_passive_income_per_sec *= mult;
+            ps.passive_income_per_sec = ps.base_passive_income_per_sec;
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::territory_weight;
@@ -1269,5 +1293,29 @@ mod tests {
         assert!((mid - 0.5).abs() < 1e-4, "expected 0.5, got {mid}");
         assert_eq!(territory_weight(120.0, 120.0, own, enemy), 1.0); // prog = 0.50 (midline)
         assert_eq!(territory_weight(220.0, 220.0, own, enemy), 1.0); // enemy home
+    }
+
+    #[cfg(feature = "hof_anchors")]
+    #[test]
+    fn apply_spec_income_multipliers_boosts_hof_boss_only() {
+        use super::{apply_spec_income_multipliers, BotSpec, MapId, MatchConfig, World};
+        let mut cfg = MatchConfig::symmetric_sized(101, 2, 2, 256, 256);
+        cfg.map = MapId::AlpineVillage;
+        cfg.passive_income_per_sec = 10.0;
+        let boss = BotSpec::parse("hof:boss").unwrap();
+        let norm = BotSpec::parse("hof:prev2").unwrap();
+
+        let mut w1 = World::new_match(cfg.clone());
+        apply_spec_income_multipliers(&mut w1, &cfg, 0, &boss, &norm);
+        assert!((w1.players[0].base_passive_income_per_sec - 12.0).abs() < 1e-4);
+        assert!((w1.players[0].passive_income_per_sec - 12.0).abs() < 1e-4);
+        assert!((w1.players[1].base_passive_income_per_sec - 10.0).abs() < 1e-4);
+
+        // Verify swapped teams boost team 1 (Side A) only
+        let mut w2 = World::new_match(cfg.clone());
+        apply_spec_income_multipliers(&mut w2, &cfg, 1, &boss, &norm);
+        assert!((w2.players[0].base_passive_income_per_sec - 10.0).abs() < 1e-4);
+        assert!((w2.players[1].base_passive_income_per_sec - 12.0).abs() < 1e-4);
+        assert!((w2.players[1].passive_income_per_sec - 12.0).abs() < 1e-4);
     }
 }

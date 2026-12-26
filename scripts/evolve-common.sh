@@ -31,7 +31,7 @@ build_arena() {
 # Prints everyone in the official tournament. The arena leaves a bot out of its own opponents.
 # The order decides which maps an opponent gets, so changing it changes the results.
 opponents() {
-  local b list="hof:prev1,hof:prev2,exp:flanker,exp:ambush"
+  local b list="hof:prev1,hof:prev2,hof:boss,exp:flanker,exp:ambush"
   for b in ${ACTIVE_BOTS//,/ }; do
     list="bot:$b,$list"
   done

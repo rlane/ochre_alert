@@ -80,6 +80,7 @@ Your bot narrates its strategy. Players see the lines live, **enemies included**
   - Keep `trace` outputs compact (`--interval 120`, or pipe through `grep`/`tail`) rather than dumping huge timelines into context.
 - **Diagnose before editing:** Run 1-2 `trace` commands on your worst losses to see *why* you lost (e.g., missed Oil Derricks, late Factory, unfortified Infantry getting crushed, zero Helicopters, or idle units) before changing code.
 - **Hard eval budget:** Respect the per-round cap of **<= 8 `check`/`eval` runs** (mechanically enforced when `ARENA_ROUND=<N>` is set; `trace`, `test`, and `build` are FREE). Aim for **<= 25 minutes** wall time.
+- **Boss & exploiter sparring opponents:** `hof:boss` is always `hof:prev1` with a `+20%` base passive income multiplier (`12.0 cr/s` vs `10.0 cr/s`, matching AI difficulty scaling) — you will need to be clever (flanking, Derrick steals, stealth spotters, raids, artillery/smoke) rather than marching a frontal Tank blob to beat it. `exp:flanker` and `exp:ambush` are specialist sparring bots in `evolve-round.sh` and `scripts/arena-worker.sh <bot> eval|trace --b <spec>`.
 - **No polling:** Never poll background commands in a loop or call `sleep`.
 - **Finish cleanly:** Update `<bot_id>/NOTES.md`, run `"$WRAPPER" <bot_id> test`, `git commit` inside your worktree, and immediately report your commit hash + concise summary.
 

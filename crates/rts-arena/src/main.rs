@@ -24,7 +24,7 @@ use crate::runner::{
     evaluate_head_to_head, parse_map, run_trace_match, EvalSuite, MatchMode, RunOptions,
 };
 
-const SPECS_HELP: &str = "Specs:\n  hof:prev1 | hof:prev2 | exp:flanker | exp:ambush | bot:<neon_high|carbon_med|helium_high|hydrogen_high|opus_med|sonnet_high>[@defaults|@<genome.json>]";
+const SPECS_HELP: &str = "Specs:\n  hof:prev1 | hof:prev2 | hof:boss | exp:flanker | exp:ambush | bot:<neon_high|carbon_med|helium_high|hydrogen_high|opus_med|sonnet_high>[@defaults|@<genome.json>]";
 
 #[derive(Debug, Parser)]
 #[command(
@@ -405,7 +405,7 @@ fn main() {
                 .map(BotSpec::Competitor)
                 .collect();
             if include_hof {
-                for spec in ["hof:prev1", "hof:prev2"] {
+                for spec in ["hof:prev1", "hof:prev2", "hof:boss"] {
                     entrants.push(
                         BotSpec::parse(spec)
                             .unwrap_or_else(|e| panic!("{e} (or pass --include-hof=false)")),

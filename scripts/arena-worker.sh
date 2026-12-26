@@ -35,6 +35,7 @@
 #   scripts/arena-worker.sh carbon_med eval --a bot:carbon_med --b hof:prev2 --mode 2v2 --suite check
 #   scripts/arena-worker.sh opus_med eval --a bot:opus_med --b bot:carbon_med --mode 1v1 --suite mini
 #   scripts/arena-worker.sh opus_med eval --a bot:opus_med --b exp:flanker --mode 1v1 --suite mini
+#   scripts/arena-worker.sh opus_med eval --a bot:opus_med --b hof:boss --mode 1v1 --suite mini
 #   scripts/arena-worker.sh opus_med trace --a bot:opus_med --b exp:ambush --seed 101 --interval 120
 
 set -euo pipefail
