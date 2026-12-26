@@ -15,24 +15,40 @@ use super::helpers::{
 };
 use super::state::TacticalMemory;
 
-/// Retreat exposed Engineers home and kite home Engineers away from close threats.
+/// Tactically kite exposed Engineers back behind friendly Tanks instead of fleeing all the way home.
 fn micro_engineer_evasion(obs: &BotObservation<'_>, mem: &TacticalMemory, engineers: &[ObservedUnit], hx: f32, hz: f32, assigned: &mut BTreeSet<u32>, out_cmds: &mut CmdVec) {
-    let (mut retreat_ids, mut evade_cmds): (Vec<u32>, Vec<(u32, f32, f32)>) = (Vec::new(), Vec::new());
+    let mut evade_cmds: Vec<(u32, f32, f32)> = Vec::new();
     for eng in engineers {
         if assigned.contains(&eng.id) { continue; }
         let far = !in_r_le(eng.x, eng.z, hx, hz, 18.0);
         let hostiles: Vec<&ObservedUnit> = obs.enemy_units.iter().filter(|e| {
-            let tr = if far {
-                let d_et = dist(e.x, e.z, eng.x, eng.z);
-                let shielded = e.kind == UnitKind::Tank && team_units(obs).any(|a| a.kind == UnitKind::Tank && !a.is_docked() && dist(a.x, a.z, e.x, e.z) + 5.0 < d_et);
-                if shielded { 42.0 } else { 54.5 }
-            } else { 26.0 };
-            enemy_in_threat_r(e, eng.x, eng.z, tr, 27.5, 22.0)
+            let shield_cnt = if e.kind != UnitKind::Engineer {
+                team_units(obs).filter(|a| {
+                    a.kind == UnitKind::Tank && !a.is_docked() && dist(a.x, a.z, e.x, e.z) + 5.0 < dist(eng.x, eng.z, e.x, e.z)
+                }).count()
+            } else { 0 };
+            let (tr, ir) = if far {
+                if shield_cnt >= 2 { (28.0, 14.5) } else if shield_cnt == 1 { (34.0, 15.5) } else { (48.0, 19.0) }
+            } else {
+                (26.0, 20.0)
+            };
+            enemy_in_threat_r(e, eng.x, eng.z, tr, 25.0, ir)
         }).collect();
         if far && !hostiles.is_empty() {
-            let retreating = eng.is_moving() && mem.moved_near_recently(eng.id, hx, hz, 10.0);
             let since = mem.ticks_since_order(obs.tick, eng.id);
-            if (!retreating && since >= 14) || since >= 54 { retreat_ids.push(eng.id); }
+            let ex = hostiles.iter().map(|e| e.x).sum::<f32>() / hostiles.len() as f32;
+            let ez = hostiles.iter().map(|e| e.z).sum::<f32>() / hostiles.len() as f32;
+            // Step 24t away from the threat biased toward home so we stay close for instant post-battle scrap!
+            let (mut dx, mut dz) = (eng.x - ex, eng.z - ez);
+            let d = (dx * dx + dz * dz).sqrt().max(0.5);
+            let (hdx, hdz) = (hx - eng.x, hz - eng.z);
+            let hd = (hdx * hdx + hdz * hdz).sqrt().max(0.5);
+            dx = dx / d * 0.65 + hdx / hd * 0.35;
+            dz = dz / d * 0.65 + hdz / hd * 0.35;
+            let (sx, sz) = step_along(obs, eng.x, eng.z, dx, dz, 0.5, 24.0, 6.0);
+            let (px, pz) = obs.find_nearest_fair_passable(UnitKind::Engineer, sx, sz, 6);
+            let retreating = eng.is_moving() && mem.moved_near_recently(eng.id, px, pz, 10.0);
+            if (!retreating && since >= 14) || since >= 48 { evade_cmds.push((eng.id, px, pz)); }
             assigned.insert(eng.id);
         } else if !far && !hostiles.is_empty() {
             let any_dmg = obs.my_buildings.iter().any(|b| b.is_complete() && b.hp < b.max_hp * 0.85);
@@ -51,10 +67,6 @@ fn micro_engineer_evasion(obs: &BotObservation<'_>, mem: &TacticalMemory, engine
                 assigned.insert(eng.id);
             }
         }
-    }
-    if !retreat_ids.is_empty() {
-        let (rx, rz) = obs.find_nearest_fair_passable(UnitKind::Engineer, hx, hz, 8);
-        push_move(out_cmds, CommandPriority::CriticalSurvival, obs.player_id, retreat_ids, rx, rz);
     }
     for (eid, px, pz) in evade_cmds { push_move(out_cmds, CommandPriority::CriticalSurvival, obs.player_id, vec![eid], px, pz); }
 }
@@ -87,7 +99,7 @@ fn micro_engineer_build_or_prestage(obs: &BotObservation<'_>, mem: &mut Tactical
     })?;
     let d_site = dist(builder.x, builder.z, bx, bz);
     let income = obs.economy.passive_income_per_sec.max(10.0);
-    let safe_disc = if d_site > 8.0 { (((d_site - 7.0) / 3.6) * income * 0.72).min(90.0) } else { 0.0 };
+    let safe_disc = if d_site > 7.0 { (((d_site - 6.0) / 3.6) * income * 0.78).min(140.0) } else { 0.0 };
     if obs.economy.credits + safe_disc >= cost {
         push_build(out_cmds, obs.player_id, builder.id, bkind, bx, bz);
         assigned.insert(builder.id);
@@ -135,42 +147,46 @@ fn collect_repair_and_derrick_targets<'a>(obs: &'a BotObservation<'_>, mem: &Tac
 
     let mut safe_derricks: Vec<&ObservedBuilding> = obs.oil_derricks.iter().filter(|d| {
         if d.team == obs.team_id { return false; }
-        let our_half = dist(hx, hz, d.x, d.z) <= dist(ox, oz, d.x, d.z) + 12.0;
+        let d_home = dist(hx, hz, d.x, d.z);
+        let d_opp = dist(ox, oz, d.x, d.z);
+        let our_half = d_home <= d_opp + 12.0;
+        let quiet_flank_raid = has_fac && !mem.intel.own_under_attack && engineers_len >= 2 && d_home <= d_opp + 44.0
+            && !mem.recent_enemy_combat.values().any(|&(rx, rz, seen)| obs.tick.saturating_sub(seen) <= 240 && in_r(rx, rz, d.x, d.z, 46.0));
         if !has_fac {
             if mem.intel.own_under_attack || mem.intel.enemy_rush_advancing || !our_half { return false; }
-        } else if !our_half && team_units(obs).filter(|a| a.kind != UnitKind::Engineer && !a.is_docked() && in_r(a.x, a.z, d.x, d.z, 42.0)).count() < 2 {
+        } else if !our_half && !quiet_flank_raid && team_units(obs).filter(|a| a.kind != UnitKind::Engineer && !a.is_docked() && in_r(a.x, a.z, d.x, d.z, 42.0)).count() < 2 {
             return false;
         }
         let recent_danger = !our_half && obs.fow_at(d.x, d.z) != FowState::Visible
-            && mem.recent_enemy_combat.values().any(|&(rx, rz, seen)| obs.tick.saturating_sub(seen) <= 360 && in_r(rx, rz, d.x, d.z, 52.0));
+            && mem.recent_enemy_combat.values().any(|&(rx, rz, seen)| obs.tick.saturating_sub(seen) <= 300 && in_r(rx, rz, d.x, d.z, 48.0));
         !recent_danger
-            && !obs.enemy_units.iter().any(|e| enemy_in_threat_r(e, d.x, d.z, 54.0, 28.0, 24.0))
-            && !obs.enemy_buildings.iter().any(|b| b.kind.is_production() && in_r(b.x, b.z, d.x, d.z, 26.0))
+            && !obs.enemy_units.iter().any(|e| enemy_in_threat_r(e, d.x, d.z, 48.0, 26.0, 22.0))
+            && !obs.enemy_buildings.iter().any(|b| b.kind.is_production() && in_r(b.x, b.z, d.x, d.z, 28.0))
     }).collect();
     safe_derricks.sort_by(|a, b| {
-        let wing_ally_on = |d: &ObservedBuilding| mem.is_2v2() && !mem.is_lead_2v2_slot(obs) && obs.ally_units.iter().any(|u| u.kind == UnitKind::Engineer && in_r(u.x, u.z, d.x, d.z, 28.0));
+        let yield_ally = |d: &ObservedBuilding| mem.is_2v2() && obs.ally_units.iter().any(|u| {
+            u.kind == UnitKind::Engineer && ((u.is_working() && in_r(u.x, u.z, d.x, d.z, 8.5))
+                || (!mem.is_lead_2v2_slot(obs) && in_r(u.x, u.z, d.x, d.z, 26.0)))
+        });
         let sc = |d: &ObservedBuilding| {
-            let bonus = if d.is_capturing() && d.garrison_count == obs.team_id { if wing_ally_on(d) { 5.0 } else { -35.0 } } else if wing_ally_on(d) { 42.0 } else { 0.0 };
+            let bonus = if d.is_capturing() && d.garrison_count == obs.team_id { if yield_ally(d) { 12.0 } else { -35.0 } } else if yield_ally(d) { 48.0 } else { 0.0 };
             dist(hx, hz, d.x, d.z) + bonus
         };
         sc(a).total_cmp(&sc(b))
     });
     let mut derrick_slots: BTreeMap<u32, usize> = BTreeMap::new();
     let total_safe = safe_derricks.len();
-    let mut my_safe = 0usize;
-    let wing_flags: Vec<bool> = safe_derricks.iter().map(|d| {
-        let wy = mem.is_2v2() && !mem.is_lead_2v2_slot(obs) && obs.ally_units.iter().any(|u| u.kind == UnitKind::Engineer && in_r(u.x, u.z, d.x, d.z, 42.0));
-        if !(wy && total_safe >= 2) { my_safe += 1; }
-        wy
-    }).collect();
-    for (idx, d) in safe_derricks.iter().enumerate() {
-        let wing_yields = wing_flags[idx];
-        // In 2v2 (4 team Engineers), rush the 1st revealed Derrick with 2 Engineers for a ~75s cap (peels off if a 2nd appears);
-        // in 1v1, split 1 Engineer per Derrick so all 3 natural Derricks finish in parallel before t=120s.
-        let rush_2v2_first = mem.is_2v2() && idx == 0 && my_safe == 1 && !has_fac && mem.intel.owned_derricks == 0 && obs.economy.credits < 1400.0;
-        let slots = if wing_yields && total_safe >= 2 { 0 }
-            else if rush_2v2_first { 2 }
-            else if my_safe >= 2 || !has_fac || wing_yields || engineers_len <= 3 { 1 }
+    let unstaffed_exists = safe_derricks.iter().any(|d| !obs.ally_units.iter().any(|u| u.kind == UnitKind::Engineer && in_r(u.x, u.z, d.x, d.z, 26.0)));
+    for d in &safe_derricks {
+        let yield_ally = mem.is_2v2() && obs.ally_units.iter().any(|u| {
+            u.kind == UnitKind::Engineer && ((u.is_working() && in_r(u.x, u.z, d.x, d.z, 8.5))
+                || (!mem.is_lead_2v2_slot(obs) && in_r(u.x, u.z, d.x, d.z, 26.0)))
+        });
+        // Split 1 Engineer per Derrick across BOTH teammates when >=2 Derricks exist (lead never yields to non-working wing);
+        // if only 1 Derrick is revealed pre-Factory, each teammate sends 1 Engineer (2 total = 20s fast cap) and peels off later.
+        let slots = if yield_ally && total_safe >= 2 && unstaffed_exists { 0 }
+            else if total_safe == 1 && !has_fac && mem.is_2v2() { 1 }
+            else if total_safe >= 2 || !has_fac || yield_ally || engineers_len <= 3 { 1 }
             else { 2 };
         derrick_slots.insert(d.id, slots);
     }
@@ -187,13 +203,13 @@ fn find_safe_scrap_target(obs: &BotObservation<'_>, mem: &TacticalMemory, params
             if d_eng_sq > 240.0 * 240.0 || d_home_sq > max_scrap_home * max_scrap_home { return None; }
             let (d_home, d_opp) = (d_home_sq.sqrt(), dist(ox, oz, sx, sz));
             let vis = obs.fow_at(sx, sz) == FowState::Visible;
-            if !vis && d_home > d_opp + 6.0 { return None; }
-            let ctrl = team_units(obs).filter(|a| a.kind != UnitKind::Engineer && !a.is_docked() && in_r(a.x, a.z, sx, sz, 46.0)).count();
-            if d_home > d_opp + 6.0 && ctrl < 1 { return None; }
-            if !vis && ctrl < 1 && mem.recent_enemy_combat.values().any(|&(rx, rz, seen)| obs.tick.saturating_sub(seen) <= 140 && in_r(rx, rz, sx, sz, 40.0)) {
+            if !vis && d_home > d_opp + 28.0 { return None; }
+            let ctrl = team_units(obs).filter(|a| a.kind != UnitKind::Engineer && !a.is_docked() && in_r(a.x, a.z, sx, sz, 48.0)).count();
+            if d_home > d_opp + 22.0 && ctrl < 1 { return None; }
+            if !vis && ctrl < 1 && mem.recent_enemy_combat.values().any(|&(rx, rz, seen)| obs.tick.saturating_sub(seen) <= 130 && in_r(rx, rz, sx, sz, 38.0)) {
                 return None;
             }
-            let danger_r = if ctrl >= 3 { 16.0 } else { 20.0 };
+            let danger_r = if ctrl >= 2 { 17.5 } else { 21.0 };
             let pts = [(0.25_f32, 0.75_f32), (0.50, 0.50), (0.75, 0.25)];
             let path_hot = !vis && ctrl == 0 && pts.iter().any(|&(a, b)| {
                 let (px, pz) = (eng.x * a + sx * b, eng.z * a + sz * b);
@@ -207,10 +223,14 @@ fn find_safe_scrap_target(obs: &BotObservation<'_>, mem: &TacticalMemory, params
                 let (r, mr) = match e.kind {
                     UnitKind::Tank => {
                         let d_es = dist(e.x, e.z, sx, sz);
-                        let sh = ctrl >= 1 && team_units(obs).any(|a| a.kind == UnitKind::Tank && !a.is_docked() && dist(a.x, a.z, e.x, e.z) + 4.0 < d_es);
-                        if sh { (params.scrap_tank_clearance, 24.0) } else { (params.scrap_tank_clearance + 8.0, 30.0) }
+                        let sh_cnt = if ctrl >= 1 {
+                            team_units(obs).filter(|a| a.kind == UnitKind::Tank && !a.is_docked() && dist(a.x, a.z, e.x, e.z) + 5.0 < d_es).count()
+                        } else { 0 };
+                        if sh_cnt >= 2 { ((params.scrap_tank_clearance - 6.0).max(29.5), 22.0) }
+                        else if sh_cnt == 1 { (params.scrap_tank_clearance.max(35.5), 24.0) }
+                        else { ((params.scrap_tank_clearance + 12.0).max(50.0), 30.0) }
                     }
-                    UnitKind::Helicopter => (25.0, 19.0),
+                    UnitKind::Helicopter => (26.0, 20.0),
                     UnitKind::Infantry => (danger_r, 17.5),
                     UnitKind::Engineer => return false,
                 };
@@ -223,9 +243,9 @@ fn find_safe_scrap_target(obs: &BotObservation<'_>, mem: &TacticalMemory, params
     ).map(|(sid, sx, sz, _, _)| (sid, sx, sz))
 }
 
-/// Flush batched Engineer repair, pre-staging, auto-mode, and return-home commands.
+/// Flush batched Engineer repair, pre-staging, auto-mode, and forward/home rally commands.
 #[allow(clippy::too_many_arguments)]
-fn flush_engineer_batches(obs: &BotObservation<'_>, repair_batches: BTreeMap<u32, (CommandPriority, Vec<u32>)>, tank_repair_batches: BTreeMap<u32, Vec<u32>>, prestage_move_ids: Vec<u32>, prestage_pos: Option<(f32, f32)>, auto_mode_ids: Vec<u32>, return_home_ids: Vec<u32>, hx: f32, hz: f32, out_cmds: &mut CmdVec) {
+fn flush_engineer_batches(obs: &BotObservation<'_>, repair_batches: BTreeMap<u32, (CommandPriority, Vec<u32>)>, tank_repair_batches: BTreeMap<u32, Vec<u32>>, prestage_move_ids: Vec<u32>, prestage_pos: Option<(f32, f32)>, auto_mode_ids: Vec<u32>, return_home_ids: Vec<u32>, fwd_rally_ids: Vec<u32>, fwd_rally_pos: (f32, f32), hx: f32, hz: f32, out_cmds: &mut CmdVec) {
     for (bid, (prio, eids)) in repair_batches { push_repair_bldg(out_cmds, prio, obs.player_id, eids, bid); }
     for (tid, eids) in tank_repair_batches { push_repair_unit(out_cmds, obs.player_id, eids, tid); }
     if !prestage_move_ids.is_empty() {
@@ -243,6 +263,10 @@ fn flush_engineer_batches(obs: &BotObservation<'_>, repair_batches: BTreeMap<u32
     if !return_home_ids.is_empty() {
         let (sx, sz) = obs.find_nearest_fair_passable(UnitKind::Engineer, hx, hz, 8);
         push_move(out_cmds, CommandPriority::Housekeeping, obs.player_id, return_home_ids, sx, sz);
+    }
+    if !fwd_rally_ids.is_empty() {
+        let (sx, sz) = obs.find_nearest_fair_passable(UnitKind::Engineer, fwd_rally_pos.0, fwd_rally_pos.1, 8);
+        push_move(out_cmds, CommandPriority::Housekeeping, obs.player_id, fwd_rally_ids, sx, sz);
     }
 }
 
@@ -281,12 +305,12 @@ fn try_field_repair_tank(obs: &BotObservation<'_>, eng: &ObservedUnit, since: u3
     if let Some(wt) = min_score(
         team_units(obs).filter(|t| {
             t.kind == UnitKind::Tank && !t.is_docked() && t.hp < t.max_hp * 0.495
-                && in_r_le(eng.x, eng.z, t.x, t.z, 24.0)
+                && in_r_le(eng.x, eng.z, t.x, t.z, 42.0)
                 && !obs.enemy_units.iter().any(|e| enemy_in_threat_r(e, t.x, t.z, 52.0, 27.0, 22.0))
         }),
         |t| hp_frac(t.hp, t.max_hp) * 20.0 + dist(eng.x, eng.z, t.x, t.z),
     ) {
-        if (!eng.is_busy && since >= 22) || since >= 55 { tank_repair_batches.entry(wt.id).or_default().push(eng.id); }
+        if (!eng.is_busy && since >= 20) || since >= 55 { tank_repair_batches.entry(wt.id).or_default().push(eng.id); }
         return true;
     }
     false
@@ -307,7 +331,8 @@ fn try_assign_derrick(obs: &BotObservation<'_>, mem: &TacticalMemory, eng: &Obse
         true
     }) else { return false; };
     if let Some(rem) = derrick_slots.get_mut(&d.id) { *rem = rem.saturating_sub(1); }
-    if (!eng.is_busy && since >= 24) || since >= 165 {
+    let already_targeting = mem.last_repair_target.get(&eng.id) == Some(&d.id);
+    if (!eng.is_busy && since >= 16) || (!already_targeting && since >= 14) || since >= 165 {
         repair_batches.entry(d.id).or_insert_with(|| (CommandPriority::TacticalMicro, Vec::new())).1.push(eng.id);
     }
     true
@@ -321,14 +346,24 @@ pub fn micro_engineers(obs: &BotObservation<'_>, mem: &mut TacticalMemory, param
     let (mut assigned, mut claimed_scrap) = (BTreeSet::new(), BTreeSet::new());
     let mut repair_batches: BTreeMap<u32, (CommandPriority, Vec<u32>)> = BTreeMap::new();
     let mut tank_repair_batches: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
-    let (mut auto_mode_ids, mut prestage_move_ids, mut return_home_ids) = (Vec::new(), Vec::new(), Vec::new());
+    let has_fac = has_complete(obs, BuildingKind::Factory);
+    let (mut auto_mode_ids, mut prestage_move_ids, mut return_home_ids, mut fwd_rally_ids) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    let (cx, cz) = (obs.map_width as f32 * 0.5, obs.map_height as f32 * 0.5);
+    // Keep field-medic/scrap Engineers 22t behind our midfield staging Tank line (clamped <= 62% toward center) for instant FldR & scrap!
+    let stg_pt = mem.staging_point(obs, params, 12.0);
+    let fwd_rally_pos = if has_fac && !in_r(hx, hz, stg_pt.0, stg_pt.1, 28.0) {
+        let (rx, rz) = step_along(obs, stg_pt.0, stg_pt.1, hx - stg_pt.0, hz - stg_pt.1, 1.0, 22.0, 8.0);
+        let (mx, mz) = (hx + (cx - hx) * 0.62, hz + (cz - hz) * 0.62);
+        if dist_sq(hx, hz, rx, rz) <= dist_sq(hx, hz, mx, mz) { (rx, rz) } else { (mx, mz) }
+    } else {
+        (hx, hz)
+    };
     if let Some(pb) = mem.pending_build { assigned.insert(pb.engineer_id); }
 
     micro_engineer_evasion(obs, mem, &engineers, hx, hz, &mut assigned, out_cmds);
     let desired_bldg = desired_next_building(obs, mem, focus, allow_full_tech);
     let prestage_pos = micro_engineer_build_or_prestage(obs, mem, &engineers, desired_bldg, hx, hz, &mut assigned, out_cmds);
 
-    let has_fac = has_complete(obs, BuildingKind::Factory);
     let unfinished_fac = obs.my_buildings.iter().find(|b| b.kind == BuildingKind::Factory && !b.is_complete());
     let first_fac_site = (!has_fac && unfinished_fac.is_none() && desired_bldg.is_some_and(|(bk, _)| bk == BuildingKind::Factory))
         .then_some(prestage_pos).flatten();
@@ -459,11 +494,18 @@ pub fn micro_engineers(obs: &BotObservation<'_>, mem: &mut TacticalMemory, param
             }
         }
         if !eng.auto_mode_enabled { auto_mode_ids.push(eng.id); assigned.insert(eng.id); continue; }
-        if !eng.is_busy && since >= 60 {
-            let (sx, sz) = if has_fac { mem.staging_point(obs, params, 12.0) } else { (hx, hz) };
-            if !in_r_le(eng.x, eng.z, sx, sz, 16.0) { return_home_ids.push(eng.id); }
+        if !eng.is_busy && since >= 54 {
+            let team_tanks = team_units(obs).filter(|u| u.kind == UnitKind::Tank && !u.is_docked()).count();
+            let send_fwd = has_fac && !mem.intel.own_under_attack && !approaching_t2 && team_tanks >= 5
+                && eng_idx >= 1
+                && !obs.enemy_units.iter().any(|e| enemy_in_threat_r(e, fwd_rally_pos.0, fwd_rally_pos.1, 60.0, 28.0, 24.0));
+            if send_fwd {
+                if !in_r_le(eng.x, eng.z, fwd_rally_pos.0, fwd_rally_pos.1, 16.0) { fwd_rally_ids.push(eng.id); }
+            } else if !in_r_le(eng.x, eng.z, hx, hz, 16.0) {
+                return_home_ids.push(eng.id);
+            }
         }
     }
 
-    flush_engineer_batches(obs, repair_batches, tank_repair_batches, prestage_move_ids, prestage_pos, auto_mode_ids, return_home_ids, hx, hz, out_cmds);
+    flush_engineer_batches(obs, repair_batches, tank_repair_batches, prestage_move_ids, prestage_pos, auto_mode_ids, return_home_ids, fwd_rally_ids, fwd_rally_pos, hx, hz, out_cmds);
 }

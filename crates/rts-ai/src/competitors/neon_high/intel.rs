@@ -237,14 +237,13 @@ impl TacticalMemory {
                     let base_th = if in_ebase { (params.wave_retreat_ratio - 0.08).max(0.82) } else { params.wave_retreat_ratio };
                     let thresh = if team_total_tanks >= vis_en_tanks + 4 && team_at >= 5 { base_th * params.press_advantage_ratio } else { base_th };
                     let stranded = team_at <= 2 && ah == 0 && en_heavy >= 2 && (en_heavy >= team_at + 2 || en_pwr > my_pwr * 0.95);
-                    let heavy_loss_2v2 = self.is_2v2() && at <= 4 && ah == 0 && en_heavy >= 4 && en_pwr > my_pwr * 0.80;
-                    let ally_pullback = self.is_2v2() && self.ally_retreat_ping.is_some() && en_heavy >= 2 && en_pwr > my_pwr * 0.72;
-                    let solo_2v2_danger = self.is_2v2() && ally_at == 0 && en_heavy >= 4 && en_pwr > my_pwr * 0.85;
-                    if (en_heavy > 0 && en_pwr > my_pwr * thresh) || stranded || heavy_loss_2v2 || ally_pullback || solo_2v2_danger {
+                    let ally_pullback = self.is_2v2() && self.ally_retreat_ping.is_some() && en_heavy >= 2 && en_pwr > my_pwr * 0.78;
+                    let solo_2v2_danger = self.is_2v2() && ally_at == 0 && en_heavy >= 4 && en_pwr > my_pwr * 0.88;
+                    if (en_heavy > 0 && en_pwr > my_pwr * thresh) || stranded || ally_pullback || solo_2v2_danger {
                         self.committed_attackers.clear();
                         self.regroup_until_tick = obs.tick + params.regroup_ticks;
                         self.last_abort_tick = obs.tick;
-                        let reason = if ally_pullback { "ally called pullback" } else if solo_2v2_danger { "isolated in 2v2" } else if heavy_loss_2v2 { "heavy tank losses" } else { "outgunned at the front" };
+                        let reason = if ally_pullback { "ally called pullback" } else if solo_2v2_danger { "isolated in 2v2" } else { "outgunned at the front" };
                         self.wave_call = WaveCall { reason, ours: my_pwr, against: Some(en_pwr) };
                         self.wave_state_tick = obs.tick;
                         return;
@@ -279,9 +278,16 @@ impl TacticalMemory {
         let (ox, oz) = self.mirrored_enemy_corner(obs);
         let ally_healthy_tanks = obs.ally_units.iter()
             .filter(|u| u.kind == UnitKind::Tank && !u.is_docked() && u.hp >= u.max_hp * 0.65).count();
+        let ally_fwd_healthy = obs.ally_units.iter()
+            .filter(|u| u.kind == UnitKind::Tank && !u.is_docked() && u.hp >= u.max_hp * 0.65
+                && dist(u.x, u.z, ox, oz) + 12.0 < dist(u.x, u.z, hx, hz)).count();
         let ally_has_fac = obs.ally_buildings.iter().any(|b| b.kind == BuildingKind::Factory);
-        let ally_push = self.is_2v2() && (self.ally_attack_ping.is_some()
-            || obs.ally_units.iter().filter(|u| u.kind == UnitKind::Tank && !u.is_docked() && dist(u.x, u.z, ox, oz) + 10.0 < dist(u.x, u.z, hx, hz)).count() >= 5);
+        let team_min_2v2 = params.team_wave_min_tanks.max(self.enemy_tank_pack_est.min(params.team_wave_min_tanks + 6));
+        let each_min_2v2 = (team_min_2v2 / 2).saturating_sub(2).max(7);
+        // Only join an ally push when the combined team still has real mass (never trickle-feed 6 Tanks into a dying remnant!).
+        let ally_push = self.is_2v2()
+            && healthy_tanks + ally_healthy_tanks >= team_min_2v2.saturating_sub(2)
+            && (self.ally_attack_ping.is_some() || ally_fwd_healthy >= each_min_2v2);
         // Protect midfield army in the final 75s of 25-min games unless overwhelmingly ahead.
         let protect_endgame = obs.tick >= 28500 && healthy_tanks < self.enemy_tank_pack_est + 5;
 
@@ -290,23 +296,22 @@ impl TacticalMemory {
             near_cap && res_pwr >= 5
         } else if protect_endgame {
             false
-        } else if obs.tick < self.regroup_until_tick && !near_cap && !(ally_push && self.regroup_until_tick.saturating_sub(obs.tick) <= 80) {
+        } else if obs.tick < self.regroup_until_tick && !near_cap && !(ally_push && self.regroup_until_tick.saturating_sub(obs.tick) <= 60) {
             false
         } else {
             let safe = self.intel.enemy_tanks_near_base == 0 && self.intel.enemy_inf_near_base < 4;
             let air_only = self.intel.enemy_has_air && !self.intel.enemy_has_armor;
             let base_min = (params.strike_min_tanks + usize::from(obs.map_width.max(obs.map_height) >= 300)).max(5);
-            let known_en = if self.is_2v2() { self.enemy_tank_pack_est } else { self.enemy_tank_pack_est };
+            let known_en = self.enemy_tank_pack_est;
             let ready = if air_only {
                 (res_inf >= 7 && res_tanks >= 1) || (res_inf >= 6 && res_tanks >= 2) || res_inf >= 10 || (res_helis >= 2 && res_inf >= 4)
             } else if self.is_2v2() && ally_has_fac {
-                // Symmetric 2v2 readiness: both teammates launch on the same tick instead of alternating 1v2 feeds.
-                let team_min = params.team_wave_min_tanks.max(known_en.min(params.team_wave_min_tanks + 4));
-                let each_min = (team_min / 2).saturating_sub(2).max(5);
-                let team_ready = healthy_tanks >= each_min && ally_healthy_tanks >= each_min
-                    && healthy_tanks + ally_healthy_tanks >= team_min && (res_inf >= 3 || res_helis >= 1);
-                let join_ally = ally_push && ((healthy_tanks >= each_min.saturating_sub(1).max(4) && (res_inf >= 2 || res_helis >= 1)) || res_helis >= 2);
-                team_ready || join_ally || (healthy_tanks >= team_min && res_inf >= 3)
+                // Symmetric 2v2 readiness: both teammates launch together with combined mass instead of alternating 1v2 feeds.
+                let late_2v2 = obs.tick >= 23000 && healthy_tanks + ally_healthy_tanks >= team_min_2v2.saturating_sub(4) && healthy_tanks >= 6 && ally_healthy_tanks >= 6;
+                let team_ready = healthy_tanks >= each_min_2v2 && ally_healthy_tanks >= each_min_2v2
+                    && healthy_tanks + ally_healthy_tanks >= team_min_2v2 && (res_inf >= 3 || res_helis >= 1);
+                let join_ally = ally_push && ((healthy_tanks >= each_min_2v2.saturating_sub(1).max(6) && (res_inf >= 2 || res_helis >= 1)) || res_helis >= 2);
+                team_ready || join_ally || late_2v2 || (healthy_tanks >= team_min_2v2 && res_inf >= 3)
             } else {
                 let req_tanks = base_min.max(known_en.min(base_min + 4));
                 let late_close = obs.tick >= 22000 && healthy_tanks >= base_min.saturating_sub(1).max(7) && res_inf >= 3;
@@ -315,8 +320,13 @@ impl TacticalMemory {
                     || (healthy_tanks >= req_tanks + 2 && res_inf >= 2)
                     || (self.intel.enemy_inf_rush && !self.intel.enemy_has_armor && obs.tick < 6000 && healthy_tanks >= 3 && res_inf >= 8)
             };
+            let reinforce_ok = if self.is_2v2() {
+                committed_tanks >= 6 && committed_tanks + ally_fwd_healthy >= 12 && (healthy_tanks >= 4 || res_inf >= 4 || res_helis >= 2)
+            } else {
+                committed_tanks >= 6 && (healthy_tanks >= 4 || res_inf >= 4 || res_helis >= 2)
+            };
             (safe && ready)
-                || (safe && committed_tanks >= 6 && (healthy_tanks >= 4 || res_inf >= 4 || res_helis >= 2))
+                || (safe && reinforce_ok)
                 || (near_cap && res_pwr >= 6)
                 || (!self.is_2v2() && safe && waited_long && ((healthy_tanks >= base_min && (res_inf >= 3 || res_helis >= 1)) || res_helis >= 2))
         };

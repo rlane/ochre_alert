@@ -85,7 +85,7 @@ pub struct TacticalMemory {
     pub scouts: [Option<u32>; 2],
     pub scout_goals: BTreeMap<u32, (f32, f32)>,
     /// Dug-in lookouts ahead of the home Tank line.
-    pub pickets: [super::pickets::Picket; 2],
+    pub pickets: [super::pickets::Picket; 4],
     /// Last focus-fire target ordered per Tank.
     pub tank_targets: BTreeMap<u32, u32>,
     /// Engineer -> Oil Derrick capture assignments.
@@ -94,6 +94,8 @@ pub struct TacticalMemory {
     pub raid_after: u32,
     /// Enemy cannons heard firing out of the fog.
     pub guns: Vec<super::guns::Gun>,
+    /// Tick of the last order that sent our wave around the side (for `thoughts.rs` only).
+    pub flanked: Option<u32>,
     /// Latest charge at unseen guns: tick, our healthy Tanks, their guns (for `thoughts.rs` only).
     pub charge: Option<(u32, f32, usize)>,
 }

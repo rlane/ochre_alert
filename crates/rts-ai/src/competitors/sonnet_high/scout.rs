@@ -9,6 +9,12 @@ use crate::observe::{BotObservation, ObservedUnit};
 use super::intel::Intel;
 use super::orders::{dist, Orders};
 
+/// Sweepers that may die before the sweeping stops for good: a picket ahead kills every
+/// replacement, and dozens of them cost more than the Tanks they would have spotted for.
+const SWEEPER_LOSSES: u8 = 3;
+/// Ticks before a dead sweeper is replaced, times the number lost.
+const RESEND_TICKS: u32 = 900;
+
 /// Sweep cell size, a little under twice the Infantry vision radius.
 const CELL: f32 = 30.0;
 
@@ -24,6 +30,9 @@ pub struct Scouts {
     ids: [Option<u32>; 2],
     goals: [Option<Goal>; 2],
     unreachable: Vec<(f32, f32)>,
+    /// Sweepers killed so far, and when each flank may send the next one.
+    lost: u8,
+    resend_at: [u32; 2],
     observers: [Option<u32>; 2],
     observers_sent: u8,
     /// Hilltops on our half, read from static terrain once.
@@ -163,7 +172,12 @@ impl Scouts {
         for flank in 0..2 {
             if self.ids[flank].is_some_and(|id| !obs.my_units.iter().any(|u| u.id == id)) {
                 self.ids[flank] = None;
-                self.goals[flank] = None;
+                // Whatever it was walking to is covered by their guns.
+                if let Some(g) = self.goals[flank].take() {
+                    self.unreachable.push((g.x, g.z));
+                }
+                self.lost = self.lost.saturating_add(1);
+                self.resend_at[flank] = obs.tick + RESEND_TICKS * u32::from(self.lost);
             }
             // Infantry #1 sweeps our half for Derricks; a second sweeper follows a screen.
             let needed = if flank == 0 {
@@ -178,7 +192,12 @@ impl Scouts {
                 self.goals[flank] = None;
                 continue;
             }
-            if self.ids[flank].is_none() && infantry.len() >= needed && obs.tick < 12_000 {
+            if self.ids[flank].is_none()
+                && infantry.len() >= needed
+                && obs.tick < 12_000
+                && obs.tick >= self.resend_at[flank]
+                && self.lost < SWEEPER_LOSSES
+            {
                 self.ids[flank] = infantry
                     .iter()
                     .find(|u| !self.contains(u.id))
@@ -233,8 +252,14 @@ impl Scouts {
         // Maps are point-symmetric: a Derrick seen over there has a twin on this side.
         let (w, h) = (obs.map_width as f32, obs.map_height as f32);
         let twins = obs.oil_derricks.iter().map(|d| (w - d.x, h - d.z));
-        // Twins and hilltops first: own flank, then nearest.
+        // Derricks often sit in a corner behind a base, where no sweep towards the enemy goes.
+        let corners = [(10.0, 10.0), (w - 10.0, 10.0), (10.0, h - 10.0), (w - 10.0, h - 10.0)];
+        let corners = corners
+            .into_iter()
+            .map(|(x, z)| obs.find_nearest_fair_passable(UnitKind::Infantry, x, z, 8));
+        // Twins, corners and hilltops first: own flank, then nearest.
         let vantage = twins
+            .chain(corners)
             .chain(self.hills.iter().flatten().copied())
             .filter(|&(x, z)| open(x, z) && dist(x, z, hx, hz) <= dist(x, z, ex, ez) * 1.1)
             .min_by(|a, b| {

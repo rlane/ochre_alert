@@ -237,16 +237,24 @@ pub fn pick_ground_combat_target(obs: &BotObservation<'_>, mem: &TacticalMemory,
         return mem.staging_point(obs, stage_d);
     }
 
-    if prefer_buildings {
-        if let Some(eb) = obs.enemy_buildings.iter().filter(|b| b.kind.is_production()).min_by(|a, b| (dist_sq(a.x, a.z, home_x, home_z).sqrt() + (a.hp / a.max_hp.max(1.0)) * 45.0).total_cmp(&(dist_sq(b.x, b.z, home_x, home_z).sqrt() + (b.hp / b.max_hp.max(1.0)) * 45.0))) {
-            return siege_arc_point(obs, eb.x, eb.z, home_x, home_z, optimal_tank_siege_standoff(obs, eb), false);
-        }
-    }
     let (ox, oz) = opp_base(obs, home_x, home_z);
     let team_att_tanks = obs.my_units.iter().filter(|u| u.kind == UnitKind::Tank && mem.is_attacker(u.id)).count()
         + obs.ally_units.iter().filter(|a| a.kind == UnitKind::Tank && !a.is_docked() && dist_sq(a.x, a.z, home_x, home_z) > 55.0 * 55.0).count();
     let vis_et = obs.enemy_units.iter().filter(|e| e.kind == UnitKind::Tank).count();
     let closeout_bldg_focus = prefer_buildings && team_att_tanks >= 7 && team_att_tanks >= vis_et * 2 + 2 && mem.recent_shell_shooters.len() <= 2;
+    if prefer_buildings && !closeout_bldg_focus {
+        if let Some(et) = obs.enemy_units.iter().filter(|e| e.kind == UnitKind::Tank).min_by(|a, b| dist_sq(a.x, a.z, home_x, home_z).total_cmp(&dist_sq(b.x, b.z, home_x, home_z))) {
+            return (et.x, et.z);
+        }
+        if let Some(&(sx, sz, _)) = mem.recent_shell_shooters.iter().filter(|&&(sx, sz, _)| obs.my_units.iter().any(|u| u.kind == UnitKind::Tank && mem.is_attacker(u.id) && dist_sq(u.x, u.z, sx, sz) < 70.0 * 70.0)).min_by(|a, b| dist_sq(a.0, a.1, home_x, home_z).total_cmp(&dist_sq(b.0, b.1, home_x, home_z))) {
+            return obs.find_nearest_fair_passable(UnitKind::Tank, sx, sz, 8);
+        }
+    }
+    if prefer_buildings {
+        if let Some(eb) = obs.enemy_buildings.iter().filter(|b| b.kind.is_production()).min_by(|a, b| (dist_sq(a.x, a.z, home_x, home_z).sqrt() + (a.hp / a.max_hp.max(1.0)) * 45.0).total_cmp(&(dist_sq(b.x, b.z, home_x, home_z).sqrt() + (b.hp / b.max_hp.max(1.0)) * 45.0))) {
+            return siege_arc_point(obs, eb.x, eb.z, home_x, home_z, optimal_tank_siege_standoff(obs, eb), false);
+        }
+    }
     if let Some(enemy) = obs.enemy_units.iter().filter(|e| {
         (!prefer_buildings || (!e.kind.is_air() && e.kind != UnitKind::Engineer && (e.kind == UnitKind::Tank || point_to_segment_dist_sq(e.x, e.z, home_x, home_z, ox, oz) < 46.0 * 46.0)))
             && (!closeout_bldg_focus || e.kind == UnitKind::Tank)

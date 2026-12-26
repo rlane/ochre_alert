@@ -53,7 +53,8 @@ pub fn micro_support_abilities(obs: &BotObservation<'_>, mem: &mut TacticalMemor
             }
         }
 
-        if smoke_cmd.is_none() && obs.economy.credits >= 850.0 && mem.artillery_reserve_start_tick.is_none() {
+        let retreat_smoke = obs.tick < mem.regroup_until_tick && obs.tick.saturating_sub(mem.last_abort_tick) <= 60;
+        if smoke_cmd.is_none() && (obs.economy.credits >= 850.0 || (retreat_smoke && obs.economy.credits >= defaults().smoke.cost)) && mem.artillery_reserve_start_tick.is_none() {
             let my_tanks: Vec<&ObservedUnit> = obs.my_units.iter().filter(|u| u.kind == UnitKind::Tank && !u.is_docked()).collect();
             if my_tanks.len() >= 2 {
                 for et in obs.enemy_units.iter().filter(|e| e.kind == UnitKind::Tank) {

@@ -218,10 +218,18 @@ fn refresh_enemy_intel(&mut self, obs: &BotObservation<'_>, hx: f32, hz: f32) ->
                 let ht = obs.tick.saturating_sub(n.age_ticks as u32);
                 if let Some(ex) = self.recent_shell_shooters.iter_mut().find(|s| dist_sq(s.0, s.1, n.x, n.z) < 7.2 * 7.2) { *ex = (n.x, n.z, ex.2.max(ht)); }
                 else if self.recent_shell_shooters.len() < 42 { self.recent_shell_shooters.push((n.x, n.z, ht)); }
-            } else if matches!(n.kind, ProjectileKind::RifleTracer | ProjectileKind::Bazooka) && dist_sq(n.x, n.z, hx, hz) < dist_sq(n.x, n.z, ox, oz) * 0.78 { unseen_mid_inf += 1; }
-            else if matches!(n.kind, ProjectileKind::HeliGunTracer | ProjectileKind::HeliRocket) { self.last_seen_enemy_air_tick = Some(obs.tick); self.peak_enemy_air_seen = self.peak_enemy_air_seen.max(1); }
+            } else if matches!(n.kind, ProjectileKind::RifleTracer | ProjectileKind::Bazooka) {
+                if dist_sq(n.x, n.z, hx, hz) < dist_sq(n.x, n.z, ox, oz) * 0.78 { unseen_mid_inf += 1; }
+                if let Some(civ) = obs.civilian_buildings.iter().find(|c| c.team != obs.team_id && c.hp > c.max_hp * 0.25 && dist_sq(n.x, n.z, c.x, c.z) <= ((c.footprint_x.max(c.footprint_z) as f32) * 0.5 + 2.8).powi(2)) {
+                    self.contested_civ_buildings.insert(civ.id, obs.tick);
+                }
+            } else if matches!(n.kind, ProjectileKind::HeliGunTracer | ProjectileKind::HeliRocket) { self.last_seen_enemy_air_tick = Some(obs.tick); self.peak_enemy_air_seen = self.peak_enemy_air_seen.max(1); }
         }
-        self.recent_shell_shooters.retain(|&(sx, sz, ht)| obs.tick.saturating_sub(ht) <= 92 && obs.fow_at(sx, sz) != FowState::Visible && !obs.enemy_units.iter().any(|e| e.kind == UnitKind::Tank && dist_sq(e.x, e.z, sx, sz) < 7.5 * 7.5));
+        self.recent_shell_shooters.retain(|&(sx, sz, ht)| {
+            let dt = obs.tick.saturating_sub(ht);
+            let dedup_r = (7.5 + (dt as f32) * 0.30).min(20.5);
+            dt <= 72 && obs.fow_at(sx, sz) != FowState::Visible && !obs.enemy_units.iter().any(|e| e.kind == UnitKind::Tank && dist_sq(e.x, e.z, sx, sz) < dedup_r * dedup_r)
+        });
         let unseen_cannons = self.recent_shell_shooters.len();
         self.seen_enemy_inf_ticks.retain(|_, seen_t| obs.tick.saturating_sub(*seen_t) <= 560);
         let tm_n = if has_teammate(obs) { 2 } else { 1 };

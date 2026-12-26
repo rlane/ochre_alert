@@ -15,6 +15,23 @@
 - `support.rs` — Tank dock repair and artillery; `docking`, `artillery`
 - `thoughts.rs` — what the bot says about its strategy (reads state only); `Mind::reflect`, `LINES`
 
+## Round 16 (8/8 evals; `--suite check`, 32 games; prev1 == opus_med)
+- Cause of the 4-8 Tanks: flank sweepers were replaced the moment they died, about one Infantry
+  every 6 s for ten minutes (~50 per game). Now `SWEEPER_LOSSES` = 3 with a growing delay.
+- Also: `detect_rush` fired on a normal 8-Infantry screen (Factory 80 s late); the 7-Infantry
+  clause now needs 4 advancing. Sweepers visit map corners (Derrick behind our base was missed).
+- One traced seed: Tanks at t=720 went 6 -> 19, Derricks 1 -> 2 (still lost the battle).
+- 2v2 vs prev1: 14.4% -> 29.7% (old code vs all of the above, same suite). 0 wins -> 1.
+- 1v1: 25.1% after the fixes (no old-code baseline run); with the `spent_wave` attack 27.5%.
+- 1v1 rejected: screen 5 = 16.5%, screen 12 = 19.2%, forward_hold 0.3 = 13.7%, 0.55 = 28.8%
+  (noise; left to evolution).
+
+## Next (Round 17)
+- The big battle: their 20 Tanks + 6 Infantry beat our 19 + 8, 33 units lost to 21. Flank/rear
+  share is 62-68% vs their 46-50%. Try no turn-around in `rally` when `facing` rises.
+- Infantry trained is still 40 vs their 25: find where the screen dies.
+- Exploiters were not traced this round.
+
 ## Round 15 (8/8 evals; 1v1 `check`, 32 games; prev1 and opus_med are one matchup)
 Team games play exactly the Round 14 code (verified: identical 2v2 trace). All changes are 1v1.
 1v1 mean score, cumulative, one change per step unless noted:
@@ -28,16 +45,10 @@ Team games play exactly the Round 14 code (verified: identical 2v2 trace). All c
 - The same settings in 2v2 scored 23.5% (R14 official vs opus: 31.7%, older timeout rule), so they
   are gated to 1v1. No 2v2 baseline was run under the new rule.
 
-## Still broken
+## Still broken (as of Round 15)
 - 0 wins. In one traced defence we lost 19 Tanks for 3: opus sends 21 Infantry with 21 Tanks and
   our spotters die first, so their 54-range cannons shoot Tanks that only see 30.
 - We lose about 65 units to their 39; the Infantry screen is re-trained over and over.
-
-## Next Hypotheses
-- Keep spotters alive and ahead of the Tanks (screen is only 4 tiles forward; try 12-16, dug in).
-- Spend floating credits on extra Infantry late, as opus does.
-- "Press a lead" is not built: we attack only with 26+ Tanks (`solo_strike_tanks`).
-- Try the 1v1 settings in 2v2 one at a time, after a 2v2 baseline.
 
 ## Older findings (R6-R14)
 - `retreat_ratio` below 1 retreats EARLY; `abort_loss` (break off on losses) helped 2v2.

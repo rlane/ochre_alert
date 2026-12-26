@@ -239,6 +239,8 @@ fn desired_engineers(obs: &BotObservation<'_>, mem: &TacticalMemory, c: &Census,
     } else if c.tanks >= 1 && c.has_factory {
         let piles = obs.visible_scrap.iter().filter(|s| s.credit_value >= 100).count();
         2 + has_team(obs) as usize + ((c.tanks >= 2 && piles >= 2) || open >= 1) as usize
+            // A big wreck field is worth many Tanks to whoever clears it first.
+            + if c.tanks >= 4 { (piles / 4).min(2) } else { 0 }
     } else {
         // In a duel nobody else captures: a third Engineer pays for itself with one Derrick.
         2 + (!has_team(obs) || (open >= 2 && obs.tick > 1200)) as usize
@@ -267,7 +269,7 @@ fn max_infantry(
     // With a Factory up, Infantry past the screen only soak up Tank money (Bazooka crews against
     // air excepted); a real float may still be spent on them.
     if c.has_factory && !c.serious_attack && credits < 900.0 {
-        max_inf.min(INF_SCREEN + c.enemy_helis * 2)
+        max_inf.min(INF_SCREEN - if has_team(obs) { 2 } else { 0 } + c.enemy_helis * 2)
     } else {
         max_inf
     }
@@ -292,6 +294,7 @@ fn queue_barracks(
         let eng_gap = match c.engs {
             0 => 200,
             _ if mem.engs_ordered == 1 && !has_team(obs) => 115,
+            _ if desired_engs >= 5 => 200,
             _ => 700,
         };
         let last = mem.last_eng_queue_tick;

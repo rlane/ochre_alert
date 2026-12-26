@@ -134,8 +134,8 @@ fn queue_heavy_vehicles(st: &mut PlanState<'_>, mem: &TacticalMemory, out_cmds: 
 fn queue_barracks_units(st: &mut PlanState<'_>, mem: &TacticalMemory, need_reserve_heli: bool, need_reserve_tank: bool, out_cmds: &mut Vec<PrioritizedCmd>) {
     let obs = st.obs;
     let opening_armor = mem.seen_own_tank_ids.len() >= 2 || (st.tank_count + st.factory_queued >= 2) || st.heli_count >= 2;
-    let base_inf_cap = if st.is_2v2 { st.params.infantry_screen_cap.saturating_sub(1).max(5) }
-        else if st.tank_count >= 16 { st.params.infantry_screen_cap + 2 } else { st.params.infantry_screen_cap };
+    let base_inf_cap = if st.is_2v2 { st.params.infantry_screen_cap.min(7).saturating_sub(1).max(5) }
+        else if st.tank_count >= 16 { (st.params.infantry_screen_cap + 2).min(14) } else { st.params.infantry_screen_cap };
     let max_mode_cap = (if st.is_2v2 { 11 } else { 15 }).max(base_inf_cap);
     let mode_inf_cap = if mem.recent_enemy_inf >= 14 { (mem.recent_enemy_inf * 3 / 5).clamp(base_inf_cap, max_mode_cap) } else { base_inf_cap };
     let emergency_inf_floor = if st.enemy_air && mem.recent_enemy_tanks == 0 { (mem.peak_enemy_air_seen * 2 + 3).clamp(7, 10) }
@@ -152,7 +152,7 @@ fn queue_barracks_units(st: &mut PlanState<'_>, mem: &TacticalMemory, need_reser
     let min_inf_heavy = if empty_fac_prio { if (st.serious_emergency && st.tank_count == 0) || st.enemy_air { 3 } else { 2 } } else { emergency_inf_floor };
     let heavy_reserve = if st.allow_heavy && eff_inf_now >= min_inf_heavy {
         if need_reserve_heli && (st.heli_count == 0 || st.factory_queued > 0) { UnitKind::Helicopter.credit_cost() as f32 }
-        else if need_reserve_tank { if st.factory_queued == 0 { UnitKind::Tank.credit_cost() as f32 } else if opening_armor && eff_inf_now < (if st.is_2v2 { 4 } else if st.tank_count >= 16 { 7 } else { 5 }).min(desired_inf_screen) { 0.0 } else { 340.0 } }
+        else if need_reserve_tank { if st.factory_queued == 0 { UnitKind::Tank.credit_cost() as f32 } else if opening_armor && eff_inf_now < (if st.is_2v2 { 4 } else if st.tank_count >= 12 { 9 } else { 5 }).min(desired_inf_screen) { 0.0 } else { 340.0 } }
         else if need_reserve_heli { UnitKind::Helicopter.credit_cost() as f32 } else { 0.0 }
     } else { 0.0 };
 

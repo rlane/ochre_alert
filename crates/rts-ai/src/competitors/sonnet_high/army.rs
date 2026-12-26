@@ -18,6 +18,11 @@ use super::scout::Scouts;
 const POKE: f32 = 4.0;
 /// Ticks to regroup after breaking off a strike.
 const REGROUP_TICKS: u32 = 140;
+/// 1v1: enemy Tanks seen at once that count as their army, and how long that is remembered.
+const WAVE_TANKS: usize = 5;
+const WAVE_MEMORY: u32 = 2400;
+/// 1v1: Tanks we need before pressing a spent wave.
+const PRESS_TANKS: usize = 8;
 /// `WaveCall` reason for calling a strike off to save the base.
 pub const BASE_RECALL: &str = "base cannot hold alone";
 
@@ -25,6 +30,8 @@ pub struct Army {
     pub(super) params: Params,
     /// No teammate: hold the midfield, charge unseen guns, and only strike from strength.
     pub(super) solo: bool,
+    /// Most enemy Tanks in view at once lately, and when.
+    wave: (usize, u32),
     /// The reserve's post is out in the midfield (for `thoughts.rs` only).
     pub holding: bool,
     pub(super) strike: BTreeSet<u32>,
@@ -81,6 +88,7 @@ impl Army {
         Self {
             params,
             solo: false,
+            wave: (0, 0),
             holding: false,
             strike: BTreeSet::new(),
             regroup_until: 0,
@@ -240,6 +248,28 @@ impl Army {
         }
     }
 
+    /// 1v1 attack rule from what we saw of their army: it showed up in numbers and what is still
+    /// in sight is less than half of ours.
+    fn spent_wave(
+        &mut self,
+        obs: &BotObservation<'_>,
+        intel: &Intel,
+        reserve: &[&ObservedUnit],
+    ) -> bool {
+        let tank = UnitKind::Tank;
+        let in_view = obs.enemy_units.iter().filter(|e| e.kind == tank).count();
+        if in_view >= self.wave.0 || obs.tick.saturating_sub(self.wave.1) > WAVE_MEMORY {
+            self.wave = (in_view, obs.tick);
+        }
+        let left = intel
+            .seen
+            .values()
+            .filter(|s| s.kind == tank && obs.tick.saturating_sub(s.tick) <= 200)
+            .count();
+        let ours = reserve.iter().filter(|u| u.kind == tank).count();
+        self.solo && self.wave.0 >= WAVE_TANKS && ours >= PRESS_TANKS && ours >= left * 2 + 2
+    }
+
     fn decide(
         &mut self,
         obs: &BotObservation<'_>,
@@ -267,6 +297,7 @@ impl Army {
             }
         }
 
+        let press = self.spent_wave(obs, intel, &reserve);
         if strikers.is_empty() {
             self.committed.clear();
             let tanks = reserve.iter().filter(|u| u.kind == UnitKind::Tank).count();
@@ -288,11 +319,16 @@ impl Army {
             if obs.tick >= self.regroup_until
                 && !intel.rush
                 && threat < POKE
-                && (join || (tanks >= min_tanks && ready >= needed) || tanks >= self.params.strike_min_tanks + 2 || (near_cap && ready >= 8.0 && (!self.solo || ready >= needed * 2.0)))
+                && (join
+                    || press
+                    || (tanks >= min_tanks && ready >= needed)
+                    || tanks >= self.params.strike_min_tanks + 2
+                    || (near_cap && ready >= 8.0 && (!self.solo || ready >= needed * 2.0)))
             {
                 self.enlist(&reserve, 0);
                 let reason = match (join, near_cap) {
                     (true, _) => "joining ally push",
+                    _ if press => "their wave is spent",
                     (_, true) => "near supply cap",
                     _ => "wave ready",
                 };

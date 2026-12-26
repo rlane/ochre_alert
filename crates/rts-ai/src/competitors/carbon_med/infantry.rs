@@ -73,10 +73,11 @@ fn try_micro_scout_or_spotter(obs: &BotObservation<'_>, mem: &mut TacticalMemory
 
     let in_forest_stealth = inf.is_hold_fire() && inf_cell == TerrainCell::Forest;
     let kite_r = if in_forest_stealth { 8.2 } else if inf.is_hold_fire() && inf_cell == TerrainCell::Crops { 13.8 } else { 17.6 };
+    let tank_kite_r = if in_forest_stealth { 15.5 } else if !has_teammate(obs) { 26.2 } else { 24.5 };
     let tank_backing = obs.my_units.iter().any(|t| t.kind == UnitKind::Tank && !t.is_docked() && dist_sq(t.x, t.z, inf.x, inf.z) < 23.5 * 23.5);
     if let Some(ne) = nearest_combat_e.filter(|ne| {
         let d2 = dist_sq(inf.x, inf.z, ne.x, ne.z);
-        (ne.kind == UnitKind::Tank && d2 < 24.5 * 24.5) || (d2 < kite_r * kite_r && (in_forest_stealth || !tank_backing || inf.hp < inf.max_hp * 0.48))
+        (ne.kind == UnitKind::Tank && d2 < tank_kite_r * tank_kite_r) || (d2 < kite_r * kite_r && (in_forest_stealth || !tank_backing || inf.hp < inf.max_hp * 0.48))
     }) {
         let (raw_x, raw_z) = step_clamped(obs, inf.x, inf.z, (inf.x - ne.x) + (home_x - inf.x) * 0.35, (inf.z - ne.z) + (home_z - inf.z) * 0.35, 0.5, 10.5, 6.0);
         let (rx, rz) = find_nearby_forest_tile(obs, raw_x, raw_z, 6, claimed_forest).unwrap_or_else(|| obs.find_nearest_fair_passable(UnitKind::Infantry, raw_x, raw_z, 6));
@@ -129,6 +130,9 @@ fn micro_line_infantry_unit(obs: &BotObservation<'_>, mem: &TacticalMemory, inf:
     let blocking_build = mem.pending_build.is_some_and(|pb| { let (fx, fz) = pb.kind.footprint(); (inf.x - pb.x).abs() <= (fx as f32 * 0.5 + 1.5) && (inf.z - pb.z).abs() <= (fz as f32 * 0.5 + 1.5) });
     let has_weapon_target = obs.enemy_units.iter().any(|e| dist_sq(inf.x, inf.z, e.x, e.z) <= (if matches!(e.kind, UnitKind::Infantry | UnitKind::Engineer) { 15.8_f32 } else { 27.8 }).powi(2))
         || obs.enemy_buildings.iter().any(|b| b.kind.is_production() && dist_sq(inf.x, inf.z, b.x, b.z) <= 27.5 * 27.5);
+    let screen_fortify_1v1 = !has_teammate(obs)
+        && obs.my_units.iter().any(|t| t.kind == UnitKind::Tank && !t.is_docked() && dist_sq(inf.x, inf.z, t.x, t.z) < 24.0 * 24.0)
+        && (nearest_tank_d2.is_some_and(|d2| d2 <= 53.0 * 53.0) || mem.recent_shell_shooters.iter().any(|&(sx, sz, _)| dist_sq(inf.x, inf.z, sx, sz) <= 54.5 * 54.5));
 
     if inf.is_fortified() || inf.is_fortifying() {
         if inf.is_fortified() && !blocking_build {
@@ -141,8 +145,8 @@ fn micro_line_infantry_unit(obs: &BotObservation<'_>, mem: &TacticalMemory, inf:
         let out_of_range_siege = bldg_outranged && !inf.is_fortifying() && !has_weapon_target && !obs.enemy_units.iter().any(|e| e.is_moving() && dist_sq(inf.x, inf.z, e.x, e.z) <= 30.0 * 30.0);
         let close_base = obs.enemy_units.iter().any(|e| obs.my_buildings.iter().any(|b| b.kind.is_production() && dist_sq(e.x, e.z, b.x, b.z) < 28.0 * 28.0));
         let should_unfortify = blocking_build || out_of_range_siege
-            || (is_attacker && !rush_defense_mode && !close_base && !has_weapon_target && !inf.is_fortifying())
-            || (!rush_defense_mode && !base_under_threat && !has_weapon_target && !inf.is_fortifying() && dist_sq(inf.x, inf.z, home_x, home_z) >= 32.0 * 32.0);
+            || (is_attacker && !rush_defense_mode && !close_base && !has_weapon_target && !screen_fortify_1v1 && !inf.is_fortifying())
+            || (!rush_defense_mode && !base_under_threat && !has_weapon_target && !screen_fortify_1v1 && !inf.is_fortifying() && dist_sq(inf.x, inf.z, home_x, home_z) >= 32.0 * 32.0);
         if !should_unfortify { return; }
         *fortified_count = fortified_count.saturating_sub(1);
     }
@@ -160,7 +164,7 @@ fn micro_line_infantry_unit(obs: &BotObservation<'_>, mem: &TacticalMemory, inf:
     let d_home2 = dist_sq(inf.x, inf.z, home_x, home_z);
     let not_rear_build = (inf.x - home_x) * (opp_x - home_x) + (inf.z - home_z) * (opp_z - home_z) >= -25.0 || d_home2 > 18.0 * 18.0;
     let rifles_on_us = obs.enemy_units.iter().any(|e| e.kind == UnitKind::Infantry && dist_sq(inf.x, inf.z, e.x, e.z) < 17.2 * 17.2);
-    let tank_closing = !rifles_on_us && nearest_tank_d2.is_some_and(|d2| d2 <= 27.2 * 27.2);
+    let tank_closing = !rifles_on_us && (nearest_tank_d2.is_some_and(|d2| d2 <= 27.2 * 27.2) || screen_fortify_1v1);
     let heli_closing = !rifles_on_us && obs.enemy_units.iter().any(|e| e.kind == UnitKind::Helicopter && dist_sq(inf.x, inf.z, e.x, e.z) <= 27.2 * 27.2);
     let brace = !is_attacker && d_home2 < 56.0 * 56.0 && not_rear_build && !rifles_on_us && nearest_enemy_d2.is_some_and(|d2| (18.2 * 18.2..=40.0 * 40.0).contains(&d2));
     let rush_wall = !is_attacker && rush_defense_mode && !rifles_on_us && not_rear_build && (9.2 * 9.2..=18.8 * 18.8).contains(&d_home2) && !inf.is_moving();

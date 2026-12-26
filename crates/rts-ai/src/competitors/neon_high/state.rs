@@ -61,6 +61,7 @@ pub struct TacticalMemory {
     pub last_abort_tick: u32,
     pub seen_ally_players: BTreeSet<u8>,
     pub last_attack_target: BTreeMap<u32, u32>,
+    pub last_repair_target: BTreeMap<u32, u32>,
     pub remembered_enemy_buildings: Vec<(f32, f32)>,
     pub remembered_scrap: BTreeMap<u32, (f32, f32, u32, u32)>,
     pub recent_enemy_combat: BTreeMap<(i16, i16), (f32, f32, u32)>,
@@ -183,6 +184,7 @@ impl TacticalMemory {
             self.last_order_tick.retain(|id, _| alive_ids.contains(id));
             self.last_move_target.retain(|id, _| alive_ids.contains(id));
             self.last_attack_target.retain(|id, _| alive_ids.contains(id));
+            self.last_repair_target.retain(|id, _| alive_ids.contains(id));
             self.wounded_retreat_until.retain(|id, u| alive_ids.contains(id) && *u > obs.tick);
         }
 
@@ -231,8 +233,9 @@ impl TacticalMemory {
         if self.recent_tank_shell_pos.is_some_and(|(_, _, t)| obs.tick.saturating_sub(t) > 100) {
             self.recent_tank_shell_pos = None;
         }
+        let cluster_r = if self.is_2v2() { 105.0 } else { 75.0 };
         let vis_tank_cluster = obs.enemy_units.iter().filter(|e| e.kind == UnitKind::Tank)
-            .map(|e| obs.enemy_units.iter().filter(|o| o.kind == UnitKind::Tank && in_r(e.x, e.z, o.x, o.z, 75.0)).count())
+            .map(|e| obs.enemy_units.iter().filter(|o| o.kind == UnitKind::Tank && in_r(e.x, e.z, o.x, o.z, cluster_r)).count())
             .max().unwrap_or(0);
         if vis_tank_cluster >= self.enemy_tank_pack_est && vis_tank_cluster > 0 {
             self.enemy_tank_pack_est = vis_tank_cluster;
@@ -326,10 +329,12 @@ impl TacticalMemory {
                     self.last_order_tick.insert(*engineer_id, tick);
                 }
                 PlayerCommand::CollectScrap { engineer_ids, x, z, .. } => {
-                    for &id in engineer_ids { self.last_order_tick.insert(id, tick); self.last_move_target.insert(id, (*x, *z)); }
+                    for &id in engineer_ids { self.last_order_tick.insert(id, tick); self.last_move_target.insert(id, (*x, *z)); self.last_repair_target.remove(&id); }
                 }
-                PlayerCommand::RepairOrAssist { engineer_ids: ids, .. }
-                | PlayerCommand::RepairUnit { engineer_ids: ids, .. }
+                PlayerCommand::RepairOrAssist { engineer_ids: ids, building_id, .. } => {
+                    for &id in ids { self.last_order_tick.insert(id, tick); self.last_repair_target.insert(id, *building_id); }
+                }
+                PlayerCommand::RepairUnit { engineer_ids: ids, .. }
                 | PlayerCommand::EngineerAutoMode { engineer_ids: ids, .. }
                 | PlayerCommand::HoldFire { unit_ids: ids, .. } => {
                     for &id in ids { self.last_order_tick.insert(id, tick); }
@@ -359,6 +364,7 @@ impl TacticalMemory {
                         self.last_order_tick.insert(id, tick);
                         self.last_move_target.insert(id, (*x, *z));
                         self.last_attack_target.remove(&id);
+                        self.last_repair_target.remove(&id);
                     }
                 }
                 PlayerCommand::AttackEntity { unit_ids, target_id, .. } => {

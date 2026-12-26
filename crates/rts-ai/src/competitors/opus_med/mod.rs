@@ -4,6 +4,7 @@
 pub mod barrage;
 pub mod derricks;
 pub mod engineers;
+pub mod flank;
 pub mod genes;
 pub mod geom;
 pub mod guns;

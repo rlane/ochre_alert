@@ -194,7 +194,7 @@ fn try_tank_fire_or_siege(ctx: &TankCtx<'_>, mem: &TacticalMemory, tank: &Observ
         let sc = |e: &ObservedUnit| {
             let (d, stick) = (dist_sq(tank.x, tank.z, e.x, e.z).sqrt(), if prev_tid == Some(e.id) { -3.5 } else { 0.0 });
             match e.kind {
-                UnitKind::Tank => (e.hp / e.max_hp.max(1.0)) * 34.0 + d * 0.35 + if Some(e.id) == ctx.shared_focus_tank_id { -32.0 } else { 0.0 } + stick,
+                UnitKind::Tank => (e.hp / e.max_hp.max(1.0)) * 34.0 + d * 0.35 + if Some(e.id) == ctx.shared_focus_tank_id { -32.0 } else { 0.0 } + if d <= my_cr { -28.0 } else { 0.0 } + stick,
                 UnitKind::Engineer => d * 0.42 + 12.0 + if e.is_working() { -14.0 } else { 0.0 } + stick,
                 _ => (e.hp / e.max_hp.max(1.0)) * 12.0 + d * 0.45 + 24.0 + stick,
             }
@@ -232,8 +232,10 @@ fn try_tank_fire_or_siege(ctx: &TankCtx<'_>, mem: &TacticalMemory, tank: &Observ
         return true;
     }
 
+    let enemy_armor_around = enemy_tank_near || !mem.recent_shell_shooters.is_empty()
+        || obs.enemy_units.iter().any(|e| e.kind == UnitKind::Tank && dist_sq(tank.x, tank.z, e.x, e.z) < 70.0 * 70.0);
     if !enemy_tank_near && !enemy_prod_in_range {
-        let max_fb_r = if is_attacker || defending_own_bldg { (my_cr + 5.0).max(58.5) } else { my_cr };
+        let max_fb_r = if !ctx.has_tm && enemy_armor_around && !defending_own_bldg { 29.8 } else if is_attacker || defending_own_bldg { (my_cr + 5.0).max(58.5) } else { my_cr };
         if let Some(fb) = obs.enemy_units.iter().filter(|e| e.kind == UnitKind::Infantry && e.is_fortified() && dist_sq(tank.x, tank.z, e.x, e.z) < max_fb_r * max_fb_r && !obs.smoke_clouds.iter().any(|s| s.remaining_sec > 0.5 && dist_sq(e.x, e.z, s.x, s.z) < s.radius * s.radius)).min_by(|a, b| (a.hp * 0.45 + dist_sq(tank.x, tank.z, a.x, a.z).sqrt() * 0.4).total_cmp(&(b.hp * 0.45 + dist_sq(tank.x, tank.z, b.x, b.z).sqrt() * 0.4))) {
             if mem.needs_attack_order(tank, fb.id, obs.tick, 26) { tank_attack_batches.entry(fb.id).or_default().push(tank.id); }
             return true;

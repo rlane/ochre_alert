@@ -50,10 +50,10 @@ fn compute_early_defense(obs: &BotObservation<'_>, mem: &TacticalMemory, has_fac
         base_min_inf
     };
 
-    // In 2v2 both teammates stick to 2 Engineers (4 total) until late armor mass to cut Eng replacement burn.
+    // Keep Engineers lean & alive (2 early, 3 post-Factory for scrap & field repair) so credits flow into Tanks.
     let early_3rd_eng = !is_2v2 && !has_fac && !act_rush && !mem.intel.own_under_attack && inf_cnt >= 2 && budget < 1150.0;
     let want_3rd_eng = has_fac && !mem.intel.own_under_attack && if is_2v2 {
-        (tank_cnt >= 4 && !mem.remembered_scrap.is_empty() && budget >= 250.0) || (tank_cnt >= 7 && budget >= 500.0)
+        (tank_cnt >= 4 && !mem.remembered_scrap.is_empty() && budget >= 260.0) || (tank_cnt >= 7 && budget >= 480.0)
     } else {
         tank_cnt >= 3 && (budget >= 400.0 || !mem.remembered_scrap.is_empty() || mem.intel.has_unowned_derrick)
     };
@@ -176,7 +176,7 @@ pub fn plan_production(obs: &BotObservation<'_>, mem: &TacticalMemory, params: &
     if has_fac_any && !has_fac && tank_cnt == 0 { need_res_tank = true; }
 
     let heavy_inf = mem.intel.enemy_inf_peak >= 12 * ts;
-    let screen_base = if is_2v2 { params.min_inf_screen.saturating_sub(1).max(3) } else { params.min_inf_screen };
+    let screen_base = if is_2v2 { params.min_inf_screen.saturating_sub(2).max(3) } else { params.min_inf_screen };
     let min_screen = if air_only { if is_2v2 { 7 } else { 10 } }
         else if mem.intel.enemy_has_air || mem.intel.enemy_air_near_base > 0 { if is_2v2 { 5 } else { 7 } }
         else if has_fac && tank_cnt >= 2 { screen_base + usize::from(heavy_inf) }
@@ -190,7 +190,7 @@ pub fn plan_production(obs: &BotObservation<'_>, mem: &TacticalMemory, params: &
     let (e_sup, e_cost) = (UnitKind::Engineer.supply_cost() as usize, UnitKind::Engineer.credit_cost() as f32);
     let emerg_spotter = has_fac && inf_cnt < screen_base.min(3) && mem.pending_build.is_none() && arty_res <= 0.0 && budget >= i_cost;
     let mut inf_avail = if emerg_spotter { (budget - heavy_res).max(i_cost) } else { (avail - heavy_res).max(0.0) };
-    let inf_cap_mode = if is_2v2 { ((params.infantry_cap * 2) / 3).max(screen_base + 1) } else { params.infantry_cap };
+    let inf_cap_mode = if is_2v2 { ((params.infantry_cap * 3) / 5).max(screen_base + 2) } else { params.infantry_cap };
     let max_inf = if !allow_heavy { 4 }
         else if air_only { ((unit_cap as f32 * 0.32).round() as usize).clamp(min_screen + 2, 18) }
         else if has_fac || has_pad { if heavy_inf { (inf_cap_mode + 2).max(min_screen + 2) } else { inf_cap_mode.max(min_screen + 1) } }
@@ -201,7 +201,8 @@ pub fn plan_production(obs: &BotObservation<'_>, mem: &TacticalMemory, params: &
         if rem_cap == 0 || !ready_q || b.kind != BuildingKind::Barracks || b.queue_len >= bar_q { continue; }
         // Opening order: Inf#1 -> Inf#2 -> Eng#2 -> (Eng#3 in 1v1) -> Inf#3 for earliest dual-flank Derrick discovery.
         let want_scout_first = !has_fac && inf_cnt < 2 && eng_cnt >= 1;
-        let eng_pool = if eng_cnt >= 2 && has_fac && !mem.intel.own_bldg_taking_heavy_dmg { inf_avail } else { budget };
+        let scrap_urgent_eng = has_fac && eng_cnt < 3 && !mem.remembered_scrap.is_empty();
+        let eng_pool = if eng_cnt >= 2 && has_fac && !mem.intel.own_bldg_taking_heavy_dmg && !scrap_urgent_eng { inf_avail } else { budget };
         if !want_scout_first && eng_cnt < def.desired_engs && rem_cap >= e_sup && eng_pool >= e_cost {
             push_queue(out_cmds, obs.player_id, b.id, UnitKind::Engineer);
             budget -= e_cost; avail = (avail - e_cost).max(0.0); inf_avail = (inf_avail - e_cost).max(0.0); eng_cnt += 1; rem_cap -= e_sup;

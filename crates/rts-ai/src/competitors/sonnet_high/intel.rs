@@ -107,7 +107,8 @@ impl Intel {
     }
 
     /// A rush is a mass no macro opening fields: 9+ Infantry early, 6+ on our doorstep, or 7+
-    /// behind a lone Engineer with no Factory. Armor, a Factory or our own bank ends it.
+    /// marching our way behind a lone Engineer with no Factory (a macro screen of 8 stays home).
+    /// Armor, a Factory or our own bank ends it.
     fn detect_rush(&mut self, obs: &BotObservation<'_>) {
         self.armor_seen |= obs.enemy_units.iter().any(|e| e.kind == UnitKind::Tank);
         self.factory_seen |= obs
@@ -143,7 +144,9 @@ impl Intel {
             2
         };
         let massed = close >= 6 * foes
-            || (early && (total >= 9 * foes || (total >= 7 * foes && engineers <= foes)));
+            || (early
+                && (total >= 9 * foes
+                    || (total >= 7 * foes && engineers <= foes && advancing >= 4)));
         if obs.tick < 5200 && !teching && massed {
             self.rush = true;
         }

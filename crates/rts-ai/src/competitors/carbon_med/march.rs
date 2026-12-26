@@ -100,10 +100,12 @@ pub fn march_attack_tanks(obs: &BotObservation<'_>, mem: &TacticalMemory, tanks:
     } else if visible_ground_enemy {
         let (dx, dz) = (tx - tcx, tz - tcz);
         let (d, ang) = ((dx * dx + dz * dz).sqrt().max(1.0), dz.atan2(dx));
-        if d > line_standoff + 0.5 && d < 72.0 {
+        if d < 72.0 {
+            let min_hold = 33.5_f32.min(line_standoff);
+            let hold_r = if overwhelming_push { 26.0_f32.min(d) } else { d.min(line_standoff).max(min_hold) };
             let mut chosen = None;
             for extra_r in [0.0_f32, 3.5, 7.0] {
-                let (rx, rz) = clamp_map(obs, tx - (dx / d) * (line_standoff + extra_r), tz - (dz / d) * (line_standoff + extra_r), 5.0);
+                let (rx, rz) = clamp_map(obs, tx - (dx / d) * (hold_r + extra_r), tz - (dz / d) * (hold_r + extra_r), 5.0);
                 let (px, pz) = obs.find_nearest_fair_passable(UnitKind::Tank, rx, rz, 6);
                 if overwhelming_push || !obs.enemy_units.iter().any(|e| e.kind == UnitKind::Infantry && (e.is_fortified() || (!e.is_moving() && !e.is_fortifying())) && dist_sq(px, pz, e.x, e.z) < 29.8 * 29.8) { chosen = Some((px, pz)); break; }
                 if chosen.is_none() { chosen = Some((px, pz)); }

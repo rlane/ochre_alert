@@ -5,36 +5,39 @@
 - `genes.rs` — 11-gene `Params` table (`genes!` macro) for offline evolution
 - `genome.json` — shipped evolved genome values (never hand-edit)
 - `helpers.rs` — math/range queries (`dist_sq`, `in_r`, `step_along`, `min_score`) and `PlayerCommand` builders (`push_*`)
-- `state.rs` — `TacticalMemory`, `EnemyIntel`, `PendingBuild`; `refresh`, `sync_unit_and_intel_caches`, `update_sector_and_helipad_latch`, `update_contested_civ_buildings`
+- `state.rs` — `TacticalMemory`, `EnemyIntel`, `PendingBuild`, `last_repair_target`; `refresh`, `sync_unit_and_intel_caches`, `update_sector_and_helipad_latch`, `update_contested_civ_buildings`
 - `intel.rs` — strategic intel and wave controller; `update_enemy_intel`, `refresh_artillery_target`, `update_wave_commitment`
-- `geo.rs` — map geometry and targeting; `staging_point`, `natural_scout_waypoints`, `pick_exploration_target`, `pick_ground_combat_target`, `siege_arc_point`, `vanguard_tank_centroid`
+- `geo.rs` — map geometry, stealth cover, and targeting; `staging_point`, `natural_scout_waypoints`, `pick_exploration_target`, `pick_ground_combat_target`, `siege_arc_point`, `find_stealth_cover_near`, `vanguard_tank_centroid`
 - `build_site.rs` — tech tree and crowded-map placement; `TechFocus`, `desired_next_building`, `find_build_site_with_fallback`
 - `planner.rs` — adaptive macro unit production; `plan_production`, `compute_early_defense`, `compute_tech_reserve`
-- `support.rs` — off-map support and team pings (`Attack`/`Defend`/`Repair`); `micro_support_abilities`
+- `support.rs` — off-map support (incl. retreat Smoke) and team pings (`Attack`/`Defend`/`Repair`); `micro_support_abilities`
 - `engineers.rs` — Engineer micro; `micro_engineers`, `micro_engineer_evasion`, `micro_engineer_build_or_prestage`, `collect_repair_and_derrick_targets`, `find_safe_scrap_target`, `compute_first_fac_recalls`, `try_field_repair_tank`, `try_assign_derrick`, `flush_engineer_batches`
 - `infantry.rs` — Infantry micro; `micro_infantry`, `assign_infantry_scouts`, `micro_derrick_scout`, `micro_infantry_cover_and_aa`, `micro_infantry_support_and_siege`, `flush_infantry_movement`
 - `tanks.rs` — Tank micro; `micro_tanks`, `micro_tank_survival`, `micro_tank_offense`, `micro_tank_secondary`, `flush_tank_movement`
 - `helicopters.rs` — Helicopter micro; `micro_helicopters`, `safe_heli_standoff`
 - `thoughts.rs` — live match commentary (reads state only, playbook 2c); `Mind::reflect`, `LINES`
 
-## Round 15 Changes (Early Derricks, 2v2 Sync, Midfield Control & Scrap)
-1. **2+ Derricks by t=120s & Early Economy (`infantry.rs`, `engineers.rs`, `geo.rs`, `planner.rs`):**
-   - Fixed the 27-tile early-skip bug in `micro_derrick_scout` (`fow_at != Unexplored` aborted flank/corner waypoints at 27t vision range, missing back-corner Derricks); switched to `in_r(..., 8.0)` or distant `Shroud`.
-   - Reordered opener to `Inf#1 -> Inf#2 -> Eng#2 -> (Eng#3 in 1v1) -> Inf#3`, added a corner-spawn center-glimpse waypoint for Scout 1, sent idle pre-Factory 1v1 Engineers (`t < 75s`) to unexplored home corners, split Engineers 1-per-Derrick with duplicate-capturer peel-off, and stopped premature Factory recalls from blocking Derrick #2.
-   - Prioritized safe scrap (`22t` collect radius, relaxed post-fight checks, `scrap_tank_clearance=38.0`) ahead of Tank field repair, and trimmed 2v2 Infantry/Engineer over-production.
-2. **Synchronized 2v2 Waves & Coordinated Pullback (`intel.rs`, `support.rs`, `state.rs`):**
-   - Replaced solo 2v2 launches with symmetric team readiness (`healthy_tanks + ally_healthy_tanks >= team_wave_min_tanks` & per-player floor), fixed `stranded` to include nearby ally Tanks (`team_at`), and wired `MapPingKind::Repair` for coordinated 2v2 retreats (`ally_retreat_ping`).
-3. **Midfield Control, Frontal-Armor Concave & Genes (`geo.rs`, `tanks.rs`, `infantry.rs`, `genes.rs`):**
-   - Upgraded `staging_point` to stage healthy Tank packs toward map center (`midfield_stage_frac`) biased to guard midfield Derricks (tightening at `t >= 1320s` for timeout scoring, falling back safely if outnumbered or regrouping), added midfield poke/Tank-shell pursuit, kept staging Infantry at midfield instead of home forests, and fortified Infantry at `33.5t` vs Tanks.
-   - Deployed attacking/staging Tanks in frontal-armor concaves (`FormationMove`), extended `shared_focus_id` targeting to `62t`, let regrouping Tanks stand and shoot once back behind our staging line, and added dual forward Infantry spotters.
-   - Widened `combat_dock_hp` max (`0.65 -> 0.80`) and expanded `genes.rs` to 11 genes (`midfield_stage_frac`, `team_wave_min_tanks`, `press_advantage_ratio`).
+## Round 16 Changes (2v2 Synchronization, Territory Presence, Frontal Concaves, Stealth Spotters & Scrap)
+1. **2v2 Wave Synchronization & Anti-Trickle (`intel.rs`, `tanks.rs`, `geo.rs`, `genes.rs`, `state.rs`):**
+   - Removed the `heavy_loss_2v2` bug (checked own `at <= 4` instead of team tanks, aborting winning team fights) and fixed the `join_ally` 6-Tank ping-pong trickle loop (now requires combined team mass `>= team_min - 2`).
+   - Raised `team_wave_min_tanks` default `22 -> 24` (`16..=34`, overriding stale R15 evolved `18`) and widened 2v2 `enemy_tank_pack_est` cluster radius to `105t`.
+   - Anchored 2v2 `staging_point` to the team Factory centroid, unified 2v2 vanguard targeting and `shared_focus_id` across ally Tanks, added pre-contact 2v2 teammate link-up (`wait_ally`), added river-safe 20-deg wing pincer flanking, and lowered active-battle 2v2 `combat_dock_hp` (`-0.18`, `[0.32, 0.50]`) so Tanks stay in the team firing line.
+2. **Territory-Over-Time, Frontal-Armor Concaves & Stealth Spotters (`geo.rs`, `tanks.rs`, `infantry.rs`, `genes.rs`, `planner.rs`, `support.rs`):**
+   - Raised `midfield_stage_frac` default `0.56 -> 0.72` (`0.45..=0.95`, overriding R15 evolved `0.362` that scored `0` under R16 territory scoring), with `+0.08` creep when strong.
+   - Deployed `FormationMove` frontal-armor concaves on staging defense (`39t` standoff vs approaching Tanks instead of single-file `AttackMove`), retreats (`urgent_mv` facing nearest enemy Tank), and attack approaches (`d < 105t`), and stopped staging packs from chasing outnumbered enemy clusters.
+   - Added sticky `HoldFire` stealth Infantry spotters snapped into Forest/Crops (`find_stealth_cover_near`) aimed at incoming enemy Tanks/shells, increased attacking Infantry Tank standoff `23t -> 29.5t`, trimmed excess 2v2 Infantry (`72.2 -> 56.5`), and enabled opportunistic retreat `SmokeCall`.
+3. **2v2 Derricks, Tactical Engineer Kiting & Post-Fight Scrap (`engineers.rs`, `geo.rs`, `state.rs`):**
+   - Fixed 2v2 wing scout duplicate `center_glimpse` waste, fixed `try_assign_derrick` 165-tick delay via `last_repair_target`, replaced symmetric `ally_on` deadlock with lead-priority split (and quiet-flank Derrick steals), and increased Factory pre-walk `safe_disc` cap (`90 -> 140`).
+   - Replaced full-map retreat-to-home in `micro_engineer_evasion` with 24t tactical kiting aligned to shielded scrap clearance, fixed the idle Engineer rally bug (now stages 22t behind `staging_point`, `<= 0.62` toward center), widened field-repair search `24t -> 42t`, and allowed post-battle midfield Shroud scrap reclamation.
 
-## Round 15 Verification (`ARENA_ROUND=15`, `--max-mins 25`, 8/8 evals, 0 drops, 0 warnings)
-- **1v1 `eval --b hof:prev1 --suite mini` (64g):** **`7.0% -> 21.1%` (`+14.1%` / `+220 Elo`, 3.0x)** (`A Wins 0 -> 4`, `B Wins 55 -> 40`; `Alpine 16.1% -> 34.6%`, `Urban 0.0% -> 13.1%`, `Farmland 4.8% -> 15.0%`); **Derricks Held `2153s -> 2975s` (`7298 -> 9772 cr`, nearly tied with `hof:prev1` `3028s`)**, Scrap `1353 -> 1978 cr`, Tanks `28.0 -> 39.8`, End Bldg HP `630 -> 1768`.
-- **2v2 `eval --b bot:carbon_med --suite mini` (64g):** **`11.7% -> 33.7%` (`+22.0%` / `+234 Elo`, 2.9x; peaked `38.9%` in B4)** (`A Wins 0 -> 8`, `B Wins 48 -> 28`; `Alpine 18.9% -> 26.6%`, `Urban 11.4% -> 31.7%` [B4 `56.7%`], `Farmland 4.1% -> 43.8%`); **Derricks Held `3304s -> 3691s` (beating `carbon_med` `3535s`)**, Engineers `32.6 -> 24.1`, Infantry `79.7 -> 63.4`, Tanks `58.9 -> 74.5`, End Bldg HP `2488 -> 5519`.
-- **What hurt (reverted/noted):** Replacing `FormationMove` pullbacks with `Move` exposed rear armor; raising `wave_retreat_ratio` to `1.12` + dropping `combat_dock_hp` to `0.56` caused heavy losses; in Batch 5 `heavy_loss_2v2` + `rush_2v2_first` traded some 2v2 Urban wins (`56.7% -> 31.7%`) for Farmland/1v1 gains (`18.6% -> 21.1%`).
+## Round 16 Verification (`ARENA_ROUND=16`, `--max-mins 25`, 8/8 evals, 0 drops, 0 warnings)
+- **2v2 `eval --b bot:carbon_med --suite mini` (64g):** **`26.3% -> 43.6%` (`+17.3%` / `+133.6 Elo`)**, `A Wins 8 -> 21` (`2.6x`), Decisive WR `17.8% -> 41.2%`; `Alpine 30.4% -> 32.6%`, `Urban 22.8% -> 50.8%`, `Farmland 25.8% -> 47.6%`; Territory `814 -> 1880 cr` (vs `1086`), Derricks `14567 vs 13556 cr`, Units Lost `161.6 -> 136.3` (`-25.3`), Flank% `43.5% -> 41.7%` (vs `45.5%`), Scrap `2647 -> 2825 cr`.
+- **1v1 `check` vs `hof:prev1` / `opus_med` (32g):** **`23.4% -> 39.8%` (`+16.4%` / `+133.8 Elo`)**, `A Wins 2 -> 10` (`5.0x`), Decisive WR `9.1% -> 37.0%`; `Urban 16.6% -> 43.8%`, `Farmland 10.7% -> 45.2%`; Territory `373 -> 909 cr` (vs `407`), Scrap `1700 -> 2156 cr`, Flank% `54.1% -> 47.0%` (vs `50.9%`), Spotter `8606 -> 9884 dmg`.
+- **2v2 `check2v2` vs `hof:prev1` / `opus_med` (32g):** **`39.0%`** (`6W-15L-11TO`, **Timeout Edges `11-0`**, `Farmland 48.7%`, `Urban 40.0%`), Territory `1378 vs 605 cr`, Units Lost `127.8` (fewer than `opus_med` `137.6`), Scrap `3169 cr`, Spotter `22244 vs 22452 dmg`.
+- **Exploiters (free `trace`, seed 101):** 2v2 vs `exp:flanker` decisive WIN `t=706s` (terr `2179 vs 707`, flank `36.3%`); 1v1 vs `exp:ambush` decisive WIN `t=591s` (terr `939 vs 509`).
+- **What hurt (fixed in B2/B3):** Sending 2v2 pre-Factory Engineers to explore + symmetric `ally_on` delayed Factories (`188.2s`); un-throttled `HoldFire` (`22k` cmds) + `Scrap` pings (`4.6k`) burned APM; staging idle Engineers at `0.75` killed 39.3 Engs; `eng_pool = avail` blocked 1v1 `early_3rd_eng`.
 
-## Top Hypotheses for Round 16
-1. **Close the remaining Scrap gap (`1978 vs 3622` 1v1, `2794 vs 6256` 2v2):** Audit why Engineers still trail opponents on post-battle scrap (check `remembered_scrap` visibility expiry vs `CollectScrap` interruption by `micro_engineer_evasion` / `repair_targets`).
-2. **Cut 2v2 1st Factory (`185.8s -> 174s`) & revisit `heavy_loss_2v2`:** Test removing `rush_2v2_first` and `heavy_loss_2v2` (which gave `38.9%` / `56.7%` Urban in Batch 4) while keeping the `33.5t` Infantry fortify that drove 1v1 to `21.1%`.
-3. **Use Civilian Garrisons & Artillery/Smoke (`Gar=0`, `Arty=0`, `Smk=0`):** Opportunistically garrison 1–2 Infantry in midfield Civilian buildings on Urban/Farmland for `+10–20%` vision/range, and lower Artillery/Smoke credit reserve friction so off-map support actually fires in stalemates.
+## Top Hypotheses for Round 17
+1. **Close the remaining 2v2 Scrap & `FldR` gap (`2825 vs 5169 cr`, `3503 vs 5802 FldR` vs `carbon_med`):** Audit why `Scr` cmds (`12914`) still outnumber `carbon_med` (`9351`) while collecting less — likely Engineers re-targeting or turning back right before the 1.5s salvage completes, plus allowing Engineers to actively follow victorious push waves (`is_atk`) 30t behind the Tanks.
+2. **Cut 2v2 1st Factory (`184.9s -> 175s`) & Alpine Village 2v2 (`32.6%` vs `carbon_med`, `30.1%` vs `opus_med`):** Investigate why `Alpine` lags `Urban`/`Farmland` (river bridge bottlenecks + 2nd Factory completion at `196s` when one teammate captures both early Derrick bounties); test asymmetric early Derrick bounty sharing / earlier Factory builder recall.
+3. **Active Midfield Civilian Garrisons (`Gar=0`) & Off-Map Artillery/Smoke (`Arty=0-3, Smk=0`):** Garrison 1-2 Infantry in midfield Civilian towers/blocks for `+15-20%` vision/range, and trigger Artillery on enemy 2v2 Tank concaves when floating `>= 1000 cr` (e.g., when supply-capped or between waves).

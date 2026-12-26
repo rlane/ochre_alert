@@ -3,6 +3,7 @@
 //! Persona: an overthinking philosopher-general. Earnest, footnoted, always weighing one more
 //! alternative, and now and then startled by its own decisiveness.
 
+use rts_sim::types::UnitKind;
 use rts_sim::PlayerCommand;
 
 use crate::narrator::{Draft, FieldEvent, FieldWatch, Script, ThoughtStream, WaveWatch};
@@ -26,6 +27,8 @@ pub struct Mind {
     charged: u32,
     /// The army has moved up to the midfield for the end of the match.
     centered: bool,
+    /// Tick of the last march around the side.
+    flanked: u32,
 }
 
 impl Mind {
@@ -38,6 +41,7 @@ impl Mind {
             ahead: None,
             charged: 0,
             centered: false,
+            flanked: 0,
         }
     }
 
@@ -63,6 +67,13 @@ impl Mind {
                 shifts.push(Draft::new("charge_guns", why));
             }
             self.charged = self.charged.max(tick);
+        }
+        if let Some(tick) = mem.flanked {
+            if tick > self.flanked + 1200 {
+                let tanks = obs.my_units.iter().filter(|u| u.kind == UnitKind::Tank).count();
+                shifts.push(Draft::new("two_fronts", format!("own {tanks} tanks, ally joins from another side")));
+            }
+            self.flanked = self.flanked.max(tick);
         }
         if mem.forward && !self.centered {
             self.centered = true;
@@ -131,6 +142,11 @@ const LINES: Script = &[
             "Shells from nowhere. Nowhere has an address, and we are driving there.",
             "I cannot see their guns, but I can hear them. Forward, reluctantly!",
             "Standing still under fire is a position I can no longer defend.",
+    ]),
+    ("two_fronts", &[
+            "Every argument has two sides. So will this attack.",
+            "We arrive from two directions. Let them decide which one to regret.",
+            "My ally takes one road, I take another. We shall agree at the end.",
     ]),
     ("hold_center", &[
             "Time is short. To the middle, where all moderate positions are held.",

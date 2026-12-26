@@ -24,9 +24,9 @@ crate::gene::genes! {
         /// (unshielded adds +8 tiles).
         scrap_tank_clearance: f32 = 38.0, 28.0..=56.0;
         /// Fraction from home toward map center where a healthy Tank pack stages for midfield control.
-        midfield_stage_frac: f32 = 0.56, 0.30..=0.85;
+        midfield_stage_frac: f32 = 0.72, 0.45..=0.95;
         /// Minimum combined healthy team Tanks in 2v2 before both teammates launch together.
-        team_wave_min_tanks: usize = 22, 14..=30;
+        team_wave_min_tanks: usize = 24, 16..=34;
         /// Retreat ratio multiplier when globally ahead in Tanks to press and close won games.
         press_advantage_ratio: f32 = 1.28, 1.05..=1.55;
     }

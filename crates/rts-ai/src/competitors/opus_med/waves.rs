@@ -143,7 +143,8 @@ impl TacticalMemory {
         }
         let outgunned = local_enemy > local_mine * tolerance + 1.0;
         let remaining = f.wave_power + f.reserve_power * 0.5 + f.ally_power;
-        let depleted = remaining < need * self.params.give_up;
+        // `need` carries launch margins: trading evenly with the enemy army is no reason to leave.
+        let depleted = remaining < need * self.params.give_up && remaining < self.enemy_army_prior(obs) * 0.9;
         if !outgunned && !depleted {
             return false;
         }
@@ -182,7 +183,10 @@ impl TacticalMemory {
         let (joint_share, press_margin) =
             if has_team(obs) { (0.95, self.params.press_margin) } else { (0.8, 1.3) };
         (tanks >= launch_tanks && total >= need)
-            || (ally_attacks(obs, 240) && tanks >= 2 && total >= need * joint_share)
+            // Half an army loses alone: at even strength already, follow a teammate who has left.
+            || (ally_attacks(obs, 240)
+                && tanks >= 2
+                && total >= (need * joint_share).min(self.enemy_army_prior(obs) * 0.95).max(self.seen_need(obs)))
             || (near_cap && total >= (self.enemy_power_est(obs.tick) * 1.1 + 3.0).max(need * 0.8))
             || (waited >= 2400
                 && obs.tick > 14400
