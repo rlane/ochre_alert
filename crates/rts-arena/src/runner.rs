@@ -1318,4 +1318,29 @@ mod tests {
         assert!((w2.players[1].base_passive_income_per_sec - 12.0).abs() < 1e-4);
         assert!((w2.players[1].passive_income_per_sec - 12.0).abs() < 1e-4);
     }
+
+    #[cfg(feature = "exploiters")]
+    #[test]
+    fn apply_spec_income_multipliers_boosts_exploiters_10_pct() {
+        use super::{apply_spec_income_multipliers, BotSpec, MapId, MatchConfig, World};
+        let mut cfg = MatchConfig::symmetric_sized(101, 2, 2, 256, 256);
+        cfg.map = MapId::AlpineVillage;
+        cfg.passive_income_per_sec = 10.0;
+        let norm = BotSpec::parse("hof:prev2").unwrap();
+
+        for spec in ["exp:flanker", "exp:ambush"] {
+            let exp = BotSpec::parse(spec).unwrap();
+            let mut w1 = World::new_match(cfg.clone());
+            apply_spec_income_multipliers(&mut w1, &cfg, 0, &exp, &norm);
+            assert!((w1.players[0].base_passive_income_per_sec - 11.0).abs() < 1e-4);
+            assert!((w1.players[0].passive_income_per_sec - 11.0).abs() < 1e-4);
+            assert!((w1.players[1].base_passive_income_per_sec - 10.0).abs() < 1e-4);
+
+            let mut w2 = World::new_match(cfg.clone());
+            apply_spec_income_multipliers(&mut w2, &cfg, 1, &exp, &norm);
+            assert!((w2.players[0].base_passive_income_per_sec - 10.0).abs() < 1e-4);
+            assert!((w2.players[1].base_passive_income_per_sec - 11.0).abs() < 1e-4);
+            assert!((w2.players[1].passive_income_per_sec - 11.0).abs() < 1e-4);
+        }
+    }
 }

@@ -1,0 +1,8 @@
+exp_ambush R16: REJECTED  79.1% -> 68.0% (-11.1 +/- 4.3, 64 gate games each)
+  prior_margin 1.942 -> 1.847 | retreat_ratio 1.571 -> 0.8
+  storm_odds 0.6 -> 0.911 | team_lure 0.5 -> 0.555
+  picket_lead 16.96 -> 17.237 | team_outposts 6 (unchanged)
+  creep 20 (unchanged) | hold_sec 1500 (unchanged)
+  team_hold_sec 1100 -> 1175.888 | strike_edge 27 -> 26.832
+  garrison_r 20 -> 26.565 | barrage_worth 4 -> 3.418
+  At range limit: retreat_ratio, hold_sec

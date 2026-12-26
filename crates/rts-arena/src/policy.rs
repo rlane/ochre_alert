@@ -239,6 +239,9 @@ impl BotSpec {
     pub fn income_multiplier(&self) -> f32 {
         match self {
             Self::HofPrev1Boost => 1.20,
+            Self::ExploiterFlanker | Self::ExploiterAmbush => 1.10,
+            #[cfg(feature = "exploiters")]
+            Self::EvolvedExploiter { .. } => 1.10,
             _ => 1.0,
         }
     }
@@ -368,7 +371,7 @@ mod tests {
                 let parsed = BotSpec::parse(spec).unwrap();
                 assert_eq!(parsed.label(), label);
                 assert_eq!(parsed.instantiate(0, 0, BotDifficulty::Hard).id(), label);
-                assert!((parsed.income_multiplier() - 1.0).abs() < 1e-5);
+                assert!((parsed.income_multiplier() - 1.10).abs() < 1e-5);
             }
         }
         for spec in ["hof:boss", "hof:prev1_boost", "hof:prev1+20", "hof_boss", "hof_prev1_boost"] {

@@ -1,0 +1,8 @@
+exp_flanker R16: ACCEPTED  55.2% -> 59.4% (+4.2 +/- 5.5, 64 gate games each)
+  prior_margin 1.942 -> 2.4 | team_power_scale 1.916 -> 2
+  retreat_ratio 1.571 (unchanged) | divert_power 13.247 (unchanged)
+  storm_odds 0.6 (unchanged) | press_margin 1.413 -> 1.535
+  team_parity_sec 874.306 -> 983.381 | wing_share 0.4 (unchanged)
+  flank_angle 0.5 (unchanged) | pin_standoff 80 (unchanged)
+  raid_tanks 2 -> 3 | raid_home_tanks 14 (unchanged)
+  At range limit: prior_margin, team_power_scale, storm_odds

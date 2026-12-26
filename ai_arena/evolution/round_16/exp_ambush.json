@@ -1,0 +1,303 @@
+{
+  "bot": "exp_ambush",
+  "round": 16,
+  "fingerprint": 4357662434384093574,
+  "search": {
+    "generation": 4,
+    "population": [
+      {
+        "genome": [
+          0.57424766,
+          0.0,
+          0.12955078,
+          0.36988232,
+          0.18704787,
+          0.6666667,
+          0.27272728,
+          1.0,
+          0.7198599,
+          0.39694437,
+          0.7379018,
+          0.2835036
+        ],
+        "total": 7.5260935,
+        "games": 8
+      },
+      {
+        "genome": [
+          0.70952916,
+          0.25893584,
+          0.12955078,
+          0.40951514,
+          0.31246707,
+          0.60625434,
+          0.5885271,
+          1.0,
+          0.758463,
+          0.1793437,
+          0.5555556,
+          0.4
+        ],
+        "total": 7.0819597,
+        "games": 8
+      },
+      {
+        "genome": [
+          0.5514743,
+          0.25893584,
+          0.17635928,
+          0.40951514,
+          0.42857143,
+          0.6666667,
+          0.27272728,
+          1.0,
+          0.7198599,
+          0.39694437,
+          0.5555556,
+          0.41495577
+        ],
+        "total": 6.5303903,
+        "games": 8
+      },
+      {
+        "genome": [
+          0.7188555,
+          0.0,
+          0.12955078,
+          0.3561072,
+          0.42857143,
+          0.6666667,
+          0.27272728,
+          1.0,
+          0.7198599,
+          0.39694437,
+          0.5085345,
+          0.4
+        ],
+        "total": 12.698334,
+        "games": 16
+      }
+    ],
+    "rng": 1734475327159087765
+  },
+  "finalists": [
+    {
+      "round": 16,
+      "genes": {
+        "barrage_worth": {
+          "default": 4.0,
+          "value": 3.4175
+        },
+        "creep": {
+          "default": 20.0,
+          "value": 20.0
+        },
+        "garrison_r": {
+          "default": 20.0,
+          "value": 26.5645
+        },
+        "hold_sec": {
+          "default": 1500.0,
+          "value": 1500.0
+        },
+        "picket_lead": {
+          "default": 24.0,
+          "value": 17.2373
+        },
+        "prior_margin": {
+          "default": 1.65,
+          "value": 1.8465
+        },
+        "retreat_ratio": {
+          "default": 1.2,
+          "value": 0.8
+        },
+        "storm_odds": {
+          "default": 1.5,
+          "value": 0.9109
+        },
+        "strike_edge": {
+          "default": 27.0,
+          "value": 26.8319
+        },
+        "team_hold_sec": {
+          "default": 1100.0,
+          "value": 1175.888
+        },
+        "team_lure": {
+          "default": 0.5,
+          "value": 0.5548
+        },
+        "team_outposts": {
+          "default": 6.0,
+          "value": 6.0
+        }
+      }
+    },
+    {
+      "round": 16,
+      "genes": {
+        "barrage_worth": {
+          "default": 4.0,
+          "value": 4.0
+        },
+        "creep": {
+          "default": 20.0,
+          "value": 26.9476
+        },
+        "garrison_r": {
+          "default": 20.0,
+          "value": 20.0
+        },
+        "hold_sec": {
+          "default": 1500.0,
+          "value": 1500.0
+        },
+        "picket_lead": {
+          "default": 24.0,
+          "value": 20.7491
+        },
+        "prior_margin": {
+          "default": 1.65,
+          "value": 2.0224
+        },
+        "retreat_ratio": {
+          "default": 1.2,
+          "value": 1.1107
+        },
+        "storm_odds": {
+          "default": 1.5,
+          "value": 0.9109
+        },
+        "strike_edge": {
+          "default": 27.0,
+          "value": 14.8639
+        },
+        "team_hold_sec": {
+          "default": 1100.0,
+          "value": 1206.7705
+        },
+        "team_lure": {
+          "default": 0.5,
+          "value": 0.6143
+        },
+        "team_outposts": {
+          "default": 6.0,
+          "value": 6.0
+        }
+      }
+    },
+    {
+      "round": 16,
+      "genes": {
+        "barrage_worth": {
+          "default": 4.0,
+          "value": 4.0748
+        },
+        "creep": {
+          "default": 20.0,
+          "value": 20.0
+        },
+        "garrison_r": {
+          "default": 20.0,
+          "value": 20.0
+        },
+        "hold_sec": {
+          "default": 1500.0,
+          "value": 1500.0
+        },
+        "picket_lead": {
+          "default": 24.0,
+          "value": 24.0
+        },
+        "prior_margin": {
+          "default": 1.65,
+          "value": 1.8169
+        },
+        "retreat_ratio": {
+          "default": 1.2,
+          "value": 1.1107
+        },
+        "storm_odds": {
+          "default": 1.5,
+          "value": 1.0233
+        },
+        "strike_edge": {
+          "default": 27.0,
+          "value": 26.8319
+        },
+        "team_hold_sec": {
+          "default": 1100.0,
+          "value": 1175.888
+        },
+        "team_lure": {
+          "default": 0.5,
+          "value": 0.6143
+        },
+        "team_outposts": {
+          "default": 6.0,
+          "value": 6.0
+        }
+      }
+    },
+    {
+      "round": 16,
+      "genes": {
+        "barrage_worth": {
+          "default": 4.0,
+          "value": 4.0
+        },
+        "creep": {
+          "default": 20.0,
+          "value": 20.0
+        },
+        "garrison_r": {
+          "default": 20.0,
+          "value": 18.3072
+        },
+        "hold_sec": {
+          "default": 1500.0,
+          "value": 1500.0
+        },
+        "picket_lead": {
+          "default": 24.0,
+          "value": 24.0
+        },
+        "prior_margin": {
+          "default": 1.65,
+          "value": 2.0345
+        },
+        "retreat_ratio": {
+          "default": 1.2,
+          "value": 0.8
+        },
+        "storm_odds": {
+          "default": 1.5,
+          "value": 0.9109
+        },
+        "strike_edge": {
+          "default": 27.0,
+          "value": 26.8319
+        },
+        "team_hold_sec": {
+          "default": 1100.0,
+          "value": 1175.888
+        },
+        "team_lure": {
+          "default": 0.5,
+          "value": 0.5342
+        },
+        "team_outposts": {
+          "default": 6.0,
+          "value": 6.0
+        }
+      }
+    }
+  ],
+  "gate": {
+    "shipped": 0.7906026,
+    "candidate": 0.67992556,
+    "standard_error": 0.04296631,
+    "games": 64
+  }
+}

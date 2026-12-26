@@ -399,7 +399,7 @@ fn main() {
             json_out,
             run,
         } => {
-            let mut entrants: Vec<BotSpec> = rts_ai::CompetitorId::ENABLED
+            let mut entrants: Vec<BotSpec> = CompetitorId::ENABLED
                 .iter()
                 .copied()
                 .map(BotSpec::Competitor)
