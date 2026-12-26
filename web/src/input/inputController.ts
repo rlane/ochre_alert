@@ -433,8 +433,36 @@ export class InputController {
     e.preventDefault();
   };
 
+  private adjustFormationDepth(delta: number): void {
+    const { maxGroup, defaultDepth } = selectedFormationBounds(this.sim);
+    const cur = this.formationPreview.depth > 0 ? this.formationPreview.depth : defaultDepth;
+    this.formationPreview.depth = Math.max(1, Math.min(maxGroup, cur + delta));
+  }
+
   private readonly onKeyDown = (e: KeyboardEvent): void => {
     if (this.callbacks.isModalOpen?.() || this.isTypingInInput(e)) return;
+    if (this.isRightDragging && this.formationPreview.active) {
+      if (
+        e.code === 'KeyE' ||
+        e.code === 'Equal' ||
+        e.code === 'BracketRight' ||
+        e.code === 'NumpadAdd'
+      ) {
+        e.preventDefault();
+        this.adjustFormationDepth(1);
+        return;
+      }
+      if (
+        e.code === 'KeyQ' ||
+        e.code === 'Minus' ||
+        e.code === 'BracketLeft' ||
+        e.code === 'NumpadSubtract'
+      ) {
+        e.preventDefault();
+        this.adjustFormationDepth(-1);
+        return;
+      }
+    }
     this.keysDown.add(e.code);
     // Some keyboards have the slash on a digit.
     const digit = e.key === '/' ? undefined : /^Digit([1-9])$/.exec(e.code)?.[1];
@@ -530,12 +558,10 @@ export class InputController {
     if (this.callbacks.isModalOpen?.()) return;
     e.preventDefault();
     if (this.isRightDragging && this.formationPreview.active) {
-      const { maxGroup, defaultDepth } = selectedFormationBounds(this.sim);
-      const cur = this.formationPreview.depth > 0 ? this.formationPreview.depth : defaultDepth;
       if (e.deltaY < 0) {
-        this.formationPreview.depth = Math.min(maxGroup, cur + 1);
+        this.adjustFormationDepth(1);
       } else if (e.deltaY > 0) {
-        this.formationPreview.depth = Math.max(1, cur - 1);
+        this.adjustFormationDepth(-1);
       }
       return;
     }
