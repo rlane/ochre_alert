@@ -82,7 +82,7 @@ pub fn local_friendly_power(obs: &BotObservation<'_>, x: f32, z: f32, radius: f3
         .sum()
 }
 
-/// True if `(x, z)` is reasonably safe for an Engineer (either low threat or shielded by our army).
+/// True if `(x, z)` is reasonably safe for an Engineer (low threat, not a fresh death spot, or strongly shielded).
 pub fn is_safe_for_engineer(
     obs: &BotObservation<'_>,
     mem: &TacticalMemory,
@@ -91,10 +91,13 @@ pub fn is_safe_for_engineer(
     threat_radius: f32,
 ) -> bool {
     let threat = local_threat(obs, mem, x, z, threat_radius);
+    let friendly = local_friendly_power(obs, x, z, threat_radius * 0.95);
+    if mem.in_danger_zone(x, z, obs.tick, 30.0) && friendly < threat + 6.0 {
+        return false;
+    }
     if threat < 1.8 {
         return true;
     }
-    let friendly = local_friendly_power(obs, x, z, threat_radius * 0.95);
     friendly >= threat * 1.15 && threat < 14.0
 }
 
@@ -269,11 +272,11 @@ pub fn best_artillery_target(
                     UnitKind::Engineer => 110.0,
                     UnitKind::Helicopter => 0.0,
                 };
-                // Favor stationary / fortified / moving-slow targets (8.0s impact delay!).
+                // Reward stationary/fortified clumps AND slow-moving Tank columns (8.0t splash × 6 shells + 65% suppression!).
                 let hit_prob = if e.is_fortified() || e.is_garrisoned() || !e.is_moving() {
                     1.0
                 } else {
-                    0.55
+                    0.82
                 };
                 val += unit_cr * hit_prob;
             }
@@ -352,7 +355,20 @@ pub fn best_derrick_for_engineer(
         .oil_derricks
         .iter()
         .filter(|d| d.team != obs.team_id)
-        .filter(|d| local_threat(obs, mem, d.x, d.z, 50.0) < 1.2)
+        .filter(|d| {
+            let threat = local_threat(obs, mem, d.x, d.z, 52.0);
+            let danger = mem.in_danger_zone(d.x, d.z, obs.tick, 38.0);
+            let friendly = local_friendly_power(obs, d.x, d.z, 46.0);
+            // Never send an unescorted Engineer to steal an enemy-owned Derrick!
+            if d.team != rts_sim::types::NEUTRAL_ID && friendly < 10.0 {
+                return false;
+            }
+            if danger {
+                friendly >= threat + 8.0 && threat < 5.0
+            } else {
+                threat < 1.0
+            }
+        })
         .copied()
         .collect();
 
@@ -436,7 +452,7 @@ pub fn pick_scout_waypoint(
     let offsets = [1.05_f32, -1.05, 0.0, 1.55, -1.55, 0.55, -0.55];
     let ang = base_ang + offsets[sector_idx % offsets.len()];
     let max_d = (obs.map_width.max(obs.map_height) as f32) * 0.85;
-    if let Some(p) = crate::geo::nearest_unexplored_in_sector(obs, home.0, home.1, ang, 0.52, 26.0, max_d) {
+    if let Some(p) = crate::geo::nearest_unexplored_in_sector(obs, home.0, home.1, ang, 0.52, 44.0, max_d) {
         return obs.find_nearest_fair_passable(UnitKind::Infantry, p.0, p.1, 10);
     }
     let mx = (home.0 + enemy_guess.0) * 0.5;

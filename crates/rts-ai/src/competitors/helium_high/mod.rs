@@ -139,7 +139,7 @@ impl CompetitorBot for Competitor {
         let mut queue = CmdQueue::new();
         update_strategic_mode(obs, &mut self.memory, &self.params);
         let saving_for = plan_economy(obs, &mut self.memory, &self.params, &mut queue);
-        micro_engineers(obs, &self.memory, &mut queue);
+        micro_engineers(obs, &mut self.memory, &mut queue);
         micro_infantry(obs, &mut self.memory, &mut queue);
         micro_tanks(obs, &mut self.memory, &self.params, &mut queue);
         micro_air_and_support(obs, &mut self.memory, &self.params, saving_for, &mut queue);

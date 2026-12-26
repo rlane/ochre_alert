@@ -50,17 +50,23 @@ fn micro_helicopters(obs: &BotObservation<'_>, mem: &TacticalMemory, queue: &mut
         .filter(|u| u.kind == UnitKind::Helicopter && !u.is_docked())
         .copied()
         .collect();
+    let ready_helis = helis
+        .iter()
+        .filter(|h| !mem.reloading_helis.contains(&h.id) && h.rocket_count >= 4 && h.hp > h.max_hp * 0.52)
+        .count();
     for heli in helis {
-        micro_single_helicopter(obs, mem, heli, has_pad, home, enemy, queue);
+        micro_single_helicopter(obs, mem, heli, has_pad, ready_helis, home, enemy, queue);
     }
 }
 
-/// Runs decision logic for a single active Helicopter.
+/// Runs decision logic for a single active Helicopter (wolfpack gunship vs AA-safe skirmisher).
+#[allow(clippy::too_many_arguments)]
 fn micro_single_helicopter(
     obs: &BotObservation<'_>,
     mem: &TacticalMemory,
     heli: crate::observe::ObservedUnit,
     has_pad: bool,
+    ready_helis: usize,
     home: (f32, f32),
     enemy: (f32, f32),
     queue: &mut CmdQueue,
@@ -76,23 +82,53 @@ fn micro_single_helicopter(
     if try_heli_reload(obs, mem, heli, has_pad, queue)
         || try_heli_evade_bazookas(obs, mem, heli, queue)
         || try_launch_transport(obs, mem, heli, home, enemy, queue)
-        || !mem.ready(heli.id, tick, 40)
+        || !mem.ready(heli.id, tick, 36)
     {
         return;
     }
-    if let Some(tid) = pick_focus_target(obs, heli.x, heli.z, 32.0, true) {
-        queue.push_sub(
-            CommandPriority::TacticalMicro,
-            58,
-            CmdEffect::HeliOrders(vec![heli.id], Some(HeliRole::Gunship)),
-            PlayerCommand::AttackEntity {
-                player_id: obs.player_id,
-                unit_ids: vec![heli.id],
-                target_id: tid,
-                shift_queue: false,
-            },
-        );
-        return;
+    // Wolfpack sniping: prefer Tanks (cannot shoot back!) & Engineers within rocket range (30t).
+    if let Some(tid) = pick_focus_target(obs, heli.x, heli.z, 31.0, true) {
+        let target_inf_aa = obs.enemy_units.iter().find(|e| e.id == tid).is_some_and(|e| {
+            obs.enemy_units
+                .iter()
+                .filter(|o| o.kind == UnitKind::Infantry && (o.x - e.x).hypot(o.z - e.z) < 28.0)
+                .count()
+                >= 3
+        });
+        if !target_inf_aa || ready_helis >= 2 {
+            queue.push_sub(
+                CommandPriority::TacticalMicro,
+                54,
+                CmdEffect::HeliOrders(vec![heli.id], Some(HeliRole::Gunship)),
+                PlayerCommand::AttackEntity {
+                    player_id: obs.player_id,
+                    unit_ids: vec![heli.id],
+                    target_id: tid,
+                    shift_queue: false,
+                },
+            );
+            return;
+        }
+    }
+    // When only 1 Heli is healthy, orbit safely behind our Tank line instead of solo-diving AA!
+    if ready_helis < 2 {
+        if let Some((tcx, tcz)) = army_centroid(obs, Some(UnitKind::Tank)) {
+            if (heli.x - tcx).hypot(heli.z - tcz) > 22.0 {
+                queue.push_sub(
+                    CommandPriority::ArmyMovement,
+                    112,
+                    CmdEffect::HeliOrders(vec![heli.id], Some(HeliRole::Recon)),
+                    PlayerCommand::Move {
+                        player_id: obs.player_id,
+                        unit_ids: vec![heli.id],
+                        x: tcx,
+                        z: tcz,
+                        shift_queue: false,
+                    },
+                );
+            }
+            return;
+        }
     }
     sweep_heli_flank(obs, mem, heli, home, enemy, queue);
 }
@@ -145,9 +181,9 @@ fn try_heli_reload(
     has_pad: bool,
     queue: &mut CmdQueue,
 ) -> bool {
-    let needs_reload = heli.rocket_count == 0
-        || (heli.hp < heli.max_hp * 0.48 && heli.rocket_count < 8)
-        || heli.hp < heli.max_hp * 0.38;
+    let needs_reload = heli.rocket_count <= 2
+        || (heli.hp < heli.max_hp * 0.56 && heli.rocket_count < 8)
+        || heli.hp < heli.max_hp * 0.44;
     if has_pad && needs_reload && mem.ready(heli.id, obs.tick, 30) {
         queue.push_sub(
             CommandPriority::CriticalSurvival,
@@ -369,10 +405,16 @@ fn plan_support_calls(
     }
 
     // 2. Off-map Artillery (`$850`, `50s` cd, `8.0s` delay, `8.5t` visible scatter).
-    // Respect `saving_for` (Helipad / 2nd Factory / pending BuildOrder) so Artillery never stalls tech!
-    if obs.economy.artillery_cooldown_sec <= 0.01 && free_credits >= COST_ARTY {
+    // Uses `obs.economy.credits` when `saving_for == 850.0` (reserved specifically for Artillery!)
+    // while still respecting Factory / Helipad / pending BuildOrder reserves!
+    let arty_budget = if (saving_for - COST_ARTY).abs() < 1.0 {
+        obs.economy.credits
+    } else {
+        free_credits
+    };
+    if obs.economy.artillery_cooldown_sec <= 0.01 && arty_budget >= COST_ARTY {
         if let Some((ax, az, _val)) =
-            best_artillery_target(obs, params.artillery_min_value, 9.5)
+            best_artillery_target(obs, params.artillery_min_value, 11.5)
         {
             mem.last_issued_arty = true;
             queue.push_sub(

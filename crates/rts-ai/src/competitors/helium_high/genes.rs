@@ -17,10 +17,10 @@ crate::gene::genes! {
         /// Share of healthy push Tanks routed onto a lateral flanking wing against side/rear armor.
         flank_share: f32 = 0.30, 0.00..=0.50;
         /// Target steady-state Infantry count (spotters, Bazooka screen, anti-stealth, raids).
-        inf_target_cap: usize = 6, 4..=11;
+        inf_target_cap: usize = 7, 4..=12;
         /// Effective army supply threshold (after Factory starts) before adding a Helipad.
         heli_tech_supply: usize = 24, 14..=42;
         /// Minimum clustered enemy credit value required to call an off-map Artillery strike.
-        artillery_min_value: f32 = 950.0, 500.0..=1900.0;
+        artillery_min_value: f32 = 750.0, 450.0..=1800.0;
     }
 }

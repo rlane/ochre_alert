@@ -15,7 +15,7 @@ use super::memory::{PendingBuild, StrategicMode, TacticalMemory};
 
 const COST_BARRACKS: f32 = 1200.0;
 const COST_FACTORY: f32 = 2200.0;
-const COST_HELIPAD: f32 = 1500.0;
+const COST_HELIPAD: f32 = 1400.0;
 const COST_ENG: f32 = 100.0;
 const COST_INF: f32 = 80.0;
 const COST_TANK: f32 = 400.0;
@@ -48,13 +48,12 @@ pub fn update_strategic_mode(
         .any(|e| matches!(e.kind, UnitKind::Tank | UnitKind::Helicopter))
         || intruders.len() >= 2;
 
-    // Time-scaled fog floor prevents trickle-feeding when the enemy army is hidden in FoW!
-    // In 2v2, compare TEAM power against 2v2 enemy estimates so we push WITH our teammate!
-    let team_mult = if is_2v2 { 1.75 } else { 1.0 };
+    // Time-scaled fog floor prevents trickle-feeding while staying responsive enough to contest mid!
+    let team_mult = if is_2v2 { 1.55 } else { 1.0 };
     let elapsed_sec = (tick as f32) / 20.0;
-    let fog_floor = ((14.0 + elapsed_sec * 0.05) * team_mult).min(46.0 * team_mult);
+    let fog_floor = ((13.0 + elapsed_sec * 0.042) * team_mult).min(38.0 * team_mult);
     let eff_enemy_pow = enemy_pow
-        .max(mem.peak_enemy_power * 0.90)
+        .max(mem.peak_enemy_power * 0.88)
         .max(fog_floor);
 
     let min_tanks = params.min_attack_tanks;
@@ -129,7 +128,7 @@ pub fn plan_economy(
         BuildingKind::Helipad => COST_HELIPAD,
         _ => 0.0,
     });
-    let saving_for = if pending_cost > 0.0 {
+    let mut saving_for = if pending_cost > 0.0 {
         pending_cost
     } else {
         plan_buildings(
@@ -144,6 +143,23 @@ pub fn plan_economy(
             queue,
         )
     };
+
+    // Reserve `$850` for Artillery using a sticky 18s timer so a 1-tick FoW flicker never resets
+    // saving and we actually fire Artillery on cooldown (matching 14-30 strikes/game!).
+    let live_tanks = obs.my_units.iter().filter(|u| u.kind == UnitKind::Tank).count();
+    let arty_target_ok = obs.economy.artillery_cooldown_sec <= 0.01
+        && live_tanks >= 4
+        && super::intel::best_artillery_target(obs, params.artillery_min_value, 11.5).is_some();
+    if obs.economy.artillery_cooldown_sec > 0.01 {
+        mem.arty_save_until = 0;
+    } else if saving_for == 0.0 {
+        if obs.tick <= mem.arty_save_until {
+            saving_for = 850.0;
+        } else if arty_target_ok && obs.tick.saturating_sub(mem.last_arty_tick) >= 950 {
+            mem.arty_save_until = obs.tick + 400;
+            saving_for = 850.0;
+        }
+    }
 
     plan_production(
         obs,
@@ -239,7 +255,7 @@ fn plan_buildings(
     } else if effective_heli == 0
         && fac1_done
         && live_tanks_now >= 7
-        && *budget >= 1400.0
+        && *budget >= 1350.0
     {
         Some((BuildingKind::Helipad, COST_HELIPAD, false))
     } else if effective_fac == 1 && fac1_done && *budget >= 2100.0 {
@@ -252,7 +268,7 @@ fn plan_buildings(
         Some((BuildingKind::Barracks, COST_BARRACKS, false))
     } else if effective_fac == 2 && *budget >= 2600.0 && (has_ally || income >= 22.0) {
         Some((BuildingKind::Factory, COST_FACTORY, false))
-    } else if effective_heli == 1 && *budget >= 2500.0 && mem.seen_enemy_tank {
+    } else if effective_heli == 1 && *budget >= 2400.0 && mem.seen_enemy_tank {
         Some((BuildingKind::Helipad, COST_HELIPAD, false))
     } else {
         None
@@ -266,9 +282,9 @@ fn plan_buildings(
         if let Some(eng) = eng_opt {
             let (hx, hz) = mem.home(obs);
             let (ex, ez) = mem.enemy_anchor(obs);
-            if let Some((bx, bz)) =
-                crate::geo::find_build_site(obs, kind, hx, hz, ex, ez, 48.0, 2.55)
-            {
+            let site = crate::geo::find_build_site(obs, kind, hx, hz, ex, ez, 48.0, 2.55)
+                .or_else(|| crate::geo::find_build_site(obs, kind, hx, hz, ex, ez, 72.0, 2.0));
+            if let Some((bx, bz)) = site {
                 let pb = PendingBuild {
                     kind,
                     x: bx,
@@ -387,16 +403,16 @@ fn plan_production(
 
     // Small repair buffer prevents QueueUnit rejections when buildings actively repair!
     let repair_buf = if obs.my_buildings.iter().any(|b| b.is_damaged()) {
-        35.0
+        50.0
     } else {
-        10.0
+        15.0
     };
 
-    // Target Engineers: strictly 3 in 1v1, 2 in 2v2 (stops the 26-43 Engineer bleed!).
+    // Target Engineers: strictly 3 in 1v1, 2 in 2v2 (and NEVER starve our first 2 Engineers!).
     let target_eng = if has_ally { 2 } else { 3 };
     let eng_loss_cooldown = mem.last_eng_loss_tick > 0
-        && obs.tick.saturating_sub(mem.last_eng_loss_tick) < 280
-        && live_eng >= 1;
+        && obs.tick.saturating_sub(mem.last_eng_loss_tick) < 420
+        && live_eng >= 2;
 
     // Keep credit reserve for saving_for (Factory / 2nd Factory / Helipad / pending BuildOrder!).
     // ALWAYS respect `pending_build` cost even in Defend so arriving Engineers don't BldFail!
@@ -407,7 +423,47 @@ fn plan_production(
     };
     let mut prod_budget = (*budget - reserve - repair_buf).max(0.0);
 
-    // Priority #1: continuous Tank production from EVERY Factory (max queue depth 2 keeps cash liquid).
+    // Priority #1: build first 2 Helicopters once Helipad is complete (immune to Tank cannons!),
+    // otherwise keep EVERY Factory continuously building Tanks (queue_len < 2 keeps cash liquid).
+    let target_helis: usize = if effective_heli == 0 {
+        0
+    } else if *budget >= 1400.0 && live_tanks >= 6 {
+        3
+    } else {
+        2
+    };
+    let queued_helis: usize = obs
+        .my_buildings
+        .iter()
+        .filter(|b| b.kind == BuildingKind::Helipad)
+        .map(|b| b.queue_len)
+        .sum();
+    let mut need_helis = target_helis.saturating_sub(live_helis + queued_helis);
+    let heli_first = effective_heli >= 1 && (live_helis + queued_helis) < 2 && live_tanks >= 4;
+    if heli_first {
+        for b in &obs.my_buildings {
+            if b.kind != BuildingKind::Helipad || b.queue_len >= 2 || need_helis == 0 || !b.is_complete() {
+                continue;
+            }
+            if prod_budget >= COST_HELI && remaining_sup >= 4 {
+                queue.push_sub(
+                    CommandPriority::MacroProduction,
+                    9,
+                    CmdEffect::None,
+                    PlayerCommand::QueueUnit {
+                        player_id: obs.player_id,
+                        building_id: b.id,
+                        kind: UnitKind::Helicopter,
+                    },
+                );
+                prod_budget -= COST_HELI;
+                *budget -= COST_HELI;
+                remaining_sup = remaining_sup.saturating_sub(4);
+                need_helis -= 1;
+            }
+        }
+    }
+
     let mut fac_wants_credits = 0.0_f32;
     for b in &obs.my_buildings {
         if b.kind != BuildingKind::Factory || b.queue_len >= 2 {
@@ -427,31 +483,16 @@ fn plan_production(
             prod_budget -= COST_TANK;
             *budget -= COST_TANK;
             remaining_sup = remaining_sup.saturating_sub(3);
-        } else if b.queue_len == 0 && b.is_complete() {
+        } else if b.is_complete() {
             fac_wants_credits += COST_TANK;
         }
     }
 
-    // Target Helicopters: 2 early (recon + flank gunship + transport), up to 3 when rich.
-    let target_helis: usize = if effective_heli == 0 {
-        0
-    } else if *budget >= 1400.0 && live_tanks >= 6 {
-        3
-    } else {
-        2
-    };
-    let queued_helis: usize = obs
-        .my_buildings
-        .iter()
-        .filter(|b| b.kind == BuildingKind::Helipad)
-        .map(|b| b.queue_len)
-        .sum();
-    let mut need_helis = target_helis.saturating_sub(live_helis + queued_helis);
     for b in &obs.my_buildings {
-        if b.kind != BuildingKind::Helipad || b.queue_len >= 2 || need_helis == 0 {
+        if b.kind != BuildingKind::Helipad || b.queue_len >= 2 || need_helis == 0 || !b.is_complete() {
             continue;
         }
-        if prod_budget >= COST_HELI && remaining_sup >= 3 {
+        if prod_budget >= COST_HELI && remaining_sup >= 4 {
             queue.push_sub(
                 CommandPriority::MacroProduction,
                 14,
@@ -464,35 +505,53 @@ fn plan_production(
             );
             prod_budget -= COST_HELI;
             *budget -= COST_HELI;
-            remaining_sup = remaining_sup.saturating_sub(3);
+            remaining_sup = remaining_sup.saturating_sub(4);
             need_helis -= 1;
         }
     }
 
-    // Barracks: strictly capped at 3I pre-Factory, and NEVER drains credits an idle Factory needs!
-    let pre_fac_ok = !fac_complete && (live_inf < 3 || live_eng < target_eng.min(2));
-    let mut bar_budget = if pre_fac_ok {
+    // Barracks: strictly capped at 3I pre-Factory. Post-Factory, ALWAYS rebuild lost Engineers
+    // up to 2 FIRST (fixes `E=0` deadlock for 4+ minutes!), and never steal Factory Tank credits for extra Inf!
+    let pre_fac_ok = !fac_complete && (live_inf < 3 || live_eng < target_eng.min(2) || (live_eng < target_eng && *budget < 1400.0));
+    let zero_eng_rescue = live_eng < 1 && bar_queued == 0;
+    let mut bar_budget = if pre_fac_ok || zero_eng_rescue {
         (*budget - repair_buf).max(0.0)
     } else {
         (prod_budget - fac_wants_credits).max(0.0)
     };
-    let mut need_eng = if eng_loss_cooldown && live_eng >= 1 {
+    let mut need_eng = if eng_loss_cooldown && live_eng >= 2 {
         0
     } else {
         target_eng.saturating_sub(live_eng + bar_queued.min(target_eng.saturating_sub(live_eng)))
     };
+    // Balanced combined-arms Infantry ratio: `live_tanks/2 + 4` (clamped 4..inf_target_cap).
+    // Gives 2 HoldFire stealth spotters + 4-5 fortified Bazookas WITHOUT bleeding 52I into Artillery!
     let target_inf = if !fac_complete {
         3
     } else {
-        params.inf_target_cap
+        (live_tanks / 2 + 4).clamp(4, params.inf_target_cap)
     };
     let est_inf_queued = bar_queued.saturating_sub(target_eng.saturating_sub(live_eng));
-    let mut need_inf = target_inf.saturating_sub(live_inf + est_inf_queued);
-    // Only bypass Tank reservation for emergency Infantry when we have NO Tanks at all!
-    let emergency_inf = matches!(mem.mode, StrategicMode::Defend) && live_inf < 3 && live_tanks == 0;
+    let mut need_inf = if zero_eng_rescue && fac_wants_credits > 0.0 {
+        0
+    } else {
+        target_inf.saturating_sub(live_inf + est_inf_queued)
+    };
+    let emergency_inf = matches!(mem.mode, StrategicMode::Defend) && live_inf < 4 && live_tanks == 0;
     if emergency_inf {
         bar_budget = (*budget - repair_buf).max(0.0);
         need_inf = need_inf.max(2);
+    }
+    // Guarantee at least 4 live spotters/Bazookas without starving Tank production for #5+.
+    let spotter_floor = fac_complete
+        && !matches!(mem.mode, StrategicMode::Opening)
+        && saving_for == 0.0
+        && live_inf < 4.min(params.inf_target_cap)
+        && bar_queued == 0
+        && *budget >= COST_INF + repair_buf;
+    if spotter_floor {
+        bar_budget = bar_budget.max(COST_INF);
+        need_inf = need_inf.max(1);
     }
 
     for b in &obs.my_buildings {
@@ -538,19 +597,37 @@ fn plan_production(
     }
 }
 
-/// Sets each new production building's rally toward our safe forward staging ground.
-fn plan_rallies(obs: &BotObservation<'_>, mem: &TacticalMemory, queue: &mut CmdQueue) {
+/// Sets each new production building's rally AND refreshes rallies when our army moves forward
+/// so reinforcements immediately converge on the battlefront at zero ongoing APM!
+fn plan_rallies(obs: &BotObservation<'_>, mem: &mut TacticalMemory, queue: &mut CmdQueue) {
     let home = mem.home(obs);
     let enemy = mem.enemy_anchor(obs);
-    let stage = safe_staging_point(obs, home, enemy, 0.24);
+    let raw_stage = if matches!(mem.mode, StrategicMode::Push | StrategicMode::AllIn) {
+        if let Some((tcx, tcz)) = super::intel::army_centroid(obs, Some(UnitKind::Tank)) {
+            let dx = home.0 - tcx;
+            let dz = home.1 - tcz;
+            let len = dx.hypot(dz).max(1.0);
+            (tcx + (dx / len) * 14.0, tcz + (dz / len) * 14.0)
+        } else {
+            safe_staging_point(obs, home, enemy, 0.28)
+        }
+    } else {
+        safe_staging_point(obs, home, enemy, 0.26)
+    };
+    let shifted = mem.last_rally_pos.is_none_or(|(px, pz)| (raw_stage.0 - px).hypot(raw_stage.1 - pz) > 28.0)
+        && obs.tick.saturating_sub(mem.last_rally_refresh_tick) >= 400;
+    if shifted {
+        mem.last_rally_pos = Some(raw_stage);
+        mem.last_rally_refresh_tick = obs.tick;
+    }
     for b in &obs.my_buildings {
-        if !b.kind.is_production() || mem.rallied_buildings.contains(&b.id) {
+        if !b.kind.is_production() || (mem.rallied_buildings.contains(&b.id) && !shifted) {
             continue;
         }
         let (rx, rz) = if b.kind == BuildingKind::Helipad {
-            (stage.0, stage.1)
+            (raw_stage.0, raw_stage.1)
         } else {
-            obs.find_nearest_fair_passable(UnitKind::Tank, stage.0, stage.1, 10)
+            obs.find_nearest_fair_passable(UnitKind::Tank, raw_stage.0, raw_stage.1, 10)
         };
         queue.push_sub(
             CommandPriority::Housekeeping,

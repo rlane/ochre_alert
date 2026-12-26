@@ -30,7 +30,7 @@ struct EngCtx {
 }
 
 /// Coordinates all live, non-docked Engineers for the current tick.
-pub fn micro_engineers(obs: &BotObservation<'_>, mem: &TacticalMemory, queue: &mut CmdQueue) {
+pub fn micro_engineers(obs: &BotObservation<'_>, mem: &mut TacticalMemory, queue: &mut CmdQueue) {
     let home = mem.home(obs);
     let unfinished = obs
         .my_buildings
@@ -106,7 +106,7 @@ fn find_damaged_building(obs: &BotObservation<'_>) -> Option<ObservedBuilding> {
 /// Runs priority assignment for a single Engineer.
 fn dispatch_engineer(
     obs: &BotObservation<'_>,
-    mem: &TacticalMemory,
+    mem: &mut TacticalMemory,
     eng: ObservedUnit,
     ctx: &mut EngCtx,
     queue: &mut CmdQueue,
@@ -121,7 +121,23 @@ fn dispatch_engineer(
         || try_assist_build(obs, mem, eng, ctx, queue)
         || try_repair_building(obs, mem, eng, ctx, queue)
         || try_combat_medic(obs, mem, eng, ctx, queue)
-        || try_capture_derrick(obs, mem, eng, queue)
+    {
+        return;
+    }
+    // Once base Derricks are secured (2+ in 2v2, 3+ in 1v1), prioritize safe nearby scrap
+    // before marching 70t across the map toward contested Derricks!
+    let scrap_first = ctx.my_derricks >= if obs.ally_units.is_empty() { 3 } else { 2 }
+        && obs.visible_scrap.iter().any(|s| {
+            s.credit_value >= 200
+                && (s.x - eng.x).hypot(s.z - eng.z) < 52.0
+                && is_safe_for_engineer(obs, mem, s.x, s.z, 40.0)
+        });
+    if scrap_first {
+        if try_salvage_scrap(obs, mem, eng, ctx, queue) {
+            return;
+        }
+    }
+    if try_capture_derrick(obs, mem, eng, queue)
         || try_salvage_scrap(obs, mem, eng, ctx, queue)
         || try_field_repair_tank(obs, mem, eng, queue)
         || try_early_lateral_probe(obs, mem, eng, ctx, queue)
@@ -134,17 +150,22 @@ fn dispatch_engineer(
 /// Retreats an unshielded Engineer when enemy fire enters `26t`.
 fn try_retreat_engineer(
     obs: &BotObservation<'_>,
-    mem: &TacticalMemory,
+    mem: &mut TacticalMemory,
     eng: ObservedUnit,
     queue: &mut CmdQueue,
 ) -> bool {
-    let Some((threat, _dist)) = nearest_enemy_combat(obs, eng.x, eng.z, 26.0) else {
+    // Keep Engineers strictly out of unshielded fire; do NOT blacklist safe battlefield scrap!
+    let Some((threat, dist)) = nearest_enemy_combat(obs, eng.x, eng.z, 38.0) else {
         return false;
     };
-    let shielded = local_friendly_power(obs, eng.x, eng.z, 26.0)
-        >= local_threat(obs, mem, eng.x, eng.z, 28.0) * 1.1;
-    if shielded || !mem.ready(eng.id, obs.tick, 40) {
+    let shielded = local_friendly_power(obs, eng.x, eng.z, 36.0)
+        >= local_threat(obs, mem, eng.x, eng.z, 40.0) * 1.35
+        && dist > 20.0;
+    if shielded || !mem.ready(eng.id, obs.tick, 35) {
         return false;
+    }
+    if dist < 28.0 {
+        mem.mark_danger_zone(eng.x, eng.z, obs.tick);
     }
     let dx = eng.x - threat.x;
     let dz = eng.z - threat.z;
@@ -170,7 +191,7 @@ fn try_retreat_engineer(
     true
 }
 
-/// Recalls one free Engineer home once credits approach `$1850` pre-Factory.
+/// Recalls one free Engineer home once credits approach `$1600` pre-Factory so Fac1 starts immediately.
 fn try_prefactory_recall(
     obs: &BotObservation<'_>,
     mem: &TacticalMemory,
@@ -183,11 +204,13 @@ fn try_prefactory_recall(
         .iter()
         .any(|b| b.kind == BuildingKind::Factory);
     if has_any_fac
-        || obs.economy.credits < 1850.0
+        || obs.economy.credits < 1650.0
         || ctx.unfinished.is_some()
         || ctx.builders_assigned > 0
-        || (eng.x - ctx.home.0).hypot(eng.z - ctx.home.1) <= 22.0
-        || (eng.is_working() && mem.eng_roles.get(&eng.id) == Some(&EngRole::CaptureDerrick))
+        || (eng.x - ctx.home.0).hypot(eng.z - ctx.home.1) <= 20.0
+        || (eng.is_working()
+            && mem.eng_roles.get(&eng.id) == Some(&EngRole::CaptureDerrick)
+            && obs.economy.credits < 2200.0)
     {
         return false;
     }
@@ -339,10 +362,11 @@ fn try_combat_medic(
         .iter()
         .chain(obs.ally_units.iter())
         .filter(|u| {
+            // Field repair caps at 50% HP (`game_vars.toml`); never chase 55-65% HP Tanks!
             u.kind == UnitKind::Tank
                 && !u.is_docked()
-                && u.hp < u.max_hp * 0.65
-                && is_safe_for_engineer(obs, mem, u.x, u.z, 34.0)
+                && u.hp < u.max_hp * 0.49
+                && is_safe_for_engineer(obs, mem, u.x, u.z, 32.0)
         })
         .min_by(|a, b| (a.hp / a.max_hp).total_cmp(&(b.hp / b.max_hp)))
     {
@@ -366,10 +390,11 @@ fn try_combat_medic(
     let dx = ctx.home.0 - tcx;
     let dz = ctx.home.1 - tcz;
     let len = dx.hypot(dz).max(1.0);
+    // Keep medic safely 20t behind our Tank centroid (away from enemy cannons/splash!).
     let (sx, sz) = obs.find_nearest_fair_passable(
         UnitKind::Engineer,
-        tcx + (dx / len) * 14.0,
-        tcz + (dz / len) * 14.0,
+        tcx + (dx / len) * 20.0,
+        tcz + (dz / len) * 20.0,
         8,
     );
     if (eng.x - sx).hypot(eng.z - sz) > 14.0 && mem.ready(eng.id, obs.tick, 95) {
@@ -445,18 +470,21 @@ fn try_salvage_scrap(
         return false;
     };
     ctx.salvage_claimed.push(scrap.id);
-    if mem.ready(eng.id, obs.tick, 75) {
+    if mem.ready(eng.id, obs.tick, 55) {
+        let safe_wide = nearest_enemy_combat(obs, scrap.x, scrap.z, 54.0).is_none();
+        let rad = if safe_wide { 36.0 } else { 26.0 };
         queue.push_sub(
             CommandPriority::TacticalMicro,
-            50,
+            46,
             CmdEffect::EngRole(eng.id, EngRole::Salvage, Some(scrap.id)),
+            // Bounded area-reclaim sweeps adjacent wrecks without pulling Engineers 52t into FoW!
             PlayerCommand::CollectScrap {
                 player_id: obs.player_id,
                 engineer_ids: vec![eng.id],
-                scrap_id: scrap.id,
+                scrap_id: 0,
                 x: scrap.x,
                 z: scrap.z,
-                radius: 42.0,
+                radius: rad,
                 shift_queue: false,
             },
         );
@@ -476,11 +504,12 @@ fn try_field_repair_tank(
         .iter()
         .chain(obs.ally_units.iter())
         .filter(|u| {
+            // Field repair caps at 50% HP (`game_vars.toml`).
             u.kind == UnitKind::Tank
                 && !u.is_docked()
-                && u.hp < u.max_hp * 0.56
+                && u.hp < u.max_hp * 0.49
                 && (u.x - eng.x).hypot(u.z - eng.z) < 68.0
-                && is_safe_for_engineer(obs, mem, u.x, u.z, 34.0)
+                && is_safe_for_engineer(obs, mem, u.x, u.z, 32.0)
         })
         .min_by(|a, b| (a.hp / a.max_hp).total_cmp(&(b.hp / b.max_hp)))
     else {
@@ -580,10 +609,21 @@ fn best_scrap_for_engineer(
     obs.visible_scrap
         .iter()
         .filter(|s| !claimed.contains(&s.id))
-        .filter(|s| is_safe_for_engineer(obs, mem, s.x, s.z, 36.0))
+        .filter(|s| {
+            let threat = local_threat(obs, mem, s.x, s.z, 40.0);
+            let friendly = local_friendly_power(obs, s.x, s.z, 40.0);
+            if mem.in_danger_zone(s.x, s.z, obs.tick, 30.0) && friendly < threat + 6.0 {
+                return false;
+            }
+            if threat < 0.8 {
+                true
+            } else {
+                friendly >= threat * 1.55
+            }
+        })
         .min_by(|a, b| {
             let score = |s: &ObservedScrap| {
-                (s.x - eng.x).hypot(s.z - eng.z) - (s.credit_value as f32) * 0.08
+                (s.x - eng.x).hypot(s.z - eng.z) - (s.credit_value as f32) * 0.14
             };
             score(a).total_cmp(&score(b))
         })

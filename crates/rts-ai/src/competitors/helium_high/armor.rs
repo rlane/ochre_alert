@@ -55,11 +55,10 @@ pub fn micro_tanks(
         }
 
         // 1. Factory dock repair for critically damaged Tanks (`50 HP/s` at 25% cost!).
-        // NEVER pivot 180° to drive home while inside `48t` Tank cannon range (`1.65x` rear armor!).
-        // Always reverse `<= 9.5t` out of range first, then dock safely.
-        if has_fac && hp_frac < params.tank_dock_hp && mem.ready(tank.id, tick, 44) {
-            let under_cannon_fire = nearest_enemy_combat(obs, tank.x, tank.z, 52.0).is_some();
-            if !under_cannon_fire {
+        // NEVER pivot 180° inside 48t cannon fire (`1.65x` rear = `2.54x` dmg!). Reverse out first.
+        if has_fac && hp_frac < params.tank_dock_hp && mem.ready(tank.id, tick, 38) {
+            let under_fire = nearest_enemy_combat(obs, tank.x, tank.z, 48.0).is_some();
+            if !under_fire {
                 queue.push_sub(
                     CommandPriority::CriticalSurvival,
                     20,
@@ -130,16 +129,35 @@ pub fn micro_tanks(
         }
     }
 
-    // Rebalance flanking wing only on spacious maps with >= 8 mobile Tanks (avoid defeat-in-detail!).
+    // Rebalance oil-raid / flanking wing:
+    // - Even during `Stage`/`Push` with >= 6 mobile Tanks, detach 2 Tanks onto an undefended
+    //   enemy Oil Derrick (`$500` bounty + `8 cr/s` swing — beat no-raid in paired A/B & vs sonnet!).
+    // - Full flanking wing (`flank_share`) activates at >= 11 Tanks (or AllIn >= 8).
     let total_mobile = main_line.len() + flank_wing.len();
+    let undefended_enemy_oil = obs.oil_derricks.iter().any(|d| {
+        d.team != obs.team_id
+            && d.team < obs.team_count
+            && obs
+                .enemy_units
+                .iter()
+                .filter(|e| e.kind == UnitKind::Tank && (e.x - d.x).hypot(e.z - d.z) < 42.0)
+                .count()
+                == 0
+    });
+    let min_for_flank = if mem.mode == StrategicMode::AllIn { 8 } else { 11 };
     let want_flank = if matches!(mem.mode, StrategicMode::Push | StrategicMode::AllIn)
-        && total_mobile >= 8
+        && total_mobile >= min_for_flank
         && obs.map_width >= 256
         && params.flank_share > 0.05
     {
         ((total_mobile as f32) * params.flank_share)
             .round()
             .clamp(2.0, (total_mobile / 2) as f32) as usize
+    } else if undefended_enemy_oil
+        && matches!(mem.mode, StrategicMode::Stage | StrategicMode::Push)
+        && total_mobile >= 6
+    {
+        2
     } else {
         0
     };
@@ -154,13 +172,15 @@ pub fn micro_tanks(
         main_line.extend(flank_wing.drain(..));
     }
 
-    // 3. Dedicated focus-fire cadence (`>= 24` ticks) independent of FormationMove!
-    if engaged_tanks.len() >= 2 && tick.saturating_sub(mem.last_focus_tick) >= 24 {
+    // 3. Concave anti-LOF_BLOCKED formation + range-safe armor-first focus-fire.
+    // Moving Tanks suffer +0.028 spread (nearly 2x miss rate at 48t!), so only issue FormationMove
+    // when >= 2 Tanks are actually LOF-blocked, and ONLY focus-fire targets within each Tank's 48.5t range!
+    if !engaged_tanks.is_empty() && tick.saturating_sub(mem.last_focus_tick) >= 24 {
         let cx = engaged_tanks.iter().map(|t| t.x).sum::<f32>() / engaged_tanks.len() as f32;
         let cz = engaged_tanks.iter().map(|t| t.z).sum::<f32>() / engaged_tanks.len() as f32;
         let blocked_cnt = engaged_tanks.iter().filter(|t| t.is_lof_blocked()).count();
         if blocked_cnt >= 2 && tick.saturating_sub(mem.last_tank_group_tick) >= 48 {
-            let aim = pick_focus_target(obs, cx, cz, 52.0, true)
+            let aim = pick_focus_target(obs, cx, cz, 54.0, true)
                 .and_then(|tid| obs.enemy_units.iter().find(|e| e.id == tid))
                 .map_or(enemy, |e| (e.x, e.z));
             let facing = (aim.1 - cz).atan2(aim.0 - cx);
@@ -170,7 +190,7 @@ pub fn micro_tanks(
             mem.last_focus_tick = tick;
             queue.push_sub(
                 CommandPriority::TacticalMicro,
-                48,
+                46,
                 CmdEffect::TankOrders(ids.clone(), Some(TankRole::MainLine), Some(aim)),
                 PlayerCommand::FormationMove {
                     player_id: obs.player_id,
@@ -178,26 +198,41 @@ pub fn micro_tanks(
                     center_x: fx,
                     center_z: fz,
                     facing_rad: facing,
-                    spacing: 4.5,
+                    spacing: 5.0,
                     shift_queue: false,
                 },
             );
             return;
         }
-        if let Some(tid) = pick_focus_target(obs, cx, cz, 48.0, true) {
-            let ids: Vec<u32> = engaged_tanks.iter().map(|t| t.id).collect();
+        // Group engaged Tanks by their own best in-range armor target so edge Tanks NEVER drive
+        // forward out of the concave chasing a target 60t away!
+        let mut by_target: Vec<(u32, Vec<u32>)> = Vec::new();
+        for t in &engaged_tanks {
+            let Some(tid) = pick_focus_target(obs, t.x, t.z, 48.5, true) else {
+                continue;
+            };
+            if let Some(entry) = by_target.iter_mut().find(|(k, _)| *k == tid) {
+                entry.1.push(t.id);
+            } else {
+                by_target.push((tid, vec![t.id]));
+            }
+        }
+        if !by_target.is_empty() {
             mem.last_focus_tick = tick;
-            queue.push_sub(
-                CommandPriority::TacticalMicro,
-                50,
-                CmdEffect::TankOrders(ids.clone(), None, None),
-                PlayerCommand::AttackEntity {
-                    player_id: obs.player_id,
-                    unit_ids: ids,
-                    target_id: tid,
-                    shift_queue: false,
-                },
-            );
+            by_target.sort_by_key(|(_, ids)| std::cmp::Reverse(ids.len()));
+            for (tid, ids) in by_target.into_iter().take(2) {
+                queue.push_sub(
+                    CommandPriority::TacticalMicro,
+                    50,
+                    CmdEffect::TankOrders(ids.clone(), None, None),
+                    PlayerCommand::AttackEntity {
+                        player_id: obs.player_id,
+                        unit_ids: ids,
+                        target_id: tid,
+                        shift_queue: false,
+                    },
+                );
+            }
         }
     }
 
@@ -208,16 +243,46 @@ pub fn micro_tanks(
 
     if !main_line.is_empty() {
         let cx = average_pos(obs, &main_line).unwrap_or(home);
-        let (tx, tz, is_bridge_approach) = pick_main_line_target(obs, mem, home, cx, enemy);
-        // When Tanks are actively engaged in cannon range, hold front armor forward and let focus-fire work!
-        let hold_to_shoot = engaged_tanks.len() >= 2
-            || (engaged_tanks.len() >= 1 && (cx.0 - tx).hypot(cx.1 - tz) < 28.0);
-        if hold_to_shoot {
-            return;
-        }
-        // Combined-arms leash: keep Tanks synced with our nearest mobile spotter group (never average
-        // in garrisoned/home defenders far behind!). Only pause briefly so spotters reveal enemies first.
-        if matches!(mem.mode, StrategicMode::Push) && !is_bridge_approach && nearest_enemy_combat(obs, cx.0, cx.1, 46.0).is_none() {
+        let (mut tx, mut tz, is_bridge_approach) = pick_main_line_target(obs, mem, home, cx, enemy);
+
+        // Keep engaged Tanks planted (standing 0.031 spread + 0.65x front armor!) — NEVER
+        // spin 1-3 engaged Tanks 180° backwards inside 48t fire (`Rear=33%` bug in v25!).
+        // Route unengaged reinforcements straight to a rally point just behind our vanguard!
+        let engaged_ids: std::collections::HashSet<u32> = engaged_tanks.iter().map(|t| t.id).collect();
+        let unengaged_main: Vec<u32> = main_line
+            .iter()
+            .copied()
+            .filter(|id| !engaged_ids.contains(id))
+            .collect();
+
+        let move_ids = if !engaged_tanks.is_empty() {
+            if unengaged_main.is_empty() {
+                return;
+            }
+            let ecx = engaged_tanks.iter().map(|t| t.x).sum::<f32>() / engaged_tanks.len() as f32;
+            let ecz = engaged_tanks.iter().map(|t| t.z).sum::<f32>() / engaged_tanks.len() as f32;
+            let dx = home.0 - ecx;
+            let dz = home.1 - ecz;
+            let len = dx.hypot(dz).max(1.0);
+            let rp = obs.find_nearest_fair_passable(
+                UnitKind::Tank,
+                ecx + (dx / len) * 7.0,
+                ecz + (dz / len) * 7.0,
+                8,
+            );
+            tx = rp.0;
+            tz = rp.1;
+            unengaged_main
+        } else {
+            main_line.clone()
+        };
+
+        // Combined-arms leash: keep Tanks synced with our nearest mobile spotter group (only when unengaged!).
+        if engaged_tanks.is_empty()
+            && matches!(mem.mode, StrategicMode::Push)
+            && !is_bridge_approach
+            && nearest_enemy_combat(obs, cx.0, cx.1, 46.0).is_none()
+        {
             let d_to_e_x = enemy.0 - cx.0;
             let d_to_e_z = enemy.1 - cx.1;
             let d_len = d_to_e_x.hypot(d_to_e_z).max(1.0);
@@ -238,25 +303,45 @@ pub fn micro_tanks(
             }
         }
         mem.last_tank_group_tick = tick;
-        if is_bridge_approach {
+        if is_bridge_approach && engaged_tanks.is_empty() {
             // Single-file AttackMove through river bridges so Tanks don't jam sideways against water/forest!
             queue.push_sub(
                 CommandPriority::ArmyMovement,
                 95,
-                CmdEffect::TankOrders(main_line.clone(), Some(TankRole::MainLine), Some((tx, tz))),
+                CmdEffect::TankOrders(move_ids.clone(), Some(TankRole::MainLine), Some((tx, tz))),
                 PlayerCommand::AttackMove {
                     player_id: obs.player_id,
-                    unit_ids: main_line,
+                    unit_ids: move_ids,
                     x: tx,
                     z: tz,
                     shift_queue: false,
                 },
             );
         } else {
-            // ALWAYS square front armor (`0.65x`) toward nearest visible threat centroid instead of destination!
-            let face_pt = nearest_enemy_combat(obs, cx.0, cx.1, 66.0)
-                .map_or((tx, tz), |(e, _)| (e.x, e.z));
-            let facing = (face_pt.1 - cx.1).atan2(face_pt.0 - cx.0);
+            let mcx = average_pos(obs, &move_ids).unwrap_or(cx);
+            // Square front armor (`0.65x`) toward visible threat OR fresh heard Tank gunfire (`65t` noise)!
+            let noise_pt = mem
+                .noises
+                .iter()
+                .filter(|n| {
+                    obs.tick.saturating_sub(n.heard_tick) <= 60
+                        && matches!(
+                            n.kind,
+                            rts_sim::types::ProjectileKind::TankShell
+                                | rts_sim::types::ProjectileKind::Bazooka
+                        )
+                })
+                .min_by(|a, b| {
+                    (a.x - mcx.0)
+                        .hypot(a.z - mcx.1)
+                        .total_cmp(&(b.x - mcx.0).hypot(b.z - mcx.1))
+                })
+                .map(|n| (n.x, n.z));
+            let face_pt = nearest_enemy_combat(obs, mcx.0, mcx.1, 66.0)
+                .map(|(e, _)| (e.x, e.z))
+                .or(noise_pt)
+                .unwrap_or(enemy);
+            let facing = (face_pt.1 - mcx.1).atan2(face_pt.0 - mcx.0);
             let role = if mem.mode == StrategicMode::Defend {
                 TankRole::Defend
             } else {
@@ -265,14 +350,14 @@ pub fn micro_tanks(
             queue.push_sub(
                 CommandPriority::ArmyMovement,
                 95,
-                CmdEffect::TankOrders(main_line.clone(), Some(role), Some((tx, tz))),
+                CmdEffect::TankOrders(move_ids.clone(), Some(role), Some((tx, tz))),
                 PlayerCommand::FormationMove {
                     player_id: obs.player_id,
-                    unit_ids: main_line,
+                    unit_ids: move_ids,
                     center_x: tx,
                     center_z: tz,
                     facing_rad: facing,
-                    spacing: 4.6,
+                    spacing: 5.0,
                     shift_queue: false,
                 },
             );
@@ -341,12 +426,14 @@ fn compute_reverse_waypoint(
     let to_t_len = to_t_x.hypot(to_t_z).max(0.1);
     let (ux, uz) = (to_t_x / to_t_len, to_t_z / to_t_len);
 
-    // Check against inferred hull facing so we never order a reverse that triggers a 180° pivot!
-    if let Some(&(fx, fz)) = mem.tank_facing.get(&tank.id) {
-        let dot = fx * ux + fz * uz;
-        if dot < 0.70 {
-            return None;
-        }
+    // Check against inferred hull facing — if unknown, DO NOT guess a reverse that could
+    // pivot the hull 180° into `1.65x` rear armor (`Rear=53.8%` in tank_concave#101)!
+    let Some(&(fx, fz)) = mem.tank_facing.get(&tank.id) else {
+        return None;
+    };
+    let dot = fx * ux + fz * uz;
+    if dot < 0.78 {
+        return None;
     }
     let bx = -ux;
     let bz = -uz;
@@ -433,22 +520,49 @@ fn pick_main_line_target(
             (p.0, p.1, false)
         }
         _ => {
-            let p = safe_staging_point(obs, home, enemy, 0.34);
-            (p.0, p.1, false)
+            // Take proactive mid-map high ground once we have 4+ Tanks (without blindly staging past a river bridge!).
+            let my_tanks = obs
+                .my_units
+                .iter()
+                .filter(|u| u.kind == UnitKind::Tank)
+                .count();
+            let stage_frac = if my_tanks >= 4 { 0.42 } else { 0.34 };
+            let raw = safe_staging_point(obs, home, enemy, stage_frac);
+            if let Some(bridge) =
+                crate::geo::nearest_bridge_between(obs, home.0, home.1, enemy.0, enemy.1)
+            {
+                let d_home_raw = (raw.0 - home.0).hypot(raw.1 - home.1);
+                let d_home_bridge = (bridge.0 - home.0).hypot(bridge.1 - home.1);
+                if d_home_raw > d_home_bridge - 6.0 {
+                    // Hold just on our home bank of the bridge with high ground concave!
+                    let bx = bridge.0 - (enemy.0 - home.0).signum() * 10.0;
+                    let bz = bridge.1 - (enemy.1 - home.1).signum() * 10.0;
+                    let p = obs.find_nearest_fair_passable(UnitKind::Tank, bx, bz, 8);
+                    return (p.0, p.1, false);
+                }
+            }
+            (raw.0, raw.1, false)
         }
     }
 }
 
-/// Picks an enemy Derrick or base flank target for the flanking wing.
+/// Picks the safest undefended enemy Oil Derrick (or base flank) for the raid/flanking wing.
 fn pick_flank_target(obs: &BotObservation<'_>, enemy: (f32, f32)) -> (f32, f32) {
     if let Some(d) = obs
         .oil_derricks
         .iter()
         .filter(|d| d.team != obs.team_id && d.team < obs.team_count)
         .min_by(|a, b| {
-            (a.x - enemy.0)
-                .hypot(a.z - enemy.1)
-                .total_cmp(&(b.x - enemy.0).hypot(b.z - enemy.1))
+            let score = |d: &crate::observe::ObservedBuilding| {
+                let tanks_near = obs
+                    .enemy_units
+                    .iter()
+                    .filter(|e| e.kind == UnitKind::Tank && (e.x - d.x).hypot(e.z - d.z) < 42.0)
+                    .count() as f32;
+                let d_enemy = (d.x - enemy.0).hypot(d.z - enemy.1);
+                tanks_near * 80.0 - d_enemy * 0.25
+            };
+            score(a).total_cmp(&score(b))
         })
     {
         return (d.x, d.z);

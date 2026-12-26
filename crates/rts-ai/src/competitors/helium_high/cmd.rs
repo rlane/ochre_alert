@@ -180,6 +180,7 @@ fn apply_effect(eff: CmdEffect, cmd: &PlayerCommand, tick: u32, mem: &mut Tactic
         }
         CmdEffect::ArtillerySent => {
             mem.last_arty_tick = tick;
+            mem.arty_save_until = 0;
             if let PlayerCommand::ArtilleryCall { x, z, .. } = cmd {
                 mem.last_arty_pos = Some((*x, *z));
             }

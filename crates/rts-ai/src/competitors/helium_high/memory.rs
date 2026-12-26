@@ -106,6 +106,9 @@ pub struct TacticalMemory {
     pub rallied_buildings: Vec<u32>,
     pub remembered_enemy_buildings: Vec<RememberedBuilding>,
     pub noises: Vec<NoiseContact>,
+    /// Recently lethal spots for Engineers `(x, z, tick)` so replacements don't loop into death.
+    pub danger_zones: Vec<(f32, f32, u32)>,
+    pub prev_eng_pos: HashMap<u32, (f32, f32)>,
 
     pub last_order_tick: HashMap<u32, u32>,
     pub eng_roles: HashMap<u32, EngRole>,
@@ -125,9 +128,12 @@ pub struct TacticalMemory {
     pub last_tank_group_tick: u32,
     pub last_focus_tick: u32,
     pub last_inf_group_tick: u32,
+    pub last_rally_pos: Option<(f32, f32)>,
+    pub last_rally_refresh_tick: u32,
     pub last_eng_count: usize,
     pub last_eng_loss_tick: u32,
     pub last_arty_tick: u32,
+    pub arty_save_until: u32,
     pub last_arty_pos: Option<(f32, f32)>,
     pub last_smoke_tick: u32,
     pub last_ping_tick: u32,
@@ -176,6 +182,33 @@ impl TacticalMemory {
         }
     }
 
+    /// Records a dangerous tile for Engineers (retreat or loss) for ~45 seconds.
+    pub fn mark_danger_zone(&mut self, x: f32, z: f32, tick: u32) {
+        if let Some(existing) = self
+            .danger_zones
+            .iter_mut()
+            .find(|(dx, dz, _)| (dx - x).hypot(dz - z) < 16.0)
+        {
+            existing.0 = x;
+            existing.1 = z;
+            existing.2 = tick;
+        } else {
+            self.danger_zones.push((x, z, tick));
+            if self.danger_zones.len() > 16 {
+                self.danger_zones.sort_by_key(|z| std::cmp::Reverse(z.2));
+                self.danger_zones.truncate(16);
+            }
+        }
+    }
+
+    /// True if `(x, z)` sits inside a fresh Engineer danger zone (`< 45s`).
+    #[inline]
+    pub fn in_danger_zone(&self, x: f32, z: f32, tick: u32, radius: f32) -> bool {
+        self.danger_zones
+            .iter()
+            .any(|&(dx, dz, t)| tick.saturating_sub(t) <= 900 && (dx - x).hypot(dz - z) < radius)
+    }
+
     /// Synchronizes memory against the latest FoW-filtered observation snapshot.
     pub fn refresh(&mut self, obs: &BotObservation<'_>, player_id: u8) {
         let tick = obs.tick;
@@ -189,15 +222,28 @@ impl TacticalMemory {
         self.update_remembered_buildings(obs);
         self.update_pending_build(obs);
 
-        let eng_cnt = obs
+        let cur_engs: HashMap<u32, (f32, f32)> = obs
             .my_units
             .iter()
             .filter(|u| u.kind == UnitKind::Engineer)
-            .count();
+            .map(|u| (u.id, (u.x, u.z)))
+            .collect();
+        let lost_engs: Vec<(f32, f32)> = self
+            .prev_eng_pos
+            .iter()
+            .filter(|(eid, _)| !cur_engs.contains_key(*eid))
+            .map(|(_, &pos)| pos)
+            .collect();
+        for (ex, ez) in lost_engs {
+            self.mark_danger_zone(ex, ez, tick);
+        }
+        let eng_cnt = cur_engs.len();
         if eng_cnt < self.last_eng_count {
             self.last_eng_loss_tick = tick;
         }
         self.last_eng_count = eng_cnt;
+        self.prev_eng_pos = cur_engs;
+        self.danger_zones.retain(|&(_, _, t)| tick.saturating_sub(t) <= 900);
 
         if !obs.enemy_units.is_empty() {
             self.last_seen_enemy_tick = tick;
