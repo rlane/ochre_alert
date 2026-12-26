@@ -7,25 +7,25 @@ export const AI_CATALOG: readonly AiProfileInfo[] = [
   {
     id: 'opus_med',
     display_name: 'Opus Med',
-    tagline: 'R16 #1 · Best Overall and 2v2 · Most 2v2 Derricks',
-    elo: 1941,
+    tagline: 'R17 #1 · Best in 1v1 and 2v2 · Most 1v1 Derricks',
+    elo: 2030,
   },
   {
     id: 'carbon_med',
     display_name: 'Carbon Med',
-    tagline: 'R16 #2 · Strong in 1v1 · Fast Factory, Most Derricks',
-    elo: 1877,
-  },
-  {
-    id: 'neon_high',
-    display_name: 'Neon High',
-    tagline: 'R16 #3 · Decisive in 1v1 · Fewest Timeouts, Low Oil',
-    elo: 1711,
+    tagline: 'R17 #2 · Second in 2v2 · Most 2v2 Derricks',
+    elo: 1839,
   },
   {
     id: 'sonnet_high',
     display_name: 'Sonnet High',
-    tagline: 'R16 #4 · Easiest Opponent · Latest Factory, Few Wins',
-    elo: 1581,
+    tagline: 'R17 #3 · Second in 1v1 · Fewest 2v2 Derricks',
+    elo: 1830,
+  },
+  {
+    id: 'neon_high',
+    display_name: 'Neon High',
+    tagline: 'R17 #4 · Easiest Opponent · Fast 1v1 Factory, Low Oil',
+    elo: 1585,
   },
 ];

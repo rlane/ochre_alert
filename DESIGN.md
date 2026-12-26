@@ -292,14 +292,14 @@ flowchart TB
 - **Multi-Match Hosting & Reconnect:** Supports multiple concurrent lobbies/matches on a single server (`--max-matches`), preserves active matches for `--empty-match-grace-secs 300` if all humans disconnect, and restores returning clients via `match_session` → `MatchStart` → `FullBaselineSnapshot` without AI takeover.
 
 ### FoW-Honest AI Roster (`rts-ai` & `rts-arena`)
-All bots observe strictly their own team's Fog of War (`BotObservation`), issue identical validated `PlayerCommand` payloads, and obey a human-fair **`80 APM`** rolling rate limiter (`<= 6` commands/sec burst). Players can choose among four bots, offline and in the slots of a multiplayer lobby. The order comes from the newest self-play tournament ([Round 16](ai_arena/tournaments/round_16.md)), over both `1v1` and `2v2` games:
+All bots observe strictly their own team's Fog of War (`BotObservation`), issue identical validated `PlayerCommand` payloads, and obey a human-fair **`80 APM`** rolling rate limiter (`<= 6` commands/sec burst). Players can choose among four bots, offline and in the slots of a multiplayer lobby. The order comes from the newest self-play tournament ([Round 17](ai_arena/tournaments/round_17.md)), over both `1v1` and `2v2` games:
 
 | Profile ID | Display Name | Elo | Playstyle |
 | :--- | :--- | :---: | :--- |
-| `opus_med` | **Opus Med** (default) | 1941 | Best overall and in 2v2; most 2v2 Derricks |
-| `carbon_med` | **Carbon Med** | 1877 | Strong in 1v1; fast 1v1 Factory, most 1v1 Derricks |
-| `neon_high` | **Neon High** | 1711 | Decisive in 1v1; fewest 1v1 timeouts, low 1v1 oil |
-| `sonnet_high` | **Sonnet High** | 1581 | Easiest opponent; latest Factory, few wins |
+| `opus_med` | **Opus Med** (default) | 2030 | Best in 1v1 and 2v2; most 1v1 Derricks |
+| `carbon_med` | **Carbon Med** | 1839 | Second in 2v2; most 2v2 Derricks, latest 1v1 Factory |
+| `sonnet_high` | **Sonnet High** | 1830 | Second in 1v1; latest 2v2 Factory, fewest 2v2 Derricks |
+| `neon_high` | **Neon High** | 1585 | Easiest opponent; fastest 1v1 Factory, lowest oil income |
 
 The descriptions are in `BotProfile` (`crates/rts-ai/src/lib.rs`), from which the client's copy is generated. A test fails when `ai_arena/tournaments` has a newer round than they are based on. Two more competitors, `helium_high` and `hydrogen_high`, are no longer developed and only play in `rts-arena`.
 
