@@ -240,6 +240,27 @@ fn micro_medic_escort_or_idle(obs: &BotObservation<'_>, mem: &TacticalMemory, en
     }
 }
 
+/// Dispatches a Tank-escorted flank Engineer to steal or skirt toward `mem.raid_derrick_id`.
+#[allow(clippy::too_many_arguments)]
+fn try_dispatch_raid_engineer(obs: &BotObservation<'_>, mem: &TacticalMemory, engineers: &[ObservedUnit], home_guard_id: Option<u32>, has_t2: bool, home_x: f32, home_z: f32, opp_x: f32, opp_z: f32, assigned: &mut BTreeSet<u32>, derrick_claims: &mut BTreeMap<u32, usize>, out_cmds: &mut Vec<PrioritizedCmd>) {
+    let raid_d = has_t2.then(|| mem.raid_derrick_id.and_then(|did| obs.oil_derricks.iter().find(|d| d.id == did && d.team != obs.team_id))).flatten()
+        .filter(|d| obs.my_units.iter().any(|t| mem.raid_tank_ids.contains(&t.id) && dist_sq(t.x, t.z, d.x, d.z) <= 84.0 * 84.0));
+    let Some(d) = raid_d else { return; };
+    let Some(reng) = engineers.iter().filter(|e| Some(e.id) != home_guard_id && !assigned.contains(&e.id)).min_by(|a, b| dist_sq(a.x, a.z, d.x, d.z).total_cmp(&dist_sq(b.x, b.z, d.x, d.z))) else { return; };
+    let (mx, mz) = ((reng.x + d.x) * 0.5, (reng.z + d.z) * 0.5);
+    if !enemy_blocks_eng_path(obs, mem, d.x, d.z, mx, mz, 36.0, 34.0, 22.0, 17.0, 25.0) {
+        *derrick_claims.entry(d.id).or_insert(0) += 1;
+        assigned.insert(reng.id);
+        mem.push_work_bldg(obs, out_cmds, CommandPriority::TacticalMicro, reng, d.id, d.x, d.z, 32);
+    } else if !enemy_blocks_eng_path(obs, mem, d.x, d.z, d.x, d.z, 36.0, 36.0, 22.0, 22.0, 25.0) {
+        let (wx, wz) = clamp_map(obs, d.x + (home_x - opp_x) * 0.22, d.z + (home_z - opp_z) * 0.22, 8.0);
+        let (px, pz) = obs.find_nearest_fair_passable(UnitKind::Engineer, wx, wz, 6);
+        *derrick_claims.entry(d.id).or_insert(0) += 1;
+        assigned.insert(reng.id);
+        mem.push_move(obs, out_cmds, CommandPriority::TacticalMicro, reng, px, pz, 28, 3.5);
+    }
+}
+
 /// Coordinates Engineer survival, building construction/repair, scrap/Derrick capture, and Tank field medic.
 pub fn micro_engineers(obs: &BotObservation<'_>, mem: &mut TacticalMemory, focus: TechFocus, allow_full_tech: bool, out_cmds: &mut Vec<PrioritizedCmd>) {
     let engineers: Vec<ObservedUnit> = obs.my_units.iter().copied().filter(|u| u.kind == UnitKind::Engineer).collect();
@@ -280,22 +301,7 @@ pub fn micro_engineers(obs: &BotObservation<'_>, mem: &mut TacticalMemory, focus
             .min_by(|a, b| dist_sq(a.x, a.z, vanguard_tcx, vanguard_tcz).total_cmp(&dist_sq(b.x, b.z, vanguard_tcx, vanguard_tcz))).map(|e| e.id);
     }
 
-    let raid_derrick_target = has_t2.then(|| mem.raid_derrick_id.and_then(|did| obs.oil_derricks.iter().find(|d| d.id == did && d.team != obs.team_id))).flatten()
-        .filter(|d| obs.my_units.iter().any(|t| mem.raid_tank_ids.contains(&t.id) && dist_sq(t.x, t.z, d.x, d.z) <= 56.0 * 56.0));
-    let raid_eng_id = raid_derrick_target.and_then(|d| {
-        engineers.iter().filter(|e| Some(e.id) != home_guard_id && !assigned.contains(&e.id))
-            .min_by(|a, b| dist_sq(a.x, a.z, d.x, d.z).total_cmp(&dist_sq(b.x, b.z, d.x, d.z))).map(|e| e.id)
-    });
-    if let (Some(d), Some(reid)) = (raid_derrick_target, raid_eng_id) {
-        if let Some(reng) = engineers.iter().find(|e| e.id == reid) {
-            let (mx, mz) = ((reng.x + d.x) * 0.5, (reng.z + d.z) * 0.5);
-            if !enemy_blocks_eng_path(obs, mem, d.x, d.z, mx, mz, 48.0, 42.0, 24.0, 18.0, 25.0) {
-                *derrick_claims.entry(d.id).or_insert(0) += 1;
-                assigned.insert(reng.id);
-                mem.push_work_bldg(obs, out_cmds, CommandPriority::TacticalMicro, reng, d.id, d.x, d.z, 32);
-            }
-        }
-    }
+    try_dispatch_raid_engineer(obs, mem, &engineers, home_guard_id, has_t2, home_x, home_z, opp_x, opp_z, &mut assigned, &mut derrick_claims, out_cmds);
     let mut recalled_for_factory = engineers.iter().filter(|e| dist_sq(e.x, e.z, home_x, home_z) <= 18.0 * 18.0 || assigned.contains(&e.id)).count();
     let map_diag = ((obs.map_width as f32).powi(2) + (obs.map_height as f32).powi(2)).sqrt();
     let has_fwd_tanks = !forward_tanks.is_empty();

@@ -13,8 +13,8 @@ crate::gene::genes! {
         team_power_scale: f32 = 1.2, 0.8..=2.0;
         /// Break off when local enemy power exceeds ours by this factor.
         retreat_ratio: f32 = 1.2, 0.8..=2.0;
-        /// How far ahead of the home Tank line the two Infantry pickets dig in.
-        picket_lead: f32 = 24.0, 12.0..=40.0;
+        /// How far ahead of the home Tank line the two Infantry pickets hide.
+        picket_lead: f32 = 30.0, 12.0..=40.0;
         /// Charge unseen guns while they number at most this many per healthy Tank of ours.
         storm_odds: f32 = 1.5, 0.6..=3.0;
         /// While no enemy is near, home Tanks below this share of their health dock for repair.

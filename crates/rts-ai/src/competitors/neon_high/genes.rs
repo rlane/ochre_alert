@@ -12,7 +12,7 @@ crate::gene::genes! {
         /// Own-to-estimated-enemy power ratio required to launch a synchronized pincer assault.
         strike_advantage: f32 = 1.38, 0.90..=2.20;
         /// Local enemy-to-friendly power ratio that triggers a tactical pullback / ambush lure.
-        retreat_ratio: f32 = 1.55, 1.05..=1.95;
+        retreat_ratio: f32 = 1.30, 1.05..=1.95;
         /// Share of attacking Tanks routed onto the lateral Hammer flanking wing.
         flank_share: f32 = 0.36, 0.0..=0.55;
         /// Flanking arc offset (radians) for the Hammer wing around the target.

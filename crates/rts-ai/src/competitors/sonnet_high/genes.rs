@@ -42,6 +42,13 @@ pub const SIDESTEP: f32 = 5.6295;
 const SOLO_RETREAT_RATIO: f32 = 1.3;
 const SOLO_ENGAGE_RANGE: f32 = 52.0;
 const SOLO_SCREEN: usize = 8;
+/// Team games: Infantry each bot keeps of its own once its Factory is up, filled before Tanks.
+pub const TEAM_SCREEN: usize = 9;
+/// Team games: how far the holding line moves toward the teammate's (0.5 is one shared line).
+pub const TEAM_PULL: f32 = 0.5;
+/// Team games: Tanks both bots hold together, and this bot alone, before pressing a spent enemy.
+pub const TEAM_PRESS: usize = 36;
+pub const TEAM_PRESS_OWN: usize = 10;
 /// 1v1: reserve Tanks needed before it leaves home for the forward position.
 pub const HOLD_TANKS: usize = 4;
 

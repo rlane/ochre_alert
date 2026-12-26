@@ -85,11 +85,12 @@ pub struct Memory {
     pub enemy_tanks_killed_recent: f32,
     pub my_tanks_lost_recent: f32,
 
-    /// Synchronized pincer wing tracking.
+    /// Synchronized pincer wing & home reserve tracking.
     pub flank_sign: f32,
     pub pincer_target: Option<Pt>,
     pub pincer_wing_ids: BTreeSet<u32>,
     pub pincer_committed: bool,
+    pub home_reserve_ids: BTreeSet<u32>,
 
     /// Surgical Derrick raid detachment + per-derrick backoff after failed raids.
     pub raid: Option<RaidMission>,
@@ -119,8 +120,9 @@ pub struct Memory {
     /// Pre-queued opening counters & pending build guard `(engineer_id, issued_tick)`.
     pub pending_build_eng: Option<(u32, u32)>,
     pub base_threat: Option<Pt>,
-    /// Short-lived reserve latch when a high-value stationary enemy cluster is in view for Artillery!
+    /// Short-lived reserve latches for high-value Artillery / defensive Smoke calls!
     pub saving_for_arty_until: u32,
+    pub saving_for_smoke_until: u32,
 }
 
 impl Memory {
@@ -368,6 +370,7 @@ impl Memory {
         self.spotter_ids.retain(|id| my_alive.contains(id));
         self.flank_watcher_ids.retain(|id| my_alive.contains(id));
         self.pincer_wing_ids.retain(|id| my_alive.contains(id));
+        self.home_reserve_ids.retain(|id| my_alive.contains(id));
         self.raid_tank_ids.retain(|id| my_alive.contains(id));
         if self.raid_eng_id.is_some_and(|id| !my_alive.contains(&id)) {
             self.raid_eng_id = None;
@@ -403,14 +406,36 @@ impl Memory {
     }
 
     fn detect_base_threat(&self, obs: &BotObservation<'_>) -> Option<Pt> {
+        let has_factory = obs
+            .my_buildings
+            .iter()
+            .any(|b| b.kind == BuildingKind::Factory && b.is_complete());
         let mut closest: Option<(f32, Pt)> = None;
         for b in obs.my_buildings.iter().chain(obs.ally_buildings.iter()) {
             if !b.kind.is_production() {
                 continue;
             }
+            let nearby_inf = obs
+                .enemy_units
+                .iter()
+                .filter(|eu| eu.kind != UnitKind::Engineer && dist_sq(b.x, b.z, eu.x, eu.z) <= 44.0 * 44.0)
+                .count();
             for eu in &obs.enemy_units {
+                if eu.kind == UnitKind::Engineer {
+                    continue;
+                }
                 let d2 = dist_sq(b.x, b.z, eu.x, eu.z);
-                if d2 <= 56.0 * 56.0 {
+                // Opening guard: ignore a lone distant scout (> 28t) so it never delays our Factory!
+                let max_r = if eu.kind == UnitKind::Tank {
+                    58.0
+                } else if !has_factory {
+                    if nearby_inf >= 2 { 44.0 } else { 28.0 }
+                } else if nearby_inf >= 2 {
+                    50.0
+                } else {
+                    38.0
+                };
+                if d2 <= max_r * max_r {
                     let prio_d2 = if eu.kind == UnitKind::Tank {
                         d2 * 0.5
                     } else {
@@ -488,38 +513,53 @@ impl Memory {
             self.mode_since_tick = tick;
         }
 
-        // Regroup timer expiration.
+        // Compute local power balance around our tank centroid.
+        let (cx, cz) = tank_centroid(&my_tanks).unwrap_or_else(|| lerp_pt(home, enemy, self.hold_frac));
+        let friendly_local = local_power(obs, cx, cz, 56.0, true);
+        let enemy_local = local_power(obs, cx, cz, 62.0, false);
+
+        // Regroup timer expiration (extend if still chased & outnumbered; exit early once clearly safe).
         if self.mode == StrategyMode::Regroup {
+            let elapsed = tick.saturating_sub(self.mode_since_tick);
+            let pursued = obs
+                .enemy_units
+                .iter()
+                .any(|e| e.kind == UnitKind::Tank && dist_sq(e.x, e.z, cx, cz) <= 50.0 * 50.0);
             if tick >= self.regroup_until_tick {
+                if pursued && enemy_local > friendly_local * 1.15 && elapsed < 420 {
+                    self.regroup_until_tick = tick + 60;
+                } else {
+                    self.mode = StrategyMode::CreepAmbush;
+                    self.mode_since_tick = tick;
+                }
+            } else if elapsed >= 160 && !pursued && enemy_local <= friendly_local * 0.85 {
                 self.mode = StrategyMode::CreepAmbush;
                 self.mode_since_tick = tick;
             }
             return;
         }
 
-        // Compute local power balance around our tank centroid.
-        let (cx, cz) = tank_centroid(&my_tanks).unwrap_or_else(|| lerp_pt(home, enemy, self.hold_frac));
-        let friendly_local = local_power(obs, cx, cz, 56.0, true);
-        let enemy_local = local_power(obs, cx, cz, 62.0, false);
-
-        // Retreat check: if severely outnumbered locally, pull back into ambush/regroup!
-        // Avoid turning 180 deg mid-brawl when already at close range (<= 40t) unless truly crushed!
+        // Retreat check: break off BEFORE a losing battle wipes our army!
         let close_brawl = obs
             .enemy_units
             .iter()
-            .any(|e| e.kind == UnitKind::Tank && dist_sq(e.x, e.z, cx, cz) <= 40.0 * 40.0);
-        let winning_globally = team_tanks as f32 >= (self.est_enemy_tanks * 1.25).max(8.0);
+            .any(|e| e.kind == UnitKind::Tank && dist_sq(e.x, e.z, cx, cz) <= 34.0 * 34.0);
+        let winning_globally = team_tanks as f32 >= (self.est_enemy_tanks * 1.30).max(9.0);
         let eff_retreat = params.retreat_ratio
-            * if winning_globally { 1.18 } else { 1.0 }
-            * if close_brawl { 1.22 } else { 1.0 };
-        if enemy_local > 6.0 && enemy_local > friendly_local * eff_retreat {
+            * if winning_globally { 1.08 } else { 1.0 }
+            * if close_brawl { 1.10 } else { 1.0 };
+        let losing_badly = enemy_local > 6.0
+            && enemy_local > friendly_local * 1.10
+            && self.my_tanks_lost_recent >= self.enemy_tanks_killed_recent + 2.5;
+        if enemy_local > 6.0 && (enemy_local > friendly_local * eff_retreat || losing_badly) {
             self.mode = StrategyMode::Regroup;
             self.mode_since_tick = tick;
-            self.regroup_until_tick = tick + 140;
+            self.regroup_until_tick = tick + 260;
             self.pincer_committed = false;
             self.pincer_wing_ids.clear();
             let step_f = params.creep_step_pct as f32 * 0.01;
-            self.hold_frac = (self.hold_frac - step_f).max(params.hold_line_frac * 0.9);
+            self.hold_frac = (self.hold_frac - step_f * 1.5)
+                .clamp(params.hold_line_frac * 0.84, params.hold_line_frac);
             return;
         }
 
@@ -529,13 +569,20 @@ impl Memory {
             );
         } else if self.mode == StrategyMode::PincerAssault {
             self.pincer_target = Some(self.pick_pincer_target(obs));
-            let stalled_outnumbered = tick.saturating_sub(self.mode_since_tick) >= 140
-                && enemy_local > friendly_local * 1.18
-                && !winning_globally;
-            if (my_healthy_tanks < 5 && ally_tanks_n < 5) || stalled_outnumbered {
-                self.mode = StrategyMode::CreepAmbush;
+            let elapsed = tick.saturating_sub(self.mode_since_tick);
+            let stalled_outnumbered = elapsed >= 80 && enemy_local > friendly_local * 1.12;
+            let bleeding_tanks = elapsed >= 60
+                && self.my_tanks_lost_recent >= self.enemy_tanks_killed_recent + 2.5
+                && enemy_local > friendly_local * 0.90;
+            let squad_depleted = my_healthy_tanks < if self.is_team_mode { 5 } else { 6 }
+                && ally_tanks_n < if self.is_team_mode { 7 } else { 5 };
+            if stalled_outnumbered || bleeding_tanks || squad_depleted {
+                self.mode = StrategyMode::Regroup;
                 self.mode_since_tick = tick;
+                self.regroup_until_tick = tick + 240;
                 self.pincer_committed = false;
+                self.pincer_wing_ids.clear();
+                self.hold_frac = self.hold_frac.min(params.hold_line_frac);
             }
         }
     }
@@ -579,12 +626,16 @@ impl Memory {
         let strong_enough = team_tanks >= min_strike_tanks
             && my_healthy_tanks >= if self.is_team_mode { 9 } else { 10 };
         let ratio = team_tanks as f32 / self.est_enemy_tanks.max(6.0);
-        let battle_won_push = self.enemy_tanks_killed_recent >= 4.5
-            && my_healthy_tanks >= if self.is_team_mode { 8 } else { 9 }
+        let kill_thresh = if self.is_team_mode { 7.5 } else { 4.5 };
+        let battle_won_push = self.enemy_tanks_killed_recent >= kill_thresh
+            && self.enemy_tanks_killed_recent >= self.my_tanks_lost_recent + 2.5
+            && team_tanks >= if self.is_team_mode { 16 } else { 9 }
+            && my_healthy_tanks >= if self.is_team_mode { 7 } else { 9 }
+            && ratio >= 1.05
             && enemy_local <= friendly_local * 0.72;
         let ally_called = self.is_team_mode
-            && team_tanks >= 18
-            && my_healthy_tanks >= 8
+            && team_tanks >= 15
+            && my_healthy_tanks >= 6
             && self.ally_attack_ping.is_some_and(|(_, t)| tick.saturating_sub(t) <= 240);
         let late_decisive = tick >= 18_000
             && team_tanks >= if self.is_team_mode { 26 } else { 14 }

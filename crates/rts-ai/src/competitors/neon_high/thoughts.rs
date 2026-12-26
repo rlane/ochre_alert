@@ -71,7 +71,13 @@ impl Mind {
                 StrategyMode::Regroup => {
                     shifts.push(Draft::new(
                         "retreat",
-                        format!("outnumbered locally, regrouping ({})", report.mine),
+                        format!(
+                            "break-off: lost {:.1} vs killed {:.1}, hold={:.2} ({})",
+                            mem.my_tanks_lost_recent,
+                            mem.enemy_tanks_killed_recent,
+                            mem.hold_frac,
+                            report.mine
+                        ),
                     ));
                 }
                 _ => {}

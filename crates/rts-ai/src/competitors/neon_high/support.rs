@@ -7,7 +7,7 @@ use crate::apm::CommandPriority;
 use crate::observe::BotObservation;
 
 use super::genes::Params;
-use super::geom::{dist_sq, is_explored, is_visible, step_toward, tank_centroid, Pt};
+use super::geom::{dist_sq, is_explored, is_visible, local_power, step_toward, tank_centroid, Pt};
 use super::macro_plan::CmdList;
 use super::state::{Memory, StrategyMode};
 
@@ -65,9 +65,8 @@ pub fn micro_support(
     }
 
     // 2. ARTILLERY CALL (1000 cr, 60s cd, 15s delay, 6 x 260 dmg shells, 11.25t visible scatter!).
-    // If we see a juicy stationary enemy cluster worth >= arty_min_value and have >= 8 Tanks,
-    // briefly latch `saving_for_arty_until` so macro pauses 1 Tank for 12s to drop a 2500 cr wipe!
-    if obs.economy.artillery_cooldown_sec <= 2.0 {
+    let arty_min_tanks = if mem.is_team_mode { 6 } else { 8 };
+    if obs.economy.artillery_cooldown_sec <= 3.0 {
         if let Some((tx, tz)) = find_artillery_target(obs, mem, params.arty_min_value) {
             if obs.economy.artillery_cooldown_sec <= 0.05 && obs.economy.credits >= 1000.0 {
                 mem.saving_for_arty_until = 0;
@@ -80,24 +79,29 @@ pub fn micro_support(
                     },
                 ));
                 return;
-            } else if my_tanks_n >= 9 && obs.economy.credits >= 650.0 {
-                mem.saving_for_arty_until = tick + 320;
+            } else if my_tanks_n >= arty_min_tanks && obs.economy.credits >= 520.0 {
+                mem.saving_for_arty_until = tick + 280;
             }
         }
     }
 
     // 3. TACTICAL SMOKE CALL (500 cr, 30s cd, 6s delay, 25s blind wall!).
-    // High-value defensive save: cover our regrouping Tanks or threatened Factory from enemy Tank fire!
-    if obs.economy.smoke_cooldown_sec <= 0.05 && obs.economy.credits >= 500.0 {
+    // High-value defensive save: cover retreating/outnumbered Tanks or a sieged Factory!
+    if obs.economy.smoke_cooldown_sec <= 2.0 {
         if let Some((sx, sz)) = find_smoke_target(obs, mem) {
-            cmds.push((
-                CommandPriority::TacticalMicro,
-                PlayerCommand::SmokeCall {
-                    player_id: pid,
-                    x: sx,
-                    z: sz,
-                },
-            ));
+            if obs.economy.smoke_cooldown_sec <= 0.05 && obs.economy.credits >= 500.0 {
+                mem.saving_for_smoke_until = 0;
+                cmds.push((
+                    CommandPriority::CriticalSurvival,
+                    PlayerCommand::SmokeCall {
+                        player_id: pid,
+                        x: sx,
+                        z: sz,
+                    },
+                ));
+            } else if obs.economy.credits >= 300.0 {
+                mem.saving_for_smoke_until = tick + 160;
+            }
         }
     }
 }
@@ -113,7 +117,7 @@ fn find_artillery_target(obs: &BotObservation<'_>, mem: &Memory, min_value: f32)
             let still = mem
                 .enemy_units
                 .get(&eu.id)
-                .is_some_and(|tr| tr.stationary_ticks >= 24);
+                .is_some_and(|tr| tr.stationary_ticks >= 18);
             if still {
                 centers.push((eu.x, eu.z));
             }
@@ -148,11 +152,11 @@ fn find_artillery_target(obs: &BotObservation<'_>, mem: &Memory, min_value: f32)
                 let stationary_mult = if mem
                     .enemy_units
                     .get(&eu.id)
-                    .is_some_and(|tr| tr.stationary_ticks >= 30)
+                    .is_some_and(|tr| tr.stationary_ticks >= 18)
                 {
                     1.0
                 } else {
-                    0.45
+                    0.50
                 };
                 let v = (eu.kind.credit_cost() as f32) * stationary_mult;
                 val += v;
@@ -179,22 +183,27 @@ fn find_artillery_target(obs: &BotObservation<'_>, mem: &Memory, min_value: f32)
 }
 
 fn find_smoke_target(obs: &BotObservation<'_>, mem: &Memory) -> Option<Pt> {
-    // 1. Cover a retreating Tank pack from enemy Tanks!
-    if mem.mode == StrategyMode::Regroup {
-        let my_tanks: Vec<_> = obs
-            .my_units
-            .iter()
-            .filter(|u| u.kind == UnitKind::Tank && !u.is_docked())
-            .collect();
-        if my_tanks.len() >= 4 {
-            if let Some(mc) = tank_centroid(&my_tanks) {
+    // 1. Cover a retreating or outnumbered Tank pack from enemy Tank fire!
+    let my_tanks: Vec<_> = obs
+        .my_units
+        .iter()
+        .filter(|u| u.kind == UnitKind::Tank && !u.is_docked())
+        .collect();
+    if my_tanks.len() >= 4 {
+        if let Some(mc) = tank_centroid(&my_tanks) {
+            let outnumbered_duel = {
+                let fl = local_power(obs, mc.0, mc.1, 54.0, true);
+                let el = local_power(obs, mc.0, mc.1, 58.0, false);
+                el > 10.0 && el > fl * 1.25
+            };
+            if mem.mode == StrategyMode::Regroup || outnumbered_duel {
                 if let Some(et) = obs
                     .enemy_units
                     .iter()
                     .filter(|e| e.kind == UnitKind::Tank && dist_sq(e.x, e.z, mc.0, mc.1) < 56.0 * 56.0)
                     .min_by(|a, b| dist_sq(a.x, a.z, mc.0, mc.1).total_cmp(&dist_sq(b.x, b.z, mc.0, mc.1)))
                 {
-                    let mid = step_toward(mc, (et.x, et.z), 16.0);
+                    let mid = step_toward(mc, (et.x, et.z), 18.0);
                     if is_explored(obs, mid.0, mid.1)
                         && !obs.smoke_clouds.iter().any(|c| dist_sq(c.x, c.z, mid.0, mid.1) < 16.0 * 16.0)
                     {
@@ -206,7 +215,7 @@ fn find_smoke_target(obs: &BotObservation<'_>, mem: &Memory) -> Option<Pt> {
     }
     // 2. Cover a damaged Factory under active Tank siege!
     for b in &obs.my_buildings {
-        if b.kind == BuildingKind::Factory && b.hp < b.max_hp * 0.72 {
+        if b.kind == BuildingKind::Factory && b.hp < b.max_hp * 0.80 {
             let enemy_sieging = obs
                 .enemy_units
                 .iter()

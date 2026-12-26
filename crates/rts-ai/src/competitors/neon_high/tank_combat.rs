@@ -9,7 +9,7 @@ use crate::observe::{BotObservation, ObservedUnit};
 use super::genes::Params;
 use super::geom::{
     angle_between, best_flank_sign, best_tank_ground, dist, dist_sq, flank_point, local_power,
-    step_toward, tank_centroid, wrap_angle, Pt,
+    route_water_tiles, step_toward, tank_centroid, wrap_angle, Pt,
 };
 use super::macro_plan::CmdList;
 use super::state::{Memory, RaidMission, StrategyMode};
@@ -35,12 +35,18 @@ pub fn micro_pincer_assault(
     let sign = best_flank_sign(obs, (cx, cz), target, params.flank_angle, 64.0, prefer);
     mem.flank_sign = sign;
 
+    let flank_stage = flank_point(obs, home, target, sign * params.flank_angle, 64.0);
+    let flank_wet = route_water_tiles(obs, (cx, cz), flank_stage) >= 2;
     let eff_flank_share = if mem.is_team_mode {
         if mem.teammate_rank % 2 == 0 {
-            (params.flank_share * 0.45).min(0.25)
+            0.0
+        } else if flank_wet {
+            0.30
         } else {
-            (params.flank_share * 1.75).clamp(0.45, 0.85)
+            (params.flank_share * 1.45).clamp(0.40, 0.58)
         }
+    } else if flank_wet {
+        (params.flank_share * 0.5).min(0.22)
     } else {
         params.flank_share
     };
@@ -51,8 +57,10 @@ pub fn micro_pincer_assault(
     } else {
         0
     };
+    if want_flank_n == 0 {
+        mem.pincer_wing_ids.clear();
+    }
 
-    let flank_stage = flank_point(obs, home, target, sign * params.flank_angle, 64.0);
     let mut non_wing: Vec<&ObservedUnit> = combat_tanks
         .iter()
         .copied()
@@ -112,7 +120,7 @@ pub fn micro_pincer_assault(
         };
         let anvil_ground = best_tank_ground(obs, anvil_dest.0, anvil_dest.1, 8);
         let anvil_facing = angle_between(anvil_ground, target);
-        issue_tank_formation(obs, mem, &anvil, anvil_ground, anvil_facing, 4.8, false, cmds);
+        issue_tank_formation(obs, mem, &anvil, anvil_ground, anvil_facing, 4.8, false, false, cmds);
         if can_focus && issue_focus_fire(obs, mem, &anvil, false, cmds) {
             focused_any = true;
         }
@@ -127,7 +135,7 @@ pub fn micro_pincer_assault(
         };
         let hammer_ground = best_tank_ground(obs, hammer_dest.0, hammer_dest.1, 8);
         let hammer_facing = angle_between(hammer_ground, target);
-        issue_tank_formation(obs, mem, &hammer, hammer_ground, hammer_facing, 4.6, true, cmds);
+        issue_tank_formation(obs, mem, &hammer, hammer_ground, hammer_facing, 4.6, true, false, cmds);
         if can_focus && issue_focus_fire(obs, mem, &hammer, false, cmds) {
             focused_any = true;
         }
@@ -177,7 +185,9 @@ pub fn micro_raid_squad(
     issue_focus_fire(obs, mem, tanks, true, cmds);
 }
 
-/// Issues a wide-concave `FormationMove` without shuffling engaged or settled Tanks.
+/// Issues a wide-concave `FormationMove`; when `force_move` is true (`Regroup`/`BaseDefense`),
+/// immediately disengages shooting Tanks with `CriticalSurvival` priority instead of holding.
+#[allow(clippy::too_many_arguments)]
 pub fn issue_tank_formation(
     obs: &BotObservation<'_>,
     mem: &mut Memory,
@@ -186,6 +196,7 @@ pub fn issue_tank_formation(
     facing_rad: f32,
     spacing: f32,
     is_flank: bool,
+    force_move: bool,
     cmds: &mut CmdList,
 ) {
     let tick = obs.tick;
@@ -194,21 +205,30 @@ pub fn issue_tank_formation(
     } else {
         (mem.last_form_tick, mem.last_form_anchor)
     };
-    if tick.saturating_sub(last_t) < 52 {
+    let urgent_entry = force_move && tick.saturating_sub(mem.mode_since_tick) <= 12;
+    let min_cd = if urgent_entry { 0 } else if force_move { 22 } else { 52 };
+    if tick.saturating_sub(last_t) < min_cd {
         return;
     }
 
     let shooting_n = tanks.iter().filter(|t| t.is_shooting() && !t.is_lof_blocked()).count();
-    let in_active_duel = shooting_n * 2 >= tanks.len().max(1);
+    let in_active_duel = !force_move && shooting_n * 2 >= tanks.len().max(1);
 
-    let anchor_shifted = !in_active_duel
-        && prev_anchor.is_none_or(|(prev_pt, prev_f)| {
-            dist(prev_pt.0, prev_pt.1, center.0, center.1) >= 16.0
-                || wrap_angle(facing_rad - prev_f).abs() >= 0.42
-        });
+    let anchor_shifted = force_move
+        || (!in_active_duel
+            && prev_anchor.is_none_or(|(prev_pt, prev_f)| {
+                dist(prev_pt.0, prev_pt.1, center.0, center.1) >= 16.0
+                    || wrap_angle(facing_rad - prev_f).abs() >= 0.42
+            }));
 
     let tol = 14.0 + (tanks.len() as f32) * 1.4;
-    let ids: Vec<u32> = if anchor_shifted {
+    let ids: Vec<u32> = if force_move {
+        tanks
+            .iter()
+            .filter(|t| dist(t.x, t.z, center.0, center.1) > tol * 0.60)
+            .map(|t| t.id)
+            .collect()
+    } else if anchor_shifted {
         let any_far = tanks
             .iter()
             .any(|t| dist(t.x, t.z, center.0, center.1) > tol * 0.70);
@@ -246,8 +266,13 @@ pub fn issue_tank_formation(
             mem.last_form_anchor = Some((center, facing_rad));
         }
     }
+    let prio = if force_move {
+        CommandPriority::CriticalSurvival
+    } else {
+        CommandPriority::ArmyMovement
+    };
     cmds.push((
-        CommandPriority::ArmyMovement,
+        prio,
         PlayerCommand::FormationMove {
             player_id: obs.player_id,
             unit_ids: ids,

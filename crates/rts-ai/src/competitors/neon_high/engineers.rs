@@ -348,7 +348,7 @@ fn collect_safe_scrap(
                     da.total_cmp(&db)
                 });
             if let Some(s) = best_scrap {
-                if dist_sq(e.x, e.z, s.x, s.z) < 138.0 * 138.0 {
+                if dist_sq(e.x, e.z, s.x, s.z) < 155.0 * 155.0 {
                     claimed_scrap.insert(s.id);
                     assigned.insert(e.id);
                     mem.eng_derrick_target.remove(&e.id);
@@ -527,7 +527,12 @@ fn stage_frontline_engineers(
         .filter(|u| u.kind == UnitKind::Tank && !u.is_docked())
         .collect();
     if let Some(front) = tank_centroid(&my_tanks) {
-        let trail = step_toward(front, home, 28.0);
+        let hot_front = matches!(mem.mode, super::state::StrategyMode::Regroup | super::state::StrategyMode::BaseDefense)
+            || obs.enemy_units.iter().any(|e| {
+                e.kind == UnitKind::Tank && dist_sq(e.x, e.z, front.0, front.1) < 52.0 * 52.0
+            });
+        let trail_dist = if hot_front { 42.0 } else { 30.0 };
+        let trail = step_toward(front, home, trail_dist);
         let safe_trail = obs.find_nearest_fair_passable(UnitKind::Engineer, trail.0, trail.1, 10);
         let max_frontline = if mem.is_team_mode { 1 } else if engineers.len() >= 3 { 2 } else { 1 };
         let mut frontline_sent = 0usize;
@@ -539,7 +544,11 @@ fn stage_frontline_engineers(
                 frontline_sent += 1;
                 if let Some(dmg_t) = my_tanks
                     .iter()
-                    .filter(|t| t.hp < t.max_hp * 0.49 && dist_sq(t.x, t.z, e.x, e.z) < 34.0 * 34.0)
+                    .filter(|t| {
+                        t.hp < t.max_hp * 0.49
+                            && dist_sq(t.x, t.z, e.x, e.z) < 34.0 * 34.0
+                            && is_point_safe_for_eng(obs, mem, t.x, t.z)
+                    })
                     .min_by(|a, b| a.hp.total_cmp(&b.hp))
                 {
                     if !e.is_working() && mem.can_order(e.id, tick, 36) {
@@ -608,14 +617,14 @@ fn closest_engineer_threat<'a>(obs: &'a BotObservation<'_>, eng: &ObservedUnit) 
         .chain(obs.ally_units.iter())
         .filter(|u| u.kind == UnitKind::Tank && !u.is_docked())
         .any(|t| dist_sq(t.x, t.z, eng.x, eng.z) < 28.0 * 28.0);
-    // Strict hysteresis below is_point_safe_for_eng so Engineers NEVER oscillate on scrap!
-    let tank_r = if shielded { 26.0 } else { 34.0 };
+    // Stay outside 54t Tank cannon range when unshielded, and well clear of splash/crossfire when shielded!
+    let tank_r = if shielded { 40.0 } else { 52.0 };
     obs.enemy_units
         .iter()
         .filter(|eu| match eu.kind {
             UnitKind::Tank => dist_sq(eu.x, eu.z, eng.x, eng.z) < tank_r * tank_r,
-            UnitKind::Helicopter => dist_sq(eu.x, eu.z, eng.x, eng.z) < 22.0 * 22.0,
-            UnitKind::Infantry => dist_sq(eu.x, eu.z, eng.x, eng.z) < 16.5 * 16.5,
+            UnitKind::Helicopter => dist_sq(eu.x, eu.z, eng.x, eng.z) < 26.0 * 26.0,
+            UnitKind::Infantry => dist_sq(eu.x, eu.z, eng.x, eng.z) < 19.0 * 19.0,
             UnitKind::Engineer => false,
         })
         .min_by(|a, b| dist_sq(a.x, a.z, eng.x, eng.z).total_cmp(&dist_sq(b.x, b.z, eng.x, eng.z)))
@@ -639,16 +648,21 @@ fn is_point_safe_for_eng(obs: &BotObservation<'_>, mem: &Memory, x: f32, z: f32)
         .chain(obs.ally_units.iter())
         .filter(|u| u.kind == UnitKind::Tank && !u.is_docked())
         .any(|t| dist_sq(t.x, t.z, x, z) < 32.0 * 32.0);
-    // Stricter tank clearance in 2v2 where crossfire kills Engineers fast!
-    let tank_clr = if shielded {
-        if mem.is_team_mode { 35.0 } else { 28.0 }
-    } else {
-        44.0
-    };
-    let inf_clr = if shielded { 18.0 } else { 22.0 };
+    // Strict hysteresis above closest_engineer_threat so Engineers never oscillate or walk into 54t shells!
+    let tank_clr = if shielded { 46.0 } else { 56.0 };
+    let inf_clr = if shielded { 21.0 } else { 25.0 };
+    if !shielded
+        && mem.heard_noises.iter().any(|n| {
+            n.kind == rts_sim::types::ProjectileKind::TankShell
+                && obs.tick.saturating_sub(n.tick) <= 50
+                && dist_sq(n.x, n.z, x, z) < 36.0 * 36.0
+        })
+    {
+        return false;
+    }
     !mem.enemy_units.values().any(|eu| match eu.kind {
         UnitKind::Tank => dist_sq(eu.x, eu.z, x, z) < tank_clr * tank_clr,
-        UnitKind::Helicopter => dist_sq(eu.x, eu.z, x, z) < 28.0 * 28.0,
+        UnitKind::Helicopter => dist_sq(eu.x, eu.z, x, z) < 30.0 * 30.0,
         UnitKind::Infantry => dist_sq(eu.x, eu.z, x, z) < inf_clr * inf_clr,
         UnitKind::Engineer => false,
     })

@@ -72,11 +72,12 @@ pub fn building_credit_reserve(obs: &BotObservation<'_>, mem: &Memory) -> f32 {
         // Opening target: 1 starting Eng + (target_extra_eng) queued Eng + 3 queued Inf!
         // Once queued, reserve EVERY single credit for 2200 cr Factory!
         let want_extra_eng: u8 = if mem.is_team_mode { 1 } else { 2 };
+        let live_inf = obs.my_units.iter().filter(|u| u.kind == UnitKind::Infantry).count();
         if mem.opening_eng_queued >= want_extra_eng && mem.opening_inf_queued >= 3 {
+            if mem.base_threat.is_some() && mem.opening_inf_queued < 4 && live_inf < 2 && obs.economy.credits < 1500.0 {
+                return 0.0;
+            }
             return 2200.0;
-        }
-        if mem.base_threat.is_some() && mem.opening_inf_queued < 5 {
-            return 0.0;
         }
     }
     0.0
@@ -96,9 +97,11 @@ pub fn plan_production(
 
     let reserve = building_credit_reserve(obs, mem);
     let mut credits = obs.economy.credits;
-    // Brief Artillery save latch when a juicy stationary enemy cluster is spotted!
+    // Brief Artillery / Smoke save latches when high-value support calls are queued!
     if obs.tick < mem.saving_for_arty_until && obs.economy.artillery_cooldown_sec <= 4.0 {
         credits = (credits - 1020.0).max(0.0);
+    } else if obs.tick < mem.saving_for_smoke_until && obs.economy.smoke_cooldown_sec <= 2.5 {
+        credits = (credits - 520.0).max(0.0);
     }
 
     let factories: Vec<_> = obs
@@ -191,12 +194,12 @@ fn plan_opening_barracks(
         ));
         return;
     }
-    let want_open_inf: u8 = if mem.base_threat.is_some() && credits < 1650.0 { 5 } else { 3 };
-    if (mem.opening_inf_queued < want_open_inf
-        || (mem.base_threat.is_some() && live_inf < 4 && credits < 1650.0))
-        && credits >= 80.0
-        && tank_budget_rem >= 1
-    {
+    let want_open_inf: u8 = if mem.base_threat.is_some() && live_inf < 2 && credits < 1500.0 {
+        4
+    } else {
+        3
+    };
+    if mem.opening_inf_queued < want_open_inf && credits >= 80.0 && tank_budget_rem >= 1 {
         cmds.push((
             CommandPriority::MacroProduction,
             PlayerCommand::QueueUnit { player_id: pid, building_id: brk.id, kind: UnitKind::Infantry },
@@ -220,7 +223,7 @@ fn plan_post_factory_barracks(
 ) {
     let pid = obs.player_id;
     let visible_scrap_val: u32 = obs.visible_scrap.iter().map(|s| s.credit_value as u32).sum();
-    let desired_eng = if visible_scrap_val >= 800 && credits >= 550.0 {
+    let desired_eng = if visible_scrap_val >= 400 && credits >= 200.0 {
         if mem.is_team_mode { 3 } else { 4 }
     } else if mem.is_team_mode {
         2

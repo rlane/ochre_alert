@@ -20,6 +20,10 @@ const CREEP: f32 = 0.82;
 const CAMP_GAP: f32 = 118.0;
 /// Own Tanks from which on it leaves the base: rivals who attack at all have come by then.
 const CREEP_TANKS: usize = 30;
+/// The same against a rival whose Tanks take the midfield early and would shell us at home from there.
+const CONTEST_TANKS: usize = 3;
+/// A lone player holds the midfield until this tick, and goes home if no rival Tank came out by then.
+const CONTEST_UNTIL: u32 = 7200;
 
 /// An in-flight `BuildOrder` (the site is not reserved until the Engineer arrives).
 #[derive(Debug, Clone, Copy)]
@@ -73,6 +77,10 @@ pub struct TacticalMemory {
     pub forward: bool,
     /// A lone player's waiting army stands just short of the midfield.
     pub creeping: bool,
+    /// The rival of a duel brought Tanks to the midfield early.
+    pub armor_met: bool,
+    /// The midfield is worth fighting for: it is still early, or the rival's Tanks came for it.
+    pub contested: bool,
     /// Retreats so far (raises the next wave's required power margin).
     pub retreats: u32,
     /// Numbers behind the latest attack or fall-back decision (for `thoughts.rs` only).
@@ -202,7 +210,7 @@ impl TacticalMemory {
         nearest(seen, center).map(|s| s.pos())
     }
 
-    /// Where the army waits: close to home, or toward the midfield while `forward`.
+    /// Where the army waits: close to home, or toward the midfield while `creeping` or `forward`.
     pub fn staging_point(&self, obs: &BotObservation<'_>) -> (f32, f32) {
         let home = self.home(obs);
         let edge = obs.map_width.min(obs.map_height) as f32 * 0.22;
@@ -226,8 +234,21 @@ impl TacticalMemory {
         self.forward = closing(obs) && calm;
         // Teams stay home: rivals with money to spare shell a parked army that their outposts see.
         let tanks = of_kind(&obs.my_units, UnitKind::Tank).count();
-        let enough = tanks >= if self.creeping { CREEP_TANKS - 4 } else { CREEP_TANKS };
+        let opening = obs.tick < CONTEST_UNTIL && obs.team_count == 2 && !has_team(obs);
+        self.armor_met |= opening && self.armor_out(obs);
+        self.contested = opening || self.armor_met;
+        let (from, slack) = if self.contested { (CONTEST_TANKS, 1) } else { (CREEP_TANKS, 4) };
+        let enough = tanks >= if self.creeping { from - slack } else { from };
         self.creeping = !has_team(obs) && calm && enough && obs.tick >= self.retreat_until && self.lies_in_wait(obs);
+    }
+
+    /// Whether enemy Tanks were seen or heard well outside their own camp.
+    fn armor_out(&self, obs: &BotObservation<'_>) -> bool {
+        let home = self.home(obs);
+        let foe = mirrored_home(obs, home);
+        let out = |p: (f32, f32)| dist(p, foe) > dist(home, foe) * 0.3;
+        self.guns.iter().any(|g| out(g.at))
+            || self.enemy_seen.values().any(|s| s.kind == UnitKind::Tank && out(s.pos()))
     }
 
     /// Updates everything above from the current observation, then decides on waves.

@@ -1,8 +1,8 @@
 //! Forward pickets. Cannons reach 54 tiles but Tanks see 30, so an army waiting at home is shelled
-//! out of the fog by anyone who brings a spotter. Two dug-in Infantry ahead of the Tank line see
+//! out of the fog by anyone who brings a spotter. Two hidden Infantry ahead of the Tank line see
 //! the attackers first and let our cannons open fire at full range.
 //!
-//! Four more soldiers (eight in teams) hide at the midline as outposts: they warn us early, and a few cheap units
+//! Unless a duel is fought over the midfield, four more soldiers (eight in teams) hide at the midline as outposts: they warn us early, and a few cheap units
 //! standing there all game hold the forward ground while the Tanks wait at home.
 
 use rts_sim::types::{PlayerCommand, TerrainCell, UnitKind};
@@ -40,7 +40,7 @@ pub struct Picket {
     pub cover: Option<(f32, f32)>,
 }
 
-/// Nearest forest or field to hide in that is no closer to home than the midline, else `at`.
+/// Nearest forest or field to hide in that is no closer to `home` than to `foe`, else `at`.
 fn hiding_place(obs: &BotObservation<'_>, home: (f32, f32), foe: (f32, f32), at: (f32, f32)) -> (f32, f32) {
     let spots = (-COVER_R..=COVER_R).step_by(2).flat_map(|x| (-COVER_R..=COVER_R).step_by(2).map(move |z| (x, z)));
     let spots = spots.filter_map(|(x, z)| {
@@ -54,6 +54,16 @@ fn hiding_place(obs: &BotObservation<'_>, home: (f32, f32), foe: (f32, f32), at:
             .then(|| (dist(p, at) + penalty, p))
     });
     best(spots, |s| s.0).map_or_else(|| passable(obs, UnitKind::Infantry, at, 8), |s| s.1)
+}
+
+/// Outposts in the way of an army at the midfield only die there: they join the gun line instead.
+fn release_outposts(obs: &BotObservation<'_>, mem: &mut TacticalMemory, out: &mut Vec<PlayerCommand>) {
+    let outposts = &mut mem.pickets[PICKETS..];
+    let unit_ids: Vec<u32> = outposts.iter().filter(|p| p.silent).filter_map(|p| p.unit).collect();
+    outposts.fill(Picket::default());
+    if !unit_ids.is_empty() {
+        out.push(PlayerCommand::HoldFire { player_id: obs.player_id, unit_ids, enable: Some(false) });
+    }
 }
 
 pub fn micro_pickets(obs: &BotObservation<'_>, mem: &mut TacticalMemory, out: &mut Vec<PlayerCommand>) {
@@ -72,7 +82,11 @@ pub fn micro_pickets(obs: &BotObservation<'_>, mem: &mut TacticalMemory, out: &m
     let second = obs.ally_units.iter().any(|u| u.owner < obs.player_id);
     let (inner, gap) = if has_team(obs) { (if second { 40.0 } else { 18.0 }, 44.0) } else { (18.0, 26.0) };
 
-    for slot in 0..if has_team(obs) { SLOTS } else { SOLO_SLOTS } {
+    if mem.contested {
+        release_outposts(obs, mem, out);
+    }
+    let slots = if has_team(obs) { SLOTS } else if mem.contested { PICKETS } else { SOLO_SLOTS };
+    for slot in 0..slots {
         let side = if slot == 0 { SPREAD } else { -SPREAD };
         let outpost = slot >= PICKETS;
         let post = if outpost {
@@ -83,8 +97,13 @@ pub fn micro_pickets(obs: &BotObservation<'_>, mem: &mut TacticalMemory, out: &m
             *mem.pickets[slot].cover.get_or_insert_with(|| hiding_place(obs, home, foe, clamp_map(obs, at, 6.0)))
         } else {
             let at = (stage.0 + ux * lead - uz * side, stage.1 + uz * lead + ux * side);
-            passable(obs, UnitKind::Infantry, clamp_map(obs, at, 6.0), 8)
+            // Hidden lookouts outlive those who dig in on open ground. The post moves with the line.
+            let cover = &mut mem.pickets[slot].cover;
+            *cover = cover.filter(|c| within(*c, at, COVER_R as f32 * 1.5 + 4.0));
+            *cover.get_or_insert_with(|| hiding_place(obs, at, at, clamp_map(obs, at, 6.0)))
         };
+        let hidden = outpost
+            || matches!(obs.terrain.cell_at_world(post.0, post.1), TerrainCell::Forest | TerrainCell::Crops);
         let alive = |id: u32| obs.my_units.iter().any(|u| u.id == id);
         if mem.pickets[slot].unit.is_some_and(|id| !alive(id)) {
             mem.pickets[slot] = Picket { unit: None, lost_at: obs.tick, ..Picket::default() };
@@ -104,7 +123,7 @@ pub fn micro_pickets(obs: &BotObservation<'_>, mem: &mut TacticalMemory, out: &m
         let since = mem.since(obs, u.id);
         let off = d2(u, post);
         // A hidden lookout that fires gives itself away.
-        if outpost && off < 6.0 * 6.0 && !mem.pickets[slot].silent {
+        if hidden && off < 6.0 * 6.0 && !mem.pickets[slot].silent {
             mem.pickets[slot].silent = true;
             let (player_id, unit_ids) = (obs.player_id, vec![u.id]);
             out.push(PlayerCommand::HoldFire { player_id, unit_ids, enable: Some(true) });

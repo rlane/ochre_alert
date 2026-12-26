@@ -7,6 +7,7 @@ use crate::observe::{BotObservation, ObservedBuilding};
 
 use super::economy::{base_pressure, rush_screen, units, Economy};
 use super::engineers::derrick_targets;
+use super::genes::TEAM_SCREEN;
 use super::intel::Intel;
 use super::orders::Orders;
 
@@ -24,6 +25,8 @@ struct Muster {
     armor_first: bool,
     want_engineers: usize,
     screen: usize,
+    /// Team game, Factory up and own screen short.
+    screen_first: bool,
 }
 
 /// Credits and supply still unspent this think.
@@ -73,10 +76,16 @@ impl Economy {
             return;
         }
         let muster = self.muster(obs, intel, orders, reserve);
-        // Factories first: a Tank is the best use of credits once a screen exists.
-        train_tanks(obs, orders, &muster, &mut purse, reserve);
+        // Factories first: a Tank is the best use of credits once a screen exists. In team games
+        // a thin screen comes before the Tanks.
+        if !muster.screen_first {
+            train_tanks(obs, orders, &muster, &mut purse, reserve);
+        }
         for b in complete(obs, BuildingKind::Barracks) {
             self.train_at_barracks(obs, intel, orders, &muster, &mut purse, b, reserve);
+        }
+        if muster.screen_first {
+            train_tanks(obs, orders, &muster, &mut purse, reserve);
         }
     }
 
@@ -129,7 +138,10 @@ impl Economy {
             // Match what we have seen coming.
             (intel.enemy_strength().ceil() as usize + 1).clamp(3, 8)
         };
+        let team = !obs.ally_units.is_empty();
+        let screen_first = team && has_factory && !armor_first && own_infantry < TEAM_SCREEN;
         Muster {
+            screen_first,
             has_factory,
             engineers,
             own_infantry,
@@ -195,7 +207,8 @@ impl Economy {
         let credits = purse.credits;
         let cost = f32::from(UnitKind::Infantry.credit_cost());
         let free = credits - reserve;
-        let core = (m.infantry as f32) < m.team_scale * m.screen as f32
+        let short = (m.infantry as f32) < m.team_scale * m.screen as f32 || m.screen_first;
+        let core = short
             && (free >= cost || (m.pressure > 0.0 && credits >= cost));
         // A base being overrun has no use for savings.
         let dying = m.pressure > m.defence + 1.0 && credits >= cost;

@@ -8,7 +8,7 @@ use crate::apm::CommandPriority;
 use crate::narrator::WaveCall;
 use crate::observe::{BotObservation, ObservedUnit};
 
-use super::genes::{Params, HOLD_TANKS, JOIN_DISCOUNT};
+use super::genes::{Params, HOLD_TANKS, JOIN_DISCOUNT, TEAM_PRESS, TEAM_PRESS_OWN, TEAM_PULL};
 use super::intel::{strength, Intel};
 use super::micro::{nearest, step};
 use super::orders::{dist, Orders};
@@ -83,6 +83,21 @@ fn ally_call(obs: &BotObservation<'_>) -> Option<(u8, f32, f32)> {
         .filter(|p| p.player_id != obs.player_id && p.kind == MapPingKind::Attack)
         .max_by_key(|p| p.tick)
         .map(|p| (p.player_id, p.x, p.z))
+}
+
+fn lerp(a: f32, b: f32, t: f32) -> f32 {
+    a + (b - a) * t
+}
+
+/// Where the teammate's holding line would be: the same share of the way from their buildings.
+fn team_line(obs: &BotObservation<'_>, (ex, ez): (f32, f32), share: f32) -> Option<(f32, f32)> {
+    let n = obs.ally_buildings.len() as f32;
+    if n == 0.0 {
+        return None;
+    }
+    let x = obs.ally_buildings.iter().map(|b| b.x).sum::<f32>() / n;
+    let z = obs.ally_buildings.iter().map(|b| b.z).sum::<f32>() / n;
+    Some((lerp(x, ex, share), lerp(z, ez, share)))
 }
 
 impl Army {
@@ -229,7 +244,14 @@ impl Army {
         let (hx, hz) = intel.home();
         let (ex, ez) = intel.enemy_anchor(obs);
         // Never turn round in front of an army: rear armor takes two and a half times the damage.
-        intel.along_axis(obs, dist(hx, hz, ex, ez) * self.params.forward_hold)
+        let own = intel.along_axis(obs, dist(hx, hz, ex, ez) * self.params.forward_hold);
+        match team_line(obs, (ex, ez), self.params.forward_hold) {
+            Some((ax, az)) => {
+                let (x, z) = (lerp(own.0, ax, TEAM_PULL), lerp(own.1, az, TEAM_PULL));
+                obs.find_nearest_fair_passable(UnitKind::Tank, x, z, 10)
+            }
+            None => own,
+        }
     }
 
     /// Adds the reserve's Tanks to the strike, with only a few Infantry to spot for them.
@@ -248,8 +270,8 @@ impl Army {
         }
     }
 
-    /// 1v1 attack rule from what we saw of their army: it showed up in numbers and what is still
-    /// in sight is less than half of ours.
+    /// Attack rule from what we saw of their armor: it showed up in numbers and what was seen
+    /// lately is less than half of ours (both bots' Tanks in team games).
     fn spent_wave(
         &mut self,
         obs: &BotObservation<'_>,
@@ -267,7 +289,15 @@ impl Army {
             .filter(|s| s.kind == tank && obs.tick.saturating_sub(s.tick) <= LEFT_MEMORY)
             .count();
         let ours = reserve.iter().filter(|u| u.kind == tank).count();
-        self.solo && self.wave.0 >= WAVE_TANKS && ours >= self.params.press_tanks && ours >= left * 2 + 2
+        if self.wave.0 < WAVE_TANKS {
+            return false;
+        }
+        if self.solo {
+            return ours >= self.params.press_tanks && ours >= left * 2 + 2;
+        }
+        // Team games: neither bot reaches the solo strike size alone, so count both.
+        let both = ours + obs.ally_units.iter().filter(|u| u.kind == tank).count();
+        ours >= TEAM_PRESS_OWN && both >= TEAM_PRESS && both >= left * 2 + 8
     }
 
     fn decide(

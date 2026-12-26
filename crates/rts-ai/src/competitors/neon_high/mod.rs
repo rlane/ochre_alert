@@ -109,8 +109,8 @@ impl CompetitorBot for Competitor {
         self.memory.refresh(obs, &self.params);
 
         let mut cmds: CmdList = Vec::new();
-        macro_plan::plan_production(obs, &self.memory, &self.params, &mut cmds);
         support::micro_support(obs, &mut self.memory, &self.params, &mut cmds);
+        macro_plan::plan_production(obs, &self.memory, &self.params, &mut cmds);
         engineers::micro_engineers(obs, &mut self.memory, &self.params, &mut cmds);
         infantry::micro_infantry(obs, &mut self.memory, &self.params, &mut cmds);
         tanks::micro_tanks(obs, &mut self.memory, &self.params, &mut cmds);

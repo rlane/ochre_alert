@@ -6,12 +6,13 @@ use crate::observe::{BotObservation, ObservedUnit};
 use super::memory::TacticalMemory;
 use super::orders::PrioritizedCmd;
 use super::placement::team_role_info;
-use super::recon::{clamp_map, dist_sq, has_complete_t2, has_teammate, step_clamped, unit_group_centroid};
+use super::recon::{clamp_map, dist_sq, has_complete_t2, has_teammate, pick_ground_combat_target, step_clamped, unit_group_centroid};
 
 /// Scores and calls off-map Artillery strikes on enemy production buildings or static unit clusters.
 #[allow(clippy::too_many_arguments)]
 fn try_call_artillery(obs: &BotObservation<'_>, mem: &TacticalMemory, home_x: f32, home_z: f32, has_t2: bool, my_active_tanks: usize, banking_major_tech: bool, distinct_allies: usize, team_slot: usize, avail_credits: &mut f32, out_cmds: &mut Vec<PrioritizedCmd>) -> Option<(f32, f32)> {
-    if !has_t2 || (my_active_tanks < 3 && *avail_credits < 2400.0) || (banking_major_tech && *avail_credits < 3200.0)
+    let block_for_tech = banking_major_tech && !(mem.saving_second_factory && my_active_tanks >= 9 && *avail_credits < 1850.0) && *avail_credits < 3200.0;
+    if !has_t2 || (my_active_tanks < 3 && *avail_credits < 2400.0) || block_for_tech
         || (distinct_allies != 0 && !(((obs.tick / 24) as usize) + team_slot).is_multiple_of(2))
         || mem.pending_build.is_some() || obs.economy.artillery_cooldown_sec > 0.0
         || *avail_credits < 1000.0 || !mem.last_artillery_strike.is_none_or(|(_, _, t)| obs.tick.saturating_sub(t) > 100)
@@ -59,7 +60,7 @@ fn try_call_artillery(obs: &BotObservation<'_>, mem: &TacticalMemory, home_x: f3
         }
     }
 
-    if best_arty.is_none() && *avail_credits >= 1150.0 && mem.recent_shell_shooters.len() >= 3 {
+    if best_arty.is_none() && *avail_credits >= 1000.0 && mem.recent_shell_shooters.len() >= 3 {
         for &(sx, sz, _) in &mem.recent_shell_shooters {
             let (mut cx, mut cz, mut cnt) = (0.0_f32, 0.0_f32, 0usize);
             for &(ox, oz, _) in &mem.recent_shell_shooters {
@@ -136,15 +137,17 @@ pub fn micro_support_abilities(obs: &BotObservation<'_>, mem: &mut TacticalMemor
     try_call_smoke(obs, mem, home_x, home_z, has_t2, banking_major_tech, avail_credits, out_cmds);
 
     let just_retreated = obs.tick < mem.regroup_until_tick && obs.tick.saturating_sub(mem.wave_state_tick) <= 24;
-    let ping_cd = if just_fired_arty.is_some() || just_retreated { 42 } else { 420 };
+    let just_launched = !mem.committed_attackers.is_empty() && obs.tick.saturating_sub(mem.wave_state_tick) <= 24;
+    let ping_cd = if just_fired_arty.is_some() || just_retreated || just_launched { 42 } else { 420 };
     if has_teammate(obs) && mem.last_ping_tick.is_none_or(|t| obs.tick.saturating_sub(t) >= ping_cd) {
         let base_att = obs.enemy_units.iter().find(|e| e.kind != UnitKind::Engineer && obs.my_buildings.iter().any(|b| b.kind.is_production() && dist_sq(e.x, e.z, b.x, b.z) < 34.0 * 34.0));
         let ping_choice = if just_retreated { Some((MapPingKind::Repair, home_x, home_z)) }
             else if let Some((ax, az)) = just_fired_arty { Some((MapPingKind::Attack, ax, az)) }
             else if let Some(att) = base_att { Some((MapPingKind::Defend, att.x, att.z)) }
             else if let Some((ax, az, t)) = mem.last_artillery_strike { (obs.tick.saturating_sub(t) <= 30).then_some((MapPingKind::Attack, ax, az)) }
-            else if !mem.committed_attackers.is_empty() && obs.tick.saturating_sub(mem.wave_state_tick) <= 24 {
-                obs.enemy_buildings.iter().find(|b| b.kind.is_production()).map(|b| (MapPingKind::Attack, b.x, b.z)).or_else(|| mem.remembered_enemy_buildings.first().map(|rb| (MapPingKind::Attack, rb.x, rb.z)))
+            else if just_launched {
+                let (px, pz) = pick_ground_combat_target(obs, mem, true, true);
+                Some((MapPingKind::Attack, px, pz))
             } else { None };
         if let Some((kind, px, pz)) = ping_choice { out_cmds.push(PrioritizedCmd::ping(obs.player_id, kind, px, pz)); }
     }

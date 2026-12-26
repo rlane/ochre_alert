@@ -231,7 +231,7 @@ fn enter_house(
     groups: &mut Groups,
 ) -> bool {
     let idle = !inf.is_busy || !inf.is_moving();
-    let may_enter = !mem.is_attacker(inf.id) && obs.tick >= mem.no_garrison_until;
+    let may_enter = !mem.creeping && !mem.is_attacker(inf.id) && obs.tick >= mem.no_garrison_until;
     if !may_enter || !idle || mem.since(obs, inf.id) < 160 {
         return false;
     }

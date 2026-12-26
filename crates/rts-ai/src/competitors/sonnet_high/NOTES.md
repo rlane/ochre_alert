@@ -44,13 +44,24 @@ Baseline (R17 code): vs `hof:prev1` ~44% (mean of the three map scores), vs `hof
 - `SOLO_SCREEN` 8 -> 12 was never measured (budget gone); reverted.
 - `wrapper check --help` COSTS AN EVAL, and so does a build that fails: run `test` first.
 
-## Next (Round 19)
-- Boss losses traced (seeds 102, 103, 105): wiped at t=600-900s after having only 1-5 Tanks at
-  t=450s against 9-10. The problem is Tank numbers surviving early, not the hold threshold.
-- Boss trains ~10 Engineers to our ~5 and collects 1800 cr of scrap to our 1000.
-- Seed 101: 36 Tanks idle at supply cap with 4000 cr from t=950s; consider smoke or artillery as
-  the sink rather than marching into their base.
-- Fall-back needs long-range eyes: sightings are mostly inside 34 tiles by the time we have them.
+## Round 19 (8/8 evals; 2v2 `mini`, 64 games, cumulative steps; all team-only, 1v1 code path unchanged)
+| Step | vs `neon_high` | vs `exp:ambush` |
+| :--- | :---: | :---: |
+| R18 code | 33.5% | - |
+| `TEAM_SCREEN` 9 Infantry per bot, filled before Tanks (was 9 shared by both) | **42.7%** | - |
+| `TEAM_PULL` 0.5: both bots hold one shared midfield line | **46.7%** | 23.2% |
+| (rejected) `TEAM_SCREEN` 12: starves the Tanks | 29.6% | - |
+| (rejected) team press at 26 combined Tanks: attacks into artillery | - | 18.3% |
+| Final: team press at 36 combined Tanks (10+ own, seen enemy armor under half) | 47.7% | 22.6% |
+- Before this, team games almost never attacked: each bot needed 20 own Tanks and tops out near 18.
+- Factory timing untouched (197 s here, against `neon_high`'s 218 s on the same maps).
+
+## Next (Round 20)
+- `exp:ambush` 2v2 is still the hole: 63-65% of Tank damage taken is side/rear (theirs 49%), and we
+  train ~19 Engineers to their ~32. Look at how the reserve turns to meet intruders (`control` with
+  `defending`, `regroup_until` moves) and at keeping rear armor away from them.
+- Artillery or smoke as the sink at supply cap; long-range eyes before any fall-back rule.
+- 1v1 ideas not yet measured: `SOLO_SCREEN` 12; scrap collection (boss gets 1800 cr to our 1000).
 
 ## Older findings (R6-R16)
 - Flank sweepers replaced without limit cost ~50 Infantry a game; now 3 losses with growing delay.
