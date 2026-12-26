@@ -1,29 +1,24 @@
-//! What `carbon_med` says out loud. See `crate::narrator` for the pacing.
-//!
-//! Persona: an oil baron who sees the war as a ledger. Polite, ruthless, forever thinking of the
-//! shareholders. Everything is an asset, a liability or a margin.
+//! Live match commentary for `neon_high`. Reads state only (never influences play).
+//! Persona: a hype-man sports commentator calling its own match live.
 
 use rts_sim::PlayerCommand;
 
-use crate::narrator::{Draft, FieldEvent, FieldWatch, Script, ThoughtStream, WaveWatch};
+use crate::narrator::{Draft, FieldEvent, FieldWatch, Script, ThoughtStream};
 use crate::observe::BotObservation;
 use crate::thoughts::Thought;
 
-use super::memory::TacticalMemory;
+use super::state::{Memory, StrategyMode};
 
 #[derive(Debug, Clone)]
 pub struct Mind {
     stream: ThoughtStream,
     field: FieldWatch,
-    wave: WaveWatch,
     opened: bool,
-    rushed: bool,
-    saving_factory: bool,
-    recalling: bool,
-    raiding_derrick: bool,
+    last_mode: StrategyMode,
+    raiding: bool,
+    ally_pushing: bool,
 }
 
-/// Stores `now` and reports whether it differs from before.
 fn edge(state: &mut bool, now: bool) -> bool {
     std::mem::replace(state, now) != now
 }
@@ -33,79 +28,84 @@ impl Mind {
         Self {
             stream: ThoughtStream::new(LINES, player_id),
             field: FieldWatch::default(),
-            wave: WaveWatch::default(),
             opened: false,
-            rushed: false,
-            saving_factory: false,
-            recalling: false,
-            raiding_derrick: false,
+            last_mode: StrategyMode::Opening,
+            raiding: false,
+            ally_pushing: false,
         }
     }
 
-    /// Reviews the decision just made. Only reads bot state, so it cannot affect play.
-    pub fn reflect(
-        &mut self,
-        obs: &BotObservation<'_>,
-        mem: &TacticalMemory,
-        focus: super::placement::TechFocus,
-        issued: &[PlayerCommand],
-    ) {
+    pub fn reflect(&mut self, obs: &BotObservation<'_>, mem: &Memory, issued: &[PlayerCommand]) {
         let (report, events) = self.field.update(obs, issued);
         let mut shifts = Vec::new();
+
         if !self.opened {
             self.opened = true;
-            let why = format!(
-                "tech focus {focus:?}, map {}x{}",
-                obs.map_width, obs.map_height
-            );
-            shifts.push(Draft::new("opening", why));
+            shifts.push(Draft::new(
+                "opening",
+                format!("map {}x{}, team_mode={}", obs.map_width, obs.map_height, mem.is_team_mode),
+            ));
         }
 
-        if edge(&mut self.rushed, mem.enemy_rush_detected) {
-            let why = format!(
-                "enemy infantry recent {}, peak {}, advancing {}",
-                mem.recent_enemy_inf, mem.peak_pre_t2_enemy_inf, mem.enemy_rush_advancing
-            );
-            shifts.push(Draft::new(
-                if self.rushed {
-                    "rush_alert"
-                } else {
-                    "rush_over"
-                },
-                why,
-            ));
+        if mem.mode != self.last_mode {
+            let prev = self.last_mode;
+            self.last_mode = mem.mode;
+            match mem.mode {
+                StrategyMode::CreepAmbush if prev == StrategyMode::Opening => {
+                    shifts.push(Draft::new(
+                        "creep_advance",
+                        format!("hold_frac={:.2}, {}", mem.hold_frac, report.mine),
+                    ));
+                }
+                StrategyMode::PincerAssault => {
+                    shifts.push(Draft::new(
+                        "attack",
+                        format!(
+                            "pincer launch: wing={}, est_enemy={:.1}, {}",
+                            mem.pincer_wing_ids.len(),
+                            mem.est_enemy_tanks,
+                            report.mine
+                        ),
+                    ));
+                }
+                StrategyMode::Regroup => {
+                    shifts.push(Draft::new(
+                        "retreat",
+                        format!(
+                            "break-off: lost {:.1} vs killed {:.1}, hold={:.2} ({})",
+                            mem.my_tanks_lost_recent,
+                            mem.enemy_tanks_killed_recent,
+                            mem.hold_frac,
+                            report.mine
+                        ),
+                    ));
+                }
+                _ => {}
+            }
         }
-        if edge(&mut self.saving_factory, mem.saving_second_factory) && self.saving_factory {
-            let why = format!(
-                "{}, enemy tanks {}",
-                report.summary(),
-                mem.recent_enemy_tanks
-            );
-            shifts.push(Draft::new("second_factory", why));
-        }
-        if edge(&mut self.recalling, !mem.recalling_tank_ids.is_empty()) && self.recalling {
-            shifts.push(Draft::new(
-                "base_recall",
-                format!("recalling {} tanks, threat {:.1}", mem.recalling_tank_ids.len(), mem.base_intruder_pwr),
-            ));
-        }
-        let stealing_derrick = mem.raid_derrick_id.is_some_and(|did| obs.oil_derricks.iter().any(|d| d.id == did && d.team != obs.team_id)) && !mem.raid_tank_ids.is_empty();
-        if edge(&mut self.raiding_derrick, stealing_derrick) && self.raiding_derrick {
+
+        let is_raiding = mem.raid.is_some() && !mem.raid_tank_ids.is_empty();
+        if edge(&mut self.raiding, is_raiding) && is_raiding {
             shifts.push(Draft::new(
                 "derrick_raid",
-                format!("escorting derrick steal with {} raid tanks", mem.raid_tank_ids.len()),
+                format!("detaching {} tanks for oil steal", mem.raid_tank_ids.len()),
             ));
         }
-        if let Some(change) = self.wave.update(
-            obs,
-            |id| mem.committed_attackers.contains(&id),
-            obs.tick < mem.regroup_until_tick,
-        ) {
-            shifts.push(change.draft(mem.wave_call, &report));
+
+        let ally_push = mem.is_team_mode
+            && mem
+                .ally_attack_ping
+                .is_some_and(|(_, t)| obs.tick.saturating_sub(t) <= 180);
+        if edge(&mut self.ally_pushing, ally_push) && ally_push {
+            shifts.push(Draft::new(
+                "ally_push",
+                format!("teammate attack ping, {}", report.mine),
+            ));
         }
+
         shifts.extend(events.into_iter().map(|e: FieldEvent| e.draft(&report)));
 
-        let attacking = self.wave.is_active();
+        let attacking = mem.mode == StrategyMode::PincerAssault;
         self.stream
             .update(&report, shifts, || report.moods(attacking));
     }
@@ -117,188 +117,137 @@ impl Mind {
 
 const LINES: Script = &[
     ("opening", &[
-            "The market is open. Let us acquire some land.",
-            "New fiscal year, new hostile takeover.",
-            "I have reviewed your assets. I would like them.",
+        "Gooood evening, battle fans! Engineers are on the field and we are UNDERWAY!",
+        "Welcome to the show, folks! Two bases, one map, zero chill!",
+        "And there's the opening whistle! Grab a snack, this one's going to be loud!",
+    ]),
+    ("creep_advance", &[
+        "Spotters in the trees, tanks rolling to midfield! Textbook territory control!",
+        "Look at that forward line creeping up, folks! Pure tactical cinema!",
+        "We own the high ground now, ladies and gentlemen! Let them walk into the trap!",
     ]),
     ("factory_up", &[
-            "Factory operational. We are now a heavy industry.",
-            "Capital expenditure complete. Tanks begin shipping shortly.",
-            "The Factory is up. Expect our product at your door.",
+        "The Factory is OPEN, folks! Cue the engine noises!",
+        "There it is! Factory's up, and the tank section is on its feet!",
+        "Factory on the field! Things just got a whole lot heavier!",
     ]),
     ("helipad_up", &[
-            "Helipad open. The board insists on executive travel.",
-            "Aviation division online. Strictly a growth investment.",
-            "We have diversified into helicopters.",
+        "Helipad complete! Ladies and gentlemen, we now have AERIAL COVERAGE!",
+        "Helipad's up! Hold onto your hats, front row!",
     ]),
     ("derrick_gained", &[
-            "Derrick acquired. We now hold {derricks}. Shareholders will be thrilled.",
-            "Black gold. {derricks} on the books.",
-            "Another well comes online. The dividend writes itself.",
+        "OIL! That's {derricks} on the board, and the crowd loves it!",
+        "Derrick captured! Look at that engineer hustle!",
+        "And that derrick is OURS! {derricks} and counting, folks!",
     ]),
     ("derrick_lost", &[
-            "A derrick has left the portfolio. This will be litigated.",
-            "Someone is pumping MY oil. Unacceptable.",
-            "Oil revenue down. Heads will roll in accounting.",
+        "Ohhh, the derrick's gone! Somebody check the replay!",
+        "Turnover! That's a derrick going the other way, folks!",
     ]),
     ("building_lost", &[
-            "Writing off one building. The insurers will not enjoy this.",
-            "That was a depreciating asset. It has finished depreciating.",
-            "Property loss recorded. I shall be forwarding an invoice.",
+        "Down goes a building! That's going to leave a mark on the skyline!",
+        "Oof! There's debris on the field, folks! That was one of ours!",
     ]),
     ("base_raided", &[
-            "{foes} on company property. Security!",
-            "This is a private facility. You lack an appointment.",
-            "A hostile bid at headquarters. Rejecting it with prejudice.",
+        "{foes} on the home field! Security! SECURITY!",
+        "We have uninvited guests, folks, and they did NOT buy tickets!",
     ]),
     ("base_secured", &[
-            "Premises cleared. Resume normal business hours.",
-            "Hostile bid defeated. The stock recovers.",
-            "Headquarters secure. Do bill them for the carpets.",
+        "The field is clear! What a defensive stand!",
+        "And the visitors are OUT of here! Take a breath, folks!",
     ]),
     ("armor_sighted", &[
-            "The competition has entered the tank market.",
-            "Enemy armor. Our analysts predicted this. Late, but they did.",
-            "They bought tanks. I do hope they kept the receipts.",
+        "Tanks! The other side brought TANKS! Now it's a show!",
+        "Enemy armor on the field, folks! Wait till they see our flank wing!",
     ]),
     ("air_sighted", &[
-            "Enemy aircraft. Increase the rifle budget.",
-            "They have invested in aviation. I intend to crash that market.",
-            "Helicopters overhead. An unhedged risk, until now.",
+        "Eyes up, everybody! Enemy aircraft over the stadium!",
+        "Choppers! Bazookas, that's your cue!",
     ]),
     ("artillery", &[
-            "Authorizing one thousand credits of artillery. Itemize the craters.",
-            "Artillery approved. The return on this should be immediate.",
-            "A sizeable deposit is being made at your location.",
+        "Artillery's away! Going long... going REALLY long...",
+        "Incoming! From us! Cover your popcorn, folks!",
     ]),
     ("smoke", &[
-            "Smoke deployed. We value our privacy.",
-            "Five hundred credits of discretion, please.",
-            "Obscuring the books. I mean, the battlefield.",
+        "Smoke on the field! I can't see a thing, and that's the point!",
+        "And here comes the fog machine! Pure theater!",
     ]),
     ("attack", &[
-            "Launching the takeover: {tanks}, {infantry}. Sign here.",
-            "The merger proceeds. It is not a merger of equals.",
-            "Deploying capital. All of it, in your direction.",
-            "The board has voted. We are expanding into your base.",
+        "PINCER TIME, FOLKS! Anvil up front, hammer on the flank! {army} rolling in!",
+        "Two angles at once! They can't turn their armor both ways! GO GO GO!",
+        "It's a synchronized double envelopment! {army} crashing the party!",
     ]),
     ("retreat", &[
-            "Cutting our losses. Sound fiscal policy.",
-            "The front is overpriced. We withdraw until it corrects.",
-            "Pulling the investment. The numbers did not support it.",
-    ]),
-    ("wave_spent", &[
-            "The entire expedition is a write-off. I need a moment.",
-            "Total loss of deployed capital. Restructuring now.",
-            "No survivors to put on payroll. Noted in the footnotes.",
-    ]),
-    ("rush_alert", &[
-            "A rush on the bank! Infantry to the doors.",
-            "They sent the cheap labor all at once. Fortify.",
-            "Mass infantry. An aggressive pricing strategy, I must say.",
-    ]),
-    ("rush_over", &[
-            "The bank run is over. Our reserves held.",
-            "Their rush went bankrupt. Back to growth.",
-            "Crisis averted. Resuming long-term planning.",
-    ]),
-    ("second_factory", &[
-            "We are winning enough to franchise. Saving for a second Factory.",
-            "Demand exceeds supply. Budgeting for another Factory.",
-            "Profits are up. Time to double the production line.",
-    ]),
-    ("base_recall", &[
-            "Headquarters is under fire. Recalling the armored division at once.",
-            "Protect the plant! Assets mean nothing if the office burns.",
-            "Emergency board meeting at home base. All tanks report back.",
+        "Tactical pullback! Lure 'em right into our spotter kill zone, folks!",
+        "Timeout! TIMEOUT! We're resetting the ambush line!",
     ]),
     ("derrick_raid", &[
-            "Foreclosing on an exposed oil well. Sending two tanks and an auditor.",
-            "That derrick lacks proper security. Dispatching an armored repo team.",
-            "Acquiring a neglected well on the flank. Pure arbitrage.",
+        "Sneak play on the flank! Going hunting for undefended enemy oil!",
+        "Oil heist in progress! Somebody guard the pumps, we're coming in hot!",
+    ]),
+    ("ally_push", &[
+        "Our teammate is calling the play! Double-team, folks, double-team!",
+        "Tag! We're in! Both squads going forward together!",
     ]),
     ("early", &[
-            "Groundbreaking ceremony underway. Please admire the Barracks.",
-            "Day one of operations. The ledger is still beautifully clean.",
-            "Hiring has begun. Benefits are minimal.",
+        "Barracks first and scouts fanning wide! Look at that map coverage!",
+        "Early minutes here. The engineers look sharp, the grass looks great!",
     ]),
     ("saving", &[
-            "{credits} credits accruing. Compound interest is a weapon.",
-            "The Factory fund stands at {credits}. Donations welcome.",
-            "Holding {credits} in reserve. Impulse purchases lose wars.",
+        "{credits} credits in the jar, and nobody's touching it! Such discipline!",
+        "We are SAVING, folks! {credits} credits! Something heavy is coming!",
     ]),
     ("unseen_enemy", &[
-            "No sign of the competition. A monopoly, perhaps?",
-            "Market research finds no rivals nearby. I doubt the research.",
-            "The opposition is not returning our calls.",
+        "No sign of the other team yet, folks! Our hidden spotters are watching!",
+        "Quiet out there. Too quiet. Great time to grab another derrick!",
     ]),
     ("skirmish", &[
-            "Minor dispute in the field. Legal is handling it. With rifles.",
-            "Competitors sampling our territory. No free samples.",
-            "Some light haggling at the border.",
+        "Trading long-range shells at midfield! Spotters earning their paycheck!",
+        "They're trading shots! Front armor forward, folks, textbook!",
     ]),
     ("besieged", &[
-            "{foes} loitering at headquarters. Terrible for morale and margins.",
-            "Working through the siege. Overtime is not authorized.",
-            "They are damaging the lobby. Do you know what marble costs?",
+        "{foes} in our base! I'm calling this from under the desk!",
+        "It's chaos at home, folks! Hold that line!",
     ]),
     ("marching", &[
-            "{army} in the field, all of them fully amortized.",
-            "The expansion continues. Please hold your complaints.",
-            "We are at their door, and we did not come to sell.",
-            "On site and renegotiating the terms, loudly.",
-            "This is what we call market penetration.",
-            "Progress report: forward. Next report: also forward.",
+        "We are rolling, folks! {army} on the move!",
+        "Deep in enemy territory now, and the noise is INCREDIBLE!",
+        "Keep it moving, keep it moving! This is great television!",
     ]),
     ("supply_capped", &[
-            "Fully staffed. Hiring freeze in effect.",
-            "Payroll is at its limit. Time those employees earned their keep.",
-            "No vacancies. The army is at capacity.",
+        "The roster is FULL! Time to spend this army!",
+        "Standing room only! Let's send the whole bench forward!",
     ]),
     ("rich", &[
-            "{credits} credits in reserve. Idle money makes me itch.",
-            "Cash on hand: {credits}. Someone find me something to buy.",
-            "The vault is full. An excellent, if lazy, problem.",
+        "{credits} credits in the bank! Somebody go shopping!",
+        "Folks, we are LOADED! {credits} credits ready for artillery and steel!",
     ]),
     ("broke", &[
-            "{credits} credits. We are, technically, illiquid.",
-            "Cash flow is tight. Nobody tell the shareholders.",
-            "Reinvested every last credit. Boldly. Terrifyingly.",
+        "{credits} credits left, folks! Every single credit spent on the front!",
+        "The wallet is EMPTY! That's called zero float, folks!",
     ]),
     ("oil_rich", &[
-            "{derricks} pumping. You will find war expensive. I do not.",
-            "Oil income leads the market. Time is on my payroll.",
-            "We control the supply. That usually settles things.",
-            "The wells never sleep. Nor do the invoices.",
-            "Every minute this lasts, I get richer. Do take your time.",
+        "{derricks} pumping, folks! Listen to that beautiful glugging!",
+        "We're winning the oil game! That's how you pay for the fireworks!",
     ]),
     ("oil_poor", &[
-            "An oil company with no oil. The irony is not lost on me.",
-            "No derricks in the portfolio. The quarterly report will be fiction.",
-            "I would trade {infantry} for one working derrick.",
+        "Zero derricks! Somebody point an engineer at some oil!",
+        "Still looking for that first derrick! Get out there, crew!",
     ]),
     ("teching", &[
-            "Saving for the Factory. {credits} credits set aside so far.",
-            "Early quarter. Low overhead, modest army, grand ambitions.",
-            "Sound businesses start with a budget. And {infantry}.",
-            "The blueprints are drawn. The concrete is on order.",
-            "Our growth plan is conservative. Its conclusion is not.",
+        "Saving for heavy metal, folks! Factory coming online fast!",
+        "Hammers swinging, blueprints out! Big iron on the way!",
     ]),
     ("massing", &[
-            "{tanks} in inventory. Shipping when the order is large enough.",
-            "Building inventory. One never invades at retail.",
-            "The next offering is being prepared. Demand will be involuntary.",
-            "Stockpiling. Scarcity is for the other side.",
-            "{tanks}, {infantry}. The quarterly offensive is nearly funded.",
+        "The squad's lining up on the high ground, and they look HUNGRY!",
+        "{army} on the roster so far! Waiting for the clean flank angle!",
     ]),
     ("bloodied", &[
-            "{lost} written off to date. The ledger is mostly red ink.",
-            "Casualties at {lost}. We are reviewing the pension plan.",
-            "This war is running over budget.",
+        "{lost} lost so far! This is a bruiser, folks!",
+        "We're down {lost} tonight! Scoop up that scrap and keep swinging!",
     ]),
     ("long_game", &[
-            "A long war favors deep pockets. Mine are tailored for it.",
-            "We enter the fourth quarter. The auditors are asleep.",
-            "This has gone on for ages. I bill by the hour, mind you.",
+        "We're going long, folks! Cancel your evening plans!",
+        "What a marathon! Both sides still swinging!",
     ]),
 ];
