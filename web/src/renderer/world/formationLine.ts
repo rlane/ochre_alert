@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { defaultFormationDepth, dragLenToSpacingMult } from '../../bridge/gameCommand';
 import type { SimBridge } from '../../bridge/simBridge';
 import { InstancedPool } from '../instancing';
 import { placed } from '../transforms';
@@ -17,6 +18,8 @@ export interface FormationPreviewState {
   x1: number;
   z1: number;
   unitCount: number;
+  /** Target formation depth in rows (0 = default ~square). */
+  depth: number;
 }
 
 /** An arrow along the dragged line, and dots where the units would stand. */
@@ -87,29 +90,35 @@ export class FormationLine {
     const { x0, z0, x1, z1 } = line;
     const addDotOnGround = (x: number, z: number) =>
       this.addDot(x, sim.sampleHeight(x, z) + 0.42, z, size);
-    const slots = sim.formationPreview.get(x0, z0, x1, z1);
+    const slots = sim.formationPreview.get(x0, z0, x1, z1, line.depth);
     if (slots && slots.length >= 2) {
       for (let i = 0; i + 1 < slots.length; i += 2) addDotOnGround(slots[i], slots[i + 1]);
       return;
     }
-    // In multiplayer the simulation isn't here to ask. This is nearly what it does: the longer
-    // the line, the narrower and tighter the formation, from 8 units side by side to 1.
+    // In multiplayer the simulation isn't here to ask. Mirror its tight-to-loose spacing and
+    // wheel-controlled row depth (`depth = 0` defaults to approximately square).
     const count = Math.min(line.unitCount, this.dots.capacity);
-    const narrowness = Math.max(0, Math.min(1, (length - 4) / 18));
-    const perRow = Math.max(1, Math.min(count, Math.round(8 - 7 * narrowness)));
-    const sideStep = 2.8 * (2.7 - 1.7 * narrowness);
-    const rowStep = 2.8 * (2 - narrowness);
+    const rows = Math.max(
+      1,
+      Math.min(count, line.depth > 0 ? line.depth : defaultFormationDepth(count, 1))
+    );
+    const spacingMult = dragLenToSpacingMult(length);
+    const sideStep = 2.6 * spacingMult;
+    const rowStep = 2.7 * spacingMult;
     const forwardX = (x1 - x0) / length;
     const forwardZ = (z1 - z0) / length;
-    for (let i = 0; i < count; i++) {
-      const row = Math.floor(i / perRow);
-      const inRow = Math.min(perRow, count - row * perRow);
-      const side = ((i % perRow) - (inRow - 1) * 0.5) * sideStep;
+    const baseCols = Math.floor(count / rows);
+    const extra = count % rows;
+    for (let row = 0; row < rows; row++) {
+      const inRow = baseCols + (row < extra ? 1 : 0);
       const back = row * rowStep;
-      addDotOnGround(
-        x0 - forwardZ * side - forwardX * back,
-        z0 + forwardX * side - forwardZ * back
-      );
+      for (let c = 0; c < inRow; c++) {
+        const side = (c - (inRow - 1) * 0.5) * sideStep;
+        addDotOnGround(
+          x0 - forwardZ * side - forwardX * back,
+          z0 + forwardX * side - forwardZ * back
+        );
+      }
     }
   }
 

@@ -2,7 +2,6 @@ import {
   BuildingFlags,
   BuildingKind,
   UNIT_STRIDE_WORDS,
-  UnitFlags,
   UnitKind,
   UnitWord,
   isCivilian,
@@ -10,7 +9,7 @@ import {
 import { derrickIncome, garrisonCapacity, vars } from '../bridge/gameVars';
 import { BUILDING_NAMES, UNIT_NAMES } from '../bridge/names';
 import { isProductionBuilding } from '../bridge/production';
-import { heliPassengers, heliRockets } from '../bridge/records';
+import { heliPassengers } from '../bridge/records';
 import type { SimBridge } from '../bridge/simBridge';
 import {
   HELP_SECTIONS,
@@ -25,6 +24,7 @@ import type { ReplayPlayer } from '../net/replayPlayer';
 import type { PingKind } from '../renderer/vfx/teamMarks';
 import { BotThoughtFeed } from './botThoughts';
 import { spectatorViewOptions } from './matchInfo';
+import { collectSelectionEffects } from './selectionEffects';
 
 export interface HudCallbacks {
   onOpenLobby: () => void;
@@ -79,6 +79,7 @@ export class HudOverlay {
   private readonly selHeader: HTMLElement;
   private readonly selTitleVal: HTMLElement;
   private readonly selBody: HTMLElement;
+  private readonly selEffects: HTMLElement;
   private readonly cmdBar: HTMLElement;
   private readonly pausedBanner: HTMLElement;
   private readonly reconnectBanner: HTMLElement;
@@ -111,6 +112,7 @@ export class HudOverlay {
   private displayedFps = 60;
   private shownActionIds = '';
   private lastSelBodyHtml = '';
+  private lastSelEffectsHtml = '';
   private toastTimer: number | null = null;
   private helpOpen = false;
   public netRttMs = 0;
@@ -246,6 +248,7 @@ export class HudOverlay {
             <span class="hud-title" id="hud-sel-title"></span>
           </div>
           <div id="hud-sel-body" class="selection-empty"></div>
+          <div id="hud-sel-effects" class="selection-effects hidden"></div>
           <div class="cmd-bar" id="hud-cmd-bar"></div>
         </div>
 
@@ -267,6 +270,7 @@ export class HudOverlay {
     this.selHeader = root.querySelector('#hud-sel-header')!;
     this.selTitleVal = root.querySelector('#hud-sel-title')!;
     this.selBody = root.querySelector('#hud-sel-body')!;
+    this.selEffects = root.querySelector('#hud-sel-effects')!;
     this.cmdBar = root.querySelector('#hud-cmd-bar')!;
     this.pausedBanner = root.querySelector('#paused-banner')!;
     this.reconnectBanner = root.querySelector('#reconnect-banner')!;
@@ -357,6 +361,15 @@ export class HudOverlay {
     });
     root.querySelector('#btn-reconnect-leave')!.addEventListener('click', () => {
       this.callbacks.onLeaveReconnectingMatch?.();
+    });
+
+    this.selBody.addEventListener('click', (e) => {
+      const pill = (e.target as HTMLElement | null)?.closest<HTMLElement>('[data-unit-kind]');
+      if (!pill) return;
+      const kind = Number(pill.dataset.unitKind) as UnitKind;
+      this.sim.selection.filterByKind(kind, e.shiftKey);
+      this.updateSelectionCard();
+      this.updateCommandBar();
     });
   }
 
@@ -715,6 +728,7 @@ export class HudOverlay {
         this.lastSelBodyHtml = bHtml;
         this.selBody.innerHTML = bHtml;
       }
+      this.setSelectionEffectsHtml('');
 
       return;
     }
@@ -729,17 +743,15 @@ export class HudOverlay {
         this.lastSelBodyHtml = '';
         this.selBody.textContent = '';
       }
+      this.setSelectionEffectsHtml('');
       return;
     }
 
     const u32 = this.sim.views.unitsU32;
     let nEng = 0;
     let nInf = 0;
-    let nFortified = 0;
-    let nHoldFire = 0;
     let nTank = 0;
     let nHeli = 0;
-    let nHeliEmpty = 0;
     const teams = new Set<number>();
     let nPassengers = 0;
 
@@ -747,51 +759,30 @@ export class HudOverlay {
       const idx = this.sim.selection.indices[i];
       const base = idx * UNIT_STRIDE_WORDS;
       const meta = u32[base + UnitWord.MetaPacked];
-      const flags = u32[base + UnitWord.Flags];
       const kind = (meta & 0xff) as UnitKind;
       teams.add((meta >>> 8) & 0xff);
       if (kind === UnitKind.Engineer) nEng++;
-      else if (kind === UnitKind.Infantry) {
-        nInf++;
-        if (flags & UnitFlags.Fortified) nFortified++;
-        if (flags & UnitFlags.HoldFire) nHoldFire++;
-      } else if (kind === UnitKind.Tank) nTank++;
+      else if (kind === UnitKind.Infantry) nInf++;
+      else if (kind === UnitKind.Tank) nTank++;
       else if (kind === UnitKind.Helicopter) {
         nHeli++;
-        if (heliRockets(meta >>> 24) === 0) nHeliEmpty++;
         nPassengers += heliPassengers(meta >>> 24);
       }
     }
+
+    const unitPill = (kind: UnitKind, label: string, color: string, count: number): string =>
+      `<button type="button" class="unit-pill unit-pill-filter" data-unit-kind="${kind}" title="Click: select only ${label} · Shift+Click: remove ${label}"><span class="unit-dot" style="background:${color}"></span>${label} ×${count}</button>`;
 
     const pills: string[] = [];
     if (!this.sim.isPlaying) {
       const names = [...teams].sort().map((team) => `Team ${team + 1}`);
       pills.push(`<span class="unit-pill">${names.join(', ')}</span>`);
     }
-    if (nEng > 0) {
-      pills.push(
-        `<span class="unit-pill"><span class="unit-dot" style="background:#ffd43b"></span>Engineer ×${nEng}</span>`
-      );
-    }
-    if (nInf > 0) {
-      const notes: string[] = [];
-      if (nFortified > 0) notes.push(`${nFortified} Fortified`);
-      if (nHoldFire > 0) notes.push(nHoldFire === nInf ? 'Hold Fire' : `${nHoldFire} Hold Fire`);
-      const infNote = notes.length > 0 ? ` (${notes.join(', ')})` : '';
-      pills.push(
-        `<span class="unit-pill"><span class="unit-dot" style="background:#4dabf7"></span>Infantry ×${nInf}${infNote}</span>`
-      );
-    }
-    if (nTank > 0) {
-      pills.push(
-        `<span class="unit-pill"><span class="unit-dot" style="background:#ff922b"></span>Tank ×${nTank}</span>`
-      );
-    }
+    if (nEng > 0) pills.push(unitPill(UnitKind.Engineer, 'Engineer', '#ffd43b', nEng));
+    if (nInf > 0) pills.push(unitPill(UnitKind.Infantry, 'Infantry', '#4dabf7', nInf));
+    if (nTank > 0) pills.push(unitPill(UnitKind.Tank, 'Tank', '#ff922b', nTank));
     if (nHeli > 0) {
-      const ammoNote = nHeliEmpty > 0 ? ` (${nHeliEmpty} Reload!)` : '';
-      pills.push(
-        `<span class="unit-pill"><span class="unit-dot" style="background:#63e6be"></span>Heli ×${nHeli}${ammoNote}</span>`
-      );
+      pills.push(unitPill(UnitKind.Helicopter, 'Heli', '#63e6be', nHeli));
       if (nPassengers > 0) {
         const seats = nHeli * vars.helicopter.passengers;
         pills.push(`<span class="unit-pill">Passengers: ${nPassengers} / ${seats}</span>`);
@@ -804,6 +795,22 @@ export class HudOverlay {
       this.lastSelBodyHtml = uHtml;
       this.selBody.innerHTML = uHtml;
     }
+
+    const effects = collectSelectionEffects(this.sim);
+    const eHtml = effects
+      .map((eff) => {
+        const prefix = selCount > 1 ? `${eff.count}x ` : '';
+        return `<div class="selection-effect effect-${eff.tone}"><span class="effect-label">${escapeHtml(prefix + eff.name)}:</span> ${escapeHtml(eff.detail)}</div>`;
+      })
+      .join('');
+    this.setSelectionEffectsHtml(eHtml);
+  }
+
+  private setSelectionEffectsHtml(html: string): void {
+    if (html === this.lastSelEffectsHtml) return;
+    this.lastSelEffectsHtml = html;
+    this.selEffects.innerHTML = html;
+    this.selEffects.classList.toggle('hidden', html === '');
   }
 
   /** Shows the buttons in `hotkeys.ts` that fit the selection. */
@@ -831,8 +838,8 @@ export class HudOverlay {
     el.className = 'cmd-btn';
     el.dataset.action = action.id;
     el.title = action.button?.title ?? '';
-    el.addEventListener('click', () => {
-      this.input.runAction(action);
+    el.addEventListener('click', (e) => {
+      this.input.runAction(action, e.shiftKey);
       this.updateCommandBar();
     });
     return el;

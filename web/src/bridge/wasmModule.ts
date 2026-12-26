@@ -79,7 +79,13 @@ export interface WasmSim {
   select_entity_ids(ids: Uint32Array): number;
   select_building_ids(ids: Uint32Array): number;
   selected_order_chains_json(): string;
-  preview_formation_slots(x0: number, z0: number, x1: number, z1: number): Float32Array;
+  preview_formation_slots(
+    x0: number,
+    z0: number,
+    x1: number,
+    z1: number,
+    depth: number
+  ): Float32Array;
   placement_problem(
     gx: number,
     gz: number,

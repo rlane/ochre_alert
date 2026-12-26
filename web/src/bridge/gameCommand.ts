@@ -22,11 +22,17 @@ export type GameCommand =
   | ({
       type: 'formationMove';
       unitIds: number[];
-      /** Where the line starts and ends. */
+      /** Anchor point (front line for drag, or center when `centered` is true). */
       x0: number;
       z0: number;
       x1: number;
       z1: number;
+      /** Target formation depth in rows (0 or omitted = default ~square). */
+      depth?: number;
+      /** Explicit spacing multiplier [1.0..2.7]; if omitted, derived from drag length. */
+      spacingMult?: number;
+      /** True to center the formation on (x0, z0) instead of anchoring the front line there. */
+      centered?: boolean;
     } & Queueable)
   | ({ type: 'attackEntity'; unitIds: number[]; targetId: number } & Queueable)
   | { type: 'stop'; unitIds: number[] }
@@ -90,14 +96,59 @@ export function enableCode(enable: Enable): number {
   return enable ? 1 : 2;
 }
 
+/** Tight-to-loose RMB-drag constants matching `crates/rts-sim/src/formation.rs`. */
+export const DRAG_TIGHT_TILES = 3.0;
+export const DRAG_LOOSE_TILES = 22.0;
+export const DRAG_MAX_SPACING_MULT = 2.7;
+const PACKED_FORMATION_BASE = 1000.0;
+
+/** Maps player drag length (in tiles) to a tight-to-loose spacing multiplier `[1.0, 2.7]`. */
+export function dragLenToSpacingMult(dragLen: number): number {
+  const t = Math.max(0, Math.min(1, (dragLen - DRAG_TIGHT_TILES) / (DRAG_LOOSE_TILES - DRAG_TIGHT_TILES)));
+  return 1.0 + (DRAG_MAX_SPACING_MULT - 1.0) * t;
+}
+
+/** Default approximately square depth (rows per archetype), matching `default_formation_depth`. */
+export function defaultFormationDepth(maxGroupCount: number, numGroups = 1): number {
+  if (maxGroupCount <= 1) return 1;
+  const eff = maxGroupCount / Math.max(1, numGroups);
+  return Math.max(1, Math.min(maxGroupCount, Math.round(Math.sqrt(eff))));
+}
+
+/** Packs `(spacingMult, depth, centered)` into the negative `spacing: f32` sentinel. */
+export function encodePlayerFormationSpacing(
+  spacingMult: number,
+  depth: number,
+  centered: boolean
+): number {
+  const spNorm = Math.max(
+    0,
+    Math.min(1, (spacingMult - 1.0) / (DRAG_MAX_SPACING_MULT - 1.0))
+  );
+  const spQ = Math.round(spNorm * 255) & 0xff;
+  const dQ = Math.max(0, Math.min(127, Math.round(depth))) & 0x7f;
+  const cBit = centered ? 1 : 0;
+  const code = cBit | (dQ << 1) | (spQ << 8);
+  return -(PACKED_FORMATION_BASE + code);
+}
+
 /**
- * Direction and spacing for a formation along a dragged line. A negative spacing means the length
- * of the line: see `rts-sim::drag_line_to_formation_params`.
+ * Direction and spacing for a formation move. Matches `rts-sim::formation`:
+ * - Negative values in `(-1000, 0)` carry `-dragLen` with default ~square depth and front anchor.
+ * - Negative values `<= -1000` carry packed `(centered, depth, spacingMult)`.
  */
 export function formationParams(
-  { x0, z0, x1, z1 }: Extract<GameCommand, { type: 'formationMove' }>
+  c: Extract<GameCommand, { type: 'formationMove' }>
 ): { facing: number; spacing: number } {
-  const dx = x1 - x0;
-  const dz = z1 - z0;
-  return { facing: Math.atan2(dz, dx), spacing: -Math.max(0.1, Math.hypot(dx, dz)) };
+  const dx = c.x1 - c.x0;
+  const dz = c.z1 - c.z0;
+  const len = Math.max(0.1, Math.hypot(dx, dz));
+  const facing = Math.atan2(dz, dx);
+  const depth = c.depth ?? 0;
+  const centered = Boolean(c.centered);
+  if (depth === 0 && !centered && c.spacingMult === undefined) {
+    return { facing, spacing: -Math.min(500, len) };
+  }
+  const spacingMult = c.spacingMult ?? dragLenToSpacingMult(len);
+  return { facing, spacing: encodePlayerFormationSpacing(spacingMult, depth, centered) };
 }

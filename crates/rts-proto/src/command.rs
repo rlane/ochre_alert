@@ -688,7 +688,7 @@ impl NetCommand {
                     building_id,
                     kind,
                 };
-                return vec![queue_one; count.clamp(1, 16) as usize];
+                return vec![queue_one; count.clamp(1, 20) as usize];
             }
             Self::CancelQueue {
                 building_id,

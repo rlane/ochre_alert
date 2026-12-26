@@ -9,12 +9,14 @@ import {
   isCivilian,
 } from './abi';
 import { unitVars } from './gameVars';
+import { dragLenToSpacingMult } from './gameCommand';
+import { FormationMemory, selectedFormationBounds } from './formationMemory';
 import { buildingCanProduceUnit, type ProductionQueueItem } from './production';
 import type { SimBridge } from './simBridge';
 
 /** A shorter line, in tiles, is a plain move. */
 const MIN_FORMATION_LINE = 1.5;
-const MAX_QUEUE = 8;
+const MAX_QUEUE = 20;
 
 /**
  * What the player can order. Commands go to the server in a multiplayer match, and to the local
@@ -22,6 +24,7 @@ const MAX_QUEUE = 8;
  */
 export class Commands {
   private queueRoundRobin = 0;
+  public readonly formationMemory = new FormationMemory();
 
   constructor(private readonly sim: SimBridge) {}
 
@@ -31,19 +34,86 @@ export class Commands {
     const { selection, orders } = this.sim;
     if (selection.count === 0) return;
     const unitIds = selection.unitIds();
+    if (unitIds.length <= 1) {
+      orders.add(unitIds, x, z, shiftQueue, 'move');
+      this.formationMemory.recordDestination(unitIds, x, z);
+      this.sim.issue({ type: 'move', unitIds, x, z, shiftQueue });
+      return;
+    }
+
+    const remembered = this.formationMemory.lookup(unitIds);
+    const bounds = selectedFormationBounds(this.sim);
+    const origin = shiftQueue
+      ? (this.formationMemory.lookupQueuedOrigin(unitIds) ?? this.selectedCentroid())
+      : this.selectedCentroid();
+    const dx = x - origin.x;
+    const dz = z - origin.z;
+    const facing = Math.hypot(dx, dz) > 0.1 ? Math.atan2(dz, dx) : (remembered?.facingRad ?? 0);
+
+    let depth = 0;
+    let spacingMult = 1.0;
+    if (remembered) {
+      depth = Math.max(1, Math.min(bounds.maxGroup, remembered.depth));
+      spacingMult = remembered.spacingMult;
+      remembered.facingRad = facing;
+    }
+
+    const x1 = x + Math.cos(facing);
+    const z1 = z + Math.sin(facing);
     orders.add(unitIds, x, z, shiftQueue, 'move');
-    this.sim.issue({ type: 'move', unitIds, x, z, shiftQueue });
+    this.formationMemory.recordDestination(unitIds, x, z);
+    this.sim.issue({
+      type: 'formationMove',
+      unitIds,
+      x0: x,
+      z0: z,
+      x1,
+      z1,
+      depth,
+      spacingMult,
+      centered: true,
+      shiftQueue,
+    });
+  }
+
+  private selectedCentroid(): { x: number; z: number } {
+    const { selection, views } = this.sim;
+    const f32 = views.unitsF32;
+    let sumX = 0;
+    let sumZ = 0;
+    const n = selection.count;
+    for (let i = 0; i < n; i++) {
+      const base = selection.indices[i] * UNIT_STRIDE_WORDS;
+      sumX += f32[base + UnitWord.PosX];
+      sumZ += f32[base + UnitWord.PosZ];
+    }
+    return n > 0 ? { x: sumX / n, z: sumZ / n } : { x: 0, z: 0 };
   }
 
   /** Lines the units up from `(x0, z0)`, facing along the line. */
-  public formationLine(x0: number, z0: number, x1: number, z1: number, shiftQueue = false): void {
+  public formationLine(
+    x0: number,
+    z0: number,
+    x1: number,
+    z1: number,
+    shiftQueue = false,
+    depth = 0
+  ): void {
     const { selection, orders } = this.sim;
     if (selection.count === 0) return;
-    if (Math.hypot(x1 - x0, z1 - z0) < MIN_FORMATION_LINE) {
+    const len = Math.hypot(x1 - x0, z1 - z0);
+    if (len < MIN_FORMATION_LINE) {
       this.move(x0, z0, shiftQueue);
       return;
     }
     const unitIds = selection.unitIds();
+    const bounds = selectedFormationBounds(this.sim);
+    const resolvedDepth = depth > 0 ? Math.max(1, Math.min(bounds.maxGroup, depth)) : bounds.defaultDepth;
+    const spacingMult = dragLenToSpacingMult(len);
+    const facing = Math.atan2(z1 - z0, x1 - x0);
+    this.formationMemory.record(unitIds, resolvedDepth, spacingMult, facing);
+    this.formationMemory.recordDestination(unitIds, x0, z0);
+
     const slots = this.sim.formationPreview.latest;
     unitIds.forEach((id, i) => {
       const hasSlot = slots !== null && slots.length >= unitIds.length * 2;
@@ -51,7 +121,16 @@ export class Commands {
       const z = hasSlot ? slots[i * 2 + 1] : z0;
       orders.add([id], x, z, shiftQueue, 'formation');
     });
-    this.sim.issue({ type: 'formationMove', unitIds, x0, z0, x1, z1, shiftQueue });
+    this.sim.issue({
+      type: 'formationMove',
+      unitIds,
+      x0,
+      z0,
+      x1,
+      z1,
+      depth: depth > 0 ? resolvedDepth : undefined,
+      shiftQueue,
+    });
   }
 
   /** `(x, z)` is where the target is now. */
@@ -68,6 +147,7 @@ export class Commands {
     if (selection.count === 0) return;
     const unitIds = selection.unitIds();
     orders.drop(unitIds);
+    this.formationMemory.clearDestinations(unitIds);
     this.sim.issue({ type: 'stop', unitIds });
   }
 
@@ -266,28 +346,62 @@ export class Commands {
 
   /** Shows the unit in the queue at once, if the player can afford it. */
   private showQueued(buildingId: number, unitKind: UnitKind): void {
-    const cost = unitVars(unitKind).cost;
-    if (this.sim.telemetry.credits < cost) return;
-    this.sim.telemetry.credits -= cost;
+    const { cost, supply } = unitVars(unitKind);
     const queue = this.queueOf(buildingId);
-    if (queue.length < MAX_QUEUE) {
-      queue.push({ unitKind, progress: 0 });
-      this.sim.buildingQueues.set(buildingId, queue);
+    if (
+      this.sim.telemetry.credits < cost ||
+      this.sim.telemetry.unitCapUsed + supply > this.sim.telemetry.unitCapMax ||
+      queue.length >= MAX_QUEUE
+    ) {
+      return;
     }
+    this.sim.telemetry.credits -= cost;
+    this.sim.telemetry.unitCapUsed += supply;
+    queue.push({ unitKind, progress: 0 });
+    this.sim.buildingQueues.set(buildingId, queue);
   }
 
-  /** Queues a unit in the selected building with the shortest queue; ties take turns. */
-  public queueUnitInSelected(unitKind: UnitKind): boolean {
+  /**
+   * Queues up to `count` units in the selected buildings with the shortest queues; ties take turns.
+   * Stops early when credits, supply cap, or every selected building's queue limit is reached.
+   */
+  public queueUnitInSelected(unitKind: UnitKind, count = 1): boolean {
     const buildings = this.sim.selection
       .productionBuildings()
       .filter((b) => buildingCanProduceUnit(b.kind, unitKind));
-    if (buildings.length === 0) return false;
-    const start = this.queueRoundRobin++ % buildings.length;
-    const inTurn = [...buildings.slice(start), ...buildings.slice(0, start)];
-    const best = inTurn.reduce((a, b) =>
-      this.queueOf(b.entityId).length < this.queueOf(a.entityId).length ? b : a
+    if (buildings.length === 0 || count <= 0) return false;
+
+    const { cost, supply } = unitVars(unitKind);
+    let creditsLeft = this.sim.telemetry.credits;
+    let supplyUsed = this.sim.telemetry.unitCapUsed;
+    const supplyMax = this.sim.telemetry.unitCapMax;
+    const pendingLengths = new Map<number, number>(
+      buildings.map((b) => [b.entityId, this.queueOf(b.entityId).length])
     );
-    return this.queueUnit(best.entityId, unitKind);
+
+    let queuedAny = false;
+    for (let i = 0; i < count; i++) {
+      if (creditsLeft < cost || supplyUsed + supply > supplyMax) break;
+      const start = this.queueRoundRobin % buildings.length;
+      const inTurn = [...buildings.slice(start), ...buildings.slice(0, start)];
+      let best = inTurn[0];
+      let bestLen = pendingLengths.get(best.entityId) ?? 0;
+      for (let j = 1; j < inTurn.length; j++) {
+        const len = pendingLengths.get(inTurn[j].entityId) ?? 0;
+        if (len < bestLen) {
+          best = inTurn[j];
+          bestLen = len;
+        }
+      }
+      if (bestLen >= MAX_QUEUE) break;
+      this.queueRoundRobin++;
+      if (!this.queueUnit(best.entityId, unitKind)) break;
+      pendingLengths.set(best.entityId, bestLen + 1);
+      creditsLeft -= cost;
+      supplyUsed += supply;
+      queuedAny = true;
+    }
+    return queuedAny;
   }
 
   public cancelQueue(buildingId: number, slot: number): void {

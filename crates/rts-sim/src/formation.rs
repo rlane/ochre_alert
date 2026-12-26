@@ -80,12 +80,11 @@ pub fn compute_formation_assignments(
     let back_x = -facing_rad.cos();
     let back_z = -facing_rad.sin();
 
-    // Negative `spacing` encodes reversed-axis player RMB-drag length (`drag_len = -spacing`),
-    // where short drags (<= 4 tiles) spread 8 abreast at generous 1.35x spacing and long drags
-    // (>= 22 tiles) narrow continuously down to a single-file column (1 abreast).
+    // Negative `spacing` encodes player formation parameters (tight-to-loose spacing multiplier,
+    // explicit row depth, and front-vs-centered anchor).
     // Positive `spacing` preserves explicit span-based formation layouts (used by AI bots).
-    let reversed_drag_len: Option<f32> = if spacing < 0.0 { Some(-spacing) } else { None };
-    let intended_span = if total_n <= 1 || reversed_drag_len.is_some() {
+    let player_spec = decode_player_formation_spacing(spacing);
+    let intended_span = if total_n <= 1 || player_spec.is_some() {
         0.0
     } else {
         spacing.max(0.1) * ((total_n - 1) as f32)
@@ -95,19 +94,38 @@ pub fn compute_formation_assignments(
     let ground_order = [UnitKind::Tank, UnitKind::Infantry, UnitKind::Engineer];
     let mut assignments: Vec<FormationAssignment> = Vec::with_capacity(total_n);
 
-    // Track claimed ground slots `(x, z, radius)` so terrain-snapped slots NEVER overlap.
-    let mut claimed_ground: Vec<(f32, f32, f32)> = Vec::with_capacity(total_n);
+    // Collect non-empty ground groups first so we know archetype count & max count for ~square
+    // default depth, and so centered formations can shift all ground ranks together before snapping.
+    let ground_groups: Vec<(UnitKind, Vec<FormationUnitInput>)> = ground_order
+        .into_iter()
+        .filter_map(|kind| {
+            let group: Vec<FormationUnitInput> =
+                units.iter().copied().filter(|u| u.kind == kind).collect();
+            if group.is_empty() {
+                None
+            } else {
+                Some((kind, group))
+            }
+        })
+        .collect();
+
+    let max_ground_group = ground_groups
+        .iter()
+        .map(|(_, g)| g.len())
+        .max()
+        .unwrap_or(0);
+    let default_ground_depth = default_formation_depth(max_ground_group, ground_groups.len());
+
+    let spacing_mult = player_spec.map_or(1.0, |s| s.spacing_mult);
+    let mut raw_ground_groups: Vec<(UnitKind, Vec<FormationUnitInput>, Vec<(f32, f32)>)> =
+        Vec::with_capacity(ground_groups.len());
     let mut depth_cursor = 0.0_f32;
     let mut prev_ground_kind: Option<UnitKind> = None;
 
-    for kind in ground_order {
-        let group: Vec<FormationUnitInput> =
-            units.iter().copied().filter(|u| u.kind == kind).collect();
-        if group.is_empty() {
-            continue;
-        }
+    for (kind, group) in ground_groups {
         if let Some(prev_k) = prev_ground_kind {
-            depth_cursor += archetype_half_depth(prev_k) + archetype_half_depth(kind) + 0.55;
+            depth_cursor +=
+                (archetype_half_depth(prev_k) + archetype_half_depth(kind) + 0.55) * spacing_mult;
         }
         let (raw_slots, end_depth) = build_archetype_grid(
             kind,
@@ -119,13 +137,36 @@ pub fn compute_formation_assignments(
             back_x,
             back_z,
             intended_span,
-            reversed_drag_len,
+            player_spec,
+            default_ground_depth,
             depth_cursor,
             terrain,
         );
         depth_cursor = end_depth;
         prev_ground_kind = Some(kind);
+        raw_ground_groups.push((kind, group, raw_slots));
+    }
 
+    // Center-anchored player moves shift the whole ground block forward by half its total depth
+    // so the clicked point sits in the middle of the formation.
+    let centered = player_spec.is_some_and(|s| s.centered);
+    let max_x = terrain.width as f32 - 2.5;
+    let max_z = terrain.height as f32 - 2.5;
+    if centered && depth_cursor > 1e-4 {
+        let shift = depth_cursor * 0.5;
+        let shift_x = -back_x * shift;
+        let shift_z = -back_z * shift;
+        for (_, _, slots) in &mut raw_ground_groups {
+            for (sx, sz) in slots.iter_mut() {
+                *sx = (*sx + shift_x).clamp(2.5, max_x);
+                *sz = (*sz + shift_z).clamp(2.5, max_z);
+            }
+        }
+    }
+
+    // Track claimed ground slots `(x, z, radius)` so terrain-snapped slots NEVER overlap.
+    let mut claimed_ground: Vec<(f32, f32, f32)> = Vec::with_capacity(total_n);
+    for (kind, group, raw_slots) in raw_ground_groups {
         // Snap each slot onto legal, building-clear, mutually non-overlapping ground.
         let mut snapped_slots: Vec<(f32, f32)> = Vec::with_capacity(group.len());
         let r = kind.radius();
@@ -159,11 +200,12 @@ pub fn compute_formation_assignments(
         }
     }
 
-    // Air layer (Helicopters): independent altitude layer starting directly on the dragged line.
+    // Air layer (Helicopters): independent altitude layer starting directly on the anchor.
     let air_group: Vec<FormationUnitInput> =
         units.iter().copied().filter(|u| u.kind.is_air()).collect();
     if !air_group.is_empty() {
-        let (air_slots, _) = build_archetype_grid(
+        let default_air_depth = default_formation_depth(air_group.len(), 1);
+        let (mut air_slots, air_end_depth) = build_archetype_grid(
             UnitKind::Helicopter,
             air_group.len(),
             center_x,
@@ -173,10 +215,20 @@ pub fn compute_formation_assignments(
             back_x,
             back_z,
             intended_span,
-            reversed_drag_len,
+            player_spec,
+            default_air_depth,
             0.0,
             terrain,
         );
+        if centered && air_end_depth > 1e-4 {
+            let shift = air_end_depth * 0.5;
+            let shift_x = -back_x * shift;
+            let shift_z = -back_z * shift;
+            for (sx, sz) in &mut air_slots {
+                *sx = (*sx + shift_x).clamp(2.5, max_x);
+                *sz = (*sz + shift_z).clamp(2.5, max_z);
+            }
+        }
         let unit_pos: Vec<(f32, f32)> = air_group.iter().map(|u| (u.pos_x, u.pos_z)).collect();
         let perm = assign_slots_optimal(&unit_pos, &air_slots);
         for (k, u) in air_group.iter().enumerate() {
@@ -193,39 +245,109 @@ pub fn compute_formation_assignments(
     assignments
 }
 
-/// Reversed-axis RMB-drag constants:
-/// - Short drag (`<= 4.0` tiles): 8 abreast at generous `2.70x` lateral/row spacing (2x wider!).
-/// - Long drag (`>= 22.0` tiles): single-file column (`1` abreast, `1.0x` normal spacing).
-pub const REVERSED_DRAG_SHORT_TILES: f32 = 4.0;
-pub const REVERSED_DRAG_LONG_TILES: f32 = 22.0;
-pub const REVERSED_DRAG_MAX_COLS: usize = 8;
-pub const REVERSED_DRAG_MAX_SPACING_MULT: f32 = 2.70;
+/// Player RMB-drag formation spacing constants:
+/// - Short drag (`<= 3.0` tiles): tight `1.0x` minimum spacing.
+/// - Long drag (`>= 22.0` tiles): loose `2.70x` lateral & row spacing.
+pub const DRAG_TIGHT_TILES: f32 = 3.0;
+pub const DRAG_LOOSE_TILES: f32 = 22.0;
+pub const DRAG_MAX_SPACING_MULT: f32 = 2.70;
 
-/// Computes target column count (`1..=8`) and lateral/row spacing multiplier (`1.0..=2.70`)
-/// from a reversed-axis RMB drag length in tiles.
-#[inline]
-pub fn reversed_drag_cols_and_spacing_mult(drag_len: f32) -> (usize, f32) {
-    let t = ((drag_len - REVERSED_DRAG_SHORT_TILES)
-        / (REVERSED_DRAG_LONG_TILES - REVERSED_DRAG_SHORT_TILES))
-        .clamp(0.0, 1.0);
-    let cols = (REVERSED_DRAG_MAX_COLS as f32 - ((REVERSED_DRAG_MAX_COLS - 1) as f32) * t)
-        .round()
-        .clamp(1.0, REVERSED_DRAG_MAX_COLS as f32) as usize;
-    let spacing_mult = REVERSED_DRAG_MAX_SPACING_MULT - (REVERSED_DRAG_MAX_SPACING_MULT - 1.0) * t;
-    (cols, spacing_mult)
+/// Sentinel base offset for packed negative player formation parameters in `spacing: f32`.
+/// Values `<= -PACKED_FORMATION_BASE` carry `(centered, depth, spacing_mult)` with exact integer
+/// representation in `f32`; negative values in `(-PACKED_FORMATION_BASE, 0)` carry raw `-drag_len`.
+pub const PACKED_FORMATION_BASE: f32 = 1000.0;
+
+/// Decoded player formation layout parameters.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PlayerFormationSpec {
+    pub spacing_mult: f32,
+    /// Target rows per archetype (`0` = default approximately square).
+    pub depth: usize,
+    /// `true` = center formation on `(center_x, center_z)`; `false` = anchor front line there.
+    pub centered: bool,
 }
 
-/// Converts a reversed-axis player drag `(x0, z0) -> (x1, z1)` into `(center_x, center_z, facing_rad, spacing)`
-/// matching `PlayerCommand::FormationMove` so preview dots and executed orders match identically:
-/// - Anchor `(center_x, center_z)` = `(x0, z0)` (front line anchored at drag start).
-/// - `facing_rad = atan2(z1 - z0, x1 - x0)` (units face directly along drag direction).
-/// - `spacing = -max(0.1, hypot(x1 - x0, z1 - z0))` (negative sentinel carrying drag length).
+/// Maps player RMB-drag length (in tiles) to a tight-to-loose spacing multiplier (`1.0..=2.70`).
+#[inline]
+pub fn drag_len_to_spacing_mult(drag_len: f32) -> f32 {
+    let t = ((drag_len - DRAG_TIGHT_TILES) / (DRAG_LOOSE_TILES - DRAG_TIGHT_TILES)).clamp(0.0, 1.0);
+    1.0 + (DRAG_MAX_SPACING_MULT - 1.0) * t
+}
+
+/// Default approximately square depth (rows per archetype) for a group.
+#[inline]
+pub fn default_formation_depth(max_group_count: usize, num_groups: usize) -> usize {
+    if max_group_count <= 1 {
+        return 1;
+    }
+    let eff = (max_group_count as f32) / (num_groups.max(1) as f32);
+    (eff.sqrt().round() as usize).clamp(1, max_group_count)
+}
+
+/// Packs `(spacing_mult, depth, centered)` into a negative `f32` `spacing` sentinel.
+#[inline]
+pub fn encode_player_formation_spacing(spacing_mult: f32, depth: usize, centered: bool) -> f32 {
+    let sp_norm = ((spacing_mult - 1.0) / (DRAG_MAX_SPACING_MULT - 1.0)).clamp(0.0, 1.0);
+    let sp_q = (sp_norm * 255.0).round() as u32;
+    let d_q = depth.min(127) as u32;
+    let c_bit = u32::from(centered);
+    let code = c_bit | (d_q << 1) | (sp_q << 8);
+    -(PACKED_FORMATION_BASE + code as f32)
+}
+
+/// Decodes a `PlayerCommand::FormationMove` `spacing` value.
+/// Returns `None` for non-negative `spacing` (AI bot explicit span-based formations).
+#[inline]
+pub fn decode_player_formation_spacing(spacing: f32) -> Option<PlayerFormationSpec> {
+    if spacing >= 0.0 {
+        return None;
+    }
+    if spacing <= -PACKED_FORMATION_BASE + 0.5 {
+        let code = ((-spacing) - PACKED_FORMATION_BASE).round().max(0.0) as u32;
+        let centered = (code & 1) != 0;
+        let depth = ((code >> 1) & 0x7F) as usize;
+        let sp_q = ((code >> 8) & 0xFF) as f32 / 255.0;
+        let spacing_mult = 1.0 + sp_q * (DRAG_MAX_SPACING_MULT - 1.0);
+        Some(PlayerFormationSpec {
+            spacing_mult,
+            depth,
+            centered,
+        })
+    } else {
+        Some(PlayerFormationSpec {
+            spacing_mult: drag_len_to_spacing_mult(-spacing),
+            depth: 0,
+            centered: false,
+        })
+    }
+}
+
+/// Converts a player drag `(x0, z0) -> (x1, z1)` into `(center_x, center_z, facing_rad, spacing)`
+/// with default approximately square depth and front-line anchor.
 pub fn drag_line_to_formation_params(x0: f32, z0: f32, x1: f32, z1: f32) -> (f32, f32, f32, f32) {
+    drag_line_to_formation_params_with_depth(x0, z0, x1, z1, 0, false)
+}
+
+/// Converts a player drag `(x0, z0) -> (x1, z1)` with explicit row `depth` (`0` = ~square) and
+/// `centered` anchor flag into `(center_x, center_z, facing_rad, spacing)`.
+pub fn drag_line_to_formation_params_with_depth(
+    x0: f32,
+    z0: f32,
+    x1: f32,
+    z1: f32,
+    depth: usize,
+    centered: bool,
+) -> (f32, f32, f32, f32) {
     let dx = x1 - x0;
     let dz = z1 - z0;
     let len = (dx * dx + dz * dz).sqrt().max(0.1);
     let facing_rad = dz.atan2(dx);
-    (x0, z0, facing_rad, -len)
+    let spacing = if depth == 0 && !centered {
+        -len.min(500.0)
+    } else {
+        encode_player_formation_spacing(drag_len_to_spacing_mult(len), depth, centered)
+    };
+    (x0, z0, facing_rad, spacing)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -239,7 +361,8 @@ fn build_archetype_grid(
     back_x: f32,
     back_z: f32,
     intended_span: f32,
-    reversed_drag_len: Option<f32>,
+    player_spec: Option<PlayerFormationSpec>,
+    default_depth: usize,
     start_depth: f32,
     terrain: &TerrainGrid,
 ) -> (Vec<(f32, f32)>, f32) {
@@ -248,40 +371,54 @@ fn build_archetype_grid(
     let max_x = terrain.width as f32 - 2.5;
     let max_z = terrain.height as f32 - 2.5;
 
-    let (cols, col_step, eff_row_depth) = if let Some(drag_len) = reversed_drag_len {
-        let (target_cols, spacing_mult) = reversed_drag_cols_and_spacing_mult(drag_len);
-        let cols = target_cols.clamp(1, count);
-        let step = if cols <= 1 {
-            min_step
+    if let Some(spec) = player_spec {
+        let rows = if spec.depth == 0 {
+            default_depth
         } else {
-            min_step * spacing_mult
-        };
-        let r_depth = row_depth * spacing_mult;
-        (cols, step, r_depth)
+            spec.depth
+        }
+        .clamp(1, count);
+        let spacing_mult = spec.spacing_mult.clamp(1.0, DRAG_MAX_SPACING_MULT);
+        let col_step = min_step * spacing_mult;
+        let eff_row_depth = row_depth * spacing_mult;
+        let base_cols = count / rows;
+        let extra = count % rows;
+
+        let mut slots = Vec::with_capacity(count);
+        for row in 0..rows {
+            let row_cols = base_cols + usize::from(row < extra);
+            let depth = start_depth + (row as f32) * eff_row_depth;
+            for c in 0..row_cols {
+                let lateral = (c as f32 - (row_cols.saturating_sub(1) as f32) * 0.5) * col_step;
+                let sx = (center_x + lateral * right_x + depth * back_x).clamp(2.5, max_x);
+                let sz = (center_z + lateral * right_z + depth * back_z).clamp(2.5, max_z);
+                slots.push((sx, sz));
+            }
+        }
+        let end_depth = start_depth + ((rows.saturating_sub(1)) as f32) * eff_row_depth;
+        return (slots, end_depth);
+    }
+
+    let max_fit_cols = if intended_span <= 0.1 {
+        ((count as f32).sqrt().ceil() as usize).max(1)
     } else {
-        let max_fit_cols = if intended_span <= 0.1 {
-            ((count as f32).sqrt().ceil() as usize).max(1)
-        } else {
-            ((intended_span / min_step).floor() as usize + 1).clamp(1, count)
-        };
-        let cols = max_fit_cols.clamp(1, count);
-        let rows = count.div_ceil(cols);
-        let step = if cols <= 1 {
-            min_step
-        } else if rows == 1 {
-            (intended_span / ((cols - 1) as f32)).clamp(min_step, 8.0)
-        } else {
-            (intended_span / ((cols - 1) as f32)).clamp(min_step, min_step * 1.35)
-        };
-        (cols, step, row_depth)
+        ((intended_span / min_step).floor() as usize + 1).clamp(1, count)
     };
+    let cols = max_fit_cols.clamp(1, count);
     let rows = count.div_ceil(cols);
+    let col_step = if cols <= 1 {
+        min_step
+    } else if rows == 1 {
+        (intended_span / ((cols - 1) as f32)).clamp(min_step, 8.0)
+    } else {
+        (intended_span / ((cols - 1) as f32)).clamp(min_step, min_step * 1.35)
+    };
 
     let mut slots = Vec::with_capacity(count);
     for row in 0..rows {
         let remaining = count - row * cols;
         let row_cols = remaining.min(cols);
-        let depth = start_depth + (row as f32) * eff_row_depth;
+        let depth = start_depth + (row as f32) * row_depth;
         for c in 0..row_cols {
             let lateral = (c as f32 - (row_cols.saturating_sub(1) as f32) * 0.5) * col_step;
             let sx = (center_x + lateral * right_x + depth * back_x).clamp(2.5, max_x);
@@ -290,7 +427,7 @@ fn build_archetype_grid(
         }
     }
 
-    let end_depth = start_depth + ((rows.saturating_sub(1)) as f32) * eff_row_depth;
+    let end_depth = start_depth + ((rows.saturating_sub(1)) as f32) * row_depth;
     (slots, end_depth)
 }
 
@@ -1261,11 +1398,11 @@ pub mod benchmark {
         world.refresh_spatial_and_fow();
 
         let (x0, z0, x1, z1) = (78.0, 172.0, 94.0, 166.0);
-        let preview = world.preview_formation_slots(0, x0, z0, x1, z1);
+        let preview = world.preview_formation_slots(0, x0, z0, x1, z1, 0);
         assert_eq!(preview.len(), ids.len() * 2);
 
         let (cx, cz, facing_rad, spacing) = super::drag_line_to_formation_params(x0, z0, x1, z1);
-        // Verify reversed-axis contract: anchored at (x0, z0), facing along (x1-x0, z1-z0), negative spacing = -drag_len
+        // Verify drag contract: anchored at (x0, z0), facing along (x1-x0, z1-z0), negative spacing = -drag_len
         assert!((cx - x0).abs() < 1e-4 && (cz - z0).abs() < 1e-4);
         let expected_facing = (z1 - z0).atan2(x1 - x0);
         assert!(crate::types::wrap_angle(facing_rad - expected_facing).abs() < 1e-4);
@@ -1308,10 +1445,10 @@ pub mod benchmark {
     }
 
     #[test]
-    fn reversed_axis_drag_formation_width_columns_and_tank_facing() {
+    fn player_drag_formation_tight_to_loose_spacing_wheel_depth_centered_and_tank_facing() {
         let mut world = make_open_arena();
         let mut inf_ids = Vec::new();
-        for i in 0..8 {
+        for i in 0..9 {
             inf_ids.push(world.spawn_match_unit(
                 UnitKind::Infantry,
                 0,
@@ -1324,60 +1461,97 @@ pub mod benchmark {
         world.select_entity_ids(0, &inf_ids);
         world.refresh_spatial_and_fow();
 
-        // 1. Short drag (3 tiles North: -Z) -> 8 abreast along X at 2x wider ~2.70x spacing!
-        let short_pts = world.preview_formation_slots(0, 110.0, 120.0, 110.0, 117.0);
-        assert_eq!(short_pts.len(), 16);
-        let mut xs: Vec<f32> = short_pts.as_chunks::<2>().0.iter().map(|p| p[0]).collect();
-        let mut zs: Vec<f32> = short_pts.as_chunks::<2>().0.iter().map(|p| p[1]).collect();
-        xs.sort_by(|a, b| a.total_cmp(b));
-        zs.sort_by(|a, b| a.total_cmp(b));
-        let short_lat_span = xs.last().unwrap() - xs.first().unwrap();
-        let short_depth_span = zs.last().unwrap() - zs.first().unwrap();
-        let expected_lat = 7.0 * super::archetype_min_spacing(UnitKind::Infantry) * 2.70;
+        let span = |pts: &[f32]| -> (f32, f32, f32, f32) {
+            let mut xs: Vec<f32> = pts.as_chunks::<2>().0.iter().map(|p| p[0]).collect();
+            let mut zs: Vec<f32> = pts.as_chunks::<2>().0.iter().map(|p| p[1]).collect();
+            xs.sort_by(|a, b| a.total_cmp(b));
+            zs.sort_by(|a, b| a.total_cmp(b));
+            (
+                xs.last().unwrap() - xs.first().unwrap(),
+                zs.last().unwrap() - zs.first().unwrap(),
+                0.5 * (xs.first().unwrap() + xs.last().unwrap()),
+                0.5 * (zs.first().unwrap() + zs.last().unwrap()),
+            )
+        };
+
+        // 1. Default depth (0 -> ~square = 3x3 for 9 units), short drag (3 tiles North) -> tight 1.0x spacing
+        let short_pts = world.preview_formation_slots(0, 110.0, 120.0, 110.0, 117.0, 0);
+        assert_eq!(short_pts.len(), 18);
+        let (short_lat, short_depth, _, _) = span(&short_pts);
+        let expected_tight_lat = 2.0 * super::archetype_min_spacing(UnitKind::Infantry);
+        let expected_tight_depth = 2.0 * super::archetype_row_depth(UnitKind::Infantry);
         assert!(
-            (short_lat_span - expected_lat).abs() < 0.25,
-            "short drag should lay 8 abreast at ~2.70x spacing ({expected_lat:.2}), got {short_lat_span:.2}"
+            (short_lat - expected_tight_lat).abs() < 0.2,
+            "short drag should be tight 3x3 lat={expected_tight_lat:.2}, got {short_lat:.2}"
         );
         assert!(
-            short_depth_span < 0.1,
-            "short drag of 8 units should fit in 1 single rank, got depth span {short_depth_span:.2}"
+            (short_depth - expected_tight_depth).abs() < 0.2,
+            "short drag should be tight 3x3 depth={expected_tight_depth:.2}, got {short_depth:.2}"
         );
 
-        // 2. Mid drag (13 tiles North) -> ~4 abreast (2 rows)
-        let mid_pts = world.preview_formation_slots(0, 110.0, 120.0, 110.0, 107.0);
-        let mut mxs: Vec<f32> = mid_pts.as_chunks::<2>().0.iter().map(|p| p[0]).collect();
-        let mut mzs: Vec<f32> = mid_pts.as_chunks::<2>().0.iter().map(|p| p[1]).collect();
-        mxs.sort_by(|a, b| a.total_cmp(b));
-        mzs.sort_by(|a, b| a.total_cmp(b));
-        let mid_lat_span = mxs.last().unwrap() - mxs.first().unwrap();
-        let mid_depth_span = mzs.last().unwrap() - mzs.first().unwrap();
+        // 2. Long drag (24 tiles North) with default depth -> loose 2.70x 3x3 spacing
+        let long_pts = world.preview_formation_slots(0, 110.0, 120.0, 110.0, 96.0, 0);
+        let (long_lat, long_depth, _, _) = span(&long_pts);
         assert!(
-            mid_lat_span < short_lat_span - 4.0 && mid_lat_span > 2.0,
-            "mid drag should narrow formation width cleanly: {mid_lat_span:.2} vs short {short_lat_span:.2}"
+            (long_lat - expected_tight_lat * super::DRAG_MAX_SPACING_MULT).abs() < 0.25,
+            "long drag should be loose 2.70x lat, got {long_lat:.2}"
         );
         assert!(
-            mid_depth_span > 1.5,
-            "mid drag should form multiple rows, got depth {mid_depth_span:.2}"
+            (long_depth - expected_tight_depth * super::DRAG_MAX_SPACING_MULT).abs() < 0.25,
+            "long drag should be loose 2.70x depth, got {long_depth:.2}"
         );
 
-        // 3. Long drag (24 tiles North) -> single-file column (1 abreast along depth +Z)
-        let long_pts = world.preview_formation_slots(0, 110.0, 120.0, 110.0, 96.0);
-        let mut lxs: Vec<f32> = long_pts.as_chunks::<2>().0.iter().map(|p| p[0]).collect();
-        let mut lzs: Vec<f32> = long_pts.as_chunks::<2>().0.iter().map(|p| p[1]).collect();
-        lxs.sort_by(|a, b| a.total_cmp(b));
-        lzs.sort_by(|a, b| a.total_cmp(b));
-        let long_lat_span = lxs.last().unwrap() - lxs.first().unwrap();
-        let long_depth_span = lzs.last().unwrap() - lzs.first().unwrap();
+        // 3. Explicit wheel depth = 1 -> wide single line; depth = 9 -> single-file column
+        let line_pts = world.preview_formation_slots(0, 110.0, 120.0, 110.0, 117.0, 1);
+        let (line_lat, line_depth, _, _) = span(&line_pts);
+        assert!(line_depth < 0.1, "depth=1 must be a single rank, got {line_depth:.2}");
         assert!(
-            long_lat_span < 0.1,
-            "long drag >= 22 tiles must produce 1-abreast single-file column, got lat span {long_lat_span:.2}"
-        );
-        assert!(
-            long_depth_span > 14.0,
-            "single-file column of 8 infantry should extend > 14 tiles deep, got {long_depth_span:.2}"
+            (line_lat - 8.0 * super::archetype_min_spacing(UnitKind::Infantry)).abs() < 0.25,
+            "depth=1 must place 9 abreast, got lat={line_lat:.2}"
         );
 
-        // 4. Tanks ordered via reversed-axis drag orient their hulls to the drag facing on arrival!
+        let col_pts = world.preview_formation_slots(0, 110.0, 120.0, 110.0, 117.0, 9);
+        let (col_lat, col_depth, _, _) = span(&col_pts);
+        assert!(col_lat < 0.1, "depth=9 must be single-file, got lat={col_lat:.2}");
+        assert!(
+            (col_depth - 8.0 * super::archetype_row_depth(UnitKind::Infantry)).abs() < 0.25,
+            "depth=9 must be 9 deep, got depth={col_depth:.2}"
+        );
+
+        // 4. Centered anchor places midpoint of formation right on (center_x, center_z)
+        let centered_spacing = super::encode_player_formation_spacing(1.5, 3, true);
+        let decoded = super::decode_player_formation_spacing(centered_spacing).unwrap();
+        assert!(decoded.centered);
+        assert_eq!(decoded.depth, 3);
+        assert!((decoded.spacing_mult - 1.5).abs() < 0.02);
+
+        world.apply_player_command(PlayerCommand::FormationMove {
+            player_id: 0,
+            unit_ids: inf_ids.clone(),
+            center_x: 80.0,
+            center_z: 80.0,
+            facing_rad: -FRAC_PI_2,
+            spacing: centered_spacing,
+            shift_queue: false,
+        });
+        let mut centered_flat = Vec::with_capacity(18);
+        for &uid in &inf_ids {
+            let ui = world.units.index_of(uid).unwrap();
+            match world.units.order_queue[ui].front() {
+                Some(&UnitOrder::FormationSlot { x, z, .. }) => {
+                    centered_flat.push(x);
+                    centered_flat.push(z);
+                }
+                other => panic!("expected FormationSlot, got {other:?}"),
+            }
+        }
+        let (_, _, mid_x, mid_z) = span(&centered_flat);
+        assert!(
+            (mid_x - 80.0).abs() < 0.15 && (mid_z - 80.0).abs() < 0.15,
+            "centered formation midpoint should be (80, 80), got ({mid_x:.2}, {mid_z:.2})"
+        );
+
+        // 5. Tanks ordered via drag orient their hulls to the drag facing on arrival!
         let mut w2 = make_open_arena();
         let t1 = w2.spawn_match_unit(UnitKind::Tank, 0, 0, 100.0, 120.0, 0.0);
         let t2 = w2.spawn_match_unit(UnitKind::Tank, 0, 0, 100.0, 126.0, 0.0);

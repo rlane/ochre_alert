@@ -400,7 +400,23 @@ body,
   border-radius: 2px;
   font-family: var(--font-mono);
   font-size: 11px;
+  color: var(--text-main);
   white-space: nowrap;
+}
+
+.unit-pill-filter {
+  cursor: pointer;
+  transition: background 0.12s, border-color 0.12s;
+}
+
+.unit-pill-filter:hover {
+  background: rgba(59, 156, 255, 0.22);
+  border-color: var(--accent-blue);
+}
+
+.unit-pill-filter:active {
+  background: rgba(229, 169, 60, 0.24);
+  border-color: var(--border-gold);
 }
 
 .unit-pill-muted {
@@ -412,6 +428,52 @@ body,
   width: 8px;
   height: 8px;
   border-radius: 1px;
+}
+
+.selection-effects {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-bottom: 6px;
+  padding-top: 4px;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  line-height: 1.35;
+}
+
+.selection-effect {
+  padding: 1px 6px;
+  border-left: 2px solid rgba(255, 255, 255, 0.28);
+  color: var(--text-main);
+}
+
+.selection-effect .effect-label {
+  font-weight: 700;
+}
+
+.selection-effect.effect-buff {
+  border-left-color: #4ef28e;
+}
+
+.selection-effect.effect-buff .effect-label {
+  color: #6df09f;
+}
+
+.selection-effect.effect-neutral {
+  border-left-color: #7cc8f8;
+}
+
+.selection-effect.effect-neutral .effect-label {
+  color: #a8dcff;
+}
+
+.selection-effect.effect-debuff {
+  border-left-color: #ff6b6b;
+}
+
+.selection-effect.effect-debuff .effect-label {
+  color: #ff8e8e;
 }
 
 .selection-empty {

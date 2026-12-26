@@ -9,10 +9,8 @@ impl World {
     // -----------------------------------------------------------------------
 
     /// Computes the exact multi-row, radius-aware, terrain-snapped formation slots `[x0, z0, ...]`
-    /// for `player_id`'s currently selected units along drag line `(x0, z0) -> (x1, z1)`.
-    ///
-    /// Matches `PlayerCommand::FormationMove` with `facing_rad = atan2(z1-z0, x1-x0) - PI/2` and
-    /// `spacing = max(0.25, hypot(x1-x0, z1-z0) / max(1, N-1))` bit-for-bit.
+    /// for `player_id`'s currently selected units along drag line `(x0, z0) -> (x1, z1)` with
+    /// optional explicit row `depth` (`0` = default approximately square).
     pub fn preview_formation_slots(
         &self,
         player_id: u8,
@@ -20,6 +18,7 @@ impl World {
         z0: f32,
         x1: f32,
         z1: f32,
+        depth: u32,
     ) -> Vec<f32> {
         let selected_ids = self.selected_unit_ids(player_id);
         let inputs: Vec<crate::formation::FormationUnitInput> = selected_ids
@@ -36,7 +35,14 @@ impl World {
             return Vec::new();
         }
         let (cx, cz, facing_rad, spacing) =
-            crate::formation::drag_line_to_formation_params(x0, z0, x1, z1);
+            crate::formation::drag_line_to_formation_params_with_depth(
+                x0,
+                z0,
+                x1,
+                z1,
+                depth as usize,
+                false,
+            );
         let assignments = crate::formation::compute_formation_assignments(
             &inputs,
             cx,
