@@ -8,6 +8,7 @@ pub mod flank;
 pub mod genes;
 pub mod geom;
 pub mod guns;
+pub mod helicopters;
 pub mod infantry;
 pub mod memory;
 pub mod orders;
@@ -164,6 +165,7 @@ impl CompetitorBot for Competitor {
         spy::micro_spy(obs, mem, &mut cmds);
         infantry::micro_infantry(obs, mem, &mut cmds);
         tanks::micro_tanks(obs, mem, &mut cmds);
+        helicopters::micro_helicopters(obs, mem, &mut cmds);
         waves::ping_wave(obs, mem, &mut cmds);
         self.support.shield_docking(&mut cmds);
         self.support.dock_tanks(obs, mem, &mut cmds);

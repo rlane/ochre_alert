@@ -16,12 +16,14 @@ use crate::observe::{BotObservation, ObservedUnit};
 use super::genes::Params;
 use super::geom::{
     angle_between, best_dry_staging_ground, best_flank_sign, best_tank_ground, dist, dist_sq,
-    flank_point, lerp_pt, route_water_tiles, step_toward, tank_centroid, water_choke_rays,
+    flank_point, height_at, lerp_pt, route_water_tiles, step_toward, tank_centroid,
+    water_choke_rays,
 };
 use super::macro_plan::CmdList;
 use super::state::{Memory, StrategyMode};
 use super::tank_combat::{
-    issue_focus_fire, issue_tank_formation, micro_pincer_assault, micro_raid_squad,
+    issue_focus_fire, issue_short_reverse, issue_tank_formation, micro_pincer_assault,
+    micro_raid_squad,
 };
 
 pub fn micro_tanks(
@@ -84,7 +86,7 @@ pub fn micro_tanks(
             let near_threat: Vec<&ObservedUnit> = combat_tanks
                 .iter()
                 .copied()
-                .filter(|t| dist_sq(t.x, t.z, threat.0, threat.1) <= 52.0 * 52.0)
+                .filter(|t| dist_sq(t.x, t.z, threat.0, threat.1) <= 48.0 * 48.0)
                 .collect();
             if !near_threat.is_empty() {
                 issue_focus_fire(obs, mem, &near_threat, true, cmds);
@@ -93,12 +95,46 @@ pub fn micro_tanks(
         }
     }
     if mem.mode == StrategyMode::Regroup {
-        let fallback_frac = (mem.hold_frac - 0.14).clamp(0.28, 0.38);
+        let fallback_frac = (mem.hold_frac - 0.16).clamp(0.24, 0.36);
         let ground = best_dry_staging_ground(obs, home, enemy, fallback_frac);
         let facing = angle_between(ground, enemy);
-        issue_tank_formation(obs, mem, &combat_tanks, ground, facing, 5.2, false, true, cmds);
-        // Only focus-fire with Tanks already settled at the regroup rally point so retreating
-        // Tanks NEVER get stopped by an AttackEntity order!
+        // Split Tanks still under visible OR unseen spotter-guided cannon fire (<= 56t / recent
+        // TankShell / first 5s of Regroup) for short <=10t front-armor reverse; clear Tanks drive fast.
+        let tick = obs.tick;
+        let just_broke = tick.saturating_sub(mem.mode_since_tick) <= 100;
+        let enemy_tanks: Vec<_> = obs
+            .enemy_units
+            .iter()
+            .filter(|e| e.kind == UnitKind::Tank)
+            .collect();
+        let shell_threat = mem
+            .heard_noises
+            .iter()
+            .filter(|n| n.kind == ProjectileKind::TankShell && tick.saturating_sub(n.tick) <= 60)
+            .last()
+            .map(|n| (n.x, n.z));
+        let threat_pt = tank_centroid(&enemy_tanks).or(shell_threat).unwrap_or(enemy);
+        let (under_fire, safe_retreat): (Vec<&ObservedUnit>, Vec<&ObservedUnit>) = combat_tanks
+            .iter()
+            .copied()
+            .partition(|t| {
+                dist_sq(t.x, t.z, ground.0, ground.1) > 16.0 * 16.0
+                    && (just_broke
+                        || enemy_tanks.iter().any(|e| dist_sq(e.x, e.z, t.x, t.z) <= 56.0 * 56.0)
+                        || mem.heard_noises.iter().any(|n| {
+                            n.kind == ProjectileKind::TankShell
+                                && tick.saturating_sub(n.tick) <= 60
+                                && dist_sq(n.x, n.z, t.x, t.z) <= 60.0 * 60.0
+                        }))
+            });
+        if !under_fire.is_empty() {
+            issue_short_reverse(obs, mem, &under_fire, ground, threat_pt, cmds);
+        }
+        if !safe_retreat.is_empty() {
+            issue_tank_formation(obs, mem, &safe_retreat, ground, facing, 5.2, false, true, cmds);
+        }
+        // Only focus-fire with Tanks already settled at the regroup rally point so reversing/retreating
+        // Tanks NEVER get stopped or dragged forward by an AttackEntity order!
         let settled: Vec<&ObservedUnit> = combat_tanks
             .iter()
             .copied()
@@ -142,7 +178,7 @@ fn split_home_reserve<'a>(
     let front_in_duel = tank_centroid(combat_tanks).is_some_and(|(cx, cz)| {
         obs.enemy_units
             .iter()
-            .any(|e| e.kind == UnitKind::Tank && dist_sq(e.x, e.z, cx, cz) <= 56.0 * 56.0)
+            .any(|e| e.kind == UnitKind::Tank && dist_sq(e.x, e.z, cx, cz) <= 50.0 * 50.0)
     });
     let contested_derrick = if !front_in_duel && combat_tanks.len() >= 6 {
         obs.oil_derricks
@@ -158,18 +194,14 @@ fn split_home_reserve<'a>(
     } else {
         None
     };
-    let want_reserve = if mem.mode == StrategyMode::PincerAssault {
-        let min_for_res = if mem.is_team_mode { 7 } else { 9 };
-        if combat_tanks.len() >= 14 {
-            3
-        } else if combat_tanks.len() >= min_for_res {
-            2
-        } else {
-            0
-        }
-    } else if contested_derrick.is_some() {
+    let want_reserve = if contested_derrick.is_some() {
         2
-    } else if !front_in_duel && combat_tanks.len() >= if mem.is_team_mode { 11 } else { 12 } {
+    } else if mem.raid.is_some() && combat_tanks.len() < 15 {
+        0
+    } else if mem.mode == StrategyMode::PincerAssault {
+        let min_for_res = if mem.is_team_mode { 10 } else { 13 };
+        if combat_tanks.len() >= 16 { 3 } else if combat_tanks.len() >= min_for_res { 2 } else { 0 }
+    } else if !front_in_duel && combat_tanks.len() >= if mem.is_team_mode { 12 } else { 13 } {
         2
     } else {
         0
@@ -258,7 +290,7 @@ fn micro_factory_docking(
 ) {
     let tick = obs.tick;
     let pid = obs.player_id;
-    if complete_factories.is_empty() || mem.mode == StrategyMode::BaseDefense {
+    if mem.mode == StrategyMode::BaseDefense {
         return;
     }
     let already_docked = obs
@@ -266,52 +298,65 @@ fn micro_factory_docking(
         .iter()
         .filter(|u| u.kind == UnitKind::Tank && u.is_docked())
         .count();
-    let max_dock = (complete_factories.len() * 2).min((all_tanks.len() / 3).max(1));
+    let max_dock = if complete_factories.is_empty() {
+        0
+    } else if all_tanks.len() <= 5 {
+        1
+    } else {
+        (complete_factories.len() * 2).min((all_tanks.len() / 3).max(2))
+    };
     let mut dock_slots = max_dock.saturating_sub(already_docked);
+    let mut rev_slots = (all_tanks.len() / 4).clamp(1, 2);
     let dock_thresh = if mem.mode == StrategyMode::PincerAssault {
-        (params.dock_hp_frac * 0.72).max(0.32)
+        (params.dock_hp_frac * 0.72).max(0.28)
     } else {
         params.dock_hp_frac
     };
-    let mut wounded: Vec<&ObservedUnit> = all_tanks
-        .iter()
-        .copied()
-        .filter(|t| {
-            if t.hp >= t.max_hp * dock_thresh {
-                return false;
-            }
-            let under_close_fire = obs
-                .enemy_units
-                .iter()
-                .any(|e| e.kind == UnitKind::Tank && dist_sq(e.x, e.z, t.x, t.z) < 48.0 * 48.0);
-            !under_close_fire || t.hp < t.max_hp * 0.28
-        })
-        .collect();
+    let home = mem.home_pt(obs);
+    let mut wounded: Vec<&ObservedUnit> = all_tanks.iter().copied().filter(|t| t.hp < t.max_hp * dock_thresh).collect();
     wounded.sort_by(|a, b| a.hp.total_cmp(&b.hp));
 
     for t in wounded {
-        if dock_slots == 0 {
-            break;
-        }
-        if let Some(fac) = complete_factories
-            .iter()
+        // NEVER pivot 180° to dock while inside 48t enemy cannon range! Instead, up to 2 critically
+        // wounded Tanks (< 40% HP) reverse <= 9.5t out of cannon range with front armor first.
+        let nearest_et = obs.enemy_units.iter()
+            .filter(|e| e.kind == UnitKind::Tank && dist_sq(e.x, e.z, t.x, t.z) < 48.0 * 48.0)
             .min_by(|a, b| dist_sq(a.x, a.z, t.x, t.z).total_cmp(&dist_sq(b.x, b.z, t.x, t.z)))
-        {
+            .map(|e| (e.x, e.z))
+            .or_else(|| {
+                mem.heard_noises.iter()
+                    .filter(|n| n.kind == ProjectileKind::TankShell && tick.saturating_sub(n.tick) <= 45 && dist_sq(n.x, n.z, t.x, t.z) < 48.0 * 48.0)
+                    .min_by(|a, b| dist_sq(a.x, a.z, t.x, t.z).total_cmp(&dist_sq(b.x, b.z, t.x, t.z)))
+                    .map(|n| (n.x, n.z))
+            });
+        if let Some(et) = nearest_et {
+            if t.hp < t.max_hp * 0.40 && rev_slots > 0 {
+                rev_slots -= 1;
+                handled.insert(t.id);
+                if mem.can_order(t.id, tick, 40) {
+                    let away = step_toward(et, (t.x, t.z), dist(et.0, et.1, t.x, t.z) + 9.5);
+                    let raw = step_toward((t.x, t.z), (away.0 * 0.7 + home.0 * 0.3, away.1 * 0.7 + home.1 * 0.3), 9.5);
+                    let safe = obs.find_nearest_fair_passable(UnitKind::Tank, raw.0, raw.1, 3);
+                    mem.mark_ordered(&[t.id], tick);
+                    cmds.push((CommandPriority::CriticalSurvival, PlayerCommand::Move {
+                        player_id: pid, unit_ids: vec![t.id], x: safe.0, z: safe.1, shift_queue: false,
+                    }));
+                }
+            }
+            continue;
+        }
+        if dock_slots == 0 {
+            continue;
+        }
+        if let Some(fac) = complete_factories.iter().min_by(|a, b| dist_sq(a.x, a.z, t.x, t.z).total_cmp(&dist_sq(b.x, b.z, t.x, t.z))) {
             if dist(t.x, t.z, fac.x, fac.z) < 165.0 || t.hp < t.max_hp * 0.34 {
                 dock_slots -= 1;
                 handled.insert(t.id);
-                // Allow pulling shooting/idle wounded Tanks out to Factory (never gate on !is_busy!).
                 if (!t.is_moving() || t.is_shooting()) && mem.can_order(t.id, tick, 110) {
                     mem.mark_ordered(&[t.id], tick);
-                    cmds.push((
-                        CommandPriority::CriticalSurvival,
-                        PlayerCommand::RepairAtBuilding {
-                            player_id: pid,
-                            unit_ids: vec![t.id],
-                            building_id: fac.id,
-                            shift_queue: false,
-                        },
-                    ));
+                    cmds.push((CommandPriority::CriticalSurvival, PlayerCommand::RepairAtBuilding {
+                        player_id: pid, unit_ids: vec![t.id], building_id: fac.id, shift_queue: false,
+                    }));
                 }
             }
         }
@@ -375,7 +420,7 @@ fn micro_engaged_duel(
             visible_enemy_tanks.iter().map(|e| e.x).sum::<f32>() / visible_enemy_tanks.len() as f32,
             visible_enemy_tanks.iter().map(|e| e.z).sum::<f32>() / visible_enemy_tanks.len() as f32,
         );
-        if d_enemy <= 54.0 {
+        if d_enemy <= 52.0 {
             let can_focus = tick.saturating_sub(mem.last_focus_tick) >= 20;
             let (anvil, hammer): (Vec<&ObservedUnit>, Vec<&ObservedUnit>) =
                 if !mem.is_team_mode && !mem.pincer_wing_ids.is_empty() && combat_tanks.len() >= 8 {
@@ -393,36 +438,73 @@ fn micro_engaged_duel(
                 }
                 let gc = tank_centroid(grp).unwrap_or((cx, cz));
                 let g_face = angle_between(gc, enemy_centroid);
-                let stragglers: Vec<u32> = grp
+                // Only nudge Tanks that are genuinely out of their own cannon range to ANY visible
+                // enemy Tank (or LOF-blocked), without ever pulling wing Tanks sideways into center!
+                let out_of_range: Vec<&ObservedUnit> = grp
                     .iter()
+                    .copied()
                     .filter(|t| {
-                        !t.is_moving()
-                            && (t.is_lof_blocked()
-                                || dist(t.x, t.z, enemy_centroid.0, enemy_centroid.1) > 51.0)
+                        if t.is_moving() {
+                            return false;
+                        }
+                        let eff_r = 45.5 + (height_at(obs, t.x, t.z) - 1.0).max(0.0) * 2.2;
+                        let min_d = visible_enemy_tanks
+                            .iter()
+                            .map(|e| dist(t.x, t.z, e.x, e.z))
+                            .fold(f32::INFINITY, f32::min);
+                        t.is_lof_blocked() || min_d > eff_r
                     })
-                    .map(|t| t.id)
                     .collect();
                 let last_t = if is_flank { mem.last_flank_form_tick } else { mem.last_form_tick };
-                if !stragglers.is_empty() && tick.saturating_sub(last_t) >= 48 {
-                    let desired = step_toward(enemy_centroid, gc, params.standoff_dist);
-                    let ground = best_tank_ground(obs, desired.0, desired.1, 6);
+                if !out_of_range.is_empty() && tick.saturating_sub(last_t) >= 48 {
                     if is_flank {
                         mem.last_flank_form_tick = tick;
                     } else {
                         mem.last_form_tick = tick;
                     }
-                    cmds.push((
-                        CommandPriority::ArmyMovement,
-                        PlayerCommand::FormationMove {
-                            player_id: pid,
-                            unit_ids: stragglers,
-                            center_x: ground.0,
-                            center_z: ground.1,
-                            facing_rad: g_face,
-                            spacing: 4.8,
-                            shift_queue: false,
-                        },
-                    ));
+                    if out_of_range.len() * 2 >= grp.len() {
+                        // Whole line out of range -> advance entire concave together in lockstep!
+                        let desired = step_toward(enemy_centroid, gc, params.standoff_dist);
+                        let ground = best_tank_ground(obs, desired.0, desired.1, 6);
+                        cmds.push((
+                            CommandPriority::ArmyMovement,
+                            PlayerCommand::FormationMove {
+                                player_id: pid,
+                                unit_ids: grp.iter().map(|t| t.id).collect(),
+                                center_x: ground.0,
+                                center_z: ground.1,
+                                facing_rad: g_face,
+                                spacing: 5.0,
+                                shift_queue: false,
+                            },
+                        ));
+                    } else {
+                        // Only a few Tanks blocked/far -> step each along its OWN lane (zero lateral crossing!).
+                        let perp = (-g_face.sin(), g_face.cos());
+                        for t in out_of_range.into_iter().take(3) {
+                            if !mem.can_order(t.id, tick, 40) {
+                                continue;
+                            }
+                            let dest = if t.is_lof_blocked() {
+                                let side = if (t.x - gc.0) * perp.0 + (t.z - gc.1) * perp.1 >= 0.0 { 1.0 } else { -1.0 };
+                                (t.x + perp.0 * side * 6.5, t.z + perp.1 * side * 6.5)
+                            } else {
+                                step_toward((t.x, t.z), enemy_centroid, 7.5)
+                            };
+                            let safe = obs.find_nearest_fair_passable(UnitKind::Tank, dest.0, dest.1, 4);
+                            mem.mark_ordered(&[t.id], tick);
+                            cmds.push((
+                                CommandPriority::ArmyMovement,
+                                PlayerCommand::Move {
+                                    player_id: pid,
+                                    unit_ids: vec![t.id],
+                                    x: safe.0,
+                                    z: safe.1,
+                                    shift_queue: false,
+                                },
+                            ));
+                        }
+                    }
                 }
                 if can_focus && issue_focus_fire(obs, mem, grp, false, cmds) {
                     focused_any = true;
@@ -441,18 +523,20 @@ fn micro_engaged_duel(
         .filter(|n| {
             n.kind == ProjectileKind::TankShell
                 && tick.saturating_sub(n.tick) <= 40
-                && dist_sq(n.x, n.z, cx, cz) <= 60.0 * 60.0
+                && dist_sq(n.x, n.z, cx, cz) <= 54.0 * 54.0
         })
         .min_by(|a, b| dist_sq(a.x, a.z, cx, cz).total_cmp(&dist_sq(b.x, b.z, cx, cz)));
     if let Some(noise) = recent_shell {
-        let dest = if combat_tanks.len() >= 6 {
-            step_toward((noise.x, noise.z), (cx, cz), 24.0)
+        if combat_tanks.len() >= 6 {
+            let dest = step_toward((noise.x, noise.z), (cx, cz), 22.0);
+            let ground = best_tank_ground(obs, dest.0, dest.1, 8);
+            let facing = angle_between(ground, (noise.x, noise.z));
+            issue_tank_formation(obs, mem, combat_tanks, ground, facing, 4.8, false, false, cmds);
         } else {
-            step_toward((noise.x, noise.z), home, 62.0)
-        };
-        let ground = best_tank_ground(obs, dest.0, dest.1, 8);
-        let facing = angle_between(ground, (noise.x, noise.z));
-        issue_tank_formation(obs, mem, combat_tanks, ground, facing, 4.8, false, false, cmds);
+            // Back up in short front-armor steps away from unseen shell fire instead of turning 180°!
+            let goal = step_toward((noise.x, noise.z), home, 58.0);
+            issue_short_reverse(obs, mem, combat_tanks, goal, (noise.x, noise.z), cmds);
+        }
         return true;
     }
     false
@@ -522,6 +606,10 @@ fn micro_creep_staging(
     let fwd = (dx / len, dz / len);
     let perp = (-dz / len, dx / len);
 
+    let enemy_near_stage = obs
+        .enemy_units
+        .iter()
+        .any(|e| e.kind == UnitKind::Tank && dist_sq(e.x, e.z, shared_ground.0, shared_ground.1) <= 72.0 * 72.0);
     if mem.is_team_mode {
         // In 2v2, stand strictly SIDE-BY-SIDE on the same dry bank (never front-to-back!) so
         // lines of fire stay clean with minimal friendly fire!
@@ -544,7 +632,7 @@ fn micro_creep_staging(
         let facing = angle_between(ground, anchor_enemy);
         issue_tank_formation(obs, mem, combat_tanks, ground, facing, 5.4, false, false, cmds);
         issue_focus_fire(obs, mem, combat_tanks, true, cmds);
-    } else if combat_tanks.len() >= 9 && params.flank_share > 0.12 {
+    } else if combat_tanks.len() >= 10 && !enemy_near_stage && params.flank_share > 0.12 {
         // PROACTIVE STANDING FLANK WING (1v1): pre-position ~35% Hammer wing 24t laterally + 6t
         // forward so Anvil & Hammer stay within mutual 54t support range while creating crossfire!
         let sign = best_flank_sign(obs, shared_ground, enemy, params.flank_angle, 36.0, mem.flank_sign);

@@ -128,6 +128,7 @@ pub fn command_unit_ids(c: &PlayerCommand) -> Vec<u32> {
         PlayerCommand::RepairOrAssist { engineer_ids, .. }
         | PlayerCommand::CollectScrap { engineer_ids, .. }
         | PlayerCommand::EngineerAutoMode { engineer_ids, .. } => engineer_ids.clone(),
+        PlayerCommand::HelipadReload { heli_ids, .. } => heli_ids.clone(),
         PlayerCommand::BuildOrder { engineer_id, .. } => vec![*engineer_id],
         _ => Vec::new(),
     }
@@ -138,6 +139,7 @@ pub fn command_unit_ids(c: &PlayerCommand) -> Vec<u32> {
 pub fn command_priority(obs: &BotObservation<'_>, c: &PlayerCommand) -> CommandPriority {
     match c {
         PlayerCommand::RepairAtBuilding { .. }
+        | PlayerCommand::HelipadReload { .. }
         | PlayerCommand::ArtilleryCall { .. }
         | PlayerCommand::Fortify { .. } => CommandPriority::CriticalSurvival,
         PlayerCommand::BuildOrder { .. } | PlayerCommand::QueueUnit { .. } => CommandPriority::MacroProduction,

@@ -68,16 +68,17 @@ impl BotDifficulty {
 /// The round of `ai_arena/tournaments` that the order of [`BotProfile::ALL`], the ratings and the
 /// taglines are based on. A test fails when there is a newer round: read its report, then update all
 /// of them (`docs/WORKER_PLAYBOOK.md`, section 4).
-pub const TOURNAMENT_ROUND: u32 = 21;
+pub const TOURNAMENT_ROUND: u32 = 24;
 
 /// An AI that players can choose, offline (`rts-wasm`) and on a server (`rts-server`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, serde::Serialize, serde::Deserialize)]
 pub enum BotProfile {
     #[default]
-    CarbonMed,
-    OpusMed,
     NeonHigh,
+    OpusMed,
+    CarbonMed,
     SonnetHigh,
+    HeliumHigh,
 }
 
 #[derive(serde::Serialize)]
@@ -99,10 +100,11 @@ struct ActiveBotProfileEntry {
 impl BotProfile {
     /// Best first, by mean score over the 1v1 and 2v2 games of [`TOURNAMENT_ROUND`].
     pub const ALL: &'static [BotProfile] = &[
-        Self::CarbonMed,
-        Self::OpusMed,
         Self::NeonHigh,
+        Self::OpusMed,
+        Self::CarbonMed,
         Self::SonnetHigh,
+        Self::HeliumHigh,
     ];
 
     /// The profiles that are compiled into this build.
@@ -123,6 +125,7 @@ impl BotProfile {
             "sonnet_high" | "sonnet" => Some(Self::SonnetHigh),
             "carbon_med" | "carbon" => Some(Self::CarbonMed),
             "neon_high" | "neon" => Some(Self::NeonHigh),
+            "helium_high" | "helium" => Some(Self::HeliumHigh),
             "opus_med" | "opus" => Some(Self::OpusMed),
             _ => None,
         }
@@ -133,6 +136,7 @@ impl BotProfile {
             Self::SonnetHigh => "Sonnet High",
             Self::CarbonMed => "Carbon Med",
             Self::NeonHigh => "Neon High",
+            Self::HeliumHigh => "Helium High",
             Self::OpusMed => "Opus Med",
         }
     }
@@ -140,10 +144,11 @@ impl BotProfile {
     /// Where it is strong and how it plays, from the report of [`TOURNAMENT_ROUND`].
     fn style(self) -> &'static str {
         match self {
-            Self::CarbonMed => "Best in 1v1 and 2v2 · Fastest Factory",
-            Self::OpusMed => "Second in 1v1 · Most 1v1 Derricks, Long Games",
-            Self::NeonHigh => "Second in 2v2 · Fewest Units Lost",
-            Self::SonnetHigh => "Third in 1v1 · Top 1v1 Oil, Latest Factory",
+            Self::NeonHigh => "Best in 1v1 and 2v2 · Fewest Units Lost",
+            Self::OpusMed => "Second in 1v1 and 2v2 · Most Oil Income",
+            Self::CarbonMed => "Third in 1v1 and 2v2 · Fast Factory",
+            Self::SonnetHigh => "Fourth in 1v1 and 2v2 · Fewest Derricks",
+            Self::HeliumHigh => "Re-entering in Round 25 · Air-First Combined Arms",
         }
     }
 
@@ -156,10 +161,11 @@ impl BotProfile {
     /// Mean of the 1v1 and 2v2 ratings of [`TOURNAMENT_ROUND`].
     pub fn elo(self) -> u32 {
         match self {
-            Self::CarbonMed => 2064,
-            Self::OpusMed => 1962,
-            Self::NeonHigh => 1939,
-            Self::SonnetHigh => 1892,
+            Self::NeonHigh => 1963,
+            Self::OpusMed => 1900,
+            Self::CarbonMed => 1828,
+            Self::SonnetHigh => 1746,
+            Self::HeliumHigh => 1700,
         }
     }
 
@@ -168,6 +174,7 @@ impl BotProfile {
             Self::SonnetHigh => CompetitorId::SonnetHigh,
             Self::CarbonMed => CompetitorId::CarbonMed,
             Self::NeonHigh => CompetitorId::NeonHigh,
+            Self::HeliumHigh => CompetitorId::HeliumHigh,
             Self::OpusMed => CompetitorId::OpusMed,
         }
     }
@@ -538,17 +545,14 @@ mod tests {
     #[test]
     fn bot_with_three_times_the_income_wins_a_1v1() {
         // Equal bots can hold each other off for much longer than a test should take.
-        // Pin CarbonMed rather than BotProfile::default(): OpusMed's symmetric-economy
-        // enemy_army_prior (with Round 13's prior_margin of 1.94) keeps raising its launch
-        // threshold as its own army grows, so it stalls past 12000 ticks even at 3x income.
         let mut world = World::new_match(MatchConfig::skirmish_1v1(104));
         for (player, income) in world.players.iter_mut().zip([45.0, 15.0]) {
             player.passive_income_per_sec = income;
             player.base_passive_income_per_sec = income;
         }
         let mut bots = vec![
-            BotProfile::CarbonMed.instantiate(0, 0, BotDifficulty::Hard),
-            BotProfile::CarbonMed.instantiate(1, 1, BotDifficulty::Hard),
+            default_bot(0, 0, BotDifficulty::Hard),
+            default_bot(1, 1, BotDifficulty::Hard),
         ];
 
         for _ in 0..12000 {
@@ -873,7 +877,7 @@ mod tests {
             assert_eq!(BotProfile::from_id(&p.id().to_uppercase()), Some(p));
         }
         // Bots that were removed.
-        for id in ["unknown_bot", "standard", "baseline_v0", "helium_high"] {
+        for id in ["unknown_bot", "standard", "baseline_v0", "hydrogen_high"] {
             assert_eq!(BotProfile::from_id(id), None);
         }
         assert_eq!(BotProfile::from_id("default"), Some(BotProfile::ALL[0]));

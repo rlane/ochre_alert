@@ -1,4 +1,4 @@
-//! Per-unit Tank micro: rear-armor-safe dock/pullback, LOF sidestep, 54t focus fire, and siege.
+//! Per-unit Tank micro: `<=12t` front-armor reverse, LOF sidestep, 48t focus fire, and siege.
 
 use std::collections::BTreeMap;
 use rts_sim::types::{BuildingKind, FowState, UnitKind};
@@ -53,16 +53,16 @@ fn try_tank_survival_and_maneuver<'a>(ctx: &TankCtx<'a>, mem: &mut TacticalMemor
     }).count();
     let clear_close = !obs.enemy_units.iter().any(|e| e.kind != UnitKind::Engineer && dist_sq(tank.x, tank.z, e.x, e.z) < 26.0 * 26.0);
     if !free_factories.is_empty() && clear_close {
-        let calm_dock = nearest_et_d >= 54.4 && !recently_hit && (
+        let calm_dock = nearest_et_d >= 49.5 && !recently_hit && (
             (tank.hp < tank.max_hp * ctx.params.combat_dock_hp && free_factories.iter().any(|f| dist_sq(tank.x, tank.z, f.x, f.z) <= 220.0 * 220.0))
             || (tank.hp < tank.max_hp * 0.76 && free_factories.iter().any(|f| dist_sq(tank.x, tank.z, f.x, f.z) <= 62.0 * 62.0))
         );
         let screened_combat_dock = if ctx.has_tm {
-            nearest_et_d >= 35.5 && line_backers >= 1 && tank.hp < tank.max_hp * 0.49
+            nearest_et_d >= 49.0 && line_backers >= 1 && tank.hp < tank.max_hp * 0.50
                 && free_factories.iter().any(|f| dist_sq(tank.x, tank.z, f.x, f.z) <= 205.0 * 205.0 && (!f.is_repairing_unit() || dist_sq(tank.x, tank.z, f.x, f.z) >= 24.0 * 24.0))
         } else {
-            nearest_et_d >= 41.0 && line_backers >= 2 && tank.hp < tank.max_hp * 0.28
-                && free_factories.iter().any(|f| dist_sq(tank.x, tank.z, f.x, f.z) <= 78.0 * 78.0 && !f.is_repairing_unit())
+            nearest_et_d >= 49.0 && line_backers >= 2 && tank.hp < tank.max_hp * 0.34
+                && free_factories.iter().any(|f| dist_sq(tank.x, tank.z, f.x, f.z) <= 84.0 * 84.0 && !f.is_repairing_unit())
         };
         if calm_dock || screened_combat_dock {
             let idx = free_factories.iter().enumerate().min_by(|(_, a), (_, b)| {
@@ -77,49 +77,48 @@ fn try_tank_survival_and_maneuver<'a>(ctx: &TankCtx<'a>, mem: &mut TacticalMemor
     }
     if tank.hp >= tank.max_hp * 0.52 {
         if let Some(sc) = obs.smoke_clouds.iter().find(|s| s.remaining_sec > 1.0 && dist_sq(tank.x, tank.z, s.x, s.z) < (s.radius + 0.6).powi(2)) {
-            let (raw_x, raw_z) = step_clamped(obs, sc.x, sc.z, -(ctx.home_z - sc.z), ctx.home_x - sc.x, 1.0, (if tank.id.is_multiple_of(2) { 1.0 } else { -1.0 }) * (sc.radius + 2.8), 5.0);
-            let (ox, oz) = obs.find_nearest_fair_passable(UnitKind::Tank, raw_x, raw_z, 6);
-            mem.push_move(obs, out_cmds, CommandPriority::TacticalMicro, tank, ox, oz, 16, 2.2);
+            let (raw_x, raw_z) = step_clamped(obs, sc.x, sc.z, -(ctx.home_z - sc.z), ctx.home_x - sc.x, 1.0, (if tank.id.is_multiple_of(2) { 1.0 } else { -1.0 }) * 8.6, 5.0);
+            let (ox, oz) = obs.find_nearest_fair_passable(UnitKind::Tank, raw_x, raw_z, 5);
+            let face_pt = nearest_enemy_tank.map(|e| (e.x, e.z)).unwrap_or((ctx.vanguard_obj_x, ctx.vanguard_obj_z));
+            if mem.needs_move_order(tank, ox, oz, obs.tick, 16, 2.2) {
+                out_cmds.push(PrioritizedCmd::formation_move(CommandPriority::TacticalMicro, obs.player_id, vec![tank.id], ox, oz, (face_pt.1 - oz).atan2(face_pt.0 - ox), 4.8));
+            }
             return true;
         }
     }
-    let kite_hp = if live_cannon_on_us { ctx.params.wounded_kite_hp.min(0.47) } else { ctx.params.wounded_kite_hp };
+    let kite_hp = if live_cannon_on_us { ctx.params.wounded_kite_hp.min(0.49) } else { ctx.params.wounded_kite_hp };
     if tank.hp < tank.max_hp * kite_hp { mem.wounded_tank_until.insert(tank.id, obs.tick + 72); }
-    let safe_to_turn = if ctx.has_tm {
-        nearest_et_d >= 37.5 && line_backers >= 1
-    } else {
-        nearest_et_d >= 41.5 && line_backers >= 1 && (!live_cannon_on_us || !recently_hit || tank.hp < tank.max_hp * 0.34)
-    };
-    if tank.hp < tank.max_hp * (kite_hp + 0.02) && safe_to_turn && mem.wounded_tank_until.get(&tank.id).is_some_and(|&u| obs.tick < u)
+    let safe_to_reverse = nearest_et_d >= 25.0 && (line_backers >= 1 || tank.hp < tank.max_hp * 0.34);
+    if tank.hp < tank.max_hp * (kite_hp + 0.02) && safe_to_reverse && mem.wounded_tank_until.get(&tank.id).is_some_and(|&u| obs.tick < u)
     {
-        let standoff = 55.6_f32;
-        let threat = if let Some(et) = nearest_enemy_tank { (nearest_et_d < standoff - 1.0).then_some((et.x, et.z, standoff)) }
-            else { obs.enemy_units.iter().filter(|e| e.kind == UnitKind::Infantry && (e.is_fortified() || (!e.is_moving() && !e.is_fortifying())) && dist_sq(tank.x, tank.z, e.x, e.z) < 31.2 * 31.2).min_by(|a, b| dist_sq(tank.x, tank.z, a.x, a.z).total_cmp(&dist_sq(tank.x, tank.z, b.x, b.z))).map(|ie| (ie.x, ie.z, 33.8_f32)) };
-        if let Some((th_x, th_z, safe_r)) = threat {
-            let (raw_x, raw_z) = step_clamped(obs, th_x, th_z, (tank.x - th_x) + (ctx.home_x - tank.x) * 0.28, (tank.z - th_z) + (ctx.home_z - tank.z) * 0.28, 0.5, safe_r, 5.0);
-            let (kx, kz) = obs.find_nearest_fair_passable(UnitKind::Tank, raw_x, raw_z, 6);
-            if mem.needs_move_order(tank, kx, kz, obs.tick, 18, 2.6) {
-                out_cmds.push(PrioritizedCmd::formation_move(CommandPriority::CriticalSurvival, obs.player_id, vec![tank.id], kx, kz, (th_z - kz).atan2(th_x - kx), 4.4));
+        let want_r = if !ctx.has_tm && tank.hp >= tank.max_hp * 0.36 && line_backers >= 1 { 46.8_f32 } else { 50.4_f32 };
+        let threat = if let Some(et) = nearest_enemy_tank { (nearest_et_d < want_r - 0.8).then_some((et.x, et.z, (want_r - nearest_et_d).clamp(5.5, 9.2))) }
+            else { obs.enemy_units.iter().filter(|e| e.kind == UnitKind::Infantry && (e.is_fortified() || (!e.is_moving() && !e.is_fortifying())) && dist_sq(tank.x, tank.z, e.x, e.z) < 32.2 * 32.2).min_by(|a, b| dist_sq(tank.x, tank.z, a.x, a.z).total_cmp(&dist_sq(tank.x, tank.z, b.x, b.z))).map(|ie| (ie.x, ie.z, 8.6_f32)) };
+        if let Some((th_x, th_z, rev_step)) = threat {
+            let (raw_x, raw_z) = step_clamped(obs, tank.x, tank.z, (tank.x - th_x) * 0.88 + (ctx.home_x - tank.x) * 0.12, (tank.z - th_z) * 0.88 + (ctx.home_z - tank.z) * 0.12, 0.5, rev_step, 5.0);
+            let (kx, kz) = obs.find_nearest_fair_passable(UnitKind::Tank, raw_x, raw_z, 3);
+            if mem.needs_move_order(tank, kx, kz, obs.tick, 14, 2.2) {
+                out_cmds.push(PrioritizedCmd::formation_move(CommandPriority::CriticalSurvival, obs.player_id, vec![tank.id], kx, kz, (th_z - kz).atan2(th_x - kx), 4.8));
             }
             return true;
         }
     }
 
-    if *lof_used < 4 && tank.is_lof_blocked() && (!tank.is_moving() || mem.last_unit_order.get(&tank.id).is_some_and(|o| o.kind_tag == ORDER_ATTACK && obs.tick.saturating_sub(o.tick) >= 18)) {
+    if *lof_used < 6 && tank.is_lof_blocked() && (!tank.is_moving() || mem.last_unit_order.get(&tank.id).is_some_and(|o| o.kind_tag == ORDER_ATTACK && obs.tick.saturating_sub(o.tick) >= 14)) {
         let ref_pt = nearest_enemy_tank.map(|e| (e.x, e.z))
-            .or_else(|| obs.enemy_buildings.iter().filter(|b| b.kind.is_production() && dist_sq(tank.x, tank.z, b.x, b.z) < 55.0 * 55.0).min_by(|a, b| dist_sq(tank.x, tank.z, a.x, a.z).total_cmp(&dist_sq(tank.x, tank.z, b.x, b.z))).map(|b| (b.x, b.z)))
+            .or_else(|| obs.enemy_buildings.iter().filter(|b| b.kind.is_production() && dist_sq(tank.x, tank.z, b.x, b.z) < 50.0 * 50.0).min_by(|a, b| dist_sq(tank.x, tank.z, a.x, a.z).total_cmp(&dist_sq(tank.x, tank.z, b.x, b.z))).map(|b| (b.x, b.z)))
             .unwrap_or((ctx.vanguard_obj_x, ctx.vanguard_obj_z));
         let (fdx, fdz) = (ref_pt.0 - tank.x, ref_pt.1 - tank.z);
         let fd = (fdx * fdx + fdz * fdz).sqrt().max(1.0);
         let (perp_x, perp_z) = (-fdz / fd, fdx / fd);
-        let blocker_cross = obs.my_units.iter().chain(obs.ally_units.iter()).filter(|o| o.id != tank.id && !o.kind.is_air() && !o.is_docked() && dist_sq(o.x, o.z, tank.x, tank.z) < 9.5 * 9.5).min_by(|a, b| dist_sq(a.x, a.z, tank.x, tank.z).total_cmp(&dist_sq(b.x, b.z, tank.x, tank.z))).map(|b| (b.x - tank.x) * perp_x + (b.z - tank.z) * perp_z);
+        let blocker_cross = obs.my_units.iter().chain(obs.ally_units.iter()).filter(|o| o.id != tank.id && o.kind == UnitKind::Tank && !o.is_docked() && dist_sq(o.x, o.z, tank.x, tank.z) < 9.5 * 9.5).min_by(|a, b| dist_sq(a.x, a.z, tank.x, tank.z).total_cmp(&dist_sq(b.x, b.z, tank.x, tank.z))).map(|b| (b.x - tank.x) * perp_x + (b.z - tank.z) * perp_z);
         let side = match blocker_cross { Some(bc) if bc > 0.05 => -1.0, Some(bc) if bc < -0.05 => 1.0, _ if tank.id.is_multiple_of(2) => 1.0, _ => -1.0 };
-        let (raw_x, raw_z) = clamp_map(obs, tank.x + perp_x * side * 5.0 + (fdx / fd) * 0.8, tank.z + perp_z * side * 5.0 + (fdz / fd) * 0.8, 5.0);
+        let (raw_x, raw_z) = clamp_map(obs, tank.x + perp_x * side * 5.6 + (fdx / fd) * 1.1, tank.z + perp_z * side * 5.6 + (fdz / fd) * 1.1, 5.0);
         let (sx, sz) = obs.find_nearest_fair_passable(UnitKind::Tank, raw_x, raw_z, 5);
-        if mem.needs_move_order(tank, sx, sz, obs.tick, 34, 2.2) {
+        if mem.needs_move_order(tank, sx, sz, obs.tick, 22, 2.2) {
             *lof_used += 1;
-            mem.lof_sidestep_until.insert(tank.id, obs.tick + 20);
-            out_cmds.push(PrioritizedCmd::formation_move(CommandPriority::TacticalMicro, obs.player_id, vec![tank.id], sx, sz, fdz.atan2(fdx), 4.6));
+            mem.lof_sidestep_until.insert(tank.id, obs.tick + 18);
+            out_cmds.push(PrioritizedCmd::formation_move(CommandPriority::TacticalMicro, obs.player_id, vec![tank.id], sx, sz, fdz.atan2(fdx), 5.2));
             return true;
         }
     }
@@ -154,24 +153,25 @@ fn try_tank_kite_bazookas_or_space(ctx: &TankCtx<'_>, mem: &TacticalMemory, tank
     let local_ally_tanks = ctx.team_tanks.iter().filter(|o| dist_sq(o.x, o.z, tank.x, tank.z) < ally_r * ally_r).count().max(1);
     let (mut threat_sx, mut threat_sz, mut close_baz_cnt) = (0.0_f32, 0.0_f32, 0usize);
     for e in &obs.enemy_units {
-        if e.kind == UnitKind::Infantry && !e.is_garrisoned() && (e.is_fortified() || (!e.is_moving() && !e.is_fortifying())) && dist_sq(tank.x, tank.z, e.x, e.z) < 28.4 * 28.4 {
+        if e.kind == UnitKind::Infantry && !e.is_garrisoned() && (e.is_fortified() || (!e.is_moving() && !e.is_fortifying())) && dist_sq(tank.x, tank.z, e.x, e.z) < 31.4 * 31.4 {
             threat_sx += e.x; threat_sz += e.z; close_baz_cnt += 1;
         }
     }
     for &cid in mem.contested_civ_buildings.keys() {
-        if let Some(c) = obs.civilian_buildings.iter().find(|b| b.id == cid).filter(|c| dist_sq(tank.x, tank.z, c.x, c.z) < (28.6 + civ_extra_r(c)).powi(2)) {
+        if let Some(c) = obs.civilian_buildings.iter().find(|b| b.id == cid).filter(|c| dist_sq(tank.x, tank.z, c.x, c.z) < (31.6 + civ_extra_r(c)).powi(2)) {
             threat_sx += c.x; threat_sz += c.z; close_baz_cnt += 1;
         }
     }
     let overwhelming_here = (ctx.team_tanks.len() >= 4 && ctx.vis_enemy_tanks_all == 0 && close_baz_cnt <= ctx.team_tanks.len()) || (ctx.team_tanks.len() >= 6 && ctx.team_tanks.len() >= ctx.vis_enemy_tanks_all * 2 + 2);
-    if !defending_own_bldg && !overwhelming_here && !live_cannon_on_us && nearest_et_d >= 60.0 && close_baz_cnt >= 2 {
+    if !defending_own_bldg && !overwhelming_here && !live_cannon_on_us && nearest_et_d >= 53.0 && close_baz_cnt >= 2 {
         let (ex, ez) = (threat_sx / (close_baz_cnt as f32), threat_sz / (close_baz_cnt as f32));
-        let (raw_x, raw_z) = step_clamped(obs, ex, ez, (tank.x - ex) + (ctx.home_x - tank.x) * 0.30, (tank.z - ez) + (ctx.home_z - tank.z) * 0.30, 0.5, 32.4, 5.0);
-        let (kx, kz) = obs.find_nearest_fair_passable(UnitKind::Tank, raw_x, raw_z, 6);
-        let keeps_et = nearest_enemy_tank.is_none_or(|et| dist_sq(kx, kz, et.x, et.z) <= 51.5 * 51.5);
-        let allow_bldg_step = !enemy_bldg_in_cannon || (!ctx.has_tm && obs.enemy_buildings.iter().any(|b| b.kind.is_production() && dist_sq(kx, kz, b.x, b.z) <= 52.0 * 52.0));
+        let baz_d = dist_sq(tank.x, tank.z, ex, ez).sqrt();
+        let (raw_x, raw_z) = step_clamped(obs, tank.x, tank.z, (tank.x - ex) * 0.86 + (ctx.home_x - tank.x) * 0.14, (tank.z - ez) * 0.86 + (ctx.home_z - tank.z) * 0.14, 0.5, (34.8 - baz_d).clamp(5.5, 9.2), 5.0);
+        let (kx, kz) = obs.find_nearest_fair_passable(UnitKind::Tank, raw_x, raw_z, 3);
+        let keeps_et = nearest_enemy_tank.is_none_or(|et| dist_sq(kx, kz, et.x, et.z) <= 46.5 * 46.5);
+        let allow_bldg_step = !enemy_bldg_in_cannon || (!ctx.has_tm && obs.enemy_buildings.iter().any(|b| b.kind.is_production() && dist_sq(kx, kz, b.x, b.z) <= 46.5 * 46.5));
         let heavy_baz = if ctx.has_tm { close_baz_cnt >= 5 && close_baz_cnt >= local_ally_tanks * 2 } else { close_baz_cnt >= 4 && close_baz_cnt >= local_ally_tanks + 2 };
-        if (allow_bldg_step && nearest_et_d >= 49.0 && close_baz_cnt >= 2) || (close_baz_cnt >= 3 && allow_bldg_step && keeps_et) || heavy_baz {
+        if (allow_bldg_step && nearest_et_d >= 44.5 && close_baz_cnt >= 2) || (close_baz_cnt >= 3 && allow_bldg_step && keeps_et) || heavy_baz {
             let face_pt = nearest_enemy_tank.map(|et| (et.x, et.z)).unwrap_or((ex, ez));
             if mem.needs_move_order(tank, kx, kz, obs.tick, 20, 2.6) {
                 out_cmds.push(PrioritizedCmd::formation_move(CommandPriority::TacticalMicro, obs.player_id, vec![tank.id], kx, kz, (face_pt.1 - kz).atan2(face_pt.0 - kx), 4.2));
@@ -206,10 +206,10 @@ fn try_tank_fire_or_siege(ctx: &TankCtx<'_>, mem: &TacticalMemory, tank: &Observ
         let cos_a = fx * ((sx - e.x) / d) + fz * ((sz - e.z) / d);
         if cos_a < -0.707 { -22.0 } else if cos_a < 0.707 { -11.0 } else { 0.0 }
     };
-    let ally_engaged = ctx.team_tanks.iter().any(|o| o.id != tank.id && dist_sq(o.x, o.z, tank.x, tank.z) < 25.0 * 25.0 && obs.enemy_units.iter().any(|et| et.kind == UnitKind::Tank && dist_sq(o.x, o.z, et.x, et.z) <= 54.5 * 54.5));
+    let ally_engaged = ctx.team_tanks.iter().any(|o| o.id != tank.id && dist_sq(o.x, o.z, tank.x, tank.z) < 25.0 * 25.0 && obs.enemy_units.iter().any(|et| et.kind == UnitKind::Tank && dist_sq(o.x, o.z, et.x, et.z) <= 48.8 * 48.8));
     let prio_unit = obs.enemy_units.iter().filter(|e| {
         let d2 = dist_sq(tank.x, tank.z, e.x, e.z);
-        let max_r = if e.kind == UnitKind::Tank && !enemy_prod_in_range && (is_attacker || defending_own_bldg || ally_engaged) { (my_cr + 8.5).max(62.5) } else { my_cr };
+        let max_r = if e.kind == UnitKind::Tank && !enemy_prod_in_range && (is_attacker || defending_own_bldg || ally_engaged) { (my_cr + 8.5).max(56.5) } else { my_cr };
         d2 < max_r * max_r && (d2 <= 3.5 * 3.5 || !obs.smoke_clouds.iter().any(|s| s.remaining_sec > 0.5 && dist_sq(e.x, e.z, s.x, s.z) < s.radius * s.radius))
             && match e.kind {
                 UnitKind::Tank => true,
@@ -239,7 +239,7 @@ fn try_tank_fire_or_siege(ctx: &TankCtx<'_>, mem: &TacticalMemory, tank: &Observ
         }
     }
     if !enemy_tank_near {
-        if let Some(bk) = obs.civilian_buildings.iter().filter(|c| c.team != obs.team_id && c.hp > c.max_hp * 0.25 && (!enemy_prod_in_range || (c.hp - c.max_hp * 0.25) <= 1350.0 || dist_sq(tank.x, tank.z, c.x, c.z) < (29.0 + civ_extra_r(c)).powi(2)) && mem.contested_civ_buildings.contains_key(&c.id) && dist_sq(tank.x, tank.z, c.x, c.z) < 53.5 * 53.5).min_by(|a, b| (dist_sq(tank.x, tank.z, a.x, a.z).sqrt() * 0.55 + (a.hp - a.max_hp * 0.25).max(0.0) * 0.025).total_cmp(&(dist_sq(tank.x, tank.z, b.x, b.z).sqrt() * 0.55 + (b.hp - b.max_hp * 0.25).max(0.0) * 0.025))) {
+        if let Some(bk) = obs.civilian_buildings.iter().filter(|c| c.team != obs.team_id && c.hp > c.max_hp * 0.25 && (!enemy_prod_in_range || (c.hp - c.max_hp * 0.25) <= 1350.0 || dist_sq(tank.x, tank.z, c.x, c.z) < (31.8 + civ_extra_r(c)).powi(2)) && mem.contested_civ_buildings.contains_key(&c.id) && dist_sq(tank.x, tank.z, c.x, c.z) < (my_cr + 1.5).powi(2)).min_by(|a, b| (dist_sq(tank.x, tank.z, a.x, a.z).sqrt() * 0.55 + (a.hp - a.max_hp * 0.25).max(0.0) * 0.025).total_cmp(&(dist_sq(tank.x, tank.z, b.x, b.z).sqrt() * 0.55 + (b.hp - b.max_hp * 0.25).max(0.0) * 0.025))) {
             if mem.needs_attack_order(tank, bk.id, obs.tick, 32) { tank_attack_batches.entry(bk.id).or_default().push(tank.id); }
             return true;
         }
@@ -260,9 +260,9 @@ fn try_tank_fire_or_siege(ctx: &TankCtx<'_>, mem: &TacticalMemory, tank: &Observ
     }
 
     let enemy_armor_around = enemy_tank_near || !mem.recent_shell_shooters.is_empty()
-        || obs.enemy_units.iter().any(|e| e.kind == UnitKind::Tank && dist_sq(tank.x, tank.z, e.x, e.z) < 70.0 * 70.0);
+        || obs.enemy_units.iter().any(|e| e.kind == UnitKind::Tank && dist_sq(tank.x, tank.z, e.x, e.z) < 64.0 * 64.0);
     if !enemy_tank_near && !enemy_prod_in_range {
-        let max_fb_r = if !ctx.has_tm && enemy_armor_around && !defending_own_bldg { 29.8 } else if is_attacker || defending_own_bldg { (my_cr + 5.0).max(58.5) } else { my_cr };
+        let max_fb_r = if !ctx.has_tm && enemy_armor_around && !defending_own_bldg { 32.2 } else if is_attacker || defending_own_bldg { (my_cr + 5.0).max(52.5) } else { my_cr };
         if let Some(fb) = obs.enemy_units.iter().filter(|e| e.kind == UnitKind::Infantry && e.is_fortified() && dist_sq(tank.x, tank.z, e.x, e.z) < max_fb_r * max_fb_r && !obs.smoke_clouds.iter().any(|s| s.remaining_sec > 0.5 && dist_sq(e.x, e.z, s.x, s.z) < s.radius * s.radius)).min_by(|a, b| (a.hp * 0.45 + dist_sq(tank.x, tank.z, a.x, a.z).sqrt() * 0.4).total_cmp(&(b.hp * 0.45 + dist_sq(tank.x, tank.z, b.x, b.z).sqrt() * 0.4))) {
             if mem.needs_attack_order(tank, fb.id, obs.tick, 26) { tank_attack_batches.entry(fb.id).or_default().push(tank.id); }
             return true;
@@ -291,7 +291,7 @@ pub fn micro_tanks(obs: &BotObservation<'_>, mem: &mut TacticalMemory, params: &
     }).collect();
 
     let shared_focus_tank_id = obs.enemy_units.iter()
-        .filter(|e| e.kind == UnitKind::Tank && dist_sq(all_tcx, all_tcz, e.x, e.z) < 66.0 * 66.0 && !obs.smoke_clouds.iter().any(|s| s.remaining_sec > 0.5 && dist_sq(e.x, e.z, s.x, s.z) < s.radius * s.radius))
+        .filter(|e| e.kind == UnitKind::Tank && dist_sq(all_tcx, all_tcz, e.x, e.z) < 58.0 * 58.0 && !obs.smoke_clouds.iter().any(|s| s.remaining_sec > 0.5 && dist_sq(e.x, e.z, s.x, s.z) < s.radius * s.radius))
         .min_by(|a, b| ((a.hp / a.max_hp.max(1.0)) * 38.0 + dist_sq(all_tcx, all_tcz, a.x, a.z).sqrt() * 0.42).total_cmp(&((b.hp / b.max_hp.max(1.0)) * 38.0 + dist_sq(all_tcx, all_tcz, b.x, b.z).sqrt() * 0.42)))
         .map(|e| e.id);
 
@@ -308,7 +308,7 @@ pub fn micro_tanks(obs: &BotObservation<'_>, mem: &mut TacticalMemory, params: &
             continue;
         }
         let is_attacker = mem.is_attacker(tank.id);
-        let active_regroup_retreat = obs.tick < mem.regroup_until_tick && dist_sq(tank.x, tank.z, home_x, home_z) > 54.0 * 54.0;
+        let active_regroup_retreat = obs.tick < mem.regroup_until_tick && dist_sq(tank.x, tank.z, home_x, home_z) > 46.0 * 46.0;
         let nearest_enemy_tank = obs.enemy_units.iter()
             .filter(|e| e.kind == UnitKind::Tank && !obs.smoke_clouds.iter().any(|s| s.remaining_sec > 0.5 && (dist_sq(e.x, e.z, s.x, s.z) < s.radius * s.radius || dist_sq(tank.x, tank.z, s.x, s.z) < s.radius * s.radius)))
             .min_by(|a, b| dist_sq(tank.x, tank.z, a.x, a.z).total_cmp(&dist_sq(tank.x, tank.z, b.x, b.z)));
@@ -316,13 +316,26 @@ pub fn micro_tanks(obs: &BotObservation<'_>, mem: &mut TacticalMemory, params: &
             .filter(|&&(sx, sz, _)| !obs.smoke_clouds.iter().any(|s| s.remaining_sec > 0.5 && (dist_sq(sx, sz, s.x, s.z) < s.radius * s.radius || dist_sq(tank.x, tank.z, s.x, s.z) < s.radius * s.radius)))
             .map(|&(sx, sz, _)| dist_sq(tank.x, tank.z, sx, sz).sqrt()).min_by(f32::total_cmp).unwrap_or(999.0);
         let nearest_et_d = nearest_enemy_tank.map(|e| dist_sq(tank.x, tank.z, e.x, e.z).sqrt()).unwrap_or(999.0).min(shroud_et_d);
-        let et_cr = nearest_enemy_tank.map_or(55.0, |e| cannon_range_at(obs, e.x, e.z));
+        let et_cr = nearest_enemy_tank.map_or(48.5, |e| cannon_range_at(obs, e.x, e.z));
         let live_cannon_on_us = nearest_et_d < et_cr + 0.5;
 
         if try_tank_survival_and_maneuver(&ctx, mem, tank, nearest_enemy_tank, nearest_et_d, live_cannon_on_us, &mut lof_used, &mut free_factories, out_cmds) { continue; }
         let defending_own_bldg = obs.my_buildings.iter().chain(obs.ally_buildings.iter()).any(|b| b.kind.is_production() && dist_sq(tank.x, tank.z, b.x, b.z) < 34.0 * 34.0);
-        let rear_guard_clinch = nearest_et_d < 35.5 && tank.hp < tank.max_hp * 0.46;
-        if active_regroup_retreat && !defending_own_bldg && !rear_guard_clinch { staging_tanks.push(tank.id); continue; }
+        let rear_guard_clinch = nearest_et_d < 25.0 && tank.hp < tank.max_hp * 0.46;
+        if active_regroup_retreat && !defending_own_bldg && !rear_guard_clinch {
+            if (25.0..50.8).contains(&nearest_et_d) {
+                if let Some((ex, ez)) = nearest_enemy_tank.map(|e| (e.x, e.z)).or_else(|| mem.recent_shell_shooters.iter().map(|&(sx, sz, _)| (sx, sz)).min_by(|a, b| dist_sq(tank.x, tank.z, a.0, a.1).total_cmp(&dist_sq(tank.x, tank.z, b.0, b.1)))) {
+                    let (raw_x, raw_z) = step_clamped(obs, tank.x, tank.z, (tank.x - ex) * 0.86 + (home_x - tank.x) * 0.14, (tank.z - ez) * 0.86 + (home_z - tank.z) * 0.14, 0.5, 9.0, 5.0);
+                    let (kx, kz) = obs.find_nearest_fair_passable(UnitKind::Tank, raw_x, raw_z, 3);
+                    if mem.needs_move_order(tank, kx, kz, obs.tick, 14, 2.2) {
+                        out_cmds.push(PrioritizedCmd::formation_move(CommandPriority::CriticalSurvival, obs.player_id, vec![tank.id], kx, kz, (ez - kz).atan2(ex - kx), 4.8));
+                    }
+                    continue;
+                }
+            }
+            staging_tanks.push(tank.id);
+            continue;
+        }
         let my_cr = cannon_range_at(obs, tank.x, tank.z) - 0.5;
         let enemy_bldg_in_cannon = obs.enemy_buildings.iter().any(|b| b.kind.is_production() && dist_sq(tank.x, tank.z, b.x, b.z) < my_cr * my_cr);
         let Ok(close_baz_cnt) = try_tank_kite_bazookas_or_space(&ctx, mem, tank, defending_own_bldg, enemy_bldg_in_cannon, nearest_enemy_tank, nearest_et_d, live_cannon_on_us, out_cmds) else { continue; };
@@ -331,7 +344,7 @@ pub fn micro_tanks(obs: &BotObservation<'_>, mem: &mut TacticalMemory, params: &
 
         let enemy_prod_in_range = obs.enemy_buildings.iter().any(|b| b.kind.is_production() && dist_sq(tank.x, tank.z, b.x, b.z) < (my_cr + 0.3).powi(2));
         if try_tank_fire_or_siege(&ctx, mem, tank, is_attacker, defending_own_bldg, enemy_prod_in_range, close_baz_cnt, &mut eng_snipes_assigned, &mut inf_snipes_assigned, &mut tank_attack_batches, out_cmds) { continue; }
-        if !tank.is_moving() && obs.enemy_units.iter().any(|e| !e.kind.is_air() && !e.is_fortified() && (29.5 * 29.5..=51.5 * 51.5).contains(&dist_sq(tank.x, tank.z, e.x, e.z))) { continue; }
+        if !tank.is_moving() && obs.enemy_units.iter().any(|e| !e.kind.is_air() && !e.is_fortified() && (29.5 * 29.5..=46.5 * 46.5).contains(&dist_sq(tank.x, tank.z, e.x, e.z))) { continue; }
         if mem.raid_tank_ids.contains(&tank.id) { raid_tanks.push(tank.id); }
         else if is_attacker { attack_tanks.push(tank.id); } else { staging_tanks.push(tank.id); }
     }

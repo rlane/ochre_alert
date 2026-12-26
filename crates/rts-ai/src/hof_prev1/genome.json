@@ -1,45 +1,53 @@
 {
   "round": 17,
   "genes": {
-    "combat_dock_hp": {
-      "default": 0.46,
-      "value": 0.62
+    "dock_hp": {
+      "default": 0.75,
+      "value": 0.7515
     },
-    "infantry_screen_cap": {
-      "default": 8.0,
-      "value": 14.0
+    "give_up": {
+      "default": 0.55,
+      "value": 0.55
     },
-    "max_field_engineers": {
-      "default": 4.0,
-      "value": 6.0
+    "hold_sec": {
+      "default": 1300.0,
+      "value": 1300.0
     },
-    "midfield_hold_frac": {
-      "default": 0.19,
-      "value": 0.2144
+    "picket_lead": {
+      "default": 24.0,
+      "value": 16.9599
     },
-    "regroup_ticks": {
-      "default": 260.0,
-      "value": 205.0
+    "press_margin": {
+      "default": 1.6,
+      "value": 1.2417
     },
-    "retreat_power_ratio": {
-      "default": 1.04,
-      "value": 1.0872
+    "prior_margin": {
+      "default": 1.65,
+      "value": 1.9419
     },
-    "wave_keep_frac": {
-      "default": 0.62,
-      "value": 0.5541
+    "retreat_ratio": {
+      "default": 1.2,
+      "value": 1.5705
     },
-    "wave_min_tanks": {
-      "default": 6.0,
-      "value": 12.0
+    "storm_odds": {
+      "default": 1.5,
+      "value": 0.6
     },
-    "wave_power_lead": {
-      "default": 5.0,
-      "value": 0.0
+    "strike_edge": {
+      "default": 25.0,
+      "value": 25.0
     },
-    "wounded_kite_hp": {
-      "default": 0.48,
-      "value": 0.65
+    "team_hold_sec": {
+      "default": 1000.0,
+      "value": 1000.0
+    },
+    "team_parity_sec": {
+      "default": 850.0,
+      "value": 761.5556
+    },
+    "team_power_scale": {
+      "default": 1.2,
+      "value": 1.9156
     }
   }
 }

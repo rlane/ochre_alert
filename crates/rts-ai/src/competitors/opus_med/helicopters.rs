@@ -1,99 +1,94 @@
-//! Helicopter micro: reload at a Helipad, strike, and scout.
+//! Helicopters: rocket enemy Tanks, which cannot shoot back, from wherever few Bazookas reach.
 
 use rts_sim::types::{BuildingKind, PlayerCommand, UnitKind};
 use rts_sim::vars::defaults;
 
 use super::geom::*;
 use super::memory::TacticalMemory;
-use super::orders::{attack, move_to};
-use super::targets::pick_exploration_target;
-use crate::observe::{BotObservation, ObservedBuilding, ObservedUnit};
+use super::orders::move_to;
+use crate::observe::{BotObservation, ObservedUnit};
 
-/// Rocket range from which Infantry rifles cannot answer.
-const STANDOFF: f32 = 18.5;
+/// Rockets reach 30 tiles.
+const STRIKE_R: f32 = 27.0;
+/// Bazookas reach 31 tiles; a little more for soldiers who walk.
+const FLAK_R: f32 = 34.0;
+/// A soldier seen this many ticks ago still counts as a threat.
+const FLAK_MEMORY: u32 = 500;
+/// The chin gun reaches 24.
+const GUN_R: f32 = 19.0;
 
+/// Remembered enemy Infantry in Bazooka reach of `p`.
+fn flak(obs: &BotObservation<'_>, mem: &TacticalMemory, p: (f32, f32)) -> usize {
+    let soldiers = mem.enemy_seen.values().filter(|s| s.kind == UnitKind::Infantry);
+    soldiers.filter(|s| obs.tick.saturating_sub(s.tick) <= FLAK_MEMORY && within(*s, p, FLAK_R)).count()
+}
+
+/// The safest spot from which to hit an Engineer, a Tank or production, if one is safe enough for
+/// `n` Helicopters. With nothing in view, a pair looks for the enemy base.
+fn pick_strike(obs: &BotObservation<'_>, mem: &TacticalMemory, from: (f32, f32), n: usize) -> Option<(f32, f32)> {
+    let units = obs.enemy_units.iter().filter_map(|e| match e.kind {
+        UnitKind::Engineer => Some((e.pos(), GUN_R, 0.0)),
+        UnitKind::Tank => Some((e.pos(), STRIKE_R, e.hp * 0.04)),
+        UnitKind::Helicopter => Some((e.pos(), STRIKE_R, 0.0)),
+        _ => None,
+    });
+    let buildings = production(&obs.enemy_buildings).map(|b| (b.pos(), STRIKE_R, 30.0 + hp_frac(b) * 30.0));
+    let foe = mirrored_home(obs, mem.home(obs));
+    let base = mem.remembered_enemy_buildings.first().copied().unwrap_or(foe);
+    let search = (n >= 2).then_some((base, STRIKE_R, 200.0));
+    let spots = units.chain(buildings).chain(search).flat_map(|(at, r, cost)| {
+        (0..16).map(move |i| {
+            let a = i as f32 * std::f32::consts::TAU / 16.0;
+            let p = clamp_map(obs, (at.0 + a.cos() * r, at.1 + a.sin() * r), 4.0);
+            // The way there counts as well.
+            let leg = |f: f32| flak(obs, mem, (from.0 + (p.0 - from.0) * f, from.1 + (p.1 - from.1) * f));
+            let danger = leg(0.4).max(leg(0.7)).max(leg(1.0));
+            (danger, dist(p, from) + danger as f32 * 25.0 + cost, p)
+        })
+    });
+    best(spots.filter(|s| s.0 <= if n >= 3 { n / 2 } else { 0 }), |s| s.1).map(|s| s.2)
+}
+
+/// Sends empty or battered Helicopters to a Helipad and the others, as one group, at the enemy Tanks.
 pub fn micro_helicopters(obs: &BotObservation<'_>, mem: &mut TacticalMemory, out: &mut Vec<PlayerCommand>) {
-    let home = mem.home(obs);
     let max_rockets = defaults().helicopter.max_rockets;
-    // Any friendly Helipad can reload, including the teammate's.
+    let helis: Vec<ObservedUnit> = of_kind(&obs.my_units, UnitKind::Helicopter).copied().collect();
+    mem.helis_built.extend(helis.iter().map(|h| h.id));
+    if helis.is_empty() {
+        return;
+    }
     let pads = || {
-        obs.my_buildings
-            .iter()
-            .chain(obs.ally_buildings.iter())
-            .filter(|b| b.kind == BuildingKind::Helipad && b.is_complete())
+        let own = obs.my_buildings.iter().chain(obs.ally_buildings.iter());
+        own.filter(|b| b.kind == BuildingKind::Helipad && b.is_complete())
     };
-    let infantry_near = |p: (f32, f32), r: f32| {
-        of_kind(&obs.enemy_units, UnitKind::Infantry).any(|e| within(e, p, r))
-    };
-
-    for heli in of_kind(&obs.my_units, UnitKind::Helicopter) {
-        let since = mem.since(obs, heli.id);
+    let mut ready: Vec<ObservedUnit> = Vec::new();
+    for heli in &helis {
+        let spent = heli.rocket_count == 0 || heli.hp < heli.max_hp * 0.6;
+        let serviced = heli.rocket_count >= max_rockets && heli.hp > heli.max_hp * 0.9;
+        if serviced {
+            mem.reloading_helis.remove(&heli.id);
+        }
         let ordered = mem.reloading_helis.contains(&heli.id);
-        let needs_reload = ordered
-            || heli.rocket_count <= 2
-            || heli.is_low_ammo()
-            || (heli.rocket_count < max_rockets && heli.hp < heli.max_hp * 0.78);
-        // Prefer an unoccupied nearby Helipad.
-        let pad = best(pads(), |p| if p.is_reloading_heli() { 900.0 } else { 0.0 } + d2(heli, p));
-        if let Some(pad) = pad.filter(|_| needs_reload && heli.rocket_count < max_rockets) {
-            // Never interrupt a Helicopter that is reloading above a Helipad.
-            let at_pad = pads().any(|p: &ObservedBuilding| d2(heli, p) <= 4.8 * 4.8);
-            if !ordered || (!at_pad && !heli.is_busy && since >= 180) {
-                mem.reloading_helis.insert(heli.id);
-                let order = PlayerCommand::HelipadReload {
-                    player_id: obs.player_id,
-                    heli_ids: vec![heli.id],
-                    helipad_id: pad.id,
-                    shift_queue: false,
-                };
-                mem.issue(obs, out, order);
-            }
+        let pad = best(pads(), |p| dist(heli, p) + if p.is_reloading_heli() { 40.0 } else { 0.0 });
+        let Some(pad) = pad.filter(|_| spent || ordered) else {
+            ready.push(*heli);
             continue;
+        };
+        // Never interrupt one that is being serviced.
+        if !ordered || (!heli.is_busy && mem.since(obs, heli.id) >= 100) {
+            mem.reloading_helis.insert(heli.id);
+            let (player_id, heli_ids, helipad_id) = (obs.player_id, vec![heli.id], pad.id);
+            let order = PlayerCommand::HelipadReload { player_id, heli_ids, helipad_id, shift_queue: false };
+            mem.issue(obs, out, order);
         }
-        if (heli.is_busy && since < 40) || since < 20 {
-            continue;
-        }
-
-        let armed = heli.rocket_count > 0;
-        let score = |e: &&ObservedUnit| {
-            let weight = match e.kind {
-                UnitKind::Helicopter if armed => 0.45,
-                UnitKind::Tank => 0.55,
-                UnitKind::Engineer => 0.85,
-                UnitKind::Infantry => 1.5,
-                UnitKind::Helicopter => 99.0,
-            };
-            dist(heli, e) * weight
-        };
-        let units =
-            obs.enemy_units.iter().filter(|e| e.kind != UnitKind::Infantry || within(e, home, 48.0));
-        let building = || best(production(&obs.enemy_buildings), |b| dist(heli, b) + hp_frac(b) * 25.0);
-        let house = || {
-            let contested = obs.civilian_buildings.iter().filter(|c| {
-                heli.rocket_count > 3
-                    && c.team != obs.team_id
-                    && mem.contested_civ_buildings.contains_key(&c.id)
-                    && within(heli, c, 90.0)
-            });
-            best(contested, |c| dist(heli, c) * 0.6 + hp_frac(c) * 45.0)
-        };
-        // (target id, position, whether Infantry guard it); then recon when nothing is in view.
-        let target = best(units, score)
-            .map(|e| (e.id, e.pos(), !e.kind.is_air() && infantry_near(e.pos(), 15.0)))
-            .or_else(|| building().map(|b| (b.id, b.pos(), infantry_near(b.pos(), 16.0))))
-            .or_else(|| house().map(|c| (c.id, c.pos(), false)));
-        let order = match target {
-            Some((_, at, true)) if armed => {
-                let dir = (home.0 - at.0, home.1 - at.1);
-                let p = along(at, dir, dist(home, at).max(1.0), STANDOFF);
-                move_to(obs, vec![heli.id], clamp_map(obs, p, 5.0))
-            }
-            Some((id, _, _)) => attack(obs, vec![heli.id], id),
-            None => {
-                let phase = mem.scout_phase.wrapping_add(heli.id);
-                move_to(obs, vec![heli.id], pick_exploration_target(obs, mem, phase, true))
-            }
-        };
-        mem.issue(obs, out, order);
+    }
+    let Some(from) = centroid(ready.iter()) else { return };
+    let army = centroid(of_kind(&obs.my_units, UnitKind::Tank).filter(|t| !t.is_docked()));
+    let post = army.unwrap_or(mem.home(obs));
+    let goal = pick_strike(obs, mem, from, ready.len()).unwrap_or(post);
+    // In the air above the army they also see further than its Tanks. Small corrections only cost aim.
+    ready.retain(|h| mem.since(obs, h.id) >= 24 && !within(h, goal, 6.0));
+    if !ready.is_empty() {
+        mem.issue(obs, out, move_to(obs, ready.iter().map(|h| h.id).collect(), goal));
     }
 }

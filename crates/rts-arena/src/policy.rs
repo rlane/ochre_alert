@@ -268,10 +268,10 @@ pub enum BotSpec {
 impl BotSpec {
     pub fn parse(spec: &str) -> Result<Self, String> {
         match spec {
-            "hof:prev1" | "hof:r21_carbon" | "hof_prev1" | "hof_r21_carbon" => {
+            "hof:prev1" | "hof:r23_opus" | "hof_prev1" | "hof_r23_opus" => {
                 Self::require_hof(spec, Self::HofPrev1)
             }
-            "hof:prev2" | "hof:r20_opus" | "hof_prev2" | "hof_r20_opus" => {
+            "hof:prev2" | "hof:r22_neon" | "hof_prev2" | "hof_r22_neon" => {
                 Self::require_hof(spec, Self::HofPrev2)
             }
             "hof:boss" | "hof:prev1_boost" | "hof:prev1+20" | "hof_boss" | "hof_prev1_boost" => {
@@ -330,7 +330,7 @@ impl BotSpec {
                 .map_err(|e| format!("Failed to read genome {source}: {e}"))?;
             GenomeFile::parse(&raw)
                 .map_err(|e| format!("{source}: {e}"))?
-                .genome(id.genes())
+                .genome_for_epoch(id.genes(), id.genome_epoch())
         };
         Ok(Self::Evolved {
             id,
@@ -382,8 +382,8 @@ impl BotSpec {
             Self::Evolved { label, .. } => label.clone(),
             #[cfg(feature = "exploiters")]
             Self::EvolvedExploiter { label, .. } => label.clone(),
-            Self::HofPrev1 => "hof_r21_carbon".to_string(),
-            Self::HofPrev2 => "hof_r20_opus".to_string(),
+            Self::HofPrev1 => "hof_r23_opus".to_string(),
+            Self::HofPrev2 => "hof_r22_neon".to_string(),
             Self::HofPrev1Boost => "hof_boss".to_string(),
             Self::ExploiterFlanker => "exp_flanker".to_string(),
             Self::ExploiterAmbush => "exp_ambush".to_string(),
@@ -483,12 +483,12 @@ mod tests {
     fn hof_specs_parse_and_labels_match_bot_ids() {
         for (specs, label) in [
             (
-                ["hof:prev1", "hof:r21_carbon", "hof_prev1", "hof_r21_carbon"],
-                "hof_r21_carbon",
+                ["hof:prev1", "hof:r23_opus", "hof_prev1", "hof_r23_opus"],
+                "hof_r23_opus",
             ),
             (
-                ["hof:prev2", "hof:r20_opus", "hof_prev2", "hof_r20_opus"],
-                "hof_r20_opus",
+                ["hof:prev2", "hof:r22_neon", "hof_prev2", "hof_r22_neon"],
+                "hof_r22_neon",
             ),
         ] {
             for spec in specs {
@@ -510,7 +510,7 @@ mod tests {
             assert!((parsed.income_multiplier() - 1.20).abs() < 1e-5);
             assert_eq!(
                 parsed.instantiate(0, 0, BotDifficulty::Hard).id(),
-                "hof_r21_carbon"
+                "hof_r23_opus"
             );
         }
     }
@@ -567,7 +567,7 @@ mod tests {
             assert!((parsed.income_multiplier() - 1.20).abs() < 1e-5);
             assert_eq!(
                 parsed.instantiate(0, 0, BotDifficulty::Hard).id(),
-                "hof_r21_carbon"
+                "hof_r23_opus"
             );
         }
     }

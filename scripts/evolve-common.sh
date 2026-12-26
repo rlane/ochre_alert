@@ -1,7 +1,7 @@
 # Shared by evolve-round.sh and bench-evolve.sh; source it from a script in this directory.
 # Moves to the repository root and sets up a build in its target/ (or $CARGO_TARGET_DIR).
 
-ACTIVE_BOTS="neon_high,carbon_med,opus_med,sonnet_high"
+ACTIVE_BOTS="neon_high,carbon_med,helium_high,opus_med,sonnet_high"
 COMPUTE_LOCK="/tmp/rts_arena_compute.lock"
 
 cd "$(dirname "${BASH_SOURCE[0]}")/.."

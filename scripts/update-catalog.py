@@ -55,7 +55,13 @@ old = {}
 for line in m.group(2).strip().split("\n"):
     c = [x.strip() for x in line.strip("|").split("|")]
     old[c[0].strip("`")] = (re.sub(r"\*\*|\s*\(default\)", "", c[1]).strip(), c[3])
-table = "".join(f"| `{b}` | **{old[b][0]}**{' (default)' if i == 0 else ''} | {elo[b]} | {styles.get(b, {}).get('design', old[b][1])} |\n" for i, b in enumerate(rank))
+def display_for(b):
+    return old[b][0] if b in old else " ".join(p.capitalize() for p in b.split("_"))
+
+def design_for(b):
+    return styles.get(b, {}).get("design", old.get(b, ("", ""))[1])
+
+table = "".join(f"| `{b}` | **{display_for(b)}**{' (default)' if i == 0 else ''} | {elo[b]} | {design_for(b)} |\n" for i, b in enumerate(rank))
 s = s[:m.start(2)] + table + s[m.end(2):]
 open(p, "w").write(s)
 

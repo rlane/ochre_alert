@@ -13,12 +13,12 @@ use super::targets::{drop_settled, pick_ground_combat_target, TANK_STANDOFF};
 use super::waves::ally_attacks;
 use crate::observe::{BotObservation, ObservedUnit};
 
-/// Tank cannons reach 54 tiles; leave a little slack for target movement.
-const FOCUS_R: f32 = 52.0;
+/// Tank cannons reach 48 tiles; leave a little slack for target movement.
+const FOCUS_R: f32 = 47.0;
 /// Damage of one cannon shell.
 const SHELL_HP: f32 = 98.0;
-/// Fortified Bazookas reach 28 tiles.
-const KITE_R: f32 = 30.0;
+/// Fortified Bazookas reach 31 tiles.
+const KITE_R: f32 = 33.0;
 const CRUSH_R: f32 = 14.5;
 const SPACING: f32 = 4.2;
 
@@ -64,7 +64,7 @@ pub fn micro_tanks(obs: &BotObservation<'_>, mem: &mut TacticalMemory, out: &mut
         // A Tank parked at good range keeps firing: standing still triples its accuracy.
         let in_sweet_spot = obs.enemy_units.iter().any(|e| {
             !(e.kind.is_air() || e.is_fortified() || e.is_garrisoned())
-                && (18.0 * 18.0..=50.0 * 50.0).contains(&d2(tank, e))
+                && (18.0 * 18.0..=47.0 * 47.0).contains(&d2(tank, e))
         });
         if in_sweet_spot && !tank.is_moving() {
             continue;
@@ -134,7 +134,7 @@ fn duel(
     // accurate than the walk-in an attack order would trigger.
     let nearest_is_target =
         !obs.enemy_units.iter().any(|o| o.id != target.id && !o.kind.is_air() && within(o, tank, d));
-    if !tank.is_moving() && !tank.is_busy && d < 50.0 && nearest_is_target {
+    if !tank.is_moving() && !tank.is_busy && d < 47.0 && nearest_is_target {
         return true;
     }
     let since = mem.since(obs, tank.id);
@@ -161,7 +161,7 @@ fn shell_buildings(
             .any(|e| !e.is_garrisoned() && within(tank, e, 24.0));
     let siege = production(&obs.enemy_buildings).filter(|b| {
         let guarded = || of_kind(&obs.enemy_units, UnitKind::Tank).any(|e| within(e, b, 18.0));
-        (mem.is_attacker(tank.id) || within(tank, b, 48.0))
+        (mem.is_attacker(tank.id) || within(tank, b, 46.0))
             && (b.hp < b.max_hp * 0.45 || (safe && !guarded()))
     });
     if let Some(b) = best(siege, |b| dist(tank, b) + hp_frac(b) * 30.0) {
@@ -173,7 +173,7 @@ fn shell_buildings(
     let houses = obs.civilian_buildings.iter().filter(|c| {
         safe && c.team != obs.team_id
             && mem.contested_civ_buildings.contains_key(&c.id)
-            && within(tank, c, 50.0)
+            && within(tank, c, 46.0)
     });
     let Some(c) = best(houses, |c| dist(tank, c) * 0.65 + hp_frac(c) * 45.0) else { return false };
     if (!tank.is_busy && since >= 35) || since >= 65 {
@@ -300,7 +300,7 @@ fn crush_point(obs: &BotObservation<'_>, tank: &ObservedUnit, victim: &ObservedU
 /// cannon reaches.
 fn kite(obs: &BotObservation<'_>, tank: &ObservedUnit, home: (f32, f32)) -> Option<(f32, f32)> {
     let near_base = within(tank, home, 34.0);
-    // Bazookas reach 28 tiles but only from a planted shooter.
+    // Bazookas reach 31 tiles but only from a planted shooter.
     let reach = |e: &ObservedUnit| if e.is_fortified() && !near_base { KITE_R } else { 17.0 };
     let close: Vec<&ObservedUnit> = of_kind(&obs.enemy_units, UnitKind::Infantry)
         .filter(|e| !e.is_garrisoned() && within(tank, e, reach(e)))

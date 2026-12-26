@@ -1,6 +1,6 @@
 //! FoW-only memory: where home is, which enemy units were seen lately, which enemy bases exist.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use rts_sim::types::{BuildingKind, FowState, UnitKind};
 
@@ -38,7 +38,14 @@ pub struct Intel {
     pub base_seen_at: Option<u32>,
     armor_seen: bool,
     pub factory_seen: bool,
+    /// Most enemy Helicopters ever in view at once.
+    pub air: usize,
+    /// Enemy Tanks we watched die: nearly dead when last seen, then gone from ground in view.
+    pub tank_kills: usize,
 }
+
+/// Sighting strength of a Tank below 40% health.
+const DYING: f32 = 4.5 * 0.4;
 
 /// Rough combat value: a healthy Infantry is 1.
 pub fn strength(u: &ObservedUnit) -> f32 {
@@ -61,6 +68,18 @@ impl Intel {
                 .map(|b| (b.x, b.z))
                 .or_else(|| obs.my_units.first().map(|u| (u.x, u.z)));
         }
+
+        let now_seen: BTreeSet<u32> = obs.enemy_units.iter().map(|e| e.id).collect();
+        let before = self.seen.len();
+        self.seen.retain(|id, s| {
+            let died = s.kind == UnitKind::Tank
+                && s.strength < DYING
+                && obs.tick.saturating_sub(s.tick) <= 30
+                && !now_seen.contains(id)
+                && obs.fow_at(s.x, s.z) == FowState::Visible;
+            !died
+        });
+        self.tank_kills += before - self.seen.len();
 
         for e in &obs.enemy_units {
             self.seen.insert(
@@ -86,6 +105,8 @@ impl Intel {
         }
 
         self.detect_rush(obs);
+        let air = obs.enemy_units.iter().filter(|e| e.kind == UnitKind::Helicopter).count();
+        self.air = self.air.max(air);
 
         for b in &obs.enemy_buildings {
             if b.kind.is_production() {

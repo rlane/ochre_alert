@@ -66,20 +66,21 @@ pub fn desired_next_building(obs: &BotObservation<'_>, mem: &TacticalMemory, foc
     if !allow_full_tech { return if bc.factories == 0 { cost_of(BuildingKind::Factory) } else { None }; }
 
     let (my_tanks, enemy_air) = (obs.my_units.iter().filter(|u| u.kind == UnitKind::Tank).count(), mem.enemy_has_active_air(obs.tick));
+    let pure_air_crisis = enemy_air && mem.recent_enemy_tanks == 0 && mem.peak_enemy_air_seen >= 3 && my_tanks >= 5;
     let want_helipad_now = if is_2v2 {
-        (enemy_air && bc.ally_helipads == 0 && (team_slot == 1 || obs.ally_buildings.is_empty())) || (bc.factories >= 2 && my_tanks >= 6 && obs.economy.credits >= 1850.0)
+        (pure_air_crisis && bc.ally_helipads == 0 && (team_slot == 1 || obs.ally_buildings.is_empty())) || (bc.factories >= 2 && my_tanks >= 7 && obs.economy.credits >= 1350.0)
     } else {
-        enemy_air || (bc.factories >= 2 && my_tanks >= 6 && obs.economy.credits >= 1650.0) || obs.economy.credits >= 2450.0
+        pure_air_crisis || (bc.factories >= 2 && my_tanks >= 7 && obs.economy.credits >= 1350.0) || obs.economy.credits >= 2050.0
     };
     let _ = focus;
     if bc.factories == 0 { return cost_of(BuildingKind::Factory); }
     if bc.complete_factories == 0 { return None; }
-    if bc.helipads == 0 && want_helipad_now && enemy_air { return cost_of(BuildingKind::Helipad); }
+    if bc.helipads == 0 && pure_air_crisis && want_helipad_now { return cost_of(BuildingKind::Helipad); }
 
     if bc.factories < 2 && bc.complete_factories >= 1 && (mem.saving_second_factory || obs.economy.credits >= 2250.0) {
         return cost_of(BuildingKind::Factory);
     }
-    if (bc.helipads == 0 && want_helipad_now) || (obs.economy.credits >= 2500.0 && bc.helipads < 2 && enemy_air) { return cost_of(BuildingKind::Helipad); }
+    if (bc.helipads == 0 && want_helipad_now) || (obs.economy.credits >= 2800.0 && bc.factories >= 2 && bc.helipads < 2 && enemy_air) { return cost_of(BuildingKind::Helipad); }
     if obs.economy.credits >= 2200.0 && bc.barracks < 2 { return cost_of(BuildingKind::Barracks); }
     None
 }

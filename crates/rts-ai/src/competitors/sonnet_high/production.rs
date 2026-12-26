@@ -11,6 +11,10 @@ use super::genes::TEAM_SCREEN;
 use super::intel::Intel;
 use super::orders::Orders;
 
+/// Extra Infantry per enemy Helicopter met, and the most extra ever kept.
+const AA_PER_HELI: usize = 3;
+const AA_MAX: usize = 12;
+
 /// What this think's training decisions are based on.
 struct Muster {
     has_factory: bool,
@@ -128,18 +132,20 @@ impl Economy {
         } else {
             2
         };
+        // Tanks cannot look up: every Helicopter we have met asks for more rifles.
+        let anti_air = (intel.air * AA_PER_HELI).min(AA_MAX);
         let screen = if intel.rush {
             rush_screen(intel)
         } else if armor_first {
             3
         } else if has_factory {
-            self.params.screen_infantry
+            self.params.screen_infantry + anti_air
         } else {
             // Match what we have seen coming.
             (intel.enemy_strength().ceil() as usize + 1).clamp(3, 8)
         };
         let team = !obs.ally_units.is_empty();
-        let screen_first = team && has_factory && !armor_first && own_infantry < TEAM_SCREEN;
+        let screen_first = team && has_factory && !armor_first && own_infantry < TEAM_SCREEN + anti_air;
         Muster {
             screen_first,
             has_factory,

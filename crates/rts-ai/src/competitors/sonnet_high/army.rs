@@ -21,10 +21,15 @@ const REGROUP_TICKS: u32 = 140;
 /// 1v1: enemy Tanks seen at once that count as their army, and how long that is remembered.
 const WAVE_TANKS: usize = 5;
 const WAVE_MEMORY: u32 = 2400;
+/// The reserve's post moves in steps short enough to reverse, one every few seconds.
+const POST_STEP: f32 = 10.0;
+const POST_PERIOD: u32 = 60;
 /// 1v1: how long an unseen enemy Tank still counts as alive.
 const LEFT_MEMORY: u32 = 900;
 /// 1v1: reserve Tanks that attack regardless once theirs seen lately are a third or less.
 const OVERWHELM: usize = 22;
+/// Enemy Tanks we must have watched die before attacking on our own initiative (both modes).
+const PRESS_KILLS: usize = 14;
 /// `WaveCall` reason for calling a strike off to save the base.
 pub const BASE_RECALL: &str = "base cannot hold alone";
 
@@ -36,6 +41,8 @@ pub struct Army {
     wave: (usize, u32),
     /// The reserve's post is out in the midfield (for `thoughts.rs` only).
     pub holding: bool,
+    /// How far out from home the reserve's post stands, and when it last moved.
+    post: (f32, u32),
     /// Infantry on picket duty, in post order.
     pub(super) picket: Vec<u32>,
     pub(super) strike: BTreeSet<u32>,
@@ -109,6 +116,7 @@ impl Army {
             solo: false,
             wave: (0, 0),
             holding: false,
+            post: (24.0, 0),
             picket: Vec::new(),
             strike: BTreeSet::new(),
             regroup_until: 0,
@@ -230,7 +238,7 @@ impl Army {
     /// Where the reserve waits: forward in the midfield once it has armor, near home while it is
     /// small, regrouping or outmatched.
     fn rally(
-        &self,
+        &mut self,
         obs: &BotObservation<'_>,
         intel: &Intel,
         reserve: &[&ObservedUnit],
@@ -238,23 +246,38 @@ impl Army {
         if intel.rush {
             return intel.along_axis(obs, 7.0);
         }
-        let home = intel.along_axis(obs, 24.0);
-        let tanks = reserve.iter().filter(|u| u.kind == UnitKind::Tank).count();
+        // Team games count both armies, so that the two bots go forward and come back together.
+        let allies = obs.ally_units.iter().filter(|u| u.kind == UnitKind::Tank).count();
+        let tanks = reserve.iter().filter(|u| u.kind == UnitKind::Tank).count() + allies;
+        let floor = if self.solo { HOLD_TANKS } else { 2 * HOLD_TANKS };
         // A forward post short of Tanks is only fed one at a time: gather at home until the
         // group matches the armor we know of. Once out, it takes a clear deficit to come back.
         let theirs = intel.seen.values().filter(|s| s.kind == UnitKind::Tank).count();
-        let mut need = theirs.max(HOLD_TANKS);
+        let mut need = theirs.max(floor);
         if self.holding {
-            need = (need * 3 / 4).max(HOLD_TANKS);
-        }
-        if tanks < need || obs.tick < self.regroup_until {
-            return home;
+            need = (need * 3 / 4).max(floor);
         }
         let (hx, hz) = intel.home();
         let (ex, ez) = intel.enemy_anchor(obs);
-        // Never turn round in front of an army: rear armor takes two and a half times the damage.
-        let own = intel.along_axis(obs, dist(hx, hz, ex, ez) * self.params.forward_hold);
-        match team_line(obs, (ex, ez), self.params.forward_hold) {
+        let len = dist(hx, hz, ex, ez).max(1.0);
+        let target = if tanks < need || obs.tick < self.regroup_until {
+            24.0
+        } else {
+            len * self.params.forward_hold
+        };
+        // Team games: never turn round in front of an army (rear armor takes two and a half times
+        // the damage). Alone, stepping measured worse, so the 1v1 post moves at once.
+        if self.solo {
+            self.post = (target, obs.tick);
+        } else if obs.tick >= self.post.1 + POST_PERIOD {
+            let depth = self.post.0 + (target - self.post.0).clamp(-POST_STEP, POST_STEP);
+            self.post = (depth, obs.tick);
+        }
+        let own = intel.along_axis(obs, self.post.0);
+        if self.post.0 <= 30.0 {
+            return own;
+        }
+        match team_line(obs, (ex, ez), self.post.0 / len) {
             Some((ax, az)) => {
                 let (x, z) = (lerp(own.0, ax, TEAM_PULL), lerp(own.1, az, TEAM_PULL));
                 obs.find_nearest_fair_passable(UnitKind::Tank, x, z, 10)
@@ -298,6 +321,10 @@ impl Army {
             .filter(|s| s.kind == tank && obs.tick.saturating_sub(s.tick) <= LEFT_MEMORY)
             .count();
         let ours = reserve.iter().filter(|u| u.kind == tank).count();
+        // Armor that hides is never seen: only believe it is gone after watching it die.
+        if intel.tank_kills < PRESS_KILLS {
+            return false;
+        }
         // Overwhelming armor finishes the game even if their wave never showed up in numbers.
         if self.solo && ours >= OVERWHELM && ours >= left * 3 {
             return true;
@@ -365,7 +392,7 @@ impl Army {
                 && (join
                     || press
                     // Alone, a count of our own Tanks says nothing about theirs: wait for `press`.
-                    || (!self.solo
+                    || (!self.solo && intel.tank_kills >= PRESS_KILLS
                         && ((tanks >= min_tanks && ready >= needed)
                             || tanks >= self.params.strike_min_tanks + 2
                             || (near_cap && ready >= 8.0))))

@@ -49,36 +49,36 @@ pub fn micro_helicopters(obs: &BotObservation<'_>, mem: &mut TacticalMemory, out
 
     for heli in &helis {
         let close_aa_cnt = obs.enemy_units.iter().filter(|e| {
-            (e.kind == UnitKind::Infantry && (e.is_fortified() || (!e.is_moving() && !e.is_fortifying())) && dist_sq(e.x, e.z, heli.x, heli.z) < 29.2 * 29.2)
-                || (e.kind == UnitKind::Helicopter && e.rocket_count > 0 && dist_sq(e.x, e.z, heli.x, heli.z) < 22.5 * 22.5)
-        }).count() + mem.contested_civ_buildings.keys().filter(|&&cid| obs.civilian_buildings.iter().any(|c| c.id == cid && dist_sq(c.x, c.z, heli.x, heli.z) < (29.2 + civ_extra_r(c)).powi(2))).count();
+            (e.kind == UnitKind::Infantry && (e.is_fortified() || (!e.is_moving() && !e.is_fortifying())) && dist_sq(e.x, e.z, heli.x, heli.z) < 32.2 * 32.2)
+                || (e.kind == UnitKind::Helicopter && e.rocket_count > 0 && dist_sq(e.x, e.z, heli.x, heli.z) < 30.8 * 30.8)
+        }).count() + mem.contested_civ_buildings.keys().filter(|&&cid| obs.civilian_buildings.iter().any(|c| c.id == cid && dist_sq(c.x, c.z, heli.x, heli.z) < (32.2 + civ_extra_r(c)).powi(2))).count();
 
         if try_reload_or_dock_heli(obs, mem, heli, &friendly_pads, close_aa_cnt, out_cmds) { continue; }
 
         let aa_danger = close_aa_cnt >= 1;
         let best_unit = obs.enemy_units.iter().filter(|e| {
             !(e.kind == UnitKind::Helicopter && heli.rocket_count == 0)
-                && (matches!(e.kind, UnitKind::Helicopter | UnitKind::Tank | UnitKind::Engineer) || (e.kind == UnitKind::Infantry && (e.is_moving() || e.is_fortifying())) || dist_sq(e.x, e.z, home_x, home_z) < 52.0 * 52.0)
+                && (matches!(e.kind, UnitKind::Helicopter | UnitKind::Tank | UnitKind::Engineer) || (e.kind == UnitKind::Infantry && (e.is_moving() || e.is_fortifying())) || dist_sq(e.x, e.z, home_x, home_z) < 50.0 * 50.0)
         }).min_by(|a, b| {
             let sc = |e: &ObservedUnit| {
-                let aa_near = obs.enemy_units.iter().filter(|o| o.kind == UnitKind::Infantry && (o.is_fortified() || (!o.is_moving() && !o.is_fortifying())) && dist_sq(o.x, o.z, e.x, e.z) < 28.5 * 28.5).count() as f32;
+                let aa_near = obs.enemy_units.iter().filter(|o| o.kind == UnitKind::Infantry && (o.is_fortified() || (!o.is_moving() && !o.is_fortifying())) && dist_sq(o.x, o.z, e.x, e.z) < 31.5 * 31.5).count() as f32;
                 let mult = match e.kind { UnitKind::Helicopter => 0.42, UnitKind::Tank => 0.52, UnitKind::Engineer => 0.58, UnitKind::Infantry => 0.95 };
                 dist_sq(heli.x, heli.z, e.x, e.z).sqrt() * mult + (e.hp / e.max_hp.max(1.0)) * 18.0 + aa_near * 22.0
             };
             sc(a).total_cmp(&sc(b))
         });
 
-        if let Some((tid, tx, tz, standoff, cd, aa_cap)) = best_unit.map(|t| (t.id, t.x, t.z, if t.kind == UnitKind::Infantry || heli.rocket_count == 0 { 15.6 } else { 19.2 }, 24u32, if has_friendly_tanks { 1 } else { 2 }))
-            .or_else(|| obs.enemy_buildings.iter().filter(|b| b.kind.is_production()).min_by(|a, b| (dist_sq(heli.x, heli.z, a.x, a.z).sqrt() + (a.hp / a.max_hp.max(1.0)) * 28.0).total_cmp(&(dist_sq(heli.x, heli.z, b.x, b.z).sqrt() + (b.hp / b.max_hp.max(1.0)) * 28.0))).map(|b| (b.id, b.x, b.z, if heli.rocket_count > 0 { 19.2 } else { 15.8 }, 32u32, if has_friendly_tanks { 1 } else { 99 })))
+        if let Some((tid, tx, tz, standoff, cd, aa_cap)) = best_unit.map(|t| (t.id, t.x, t.z, if t.kind == UnitKind::Infantry || heli.rocket_count == 0 { 21.6 } else { 27.2 }, 24u32, if has_friendly_tanks { 1 } else { 2 }))
+            .or_else(|| obs.enemy_buildings.iter().filter(|b| b.kind.is_production()).min_by(|a, b| (dist_sq(heli.x, heli.z, a.x, a.z).sqrt() + (a.hp / a.max_hp.max(1.0)) * 28.0).total_cmp(&(dist_sq(heli.x, heli.z, b.x, b.z).sqrt() + (b.hp / b.max_hp.max(1.0)) * 28.0))).map(|b| (b.id, b.x, b.z, if heli.rocket_count > 0 { 27.2 } else { 21.8 }, 32u32, if has_friendly_tanks { 1 } else { 99 })))
         {
             if best_unit.is_some_and(|t| t.kind == UnitKind::Helicopter) && heli.rocket_count > 0 {
                 if mem.needs_attack_order(heli, tid, obs.tick, 22) { out_cmds.push(PrioritizedCmd::attack(CommandPriority::TacticalMicro, obs.player_id, vec![heli.id], tid, tx, tz)); }
                 continue;
             }
             let (hx, hz) = pick_safe_heli_hover(obs, mem, heli, tx, tz, standoff, home_x, home_z, &claimed_hover_pts);
-            let aa_hover = count_enemy_aa_at(obs, mem, hx, hz, 28.8);
+            let aa_hover = count_enemy_aa_at(obs, mem, hx, hz, 31.8);
             if aa_hover >= aa_cap {
-                let (ax, az) = pick_safe_heli_hover(obs, mem, heli, tx, tz, 33.5, home_x, home_z, &claimed_hover_pts);
+                let (ax, az) = pick_safe_heli_hover(obs, mem, heli, tx, tz, 35.8, home_x, home_z, &claimed_hover_pts);
                 claimed_hover_pts.push((ax, az));
                 mem.push_move(obs, out_cmds, if aa_danger { CommandPriority::CriticalSurvival } else { CommandPriority::TacticalMicro }, heli, ax, az, 16, 2.5);
             } else if aa_danger || aa_hover >= 1 {
@@ -127,16 +127,16 @@ fn pick_safe_heli_hover(obs: &BotObservation<'_>, mem: &TacticalMemory, heli: &O
         for e in &obs.enemy_units {
             if e.kind == UnitKind::Infantry && !e.is_garrisoned() {
                 let de = dist_sq(cx, cz, e.x, e.z).sqrt();
-                if e.is_fortified() && de < 30.2 { score -= (30.5 - de) * 46.0; }
-                else if !e.is_moving() && !e.is_fortifying() && de < 29.5 { score -= (29.8 - de) * 32.0; }
-                else if (e.is_moving() || e.is_fortifying()) && de < 13.5 { score -= (14.0 - de) * 8.0; }
-            } else if e.kind == UnitKind::Helicopter && e.rocket_count > 0 && dist_sq(cx, cz, e.x, e.z) < 22.5 * 22.5 {
-                score -= (23.0 - dist_sq(cx, cz, e.x, e.z).sqrt()) * 30.0;
+                if e.is_fortified() && de < 33.2 { score -= (33.5 - de) * 46.0; }
+                else if !e.is_moving() && !e.is_fortifying() && de < 32.5 { score -= (32.8 - de) * 32.0; }
+                else if (e.is_moving() || e.is_fortifying()) && de < 15.0 { score -= (15.5 - de) * 8.0; }
+            } else if e.kind == UnitKind::Helicopter && e.rocket_count > 0 && dist_sq(cx, cz, e.x, e.z) < 30.8 * 30.8 {
+                score -= (31.2 - dist_sq(cx, cz, e.x, e.z).sqrt()) * 30.0;
             }
         }
         for &cid in mem.contested_civ_buildings.keys() {
             if let Some(c) = obs.civilian_buildings.iter().find(|b| b.id == cid) {
-                let (lim, de) = (30.2 + civ_extra_r(c), dist_sq(cx, cz, c.x, c.z).sqrt());
+                let (lim, de) = (33.2 + civ_extra_r(c), dist_sq(cx, cz, c.x, c.z).sqrt());
                 if de < lim { score -= (lim + 0.3 - de) * 46.0; }
             }
         }

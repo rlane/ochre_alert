@@ -14,7 +14,7 @@ claude -p "$(cat "$SCRATCH/r<N>_prep_prompt.md")" \
 Prompt contents (fill in `<N>`, `<N-1>`, `<N-2>`, `<PREV1_BOT>`, `<PREV1_COMMIT>`, `<PREV2_BOT>`, `<PREV2_COMMIT>`, `<MAX_APM>`, `<MASTER_CHANGES>`):
 
 ```markdown
-You are the Infrastructure Engineer & Neutral League Analyst preparing **Round <N>** of the Ochre Alert Competitive AI League (4-model field: `neon_high`, `carbon_med`, `sonnet_high`, `opus_med`).
+You are the Infrastructure Engineer & Neutral League Analyst preparing **Round <N>** of the Ochre Alert Competitive AI League (5-model field: `neon_high`, `carbon_med`, `helium_high`, `sonnet_high`, `opus_med`).
 
 Complete all tasks cleanly, verify tests pass with 0 warnings, and do NOT git commit (the coordinator will commit).
 
@@ -27,8 +27,8 @@ Complete all tasks cleanly, verify tests pass with 0 warnings, and do NOT git co
 
 ### Task 2: Verify Builds & Tests (0 warnings)
 Run:
-- `CARGO_INCREMENTAL=0 cargo test -p rts-ai --profile arena --no-default-features --features bot_neon_high,bot_carbon_med,bot_opus_med,bot_sonnet_high,hof_anchors all_competitors_obey_strict_fow_and_120_apm`
-- `CARGO_INCREMENTAL=0 cargo test -p rts-ai --profile arena --no-default-features --features bot_neon_high,bot_carbon_med,bot_opus_med,bot_sonnet_high,hof_anchors competitor`
+- `CARGO_INCREMENTAL=0 cargo test -p rts-ai --profile arena --no-default-features --features bot_neon_high,bot_carbon_med,bot_helium_high,bot_opus_med,bot_sonnet_high,hof_anchors all_competitors_obey_strict_fow_and_120_apm`
+- `CARGO_INCREMENTAL=0 cargo test -p rts-ai --profile arena --no-default-features --features bot_neon_high,bot_carbon_med,bot_helium_high,bot_opus_med,bot_sonnet_high,hof_anchors competitor`
 - `CARGO_INCREMENTAL=0 cargo test -p rts-arena --profile arena`
 - `CARGO_INCREMENTAL=0 cargo test -p rts-arena --profile arena --features hof_anchors,exploiters`
 
@@ -36,7 +36,7 @@ Run:
 Read ONLY `ai_arena/tournaments/round_<N-1>.md`, `round_<N-1>_1v1.md`, `round_<N-1>_2v2.md`, and `ai_arena/evolution/round_<N-1>/*.txt` (if present). Do NOT read competitor `.rs` strategy files — keep analysis strictly behavioral/telemetry-based.
 Include:
 - **Part 1:** Merged `master` changes (<MASTER_CHANGES>), current `<MAX_APM>` APM cap, new dual-HoF anchors (`hof:prev1` = `hof_r<N-1>_<short>` at `1900.0`, `hof:prev2` = `hof_r<N-2>_<short>`), and reminder to expose 6-8 tunable thresholds in `<bot>/genes.rs` for post-round genetic evolution (`scripts/evolve-round.sh`).
-- **Part 2:** Round <N-1> Combined + 1v1 + 2v2 standings, H2H tables, Round <N-1> genetic evolution reports (noting any `"At range limit"` genes), and concise behavioral post-mortems & Round <N> priorities for each of the 4 active bots.
+- **Part 2:** Round <N-1> Combined + 1v1 + 2v2 standings, H2H tables, Round <N-1> genetic evolution reports (noting any `"At range limit"` genes), and concise behavioral post-mortems & Round <N> priorities for each of the 5 active bots.
 - **Part 3:** Round <N> rules (`ARENA_ROUND=<N>`, **512-game eval budget** + 1 reserved free `final-check` paired gate; `drill`/`trace`/`test` FREE; `ab --suite screen` [16g] for fast paired hypothesis testing; `check`/`check2v2` vs `hof:prev1` + leader; `crate::geo` shared FoW-safe geometry helpers; `exp:rush`/`exp:urban`/`exp:greed` sparring exploiters in addition to tournament `exp:flanker`/`exp:ambush`/`hof:boss`; edit only `crates/rts-ai/src/competitors/<bot>/`; never hand-edit `genome.json` — bump `genome_epoch()` to reset evolved values after a rewrite; update `NOTES.md` <= 100 lines including a compact module/symbol map; keep code modular `< 4,500` lines / `< 750` lines per file, NO function over ~120 lines, prune dead branches, and keep the standard `## Module Map` (`- \`file.rs\` — purpose; key fns`, no line counts) at the top of `NOTES.md`; use targeted `rg -n` + ~100-line reads and batched multi-hunk `edit_file` calls; aim for `<= 25-30` turns; make SMALL edits (changed lines only, `edit_file` calls < ~8 KB — unless authorized for a clean-slate refactor round) and compact at ~200k tokens of context; 0 warnings; **must run `final-check` + `test` and `git commit`** in worktree).
 
 Update `ai_arena/current_leaders.env` (`CURRENT_ROUND=<N>`, `TOP1=bot:<r(N-1)_#1>`, `TOP2=bot:<r(N-1)_#2>`, `MAX_EVALS=8`, `MAX_GAMES=512`).
@@ -54,7 +54,7 @@ Write `$SCRATCH/r<N>_opus_prompt.md` and `$SCRATCH/r<N>_sonnet_prompt.md`:
 Keep worker prompts concise so workers save tokens by reading `round_<N>_brief.md` directly:
 
 ```markdown
-You are **Gemini <Model Display>** (`<bot_id>`), competing in **Round <N>** (4-model field: `neon_high`, `carbon_med`, `sonnet_high`, `opus_med`).
+You are **Gemini <Model Display>** (`<bot_id>`), competing in **Round <N>** (5-model field: `neon_high`, `carbon_med`, `helium_high`, `sonnet_high`, `opus_med`).
 
 Read first:
 1. `ai_arena/reports/round_<N>_brief.md` (game updates, Round <N-1> 1v1 + 2v2 results, evolution reports, and post-mortems)
@@ -77,7 +77,7 @@ Run `final-check` + `test` (0 warnings), `git commit` inside your worktree, and 
 ```markdown
 # Competitive Model League — Round <N> Combined Summary (`<MAX_APM> APM`, `suite=round:<N+1>`)
 
-Official Round <N> evaluated all 4 active competitors + dual Hall-of-Fame anchors (`<hof_prev1_id>` frozen at **`1900.0` Elo**, plus `<hof_prev2_id>`) after genetic constant evolution across **240 unseen-seed games**:
+Official Round <N> evaluated all 5 active competitors + dual Hall-of-Fame anchors (`<hof_prev1_id>` frozen at **`1900.0` Elo**, plus `<hof_prev2_id>`) after genetic constant evolution across unseen-seed games:
 - **1v1 (`120` games):** [round_<N>_1v1.md](round_<N>_1v1.md) (`--mode 1v1 --suite round:<N+1>`)
 - **2v2 (`120` games, single bot type per team):** [round_<N>_2v2.md](round_<N>_2v2.md) (`--mode 2v2 --suite round:<N+1>`)
 - **Genetic Evolution:** `ai_arena/evolution/round_<N>/`

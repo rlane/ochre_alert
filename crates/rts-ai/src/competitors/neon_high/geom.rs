@@ -3,6 +3,7 @@
 
 use rts_sim::types::{BuildingKind, FowState, TerrainCell, UnitKind};
 
+use crate::geo;
 use crate::observe::{BotObservation, ObservedBuilding};
 use crate::planner::is_valid_build_site_with_spacing;
 
@@ -10,74 +11,42 @@ pub type Pt = (f32, f32);
 
 #[inline]
 pub fn dist_sq(ax: f32, az: f32, bx: f32, bz: f32) -> f32 {
-    let dx = ax - bx;
-    let dz = az - bz;
+    let (dx, dz) = (ax - bx, az - bz);
     dx * dx + dz * dz
 }
-
 #[inline]
-pub fn dist(ax: f32, az: f32, bx: f32, bz: f32) -> f32 {
-    dist_sq(ax, az, bx, bz).sqrt()
-}
-
+pub fn dist(ax: f32, az: f32, bx: f32, bz: f32) -> f32 { dist_sq(ax, az, bx, bz).sqrt() }
 #[inline]
-pub fn clamp_map(obs: &BotObservation<'_>, x: f32, z: f32, margin: f32) -> Pt {
-    let mx = (obs.map_width as f32 - margin).max(margin);
-    let mz = (obs.map_height as f32 - margin).max(margin);
-    (x.clamp(margin, mx), z.clamp(margin, mz))
-}
-
+pub fn clamp_map(obs: &BotObservation<'_>, x: f32, z: f32, margin: f32) -> Pt { geo::clamp_map(obs, x, z, margin) }
 #[inline]
-pub fn lerp_pt(a: Pt, b: Pt, t: f32) -> Pt {
-    (a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t)
-}
-
+pub fn lerp_pt(a: Pt, b: Pt, t: f32) -> Pt { (a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t) }
 #[inline]
 pub fn step_toward(from: Pt, to: Pt, step: f32) -> Pt {
-    let dx = to.0 - from.0;
-    let dz = to.1 - from.1;
+    let (dx, dz) = (to.0 - from.0, to.1 - from.1);
     let d = dx.hypot(dz);
-    if d <= 1e-4 {
-        from
-    } else {
-        (from.0 + dx / d * step, from.1 + dz / d * step)
-    }
+    if d <= 1e-4 { from } else { (from.0 + dx / d * step, from.1 + dz / d * step) }
 }
-
 #[inline]
-pub fn angle_between(from: Pt, to: Pt) -> f32 {
-    (to.1 - from.1).atan2(to.0 - from.0)
-}
-
+pub fn angle_between(from: Pt, to: Pt) -> f32 { (to.1 - from.1).atan2(to.0 - from.0) }
 #[inline]
 pub fn wrap_angle(mut a: f32) -> f32 {
-    while a > std::f32::consts::PI {
-        a -= std::f32::consts::TAU;
-    }
-    while a < -std::f32::consts::PI {
-        a += std::f32::consts::TAU;
-    }
+    while a > std::f32::consts::PI { a -= std::f32::consts::TAU; }
+    while a < -std::f32::consts::PI { a += std::f32::consts::TAU; }
     a
 }
-
 /// Progress of `(x, z)` along `home -> enemy` axis (`0.0` = home, `0.5` = midline, `1.0` = enemy).
 #[inline]
 pub fn axis_progress(pt: Pt, home: Pt, enemy: Pt) -> f32 {
-    let dx = enemy.0 - home.0;
-    let dz = enemy.1 - home.1;
-    let span_sq = (dx * dx + dz * dz).max(1.0);
-    ((pt.0 - home.0) * dx + (pt.1 - home.1) * dz) / span_sq
+    let (dx, dz) = (enemy.0 - home.0, enemy.1 - home.1);
+    ((pt.0 - home.0) * dx + (pt.1 - home.1) * dz) / (dx * dx + dz * dz).max(1.0)
 }
-
 /// Height of terrain at world coordinates `(x, z)` (`1.0` = flat, up to `4.8` on hills).
 #[inline]
 pub fn height_at(obs: &BotObservation<'_>, x: f32, z: f32) -> f32 {
     let ix = (x.floor() as i32).clamp(0, obs.map_width as i32 - 1) as u32;
     let iz = (z.floor() as i32).clamp(0, obs.map_height as i32 - 1) as u32;
-    let idx = obs.terrain.index(ix, iz);
-    obs.terrain.heights.get(idx).copied().unwrap_or(1.0)
+    obs.terrain.heights.get(obs.terrain.index(ix, iz)).copied().unwrap_or(1.0)
 }
-
 /// Static terrain cell at world coordinates `(x, z)`.
 #[inline]
 pub fn cell_at(obs: &BotObservation<'_>, x: f32, z: f32) -> TerrainCell {
@@ -85,19 +54,9 @@ pub fn cell_at(obs: &BotObservation<'_>, x: f32, z: f32) -> TerrainCell {
     let iz = (z.floor() as i32).clamp(0, obs.map_height as i32 - 1) as u32;
     obs.terrain.cell_at(ix, iz)
 }
-
 /// Point rotated around `target` from the `target -> origin` ray by `angle_rad` at distance `radius`.
-pub fn flank_point(
-    obs: &BotObservation<'_>,
-    origin: Pt,
-    target: Pt,
-    angle_rad: f32,
-    radius: f32,
-) -> Pt {
-    let base_ang = (origin.1 - target.1).atan2(origin.0 - target.0);
-    let ang = base_ang + angle_rad;
-    let raw = clamp_map(obs, target.0 + ang.cos() * radius, target.1 + ang.sin() * radius, 8.0);
-    obs.find_nearest_fair_passable(UnitKind::Tank, raw.0, raw.1, 14)
+pub fn flank_point(obs: &BotObservation<'_>, origin: Pt, target: Pt, angle_rad: f32, radius: f32) -> Pt {
+    geo::flank_waypoint(obs, origin.0, origin.1, target.0, target.1, if angle_rad >= 0.0 { 1.0 } else { -1.0 }, angle_rad.abs(), radius)
 }
 
 /// Scores passability of a Tank route from `from` to `to` by sampling intermediate points.
@@ -135,152 +94,60 @@ pub fn best_flank_sign(
     if s_pos >= s_neg { 1.0 } else { -1.0 }
 }
 
-/// Counts how many of 8 compass rays of length `ray_len` from `(x, z)` cross water (`Water` / `river_sdf < 0.8`).
-/// Detects river islands and bridge bottlenecks so Tank formations stage on wide dry open ground!
+/// Counts how many of 8 compass rays of length `ray_len` from `(x, z)` cross water.
 pub fn water_choke_rays(obs: &BotObservation<'_>, x: f32, z: f32, ray_len: f32) -> f32 {
     const DIRS: [(f32, f32); 8] = [
-        (1.0, 0.0),
-        (0.707, 0.707),
-        (0.0, 1.0),
-        (-0.707, 0.707),
-        (-1.0, 0.0),
-        (-0.707, -0.707),
-        (0.0, -1.0),
-        (0.707, -0.707),
+        (1.0, 0.0), (0.707, 0.707), (0.0, 1.0), (-0.707, 0.707),
+        (-1.0, 0.0), (-0.707, -0.707), (0.0, -1.0), (0.707, -0.707),
     ];
     let has_sdf = obs.terrain.river_sdf.len() == obs.terrain.cells.len();
-    let mut blocked = 0.0_f32;
-    for (dx, dz) in DIRS {
-        let mut hit_water = false;
-        for step in [6.0_f32, 12.0, ray_len] {
-            let sx = (x + dx * step).clamp(1.0, obs.map_width as f32 - 2.0);
-            let sz = (z + dz * step).clamp(1.0, obs.map_height as f32 - 2.0);
-            let ix = sx as u32;
-            let iz = sz as u32;
-            let cell = obs.terrain.cell_at(ix, iz);
-            if cell == TerrainCell::Water
+    DIRS.iter().filter(|&&(dx, dz)| {
+        [6.0_f32, 12.0, ray_len].iter().any(|&step| {
+            let ix = (x + dx * step).clamp(1.0, obs.map_width as f32 - 2.0) as u32;
+            let iz = (z + dz * step).clamp(1.0, obs.map_height as f32 - 2.0) as u32;
+            obs.terrain.cell_at(ix, iz) == TerrainCell::Water
                 || (has_sdf && obs.terrain.river_sdf[obs.terrain.index(ix, iz)] < 0.8)
-            {
-                hit_water = true;
-                break;
-            }
-        }
-        if hit_water {
-            blocked += 1.0;
-        }
-    }
-    blocked
+        })
+    }).count() as f32
 }
 
-/// Searches around `(cx, cz)` for the best Tank holding position: passable, high ground,
-/// wide dry open frontage (avoiding river islands and narrow bridge bottlenecks!).
+/// Searches around `(cx, cz)` for the best Tank holding position using `crate::geo::best_tank_ground`.
 pub fn best_tank_ground(obs: &BotObservation<'_>, cx: f32, cz: f32, radius: i32) -> Pt {
-    let base = clamp_map(obs, cx, cz, 10.0);
-    let mut best = obs.find_nearest_fair_passable(UnitKind::Tank, base.0, base.1, 14);
-    let mut best_score = f32::NEG_INFINITY;
-
-    // Gentle water-choke avoidance inside the requested radius (avoids tiny island traps without
-    // pushing formations 28 tiles off-axis on open maps!).
-    let step = (radius / 4).max(2);
-    let bx = base.0.floor() as i32;
-    let bz = base.1.floor() as i32;
-    for dz in (-radius..=radius).step_by(step as usize) {
-        for dx in (-radius..=radius).step_by(step as usize) {
-            if dx * dx + dz * dz > radius * radius {
-                continue;
-            }
-            let x = (bx + dx) as f32 + 0.5;
-            let z = (bz + dz) as f32 + 0.5;
-            if x < 10.0
-                || z < 10.0
-                || x > obs.map_width as f32 - 10.0
-                || z > obs.map_height as f32 - 10.0
-            {
-                continue;
-            }
-            if !obs.is_fair_passable(UnitKind::Tank, x, z) {
-                continue;
-            }
-            let h = height_at(obs, x, z);
-            let mut open_n = 0.0_f32;
-            for (ox, oz) in [(5.0, 0.0), (-5.0, 0.0), (0.0, 5.0), (0.0, -5.0)] {
-                if obs.is_fair_passable(UnitKind::Tank, x + ox, z + oz) {
-                    open_n += 1.0;
-                }
-            }
-            let water_pen = water_choke_rays(obs, x, z, 18.0) * 1.6;
-            let d = ((dx * dx + dz * dz) as f32).sqrt();
-            let score = h * 3.2 + open_n * 1.4 - water_pen - d * 0.14;
-            if score > best_score {
-                best_score = score;
-                best = (x, z);
-            }
-        }
-    }
-    best
+    geo::best_tank_ground(obs, cx, cz, radius as f32)
 }
 
 /// Counts `Water` tiles crossed along the straight line from `from` to `to` (3-tile resolution).
 pub fn route_water_tiles(obs: &BotObservation<'_>, from: Pt, to: Pt) -> usize {
-    let d = dist(from.0, from.1, to.0, to.1);
-    let steps = ((d / 3.0).ceil() as usize).clamp(4, 64);
-    let mut hits = 0usize;
-    for s in 1..steps {
-        let t = s as f32 / steps as f32;
-        let (x, z) = lerp_pt(from, to, t);
-        if cell_at(obs, x, z) == TerrainCell::Water {
-            hits += 1;
-        }
-    }
-    hits
+    let steps = ((dist(from.0, from.1, to.0, to.1) / 3.0).ceil() as usize).clamp(4, 64);
+    (1..steps).filter(|&s| {
+        let (x, z) = lerp_pt(from, to, s as f32 / steps as f32);
+        cell_at(obs, x, z) == TerrainCell::Water
+    }).count()
 }
 
-/// Finds wide, dry open staging ground near `lerp(home, enemy, frac)` that avoids river-island
-/// death traps (`alpine_village`) while preserving high ground and a dry route back to `home`.
-pub fn best_dry_staging_ground(
-    obs: &BotObservation<'_>,
-    home: Pt,
-    enemy: Pt,
-    frac: f32,
-) -> Pt {
+/// Finds wide, dry open staging ground near `lerp(home, enemy, frac)` avoiding river-island traps.
+pub fn best_dry_staging_ground(obs: &BotObservation<'_>, home: Pt, enemy: Pt, frac: f32) -> Pt {
     let raw = lerp_pt(home, enemy, frac);
     let primary = best_tank_ground(obs, raw.0, raw.1, 10);
-    let primary_choke = water_choke_rays(obs, primary.0, primary.1, 24.0);
-    let primary_wet = route_water_tiles(obs, home, primary);
-    // Only trigger river-bank search for real river loops/crossings (never tiny farmland creeks!).
-    if primary_wet < 2 && primary_choke < 2.5 {
+    if route_water_tiles(obs, home, primary) < 2 && water_choke_rays(obs, primary.0, primary.1, 24.0) < 2.5 {
         return primary;
     }
-
-    let dx = enemy.0 - home.0;
-    let dz = enemy.1 - home.1;
+    let (dx, dz) = (enemy.0 - home.0, enemy.1 - home.1);
     let len = dx.hypot(dz).max(1.0);
     let perp = (-dz / len, dx / len);
-    let offsets: [(f32, f32); 9] = [
-        (frac, 0.0),
-        (frac - 0.07, 0.0),
-        (frac - 0.13, 0.0),
-        (frac, 28.0),
-        (frac, -28.0),
-        (frac - 0.06, 32.0),
-        (frac - 0.06, -32.0),
-        (frac - 0.05, 44.0),
-        (frac - 0.05, -44.0),
+    let offsets = [
+        (frac, 0.0), (frac - 0.06, 0.0), (frac - 0.12, 0.0), (frac - 0.04, 18.0),
+        (frac - 0.04, -18.0), (frac - 0.10, 22.0), (frac - 0.10, -22.0), (frac, 30.0), (frac, -30.0),
     ];
-
-    let mut best = primary;
-    let mut best_score = f32::NEG_INFINITY;
+    let (mut best, mut best_score) = (primary, f32::NEG_INFINITY);
     for (f, lat) in offsets {
-        let cf = f.clamp(0.32, 0.66);
-        let base = lerp_pt(home, enemy, cf);
+        let base = lerp_pt(home, enemy, f.clamp(0.30, 0.64));
         let probe = clamp_map(obs, base.0 + perp.0 * lat, base.1 + perp.1 * lat, 12.0);
         let pt = best_tank_ground(obs, probe.0, probe.1, 10);
         let choke = water_choke_rays(obs, pt.0, pt.1, 24.0);
-        let wet_pen = if route_water_tiles(obs, home, pt) >= 2 { 22.0 } else { 0.0 };
-        let r_home = route_passability(obs, home, pt);
-        let h = height_at(obs, pt.0, pt.1);
-        let prog = axis_progress(pt, home, enemy);
-        let score = r_home * 14.0 - wet_pen - choke * 3.8 + h * 2.4 + prog.min(0.54) * 18.0 - lat.abs() * 0.08;
+        let wet_pen = if route_water_tiles(obs, home, pt) >= 2 { 24.0 } else { 0.0 };
+        let score = route_passability(obs, home, pt) * 14.0 - wet_pen - choke * 3.8
+            + height_at(obs, pt.0, pt.1) * 2.4 + axis_progress(pt, home, enemy).min(0.54) * 18.0 - lat.abs() * 0.22;
         if score > best_score {
             best_score = score;
             best = pt;
@@ -289,155 +156,87 @@ pub fn best_dry_staging_ground(
     best
 }
 
-/// Finds the best stealth cover tile (`Forest` preferred: 3.2t detect; then `Crops`: 12t detect;
-/// biased toward high ground) near `(tx, tz)` for a `HoldFire` Infantry spotter.
+/// Finds the best ground stealth cover tile (`Forest` preferred, then `Crops`) near `(tx, tz)`.
 pub fn find_stealth_cover(obs: &BotObservation<'_>, tx: f32, tz: f32, search_r: i32) -> Pt {
     let base = clamp_map(obs, tx, tz, 6.0);
-    let bx = base.0.floor() as i32;
-    let bz = base.1.floor() as i32;
-    let mut best = obs.find_nearest_fair_passable(UnitKind::Infantry, base.0, base.1, 10);
-    let mut best_score = f32::NEG_INFINITY;
-
-    let step = if search_r > 14 { 2 } else { 1 };
-    for dz in (-search_r..=search_r).step_by(step) {
-        for dx in (-search_r..=search_r).step_by(step) {
-            if dx * dx + dz * dz > search_r * search_r {
-                continue;
+    if let Some(cover) = geo::find_nearest_stealth_cover(obs, base.0, base.1, search_r as f32) {
+        match cover {
+            geo::StealthCover::Forest(x, z) | geo::StealthCover::Crops(x, z) => {
+                if obs.is_fair_passable(UnitKind::Infantry, x, z) {
+                    return (x, z);
+                }
             }
-            let x = (bx + dx) as f32 + 0.5;
-            let z = (bz + dz) as f32 + 0.5;
-            if x < 6.0
-                || z < 6.0
-                || x > obs.map_width as f32 - 6.0
-                || z > obs.map_height as f32 - 6.0
-            {
-                continue;
-            }
-            let cell = cell_at(obs, x, z);
-            let cover_bonus = match cell {
-                TerrainCell::Forest => 18.0,
-                TerrainCell::Crops => 8.0,
-                TerrainCell::Open | TerrainCell::Road | TerrainCell::Bridge => 0.0,
-                _ => continue,
-            };
-            if !obs.is_fair_passable(UnitKind::Infantry, x, z) {
-                continue;
-            }
-            let h = height_at(obs, x, z);
-            let d = ((dx * dx + dz * dz) as f32).sqrt();
-            let score = cover_bonus + h * 2.5 - d * 0.65;
-            if score > best_score {
-                best_score = score;
-                best = (x, z);
-            }
+            geo::StealthCover::CivilianBuilding { .. } => {}
         }
     }
-    best
+    obs.find_nearest_fair_passable(UnitKind::Infantry, base.0, base.1, 10)
 }
 
 /// Returns true if any Forest tile exists within `radius` tiles of `(tx, tz)`.
 pub fn has_forest_near(obs: &BotObservation<'_>, tx: f32, tz: f32, radius: i32) -> bool {
-    let bx = (tx.floor() as i32).clamp(0, obs.map_width as i32 - 1);
-    let bz = (tz.floor() as i32).clamp(0, obs.map_height as i32 - 1);
-    for dz in (-radius..=radius).step_by(2) {
-        for dx in (-radius..=radius).step_by(2) {
-            if dx * dx + dz * dz > radius * radius {
-                continue;
-            }
-            let x = bx + dx;
-            let z = bz + dz;
-            if x >= 0 && z >= 0 && (x as u32) < obs.map_width && (z as u32) < obs.map_height {
-                if obs.terrain.cell_at(x as u32, z as u32) == TerrainCell::Forest {
-                    return true;
-                }
-            }
-        }
-    }
-    false
+    matches!(
+        geo::find_nearest_stealth_cover(obs, tx, tz, radius as f32),
+        Some(geo::StealthCover::Forest(_, _))
+    )
 }
 
-/// Finds a healthy, unoccupied civilian building near `(tx, tz)` for stealth spotting on urban maps
-/// where no Forests exist (`3.2t` detection + `+5%..+20%` extra vision!).
-pub fn find_urban_spotter_garrison<'a>(
-    obs: &'a BotObservation<'_>,
-    tx: f32,
-    tz: f32,
-    max_dist: f32,
-) -> Option<&'a ObservedBuilding> {
+/// Finds a healthy, unoccupied civilian building near `(tx, tz)` for stealth spotting on urban maps.
+pub fn find_urban_spotter_garrison<'a>(obs: &'a BotObservation<'_>, tx: f32, tz: f32, max_dist: f32) -> Option<&'a ObservedBuilding> {
     let max_sq = max_dist * max_dist;
-    obs.civilian_buildings
-        .iter()
-        .filter(|b| {
-            b.hp > b.max_hp * 0.55
-                && b.garrison_count == 0
-                && (b.team == obs.team_id || b.team == rts_sim::types::NEUTRAL_ID)
-                && dist_sq(b.x, b.z, tx, tz) <= max_sq
-        })
-        .min_by(|a, b| {
-            let sa = dist_sq(a.x, a.z, tx, tz) - a.max_hp * 0.03;
-            let sb = dist_sq(b.x, b.z, tx, tz) - b.max_hp * 0.03;
-            sa.total_cmp(&sb)
-        })
+    obs.civilian_buildings.iter()
+        .filter(|b| b.hp > b.max_hp * 0.55 && b.garrison_count == 0
+            && (b.team == obs.team_id || b.team == rts_sim::types::NEUTRAL_ID)
+            && dist_sq(b.x, b.z, tx, tz) <= max_sq)
+        .min_by(|a, b| (dist_sq(a.x, a.z, tx, tz) - a.max_hp * 0.03).total_cmp(&(dist_sq(b.x, b.z, tx, tz) - b.max_hp * 0.03)))
 }
 
-/// Finds a legal build site for `kind` near `anchor`, biased slightly toward `toward`
-/// and obeying exact `4x4` whole-tile / `5x5` half-tile alignment for tight placement.
-pub fn find_build_site(
-    obs: &BotObservation<'_>,
-    kind: BuildingKind,
-    anchor: Pt,
-    toward: Pt,
-    lateral_bias: Pt,
-) -> Option<Pt> {
-    let (fx, _) = kind.footprint();
-    // 5x5 Factory covers exact 5x5 tiles at half-tile center (x.5); 4x4 Barracks at whole tile (x.0).
-    let align = if fx % 2 == 1 { 0.5_f32 } else { 0.0_f32 };
-    let base_x = anchor.0.floor();
-    let base_z = anchor.1.floor();
+/// Finds a legal build site for `kind` near `anchor` obeying exact footprint alignment.
+pub fn find_build_site(obs: &BotObservation<'_>, kind: BuildingKind, anchor: Pt, toward: Pt, lateral_bias: Pt) -> Option<Pt> {
+    let mut ally_owners = 0u32;
+    for u in &obs.ally_units {
+        ally_owners |= 1u32 << (u.owner & 31);
+    }
+    if ally_owners.count_ones() >= 2 {
+        return geo::find_build_site(obs, kind, anchor.0, anchor.1, toward.0, toward.1, 120.0, 2.6)
+            .or_else(|| {
+                obs.my_units
+                    .iter()
+                    .find(|u| u.kind == UnitKind::Engineer)
+                    .and_then(|e| {
+                        geo::find_build_site(obs, kind, e.x, e.z, toward.0, toward.1, 140.0, 0.0)
+                    })
+            })
+            .or_else(|| {
+                geo::find_build_site(obs, kind, anchor.0, anchor.1, toward.0, toward.1, 200.0, 0.0)
+            });
+    }
     let dir_ang = angle_between(anchor, toward);
-
     for spacing in [2.6_f32, 1.5_f32, 0.5_f32] {
         let mut best: Option<(f32, Pt)> = None;
         for r in (2..=84).step_by(2) {
-            let rf = r as f32;
-            let samples = (12 + r).min(48);
+            let (rf, samples) = (r as f32, (12 + r).min(48));
             for s in 0..samples {
                 let ang = dir_ang + (s as f32) * std::f32::consts::TAU / (samples as f32);
-                let cx = (base_x + (ang.cos() * rf).round()) + align;
-                let cz = (base_z + (ang.sin() * rf).round()) + align;
-                if !is_valid_build_site_with_spacing(obs, kind, cx, cz, spacing) {
-                    continue;
-                }
-                let d_anchor = dist(cx, cz, anchor.0, anchor.1);
-                let d_toward = dist(cx, cz, toward.0, toward.1);
+                let (cx, cz) = geo::align_build_center(kind, anchor.0 + ang.cos() * rf, anchor.1 + ang.sin() * rf);
+                if !is_valid_build_site_with_spacing(obs, kind, cx, cz, spacing) { continue; }
                 let lat_pen = (cx - anchor.0) * lateral_bias.0 + (cz - anchor.1) * lateral_bias.1;
-                let score = d_anchor * 1.45 + d_toward * 0.12 - lat_pen * 0.35;
-                if best.is_none_or(|b| score < b.0) {
-                    best = Some((score, (cx, cz)));
-                }
+                let score = dist(cx, cz, anchor.0, anchor.1) * 1.45 + dist(cx, cz, toward.0, toward.1) * 0.12 - lat_pen * 0.35;
+                if best.is_none_or(|b| score < b.0) { best = Some((score, (cx, cz))); }
             }
-            if best.is_some() && r >= 12 {
-                break;
-            }
+            if best.is_some() && r >= 12 { break; }
         }
-        if let Some((_, pt)) = best {
-            return Some(pt);
-        }
+        if let Some((_, pt)) = best { return Some(pt); }
     }
     None
 }
 
 /// Checks if a point is currently live-visible to our team.
 #[inline]
-pub fn is_visible(obs: &BotObservation<'_>, x: f32, z: f32) -> bool {
-    obs.fow_at(x, z) == FowState::Visible
-}
+pub fn is_visible(obs: &BotObservation<'_>, x: f32, z: f32) -> bool { obs.fow_at(x, z) == FowState::Visible }
 
 /// Checks if a point is explored (Visible or Shroud) so support calls can target it.
 #[inline]
-pub fn is_explored(obs: &BotObservation<'_>, x: f32, z: f32) -> bool {
-    obs.fow_at(x, z) != FowState::Unexplored
-}
+pub fn is_explored(obs: &BotObservation<'_>, x: f32, z: f32) -> bool { obs.fow_at(x, z) != FowState::Unexplored }
 
 /// Picks the nearest `Unexplored` passable tile in our half of the map (`axis_progress <= 0.54`)
 /// belonging to `sector` (`0` = left/back-left, `1` = right/back-right, `2` = center/inner),

@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# Headless Antigravity CLI driver for Gemini-owned RTS AI competitors (`carbon_med`, `neon_high`).
+# Headless Antigravity CLI driver for Gemini-owned RTS AI competitors (`carbon_med`, `neon_high`, `helium_high`).
 # Mirrors scripts/run-claude-worker.sh (fresh/resume, isolated worktree, JSON log, saved conversation id).
 #
 # Usage:
 #   scripts/run-gemini-worker.sh <fresh|start|resume> <bot_id> <prompt_file_or_string> [extra agy args...]
-# Env overrides: CARBON_WORKTREE, NEON_WORKTREE, GEMINI_MODEL, GEMINI_EFFORT, GEMINI_TIMEOUT (e.g. 45m)
+# Env overrides: CARBON_WORKTREE, NEON_WORKTREE, HELIUM_WORKTREE, GEMINI_MODEL, GEMINI_EFFORT, GEMINI_TIMEOUT (e.g. 45m)
 # Launch detached from an agent shell:  setsid nohup scripts/run-gemini-worker.sh fresh neon_high p.md > log 2>&1 < /dev/null &
 set -euo pipefail
 [ "$#" -ge 3 ] || { echo "Usage: $0 <fresh|start|resume> <bot_id> <prompt_file_or_string> [extra agy args...]" >&2; exit 1; }
@@ -20,11 +20,13 @@ SESSION_FILE="$SESSION_DIR/${BOT_ID}.conversation_id"
 AGY_LOG="$SESSION_DIR/${BOT_ID}.agy.log"   # names the conversation id while agy runs (scripts/watch-workers.py)
 
 case "$BOT_ID" in
-  carbon_med) MODEL="${GEMINI_MODEL:-gemini-4-carbon-medium}"; EFFORT="${GEMINI_EFFORT:-medium}"
-              WORKTREE="${CARBON_WORKTREE:-${MAIN_REPO}-wt-carbon-med}"; BRANCH="r-carbon-med" ;;
-  neon_high)  MODEL="${GEMINI_MODEL:-gemini-4-neon-high}"; EFFORT="${GEMINI_EFFORT:-high}"
-              WORKTREE="${NEON_WORKTREE:-${MAIN_REPO}-wt-neon-high}"; BRANCH="r-neon-high" ;;
-  *) echo "Error: unsupported Gemini competitor '$BOT_ID' (expected carbon_med or neon_high)" >&2; exit 1 ;;
+  carbon_med)  MODEL="${GEMINI_MODEL:-gemini-4-carbon-medium}"; EFFORT="${GEMINI_EFFORT:-medium}"
+               WORKTREE="${CARBON_WORKTREE:-${MAIN_REPO}-wt-carbon-med}"; BRANCH="r-carbon-med" ;;
+  neon_high)   MODEL="${GEMINI_MODEL:-gemini-4-neon-high}"; EFFORT="${GEMINI_EFFORT:-high}"
+               WORKTREE="${NEON_WORKTREE:-${MAIN_REPO}-wt-neon-high}"; BRANCH="r-neon-high" ;;
+  helium_high) MODEL="${GEMINI_MODEL:-gemini-helium-high}"; EFFORT="${GEMINI_EFFORT:-high}"
+               WORKTREE="${HELIUM_WORKTREE:-${MAIN_REPO}-wt-helium-high}"; BRANCH="r-helium-high" ;;
+  *) echo "Error: unsupported Gemini competitor '$BOT_ID' (expected carbon_med, neon_high, or helium_high)" >&2; exit 1 ;;
 esac
 
 [ -d "$WORKTREE" ] || git -C "$MAIN_REPO" worktree add -B "$BRANCH" "$WORKTREE" HEAD
