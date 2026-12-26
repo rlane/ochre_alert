@@ -1,4 +1,4 @@
-//! Frozen gene table of `hof_r15_opus`; `genome.json` holds the values evolved for Round 15.
+//! Frozen gene table of `hof_r16_opus`; `genome.json` holds the values evolved for Round 16.
 //! Do not edit: changing a default would change how the anchor plays.
 
 crate::gene::genes! {
@@ -22,7 +22,7 @@ crate::gene::genes! {
         /// Edge over the estimated enemy army that a winning team needs to press on.
         press_margin: f32 = 1.6, 1.1..=2.4;
         /// Second of the match from which teams attack at even strength, to leave time to finish.
-        team_parity_sec: f32 = 780.0, 600.0..=960.0;
+        team_parity_sec: f32 = 850.0, 600.0..=1080.0;
         /// Own Tanks from which on credits for an artillery barrage are held back.
         chest_tanks: usize = 18, 4..=24;
         /// Most Tanks we build; the money beyond that goes into Infantry.

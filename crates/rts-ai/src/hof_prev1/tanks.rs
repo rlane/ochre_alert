@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use rts_sim::types::{PlayerCommand, UnitKind};
 
 use super::geom::*;
+use super::flank::{ally_lags, wing_point};
 use super::guns::storm_guns;
 use super::memory::TacticalMemory;
 use super::orders::{attack, formation, group_move, move_to};
@@ -349,9 +350,14 @@ fn advance(
         || obs.enemy_buildings.iter().any(|b| within(b, lead, 30.0));
     let left = dist(lead, target);
 
-    let mut regroup: Option<(f32, f32)> = None;
+    // Team waves split up on the way and close in from two sides, together.
+    let wing = wing_point(obs, mem, target).filter(|_| !contact);
+    let mut regroup = wing.filter(|w| (dist(lead, *w) > 14.0 && left > 60.0) || ally_lags(obs, target));
+    if regroup.is_some() {
+        mem.flanked = Some(obs.tick);
+    }
     let allies = || of_kind(&obs.ally_units, UnitKind::Tank).filter(|u| !u.is_docked());
-    if !contact && ally_attacks(obs, 280) && allies().count() >= 2 {
+    if !contact && wing.is_none() && ally_attacks(obs, 280) && allies().count() >= 2 {
         // Whoever is ahead waits for the teammate's marching armor.
         regroup = centroid(allies()).and_then(|a| {
             let gap = dist(lead, a);

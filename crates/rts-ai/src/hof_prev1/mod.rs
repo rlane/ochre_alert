@@ -1,13 +1,14 @@
-//! Frozen Hall-of-Fame anchor `hof:prev1` (`hof_r15_opus`): Round 15 #1 `opus_med` @ `531c875`.
+//! Frozen Hall-of-Fame anchor `hof:prev1` (`hof_r16_opus`): Round 16 #1 `opus_med` @ `dde1136`.
 //!
 //! Most recent winner: arena Elo is anchored on it at `1900.0`.
-//! This is the exact Round 15 tournament version (including its evolved genome, if any).
+//! This is the exact Round 16 tournament version (including its evolved genome, if any).
 //! It is frozen, so `rts-arena evolve` never tunes it. Do not edit.
 //! Gated behind the `hof_anchors` Cargo feature so routine worker builds stay fast.
 
 pub mod barrage;
 pub mod derricks;
 pub mod engineers;
+pub mod flank;
 pub mod genes;
 pub mod geom;
 pub mod guns;
@@ -116,11 +117,11 @@ impl EvolvableBot for Competitor {
 
 impl CompetitorBot for Competitor {
     fn id(&self) -> &'static str {
-        "hof_r15_opus"
+        "hof_r16_opus"
     }
 
     fn display_name(&self) -> &'static str {
-        "HoF Prev1 (R15 #1 opus_med)"
+        "HoF Prev1 (R16 #1 opus_med)"
     }
 
     fn player_id(&self) -> u8 {

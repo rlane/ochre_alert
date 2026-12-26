@@ -17,7 +17,9 @@ const DANGER: f32 = 24.0;
 
 /// Credits held back for the next barrage once the army is big enough to meet a gun line.
 pub fn war_chest(obs: &BotObservation<'_>, mem: &TacticalMemory, tanks: usize) -> f32 {
-    let saves = has_team(obs) && tanks >= mem.params.chest_tanks;
+    // One chest per team: two of them kept five Tanks out of the decisive battle.
+    let first = !obs.ally_units.iter().any(|u| u.owner < obs.player_id);
+    let saves = has_team(obs) && first && tanks >= mem.params.chest_tanks;
     if saves && obs.economy.artillery_cooldown_sec <= 15.0 { COST } else { 0.0 }
 }
 
