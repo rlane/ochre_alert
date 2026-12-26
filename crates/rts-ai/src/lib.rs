@@ -65,7 +65,7 @@ impl BotDifficulty {
 /// The round of `ai_arena/tournaments` that the order of [`BotProfile::ALL`], the ratings and the
 /// taglines are based on. A test fails when there is a newer round: read its report, then update all
 /// of them (`docs/WORKER_PLAYBOOK.md`, section 4).
-pub const TOURNAMENT_ROUND: u32 = 14;
+pub const TOURNAMENT_ROUND: u32 = 15;
 
 /// An AI that players can choose, offline (`rts-wasm`) and on a server (`rts-server`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, serde::Serialize, serde::Deserialize)]
@@ -137,10 +137,10 @@ impl BotProfile {
     /// Where it is strong and how it plays, from the report of [`TOURNAMENT_ROUND`].
     fn style(self) -> &'static str {
         match self {
-            Self::OpusMed => "Best Overall · Fast Factory and Massed Tanks",
-            Self::CarbonMed => "Better in 2v2 · Top Oil Income, Massed Tanks",
-            Self::NeonHigh => "Better in 1v1 · Slow Oil, Late Factory",
-            Self::SonnetHigh => "Easiest Opponent · Tank-Heavy, Late Factory",
+            Self::OpusMed => "Best Overall · Top 2v2 Oil, Massed Tanks",
+            Self::CarbonMed => "Best in 2v2 · Top 1v1 Oil, Massed Tanks",
+            Self::NeonHigh => "Better in 1v1 · Fast 1v1 Factory, Low Oil",
+            Self::SonnetHigh => "Easiest Opponent · Late Factory, High Losses",
         }
     }
 
@@ -153,10 +153,10 @@ impl BotProfile {
     /// Mean of the 1v1 and 2v2 ratings of [`TOURNAMENT_ROUND`].
     pub fn elo(self) -> u32 {
         match self {
-            Self::OpusMed => 1900,
-            Self::CarbonMed => 1864,
-            Self::NeonHigh => 1695,
-            Self::SonnetHigh => 1640,
+            Self::OpusMed => 1909,
+            Self::CarbonMed => 1858,
+            Self::NeonHigh => 1753,
+            Self::SonnetHigh => 1624,
         }
     }
 

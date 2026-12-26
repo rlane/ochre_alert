@@ -7,25 +7,25 @@ export const AI_CATALOG: readonly AiProfileInfo[] = [
   {
     id: 'opus_med',
     display_name: 'Opus Med',
-    tagline: 'R14 #1 · Best Overall · Fast Factory and Massed Tanks',
-    elo: 1900,
+    tagline: 'R15 #1 · Best Overall · Top 2v2 Oil, Massed Tanks',
+    elo: 1909,
   },
   {
     id: 'carbon_med',
     display_name: 'Carbon Med',
-    tagline: 'R14 #2 · Better in 2v2 · Top Oil Income, Massed Tanks',
-    elo: 1864,
+    tagline: 'R15 #2 · Best in 2v2 · Top 1v1 Oil, Massed Tanks',
+    elo: 1858,
   },
   {
     id: 'neon_high',
     display_name: 'Neon High',
-    tagline: 'R14 #3 · Better in 1v1 · Slow Oil, Late Factory',
-    elo: 1695,
+    tagline: 'R15 #3 · Better in 1v1 · Fast 1v1 Factory, Low Oil',
+    elo: 1753,
   },
   {
     id: 'sonnet_high',
     display_name: 'Sonnet High',
-    tagline: 'R14 #4 · Easiest Opponent · Tank-Heavy, Late Factory',
-    elo: 1640,
+    tagline: 'R15 #4 · Easiest Opponent · Late Factory, High Losses',
+    elo: 1624,
   },
 ];
