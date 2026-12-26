@@ -271,6 +271,8 @@ empty_rack_reload_mult = 0.8 # reload speed without them
 armor_front = 0.65           # damage taken from the front
 armor_side = 1.15
 armor_rear = 1.65
+reverse_max_dist = 12.0      # max waypoint distance behind a tank that it backs up instead of turning
+reverse_speed_mult = 0.4     # share of forward speed while reversing
 
 [helicopter]
 max_rockets = 12

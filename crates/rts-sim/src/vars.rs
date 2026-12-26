@@ -132,6 +132,8 @@ var_structs! {
         armor_front: f32,
         armor_side: f32,
         armor_rear: f32,
+        reverse_max_dist: f32,
+        reverse_speed_mult: f32,
     }
     HelicopterVars {
         max_rockets: u8,
@@ -512,7 +514,8 @@ pub(crate) fn limits(path: &str) -> (f64, f64) {
         | "fuze_radius"
         | "detect_radius"
         | "crops_detect_radius"
-        | "high_ground_vision" => (0.0, 100.0),
+        | "high_ground_vision"
+        | "reverse_max_dist" => (0.0, 100.0),
         "high_ground_range" => (0.0, 1.0),
         "scatter_visible" | "scatter_shroud" => (0.0, 400.0),
         "rocket_aim_degrees" | "gun_aim_degrees" => (0.0, 180.0),
@@ -538,6 +541,7 @@ pub(crate) fn limits(path: &str) -> (f64, f64) {
         | "crash_survivor_hp"
         | "factory_cost"
         | "under_fire_mult"
+        | "reverse_speed_mult"
         | "bullet_garrison_chance"
         | "blast_garrison_chance" => (0.0, 1.0),
         "move_slow" => (0.0, 0.95),

@@ -24,8 +24,31 @@ impl Steering<'_> {
         let keeps_facing = units.no_target_ticks[i] < 12
             && (kind == UnitKind::Infantry || (kind == UnitKind::Helicopter && !retreating));
 
+        // Short-range Tank reverse: when backing up <= `reverse_max_dist` to a waypoint behind
+        // the hull, drive in reverse at `reverse_speed_mult` speed instead of spinning 180° and
+        // exposing rear armor. Require both the direct goal direction and the obstacle-avoided
+        // steering direction to lie behind the hull so corner-rounding around walls never
+        // oscillates between forward and reverse.
+        let reverse_hull_target = wrap_angle(desired_heading + std::f32::consts::PI);
+        let reverse_error = wrap_angle(reverse_hull_target - self.hull).abs();
+        let goal_heading = cx.goal_dir_z.atan2(cx.goal_dir_x);
+        let goal_reverse_error =
+            wrap_angle(wrap_angle(goal_heading + std::f32::consts::PI) - self.hull).abs();
+        let reversing_tank = kind == UnitKind::Tank
+            && cx.is_move_like
+            && cx.vars.tank.reverse_max_dist > 0.0
+            && cx.vars.tank.reverse_speed_mult > 0.0
+            && cx.dist <= cx.vars.tank.reverse_max_dist
+            && reverse_error < 0.85
+            && goal_reverse_error < 0.78;
+
         // Vehicles turn on the spot before they set off or settle into a slot.
-        let error = wrap_angle(desired_heading - self.hull).abs();
+        let turn_target = if reversing_tank {
+            reverse_hull_target
+        } else {
+            desired_heading
+        };
+        let error = wrap_angle(turn_target - self.hull).abs();
         let is_slow = units.vel_x[i].hypot(units.vel_z[i]) <= 0.25;
         let pivots = match kind {
             UnitKind::Tank => error > 0.85 && (is_slow || cx.is_formation_slot || error > 1.9),
@@ -34,7 +57,7 @@ impl Steering<'_> {
         };
         if !keeps_facing {
             let boost = if pivots { 1.35 } else { 1.0 };
-            self.hull = turn_toward(self.hull, desired_heading, cx.stats.turn_rate * boost * dt);
+            self.hull = turn_toward(self.hull, turn_target, cx.stats.turn_rate * boost * dt);
         }
         if pivots {
             self.flags |= UNIT_FLAG_MOVING;
@@ -42,6 +65,8 @@ impl Steering<'_> {
         }
         let heading = if on_foot || keeps_facing {
             desired_heading
+        } else if reversing_tank {
+            wrap_angle(self.hull + std::f32::consts::PI)
         } else {
             self.hull
         };
@@ -58,7 +83,9 @@ impl Steering<'_> {
         }
 
         let mut speed = full_speed * self.throttle;
-        if kind == UnitKind::Helicopter {
+        if reversing_tank {
+            speed *= cx.vars.tank.reverse_speed_mult;
+        } else if kind == UnitKind::Helicopter {
             speed *= crate::combat::helicopter_strafe_speed_mult(heading, self.hull);
         }
         if cx.is_formation_slot {

@@ -247,12 +247,12 @@ impl World {
                                 )
                             });
                         if target_vis {
-                            52.0_f32
+                            (self.vars.weapons.tank_cannon.range - 2.0).max(20.0)
                         } else {
-                            27.0_f32
+                            (self.vars.units.tank.vision - 2.0).max(16.0)
                         }
                     }
-                    UnitKind::Helicopter => 14.0_f32,
+                    UnitKind::Helicopter => (self.vars.weapons.heli_gun.range - 7.0).max(12.0),
                     UnitKind::Infantry => {
                         let is_baz_target = self.buildings.index_of(target_id).is_some()
                             || self.units.index_of(target_id).is_some_and(|ti| {
@@ -262,9 +262,9 @@ impl World {
                                 )
                             });
                         if is_baz_target {
-                            22.5_f32
+                            (self.vars.weapons.bazooka.range - 3.5).max(16.0)
                         } else {
-                            12.5_f32
+                            (self.vars.weapons.rifle.range - 2.5).max(10.0)
                         }
                     }
                     UnitKind::Engineer => 2.5_f32,

@@ -861,6 +861,64 @@ fn anti_vibration_completely_boxed_in_unit_settles_with_zero_jitter_and_resumes_
 }
 
 #[test]
+fn tank_reverses_for_short_pullbacks_keeping_front_armor_forward_and_turns_for_long_moves() {
+    let mut w = new_open_arena();
+    let tank = w.spawn_match_unit(UnitKind::Tank, 0, 0, 120.0, 128.0, 0.0);
+    w.refresh_spatial_and_fow();
+
+    // 1. Short pullback (9 tiles directly behind, <= 12t reverse_max_dist) -> backs up keeping nose East!
+    w.apply_player_command(PlayerCommand::Move {
+        player_id: 0,
+        unit_ids: vec![tank],
+        x: 111.0,
+        z: 128.0,
+        shift_queue: false,
+    });
+    let mut max_speed = 0.0_f32;
+    for _ in 0..130 {
+        w.step();
+        let ti = w.units.index_of(tank).unwrap();
+        let spd = w.units.vel_x[ti].hypot(w.units.vel_z[ti]);
+        max_speed = max_speed.max(spd);
+        assert!(
+            crate::types::wrap_angle(w.units.hull_heading[ti]).abs() < 0.35,
+            "Tank reversing <= 12t must keep front armor facing East (0 rad), got {:.2}",
+            w.units.hull_heading[ti]
+        );
+    }
+    let ti = w.units.index_of(tank).unwrap();
+    assert!(
+        (w.units.pos_x[ti] - 111.0).abs() <= 1.7,
+        "Tank should reach short reverse waypoint (111, 128), ended at ({:.2}, {:.2})",
+        w.units.pos_x[ti],
+        w.units.pos_z[ti]
+    );
+    let expected_rev = defaults().units.tank.speed * defaults().tank.reverse_speed_mult;
+    assert!(
+        max_speed <= expected_rev + 0.3 && max_speed >= expected_rev * 0.7,
+        "Reverse speed should be ~{expected_rev:.2} t/s (40% forward), got {max_speed:.2}"
+    );
+
+    // 2. Long move behind the Tank (30 tiles > 12t) -> pivots around to drive forward at full speed!
+    w.apply_player_command(PlayerCommand::Move {
+        player_id: 0,
+        unit_ids: vec![tank],
+        x: 81.0,
+        z: 128.0,
+        shift_queue: false,
+    });
+    for _ in 0..45 {
+        w.step();
+    }
+    let ti = w.units.index_of(tank).unwrap();
+    assert!(
+        crate::types::wrap_angle(w.units.hull_heading[ti] - std::f32::consts::PI).abs() < 0.35,
+        "Tank ordered > 12t behind must turn around (PI rad), got {:.2}",
+        w.units.hull_heading[ti]
+    );
+}
+
+#[test]
 fn bugreport_tick33462_tank_paths_through_sparse_friendly_fortified_line() {
     // Exact tick-33462 geometry: sparse diagonal line of fortified friendly Infantry (~5.8-tile
     // spacing, plenty of room for a Tank to drive straight through!) + flanking friendly Tanks,
