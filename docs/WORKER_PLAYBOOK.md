@@ -20,6 +20,9 @@ WRAPPER="$(git rev-parse --show-toplevel)/scripts/arena-worker.sh"  # or <repo>/
 #    Prints Oil Derrick captures, building completions/deaths, unit bursts & periodic snapshots.
 "$WRAPPER" <bot_id> trace --a bot:<bot_id> --b bot:opus_med --seed 101 --interval 60
 
+# 1a. FREE 2-second micro-scenario drills (opening speed across 3 biomes, 10v10 tank concave, urban skirmish):
+"$WRAPPER" <bot_id> drill --b hof:prev1 --scenario all
+
 # 1b. Paired same-seed A/B test vs HEAD / prep_head (caches baseline across edits!):
 #     Reports paired delta, standard error, z-score, and per-opponent breakdown.
 "$WRAPPER" <bot_id> ab --suite screen --mode 1v1

@@ -22,6 +22,7 @@
 #   scripts/arena-worker.sh <bot_id> test
 #   scripts/arena-worker.sh <bot_id> build [--with bot1,bot2]
 #   scripts/arena-worker.sh <bot_id> trace [rts-arena trace args...]
+#   scripts/arena-worker.sh <bot_id> drill [--b <opp>] [--scenario all|opening_speed|tank_concave|urban_skirmish]  (FREE)
 #   scripts/arena-worker.sh <bot_id> ab [--ref <git-ref>] [--suite screen|check|mini] [--mode 1v1|2v2|both] [--opponents <s1,s2>]
 #   scripts/arena-worker.sh <bot_id> final-check [--ref <git-ref>]  (1 reserved free gate/round)
 #   scripts/arena-worker.sh <bot_id> check [--suite screen|check|mini]
@@ -43,7 +44,7 @@
 set -euo pipefail
 
 if [ "$#" -lt 2 ]; then
-  echo "Usage: $0 <bot_id> <test|build|trace|ab|final-check|check|check2v2|eval|league> [args...]" >&2
+  echo "Usage: $0 <bot_id> <test|build|trace|drill|ab|final-check|check|check2v2|eval|league> [args...]" >&2
   exit 1
 fi
 
@@ -353,6 +354,13 @@ case "$ACTION" in
       "$PRIVATE_BIN" trace "${EXTRA_ARGS[@]}"
     ) 9>"$COMPUTE_LOCK"
     ;;
+  drill)
+    (
+      flock -x 9
+      build_private_bin_locked
+      "$PRIVATE_BIN" drill --a "bot:${BOT_ID}" "${EXTRA_ARGS[@]}"
+    ) 9>"$COMPUTE_LOCK"
+    ;;
   ab)
     IFS=',' read -ra _opps <<< "$AB_OPPONENTS"
     _modes=1
@@ -412,7 +420,7 @@ case "$ACTION" in
     ) 9>"$COMPUTE_LOCK"
     ;;
   *)
-    echo "Unknown action '$ACTION'. Expected: test, build, trace, ab, final-check, check, check2v2, eval, or league" >&2
+    echo "Unknown action '$ACTION'. Expected: test, build, trace, drill, ab, final-check, check, check2v2, eval, or league" >&2
     exit 1
     ;;
 esac

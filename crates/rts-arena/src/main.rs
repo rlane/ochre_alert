@@ -2,6 +2,7 @@
 //! genome evolution for Ochre Alert (`rts-ai`).
 
 mod ab;
+mod drill;
 mod elo;
 mod evolve;
 mod policy;
@@ -18,6 +19,7 @@ use rts_sim::types::{MapId, SIM_TICK_HZ};
 use rts_sim::vars::defaults;
 
 use crate::ab::{compare_and_print, load_snapshot, run_snapshot, save_snapshot, AbMode};
+use crate::drill::{run_drills, DrillScenario};
 use crate::elo::run_league;
 use crate::evolve::bench::BenchConfig;
 use crate::evolve::{Entrant, EvolveConfig, Preset};
@@ -145,6 +147,21 @@ enum ArenaCommand {
         /// Exit with non-zero status if candidate regresses past `-z_threshold`
         #[arg(long, default_value_t = false)]
         fail_on_regression: bool,
+    },
+
+    /// Fast, free micro-scenario drills (3-min opening speed, 10v10 tank concave, urban skirmish)
+    Drill {
+        /// Side A bot spec
+        #[arg(long, value_name = "SPEC")]
+        a: String,
+
+        /// Opponent bot spec (defaults to mirror of `--a`)
+        #[arg(long, value_name = "SPEC")]
+        b: Option<String>,
+
+        /// Scenario selector (`all`, `opening_speed`, `tank_concave`, `urban_skirmish`)
+        #[arg(long, default_value = "all", value_parser = DrillScenario::parse)]
+        scenario: DrillScenario,
     },
 
     /// Trace a single match with chronological key events and periodic snapshots
@@ -454,6 +471,15 @@ fn main() {
                 );
             }
         }
+        ArenaCommand::Drill { a, b, scenario } => {
+            let spec_a = BotSpec::parse(&a).unwrap_or_else(|e| panic!("{e}"));
+            let spec_b = match b.as_deref() {
+                Some(bs) => BotSpec::parse(bs).unwrap_or_else(|e| panic!("{e}")),
+                None => spec_a.clone(),
+            };
+            run_drills(&spec_a, &spec_b, scenario);
+            println!("Elapsed wall time: {:.2}s", t0.elapsed().as_secs_f32());
+        }
         ArenaCommand::Trace {
             a,
             b,
@@ -658,6 +684,25 @@ mod tests {
                     max_mins: 15,
                     ..
                 },
+                ..
+            }
+        ));
+
+        assert!(matches!(
+            Cli::try_parse_from([
+                "rts-arena",
+                "drill",
+                "--a",
+                "bot:neon_high",
+                "--b",
+                "exp:urban",
+                "--scenario",
+                "tank_concave",
+            ])
+            .unwrap()
+            .command,
+            ArenaCommand::Drill {
+                scenario: DrillScenario::TankConcave,
                 ..
             }
         ));
