@@ -308,7 +308,7 @@ impl BotSpec {
                 .map_err(|e| format!("Failed to read genome {source}: {e}"))?;
             GenomeFile::parse(&raw)
                 .map_err(|e| format!("{source}: {e}"))?
-                .genome(id.genes())
+                .genome_for_epoch(id.genes(), id.genome_epoch())
         };
         Ok(Self::Evolved {
             id,
