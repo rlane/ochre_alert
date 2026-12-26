@@ -2,7 +2,7 @@
 //! out of the fog by anyone who brings a spotter. Two dug-in Infantry ahead of the Tank line see
 //! the attackers first and let our cannons open fire at full range.
 //!
-//! Four more soldiers hide at the midline as outposts: they warn us early, and a few cheap units
+//! Four more soldiers (eight in teams) hide at the midline as outposts: they warn us early, and a few cheap units
 //! standing there all game hold the forward ground while the Tanks wait at home.
 
 use rts_sim::types::{PlayerCommand, TerrainCell, UnitKind};
@@ -20,8 +20,9 @@ const REPLACE_TICKS: u32 = 300;
 const OUTPOST_TICKS: u32 = 900;
 /// Slots below this number are pickets, the others outposts.
 const PICKETS: usize = 2;
-/// Pickets and outposts together.
-pub const SLOTS: usize = 6;
+/// Pickets and outposts together, in teams and for a lone player, whose army itself creeps forward.
+const SOLO_SLOTS: usize = 6;
+pub const SLOTS: usize = 10;
 /// How far along the line between the bases the outposts stand.
 const OUTPOST_AT: f32 = 0.53;
 /// How far from its post an outpost looks for a hiding place.
@@ -71,11 +72,12 @@ pub fn micro_pickets(obs: &BotObservation<'_>, mem: &mut TacticalMemory, out: &m
     let second = obs.ally_units.iter().any(|u| u.owner < obs.player_id);
     let (inner, gap) = if has_team(obs) { (if second { 40.0 } else { 18.0 }, 44.0) } else { (18.0, 26.0) };
 
-    for slot in 0..SLOTS {
+    for slot in 0..if has_team(obs) { SLOTS } else { SOLO_SLOTS } {
         let side = if slot == 0 { SPREAD } else { -SPREAD };
         let outpost = slot >= PICKETS;
         let post = if outpost {
-            let outer = inner + if slot >= PICKETS + 2 { gap } else { 0.0 };
+            // The second four stand between and beyond the first four.
+            let outer = inner + gap * [0.0, 1.0, 0.5, 1.5][(slot - PICKETS) / 2];
             let (side, ahead) = (if slot % 2 == 0 { outer } else { -outer }, d * OUTPOST_AT);
             let at = (home.0 + ux * ahead - uz * side, home.1 + uz * ahead + ux * side);
             *mem.pickets[slot].cover.get_or_insert_with(|| hiding_place(obs, home, foe, clamp_map(obs, at, 6.0)))

@@ -30,6 +30,10 @@ pub struct Mind {
     centered: bool,
     /// Tick of the last march around the side.
     flanked: u32,
+    /// A lone player's waiting army has moved up.
+    creeping: bool,
+    /// Tick of the last look at a parked enemy army.
+    spied: u32,
 }
 
 impl Mind {
@@ -43,6 +47,8 @@ impl Mind {
             charged: 0,
             centered: false,
             flanked: 0,
+            creeping: false,
+            spied: 0,
         }
     }
 
@@ -76,6 +82,18 @@ impl Mind {
                 shifts.push(Draft::new("two_fronts", format!("own {tanks} tanks, {other} from another side")));
             }
             self.flanked = self.flanked.max(tick);
+        }
+        if let Some(tick) = mem.siege_seen {
+            if self.spied == 0 || tick > self.spied + 1200 {
+                let theirs = obs.enemy_units.iter().filter(|u| u.kind == UnitKind::Tank).count();
+                shifts.push(Draft::new("spy_in_place", format!("{theirs} parked tanks in view, saving for artillery")));
+            }
+            self.spied = self.spied.max(tick);
+        }
+        if mem.creeping && !self.creeping {
+            self.creeping = true;
+            let tanks = obs.my_units.iter().filter(|u| u.kind == UnitKind::Tank).count();
+            shifts.push(Draft::new("creep_forward", format!("own {tanks} tanks, still waiting, holding ground")));
         }
         if mem.forward && !self.centered {
             self.centered = true;
@@ -193,6 +211,14 @@ const LINES: Script = &[
             "I weighed the ethics of artillery. Then I weighed the target. Firing.",
             "Calling artillery. The argument from a great height.",
             "A thousand credits to make one point. I do hope it lands.",
+    ]),
+    ("creep_forward", &[
+            "We shall wait, but closer. Patience need not mean staying home.",
+            "A few steps forward. The ground was empty, and I do dislike waste.",
+    ]),
+    ("spy_in_place", &[
+            "One of us hides where they sleep. I envy his certainty.",
+            "Our lookout can see them all. They have not thought to look at the trees.",
     ]),
     ("smoke", &[
             "Smoke out. Let us all share my uncertainty for a moment.",

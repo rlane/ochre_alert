@@ -15,6 +15,8 @@ use crate::planner::is_valid_build_site;
 const INF_CAP_RATIO: f32 = 0.42;
 /// Own Infantry above which spare credits wait for Tanks instead.
 const INF_SCREEN: usize = 10;
+/// The same in teams, whose outposts alone hold the forward ground.
+const TEAM_SCREEN: usize = 14;
 /// Most Tanks we build; the money beyond that goes into Infantry.
 const TANK_CAP: usize = 32;
 /// Enemies this close to one of our buildings count as attackers.
@@ -152,7 +154,7 @@ pub fn plan_production(
     let mut c = Census::take(obs, mem, unit_cap - used);
     let saving = tech_savings(obs, &c, credits, full_tech);
     let avail = if c.serious_attack { credits } else { (credits - saving).max(0.0) };
-    let chest = war_chest(obs, c.tanks);
+    let chest = war_chest(obs, mem, c.tanks);
     let mut purse = Purse { budget: (credits - chest).max(0.0), avail: (avail - chest).max(0.0) };
     let reserve = queue_heavy(obs, &mut c, &mut purse, saving, full_tech, out);
 
@@ -167,7 +169,7 @@ pub fn plan_production(
         purse.avail = (purse.avail - reserve).max(0.0);
     }
     let desired_engs = desired_engineers(obs, mem, &c, full_tech);
-    let max_inf = max_infantry(obs, mem, &c, credits, full_tech);
+    let max_inf = max_infantry(obs, mem, &c, credits - chest, full_tech);
     queue_barracks(obs, mem, &mut c, &mut purse, (desired_engs, max_inf, full_tech), out);
 }
 
@@ -271,7 +273,7 @@ fn max_infantry(
     // With a Factory up, Infantry past the screen only soak up Tank money (Bazooka crews against
     // air excepted); a real float may still be spent on them.
     if c.has_factory && !c.serious_attack && credits < 900.0 {
-        max_inf.min(INF_SCREEN + c.enemy_helis * 2)
+        max_inf.min(if has_team(obs) { TEAM_SCREEN } else { INF_SCREEN } + c.enemy_helis * 2)
     } else {
         max_inf
     }

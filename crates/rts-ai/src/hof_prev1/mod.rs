@@ -1,7 +1,7 @@
-//! Frozen Hall-of-Fame anchor `hof:prev1` (`hof_r17_opus`): Round 17 #1 `opus_med` @ `5ec3093`.
+//! Frozen Hall-of-Fame anchor `hof:prev1` (`hof_r18_opus`): Round 18 #1 `opus_med` @ `96b99ee`.
 //!
 //! Most recent winner: arena Elo is anchored on it at `1900.0`.
-//! This is the exact Round 17 tournament version (including its evolved genome, if any).
+//! This is the exact Round 18 tournament version (including its evolved genome, if any).
 //! It is frozen, so `rts-arena evolve` never tunes it. Do not edit.
 //! Gated behind the `hof_anchors` Cargo feature so routine worker builds stay fast.
 
@@ -18,6 +18,7 @@ pub mod orders;
 pub mod pickets;
 pub mod planner;
 pub mod scout;
+pub mod spy;
 pub mod support;
 pub mod tanks;
 pub mod targets;
@@ -117,11 +118,11 @@ impl EvolvableBot for Competitor {
 
 impl CompetitorBot for Competitor {
     fn id(&self) -> &'static str {
-        "hof_r17_opus"
+        "hof_r18_opus"
     }
 
     fn display_name(&self) -> &'static str {
-        "HoF Prev1 (R17 #1 opus_med)"
+        "HoF Prev1 (R18 #1 opus_med)"
     }
 
     fn player_id(&self) -> u8 {
@@ -158,11 +159,12 @@ impl CompetitorBot for Competitor {
         let mut cmds = Vec::new();
         let full_tech = self.difficulty != BotDifficulty::Easy;
         let mut credits = obs.economy.credits.max(0.0);
-        credits -= barrage::call_barrage(obs, &mut cmds);
+        credits -= barrage::call_barrage(obs, mem, &mut cmds);
         planner::plan_production(obs, mem, credits, full_tech, &mut cmds);
         engineers::micro_engineers(obs, mem, credits, full_tech, &mut cmds);
         scout::scout_home_half(obs, mem, &mut cmds);
         pickets::micro_pickets(obs, mem, &mut cmds);
+        spy::micro_spy(obs, mem, &mut cmds);
         infantry::micro_infantry(obs, mem, &mut cmds);
         tanks::micro_tanks(obs, mem, &mut cmds);
         waves::ping_wave(obs, mem, &mut cmds);
