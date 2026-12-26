@@ -26,7 +26,7 @@ crate::gene::genes! {
         /// Tank HP fraction below which damaged Tanks dock at Factory for 70 HP/s repair.
         dock_hp_frac: f32 = 0.52, 0.28..=0.70;
         /// Minimum healthy Tanks before detaching a 2-3 Tank + 1 Eng Derrick raid squad.
-        raid_min_tanks: usize = 9, 5..=20;
+        raid_min_tanks: usize = 7, 5..=20;
         /// Minimum stationary enemy cluster credit value to call ArtilleryCall.
         arty_min_value: f32 = 1100.0, 600.0..=2000.0;
     }

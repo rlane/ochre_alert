@@ -16,7 +16,7 @@ use crate::observe::{BotObservation, ObservedUnit};
 use super::genes::Params;
 use super::geom::{
     angle_between, best_dry_staging_ground, best_flank_sign, best_tank_ground, dist, dist_sq,
-    flank_point, lerp_pt, route_water_tiles, step_toward, tank_centroid,
+    flank_point, lerp_pt, route_water_tiles, step_toward, tank_centroid, water_choke_rays,
 };
 use super::macro_plan::CmdList;
 use super::state::{Memory, StrategyMode};
@@ -93,7 +93,7 @@ pub fn micro_tanks(
         }
     }
     if mem.mode == StrategyMode::Regroup {
-        let fallback_frac = (mem.hold_frac - 0.14).clamp(0.28, 0.44);
+        let fallback_frac = (mem.hold_frac - 0.14).clamp(0.28, 0.38);
         let ground = best_dry_staging_ground(obs, home, enemy, fallback_frac);
         let facing = angle_between(ground, enemy);
         issue_tank_formation(obs, mem, &combat_tanks, ground, facing, 5.2, false, true, cmds);
@@ -266,7 +266,7 @@ fn micro_factory_docking(
                 .enemy_units
                 .iter()
                 .any(|e| e.kind == UnitKind::Tank && dist_sq(e.x, e.z, t.x, t.z) < 48.0 * 48.0);
-            !under_close_fire || t.hp < t.max_hp * 0.36
+            !under_close_fire || t.hp < t.max_hp * 0.28
         })
         .collect();
     wounded.sort_by(|a, b| a.hp.total_cmp(&b.hp));
@@ -454,7 +454,14 @@ fn micro_creep_staging(
             .filter(|u| u.kind == UnitKind::Tank && !u.is_docked())
             .count();
     let small_map = obs.map_width <= 192;
-    let eff_hold_frac = if team_tanks_n < if mem.is_team_mode { 8 } else { 4 } {
+    let rebuilding_behind = mem.exited_opening
+        && (team_tanks_n <= if mem.is_team_mode { 5 } else { 2 }
+            || (mem.my_tanks_lost_recent >= 2.5
+                && (team_tanks_n as f32) < mem.est_enemy_tanks * 0.55
+                && team_tanks_n < if mem.is_team_mode { 10 } else { 5 }));
+    let eff_hold_frac = if rebuilding_behind {
+        0.30
+    } else if team_tanks_n < if mem.is_team_mode { 8 } else { 4 } {
         0.34
     } else if team_tanks_n < if mem.is_team_mode { 14 } else { 7 } {
         if small_map { 0.43 } else { 0.47 }
@@ -494,25 +501,35 @@ fn micro_creep_staging(
     let perp = (-dz / len, dx / len);
 
     if mem.is_team_mode {
-        // In 2v2, stand side-by-side +-16t on the EXACT SAME dry bank -> wide clean concave with low FF!
-        let offset = if mem.teammate_rank % 2 == 0 { 16.0 } else { -16.0 };
-        let ground = best_tank_ground(
-            obs,
-            shared_ground.0 + perp.0 * offset,
-            shared_ground.1 + perp.1 * offset,
-            9,
-        );
+        // In 2v2, stand strictly SIDE-BY-SIDE on the same dry bank (never front-to-back!) so
+        // lines of fire stay clean with minimal friendly fire!
+        let sign = if mem.teammate_rank % 2 == 0 { 1.0 } else { -1.0 };
+        let mut ground = shared_ground;
+        for lat in [16.0_f32, 12.0, 8.0] {
+            let cand = best_tank_ground(
+                obs,
+                shared_ground.0 + perp.0 * sign * lat,
+                shared_ground.1 + perp.1 * sign * lat,
+                8,
+            );
+            ground = cand;
+            if route_water_tiles(obs, shared_ground, cand) == 0
+                && water_choke_rays(obs, cand.0, cand.1, 16.0) < 2.5
+            {
+                break;
+            }
+        }
         let facing = angle_between(ground, anchor_enemy);
         issue_tank_formation(obs, mem, combat_tanks, ground, facing, 5.4, false, false, cmds);
         issue_focus_fire(obs, mem, combat_tanks, true, cmds);
     } else if combat_tanks.len() >= 9 && params.flank_share > 0.12 {
-        // PROACTIVE STANDING FLANK WING (1v1): pre-position ~35% Hammer wing 34t laterally + 8t
-        // forward BEFORE the big t=450-600s battle so we get stationary L-shaped crossfire!
-        let sign = best_flank_sign(obs, shared_ground, enemy, params.flank_angle, 40.0, mem.flank_sign);
+        // PROACTIVE STANDING FLANK WING (1v1): pre-position ~35% Hammer wing 24t laterally + 6t
+        // forward so Anvil & Hammer stay within mutual 54t support range while creating crossfire!
+        let sign = best_flank_sign(obs, shared_ground, enemy, params.flank_angle, 36.0, mem.flank_sign);
         mem.flank_sign = sign;
         let wing_raw = (
-            shared_ground.0 + perp.0 * sign * 34.0 + fwd.0 * 8.0,
-            shared_ground.1 + perp.1 * sign * 34.0 + fwd.1 * 8.0,
+            shared_ground.0 + perp.0 * sign * 24.0 + fwd.0 * 6.0,
+            shared_ground.1 + perp.1 * sign * 24.0 + fwd.1 * 6.0,
         );
         let wing_ground = best_tank_ground(obs, wing_raw.0, wing_raw.1, 8);
         // On heavy river maps, keep Hammer on the same bank (don't isolate 4 Tanks across water!).

@@ -351,7 +351,7 @@ pub fn issue_focus_fire(
         }
     }
 
-    let best_bldg = obs
+    let best_prod = obs
         .enemy_buildings
         .iter()
         .filter(|b| b.kind.is_production() && dist_sq(b.x, b.z, cx, cz) <= 52.0 * 52.0)
@@ -361,6 +361,30 @@ pub fn issue_focus_fire(
             (a.hp + pa).total_cmp(&(b.hp + pb))
         })
         .map(|b| (85.0_f32, b.id, (b.x, b.z)));
+
+    // Also shell enemy-garrisoned Civilian Buildings (1.45x siege damage ejects urban ambushers!).
+    let best_gar = obs
+        .civilian_buildings
+        .iter()
+        .filter(|b| {
+            b.team != obs.team_id
+                && b.team != NEUTRAL_ID
+                && b.garrison_count > 0
+                && dist_sq(b.x, b.z, cx, cz) <= 52.5 * 52.5
+        })
+        .max_by(|a, b| {
+            let sa = 92.0 + (a.garrison_count as f32) * 10.0 - a.hp * 0.012;
+            let sb = 92.0 + (b.garrison_count as f32) * 10.0 - b.hp * 0.012;
+            sa.total_cmp(&sb)
+        })
+        .map(|b| (92.0 + (b.garrison_count as f32) * 10.0, b.id, (b.x, b.z)));
+
+    let best_bldg = match (best_prod, best_gar) {
+        (Some(p), Some(g)) => Some(if p.0 >= g.0 { p } else { g }),
+        (Some(p), None) => Some(p),
+        (None, Some(g)) => Some(g),
+        (None, None) => None,
+    };
 
     let chosen = best_tank
         .or_else(|| match (best_soft, best_bldg) {

@@ -56,12 +56,24 @@ Baseline (R17 code): vs `hof:prev1` ~44% (mean of the three map scores), vs `hof
 - Before this, team games almost never attacked: each bot needed 20 own Tanks and tops out near 18.
 - Factory timing untouched (197 s here, against `neon_high`'s 218 s on the same maps).
 
-## Next (Round 20)
-- `exp:ambush` 2v2 is still the hole: 63-65% of Tank damage taken is side/rear (theirs 49%), and we
-  train ~19 Engineers to their ~32. Look at how the reserve turns to meet intruders (`control` with
-  `defending`, `regroup_until` moves) and at keeping rear armor away from them.
-- Artillery or smoke as the sink at supply cap; long-range eyes before any fall-back rule.
-- 1v1 ideas not yet measured: `SOLO_SCREEN` 12; scrap collection (boss gets 1800 cr to our 1000).
+## Round 20 (8/8 evals used; `mini`, 64 games, cumulative steps)
+| Step | 1v1 vs `opus_med` | 2v2 vs prev1 (`neon_high`) | 1v1 vs `hof:boss` |
+| :--- | :---: | :---: | :---: |
+| R19 code | 34.3% (25 timeouts) | 44.4% | - |
+| Waiting Infantry screen fortifies at its post | 37.0% | - | - |
+| Attack at 22+ Tanks when theirs seen are <= 1/3 (team: 36+) | 47.5% (3 timeouts) | **51.6%** (with fortify) | - |
+| `SOLO_SCREEN` 8 -> 6 | **51.2%** | not affected | 44.8% |
+- The old attack rule needed 5 enemy Tanks in view at once, so a beaten enemy was never finished:
+  36 Tanks idled until the time limit against an opponent with no army.
+- 2v2 units lost 214 -> 174, Infantry trained 151 -> 120 (measured with both team changes together).
+- The boss score has no baseline: a ninth eval (`SOLO_SCREEN` 8 vs boss) was refused.
+
+## Next (Round 21)
+- Exploiters: one trace each (seed 101) still shows 55-69% of our Tank damage from side/rear.
+  Look at how the waiting line turns toward an intruder.
+- 2v2 `TEAM_SCREEN` 9 was tuned before the screen dug in; try 7-8.
+- Scrap: `opus_med` and `neon_high` collect ~40% more than we do.
+- Fall back when their recently seen Tanks outnumber ours by 4+ (not measured this round).
 
 ## Older findings (R6-R16)
 - Flank sweepers replaced without limit cost ~50 Infantry a game; now 3 losses with growing delay.

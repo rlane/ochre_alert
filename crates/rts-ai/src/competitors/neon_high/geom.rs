@@ -525,15 +525,18 @@ pub fn local_power(obs: &BotObservation<'_>, cx: f32, cz: f32, radius: f32, frie
         }
         let hp_frac = (u.hp / u.max_hp.max(1.0)).clamp(0.15, 1.0);
         match u.kind {
-            UnitKind::Tank => 4.0 * hp_frac,
+            UnitKind::Tank => 4.2 * hp_frac,
             UnitKind::Helicopter => 4.5 * hp_frac,
             UnitKind::Infantry => {
-                let cov = if u.is_fortified() || u.is_garrisoned() {
-                    1.25
+                // Keep HoldFire spotters low-weight so they don't mask real Tank deficits,
+                // while valuing active fortified/garrisoned Bazooka screens accurately.
+                if u.is_hold_fire() {
+                    0.35 * hp_frac
+                } else if u.is_fortified() || u.is_garrisoned() {
+                    1.20 * hp_frac
                 } else {
-                    0.85
-                };
-                cov * hp_frac
+                    0.80 * hp_frac
+                }
             }
             UnitKind::Engineer => 0.0,
         }

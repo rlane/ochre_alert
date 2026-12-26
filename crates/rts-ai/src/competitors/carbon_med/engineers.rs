@@ -7,7 +7,7 @@ use crate::observe::{BotObservation, ObservedBuilding, ObservedUnit};
 
 use super::memory::TacticalMemory;
 use super::orders::{PendingBuild, PrioritizedCmd, ORDER_WORK};
-use super::placement::{desired_next_building, find_build_site_with_fallback, TechFocus};
+use super::placement::{desired_next_building, find_build_site_with_fallback, team_role_info, TechFocus};
 use super::recon::{clamp_map, dist_sq, has_complete_t2, opp_base, pick_own_half_fow_frontier, step_clamped, vanguard_tank_centroid};
 
 /// Checks whether a point is outside enemy rifle/bazooka threat and screened from enemy Tank cannons.
@@ -54,9 +54,21 @@ fn handle_survival_and_base_builds(obs: &BotObservation<'_>, mem: &TacticalMemor
         let tank_crush = obs.enemy_units.iter().any(|e| e.kind == UnitKind::Tank && dist_sq(e.x, e.z, eng.x, eng.z) < 10.5 * 10.5);
         let near_own_bldg = dist_sq(eng.x, eng.z, home_x, home_z) <= 19.0 * 19.0 || obs.my_buildings.iter().any(|b| dist_sq(eng.x, eng.z, b.x, b.z) <= 16.0 * 16.0);
         let crit_finishing = eng.is_working() && obs.my_buildings.iter().any(|b| ((!b.is_complete() && b.build_progress >= 0.72) || (b.is_complete() && b.hp < b.max_hp * 0.35)) && dist_sq(eng.x, eng.z, b.x, b.z) < 7.5 * 7.5);
+        let eng_hit = mem.last_hit_tick.get(&eng.id).is_some_and(|&t| obs.tick.saturating_sub(t) <= 80);
+        let screened_from = |ex: f32, ez: f32| -> bool {
+            let de = dist_sq(ex, ez, eng.x, eng.z).sqrt();
+            !eng_hit && de >= 40.5 && obs.my_units.iter().chain(obs.ally_units.iter()).filter(|t| {
+                t.kind == UnitKind::Tank && !t.is_docked() && t.hp > t.max_hp * 0.52 && dist_sq(t.x, t.z, ex, ez).sqrt() + 9.0 < de
+            }).count() >= 2
+        };
         let fire_danger = !near_own_bldg && (obs.enemy_units.iter().any(|e| match e.kind {
-            UnitKind::Tank => dist_sq(e.x, e.z, eng.x, eng.z) < 55.5 * 55.5, UnitKind::Engineer => false, _ => dist_sq(e.x, e.z, eng.x, eng.z) < 22.5 * 22.5,
-        }) || mem.pending_noises.iter().any(|n| dist_sq(n.x, n.z, eng.x, eng.z) < (if n.kind == ProjectileKind::TankShell { 56.0_f32 } else { 21.0 }).powi(2)));
+            UnitKind::Tank => dist_sq(e.x, e.z, eng.x, eng.z) < 55.5 * 55.5 && !screened_from(e.x, e.z),
+            UnitKind::Engineer => false,
+            _ => dist_sq(e.x, e.z, eng.x, eng.z) < 22.0 * 22.0,
+        }) || mem.pending_noises.iter().any(|n| {
+            let lim = if n.kind == ProjectileKind::TankShell { 56.0_f32 } else { 21.0 };
+            dist_sq(n.x, n.z, eng.x, eng.z) < lim * lim && (n.kind != ProjectileKind::TankShell || !screened_from(n.x, n.z))
+        }));
         let hunter_danger = near_own_bldg && !crit_finishing && dist_sq(eng.x, eng.z, safe_x, safe_z) > 3.5 * 3.5
             && obs.enemy_units.iter().any(|e| {
                 let d2 = dist_sq(e.x, e.z, eng.x, eng.z);
@@ -121,7 +133,7 @@ fn handle_survival_and_base_builds(obs: &BotObservation<'_>, mem: &TacticalMemor
 /// Assigns an available Engineer to the best safe visible scrap pile or unowned Oil Derrick.
 #[allow(clippy::too_many_arguments)]
 fn try_assign_scrap_or_derrick(obs: &BotObservation<'_>, mem: &TacticalMemory, eng: &ObservedUnit, eng_cnt: usize, is_home_guard: bool, is_dedicated_medic: bool, has_t2: bool, enemy_near_home: bool, recalled_for_factory: usize, map_diag: f32, home_x: f32, home_z: f32, opp_x: f32, opp_z: f32, vanguard_tcx: f32, vanguard_tcz: f32, has_fwd_tanks: bool, claimed_scrap: &mut BTreeSet<u32>, derrick_claims: &mut BTreeMap<u32, usize>, out_cmds: &mut Vec<PrioritizedCmd>) -> bool {
-    let scrap_r2 = if is_home_guard { 60.0 * 60.0 } else if is_dedicated_medic { 42.0 * 42.0 } else { 220.0 * 220.0 };
+    let scrap_r2 = if is_home_guard { 60.0 * 60.0 } else if is_dedicated_medic { 28.0 * 28.0 } else { 220.0 * 220.0 };
     let best_scrap = (!is_home_guard || (!enemy_near_home && obs.economy.credits < 1850.0 && mem.pending_build.is_none())).then(|| {
         obs.visible_scrap.iter().filter(|s| {
             if claimed_scrap.contains(&s.id) || dist_sq(eng.x, eng.z, s.x, s.z) > scrap_r2 { return false; }
@@ -253,7 +265,11 @@ fn try_dispatch_raid_engineer(obs: &BotObservation<'_>, mem: &TacticalMemory, en
         assigned.insert(reng.id);
         mem.push_work_bldg(obs, out_cmds, CommandPriority::TacticalMicro, reng, d.id, d.x, d.z, 32);
     } else if !enemy_blocks_eng_path(obs, mem, d.x, d.z, d.x, d.z, 36.0, 36.0, 22.0, 22.0, 25.0) {
-        let (wx, wz) = clamp_map(obs, d.x + (home_x - opp_x) * 0.22, d.z + (home_z - opp_z) * 0.22, 8.0);
+        let ho_d = dist_sq(home_x, home_z, opp_x, opp_z).sqrt().max(1.0);
+        let (ux, uz) = ((opp_x - home_x) / ho_d, (opp_z - home_z) / ho_d);
+        let lat = (d.x - home_x) * uz - (d.z - home_z) * ux;
+        let sgn = if lat >= 0.0 { 1.0 } else { -1.0 };
+        let (wx, wz) = clamp_map(obs, mx + uz * sgn * 48.0, mz - ux * sgn * 48.0, 8.0);
         let (px, pz) = obs.find_nearest_fair_passable(UnitKind::Engineer, wx, wz, 6);
         *derrick_claims.entry(d.id).or_insert(0) += 1;
         assigned.insert(reng.id);
@@ -347,7 +363,7 @@ pub fn micro_engineers(obs: &BotObservation<'_>, mem: &mut TacticalMemory, focus
         let is_medic = Some(eng.id) == mem.field_medic_id;
         let is_home_guard = Some(eng.id) == home_guard_id;
         if has_t2 && is_medic {
-            if let Some(wt) = pick_medic_tank(obs, mem, eng, prev_work_t, 0.36, 4.0, |t| dist_sq(eng.x, eng.z, t.x, t.z) <= 58.0 * 58.0 || dist_sq(vanguard_tcx, vanguard_tcz, t.x, t.z) <= 44.0 * 44.0) {
+            if let Some(wt) = pick_medic_tank(obs, mem, eng, prev_work_t, 0.495, 3.5, |t| dist_sq(eng.x, eng.z, t.x, t.z) <= 62.0 * 62.0 || dist_sq(vanguard_tcx, vanguard_tcz, t.x, t.z) <= 46.0 * 46.0) {
                 assigned.insert(eng.id);
                 if mem.needs_work_order(eng, wt.id, obs.tick, 28) { out_cmds.push(PrioritizedCmd::repair_unit(CommandPriority::TacticalMicro, obs.player_id, vec![eng.id], wt.id, wt.x, wt.z)); }
                 continue;
@@ -360,16 +376,18 @@ pub fn micro_engineers(obs: &BotObservation<'_>, mem: &mut TacticalMemory, focus
             let (mut pos_fl, mut neg_fl) = (0usize, 0usize);
             for o in engineers.iter().filter(|o| o.id != eng.id).chain(obs.ally_units.iter().filter(|a| a.kind == UnitKind::Engineer)) {
                 let cr = (o.x - home_x) * (opp_z - home_z) - (o.z - home_z) * (opp_x - home_x);
-                if cr > 160.0 { pos_fl += 1; } else if cr < -160.0 { neg_fl += 1; }
+                if cr > 110.0 { pos_fl += 1; } else if cr < -110.0 { neg_fl += 1; }
             }
-            let fl = if pos_fl < neg_fl { 1 } else if neg_fl < pos_fl { -1 } else if eng.id.is_multiple_of(2) { 1 } else { -1 };
+            let (da, slot) = team_role_info(obs);
+            let def_fl = if da >= 1 { if slot.is_multiple_of(2) { -1 } else { 1 } } else if eng.id.is_multiple_of(2) { 1 } else { -1 };
+            let fl = if pos_fl < neg_fl { 1 } else if neg_fl < pos_fl { -1 } else { def_fl };
             if let Some((fx, fz)) = pick_own_half_fow_frontier(obs, (home_x, home_z), (eng.x, eng.z), fl).or_else(|| pick_own_half_fow_frontier(obs, (home_x, home_z), (eng.x, eng.z), -fl)).or_else(|| pick_own_half_fow_frontier(obs, (home_x, home_z), (eng.x, eng.z), 0)) {
                 mem.push_move(obs, out_cmds, CommandPriority::TacticalMicro, eng, fx, fz, 36, 3.2); assigned.insert(eng.id); continue;
             }
         }
         if has_t2 {
-            let mr = if is_medic { 58.0 } else { 46.0 };
-            if let Some(wt) = pick_medic_tank(obs, mem, eng, prev_work_t, 0.495, 3.0, |t| (dist_sq(eng.x, eng.z, t.x, t.z) <= mr * mr || (is_medic && dist_sq(vanguard_tcx, vanguard_tcz, t.x, t.z) <= 44.0 * 44.0)) && (!is_home_guard || dist_sq(home_x, home_z, t.x, t.z) <= 48.0 * 48.0)) {
+            let mr = if is_medic { 62.0 } else { 54.0 };
+            if let Some(wt) = pick_medic_tank(obs, mem, eng, prev_work_t, 0.495, 3.0, |t| (dist_sq(eng.x, eng.z, t.x, t.z) <= mr * mr || (!is_home_guard && dist_sq(vanguard_tcx, vanguard_tcz, t.x, t.z) <= 46.0 * 46.0)) && (!is_home_guard || dist_sq(home_x, home_z, t.x, t.z) <= 48.0 * 48.0)) {
                 assigned.insert(eng.id);
                 if mem.needs_work_order(eng, wt.id, obs.tick, 28) { out_cmds.push(PrioritizedCmd::repair_unit(CommandPriority::TacticalMicro, obs.player_id, vec![eng.id], wt.id, wt.x, wt.z)); }
                 continue;

@@ -1,10 +1,16 @@
 //! Oil Derricks: which ones to capture, and how many are still open.
 
-use rts_sim::types::{BuildingKind, UnitKind};
+use rts_sim::types::{BuildingKind, PlayerCommand, UnitKind};
 
 use super::geom::*;
 use super::memory::TacticalMemory;
+use super::orders::{fortify, move_to};
 use crate::observe::{BotObservation, ObservedBuilding, ObservedUnit};
+
+/// Soldiers that go along to a Derrick on the enemy half.
+const ESCORT: usize = 2;
+/// Infantry a player keeps in the line besides an escort.
+const LINE_INFANTRY: usize = 5;
 
 fn on_our_half(obs: &BotObservation<'_>, home: (f32, f32), d: &ObservedBuilding) -> bool {
     obs.team_count != 2 || d2(d, home) <= d2(d, mirrored_home(obs, home)) * 1.1
@@ -60,4 +66,54 @@ pub fn open_derricks(obs: &BotObservation<'_>, mem: &TacticalMemory) -> usize {
         .filter(|d| d.team != obs.team_id && !mem.derrick_jobs.values().any(|j| *j == d.id))
         .filter(|d| on_our_half(obs, home, d))
         .count()
+}
+
+/// The enemy-half Derrick farthest out of the rival's way. Maps are point-symmetric, so each one we
+/// know on our half has a twin on theirs, seen or not.
+fn raid_site(obs: &BotObservation<'_>, home: (f32, f32)) -> Option<(f32, f32)> {
+    let foe = mirrored_home(obs, home);
+    let (w, h) = (obs.map_width as f32, obs.map_height as f32);
+    let ours = |p: (f32, f32)| obs.oil_derricks.iter().any(|d| d.team == obs.team_id && within(d, p, 6.0));
+    let twins = obs.oil_derricks.iter().filter(|d| on_our_half(obs, home, d)).map(|d| (w - d.x, h - d.z));
+    best(twins.filter(|p| !ours(*p) && dist(*p, foe) > 50.0), |p| dist(*p, home) - dist(*p, foe))
+}
+
+/// Sends two soldiers ahead to a Derrick on the enemy half. They dig in beside it; once it is in
+/// sight an Engineer follows (`may_raid`), and after the capture they rejoin the army.
+pub fn escort_raid(obs: &BotObservation<'_>, mem: &mut TacticalMemory, out: &mut Vec<PlayerCommand>) {
+    let home = mem.home(obs);
+    let sent = mem.escorts.len();
+    mem.escorts.retain(|id| obs.my_units.iter().any(|u| u.id == *id));
+    if sent > 0 && mem.escorts.is_empty() {
+        mem.raid_after = obs.tick + 2400;
+    }
+    let site = raid_site(obs, home);
+    let Some(d) = site.filter(|_| obs.team_count == 2 && !has_team(obs) && obs.tick >= mem.raid_after) else {
+        mem.escorts.clear();
+        return;
+    };
+    if mem.escorts.is_empty() {
+        let mut free: Vec<&ObservedUnit> = of_kind(&obs.my_units, UnitKind::Infantry)
+            .filter(|u| !u.is_garrisoned() && !mem.is_attacker(u.id) && !mem.is_detached(u.id))
+            .collect();
+        if free.len() < LINE_INFANTRY + ESCORT || of_kind(&obs.my_units, UnitKind::Engineer).count() < 2 {
+            return;
+        }
+        free.sort_by(|a, b| d2(*a, d).total_cmp(&d2(*b, d)));
+        mem.escorts = free.iter().take(ESCORT).map(|u| u.id).collect();
+    }
+    let foe = mirrored_home(obs, home);
+    let post = along(d, (foe.0 - d.0, foe.1 - d.1), dist(foe, d).max(1.0), 5.0);
+    let post = passable(obs, UnitKind::Infantry, post, 8);
+    let due = |u: &&ObservedUnit| mem.escorts.contains(&u.id) && mem.since(obs, u.id) >= 60;
+    let (there, away): (Vec<&ObservedUnit>, Vec<&ObservedUnit>) =
+        obs.my_units.iter().filter(due).partition(|u| within(*u, post, 7.0));
+    let dig: Vec<u32> = there.iter().filter(|u| !u.is_fortified() && !u.is_fortifying()).map(|u| u.id).collect();
+    let walk: Vec<u32> = away.iter().filter(|u| !u.is_moving()).map(|u| u.id).collect();
+    if !dig.is_empty() {
+        mem.issue(obs, out, fortify(obs, dig));
+    }
+    if !walk.is_empty() {
+        mem.issue(obs, out, move_to(obs, walk, post));
+    }
 }

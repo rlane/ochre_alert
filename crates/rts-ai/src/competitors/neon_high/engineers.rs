@@ -178,16 +178,23 @@ fn assist_and_build_structures(
         }
         if mem.pending_build_eng.is_none() && obs.economy.credits >= cost {
             if let Some(site) = choose_home_build_site(obs, mem, bkind) {
-                let builder = engineers
-                    .iter()
-                    .copied()
-                    .filter(|e| !assigned.contains(&e.id))
-                    .min_by(|a, b| {
-                        let pa = if is_finishing_derrick(obs, a) { 8000.0 } else { 0.0 };
-                        let pb = if is_finishing_derrick(obs, b) { 8000.0 } else { 0.0 };
-                        (dist_sq(a.x, a.z, site.0, site.1) + pa)
-                            .total_cmp(&(dist_sq(b.x, b.z, site.0, site.1) + pb))
-                    });
+                let site_safe = obs.tick <= 5000
+                    || bkind != BuildingKind::Factory
+                    || is_point_safe_for_eng(obs, mem, site.0, site.1);
+                let builder = if site_safe {
+                    engineers
+                        .iter()
+                        .copied()
+                        .filter(|e| !assigned.contains(&e.id))
+                        .min_by(|a, b| {
+                            let pa = if is_finishing_derrick(obs, a) { 8000.0 } else { 0.0 };
+                            let pb = if is_finishing_derrick(obs, b) { 8000.0 } else { 0.0 };
+                            (dist_sq(a.x, a.z, site.0, site.1) + pa)
+                                .total_cmp(&(dist_sq(b.x, b.z, site.0, site.1) + pb))
+                        })
+                } else {
+                    None
+                };
                 if let Some(e) = builder {
                     assigned.insert(e.id);
                     mem.eng_derrick_target.remove(&e.id);
@@ -206,19 +213,29 @@ fn assist_and_build_structures(
                     ));
                 }
             }
-        } else if mem.pending_build_eng.is_none() && bkind == BuildingKind::Factory && obs.economy.credits >= 1720.0 {
-            // Pre-stage the 1 closest non-finishing Engineer at 1720 cr (~15s before 2200 cr including
-            // the 3rd Derrick bounty) so Factory drops the instant credits hit 2200 (zero walk stall!).
+        } else if mem.pending_build_eng.is_none()
+            && bkind == BuildingKind::Factory
+            && obs.economy.credits >= 1720.0
+        {
+            // Pre-stage 1st Engineer at 1720 cr and 2nd non-finishing Engineer at 1920 cr so
+            // Factory builds in ~23s instead of ~31s (shaving ~8s off 1st Tank timing!).
+            let want_pre = if obs.economy.credits >= 1920.0 { 2 } else { 1 };
             let stage_pt = choose_home_build_site(obs, mem, bkind).unwrap_or(home);
-            let prestager = engineers
+            let mut cands: Vec<&ObservedUnit> = engineers
                 .iter()
                 .copied()
                 .filter(|e| !assigned.contains(&e.id) && !is_finishing_derrick(obs, e))
-                .min_by(|a, b| dist_sq(a.x, a.z, stage_pt.0, stage_pt.1).total_cmp(&dist_sq(b.x, b.z, stage_pt.0, stage_pt.1)));
-            if let Some(e) = prestager {
+                .collect();
+            cands.sort_by(|a, b| {
+                dist_sq(a.x, a.z, stage_pt.0, stage_pt.1)
+                    .total_cmp(&dist_sq(b.x, b.z, stage_pt.0, stage_pt.1))
+            });
+            for e in cands.into_iter().take(want_pre) {
                 assigned.insert(e.id);
                 mem.eng_derrick_target.remove(&e.id);
-                if dist_sq(e.x, e.z, stage_pt.0, stage_pt.1) > 10.0 * 10.0 && mem.can_order(e.id, tick, 35) {
+                if dist_sq(e.x, e.z, stage_pt.0, stage_pt.1) > 10.0 * 10.0
+                    && mem.can_order(e.id, tick, 35)
+                {
                     mem.mark_ordered(&[e.id], tick);
                     cmds.push((
                         CommandPriority::MacroProduction,
@@ -321,6 +338,10 @@ fn collect_safe_scrap(
 ) {
     let tick = obs.tick;
     let pid = obs.player_id;
+    let home = mem.home_pt(obs);
+    let enemy = mem.enemy_base_guess;
+    let enemy_tanks_seen = obs.enemy_units.iter().any(|u| u.kind == UnitKind::Tank);
+    let max_scrap_r = if obs.map_width >= 320 { 130.0_f32 } else { 112.0_f32 };
     let mut claimed_scrap: BTreeSet<u32> = BTreeSet::new();
     if has_factory && !obs.visible_scrap.is_empty() {
         for e in engineers {
@@ -330,7 +351,14 @@ fn collect_safe_scrap(
             let best_scrap = obs
                 .visible_scrap
                 .iter()
-                .filter(|s| !claimed_scrap.contains(&s.id) && is_point_safe_for_eng(obs, mem, s.x, s.z))
+                .filter(|s| {
+                    !claimed_scrap.contains(&s.id)
+                        && dist_sq(e.x, e.z, s.x, s.z) < max_scrap_r * max_scrap_r
+                        && (!enemy_tanks_seen
+                            || axis_progress((s.x, s.z), home, enemy) <= mem.hold_frac + 0.10)
+                        && is_point_safe_for_eng(obs, mem, s.x, s.z)
+                        && is_point_safe_for_eng(obs, mem, (e.x + s.x) * 0.5, (e.z + s.z) * 0.5)
+                })
                 .min_by(|a, b| {
                     // In 2v2, soft parity tie-breaker splits battlefield wrecks cleanly between teammates!
                     let pa = if mem.is_team_mode && (a.id as u8 % 2) != (mem.teammate_rank % 2) {
@@ -348,26 +376,23 @@ fn collect_safe_scrap(
                     da.total_cmp(&db)
                 });
             if let Some(s) = best_scrap {
-                if dist_sq(e.x, e.z, s.x, s.z) < 155.0 * 155.0 {
-                    claimed_scrap.insert(s.id);
-                    assigned.insert(e.id);
-                    mem.eng_derrick_target.remove(&e.id);
-                    // Override idle/auto-move to rush straight to battlefield scrap (never interrupt active working!).
-                    if !e.is_working() && mem.can_order(e.id, tick, 38) {
-                        mem.mark_ordered(&[e.id], tick);
-                        cmds.push((
-                            CommandPriority::TacticalMicro,
-                            PlayerCommand::CollectScrap {
-                                player_id: pid,
-                                engineer_ids: vec![e.id],
-                                scrap_id: 0,
-                                x: s.x,
-                                z: s.z,
-                                radius: 34.0,
-                                shift_queue: false,
-                            },
-                        ));
-                    }
+                claimed_scrap.insert(s.id);
+                assigned.insert(e.id);
+                mem.eng_derrick_target.remove(&e.id);
+                if !e.is_working() && mem.can_order(e.id, tick, 38) {
+                    mem.mark_ordered(&[e.id], tick);
+                    cmds.push((
+                        CommandPriority::TacticalMicro,
+                        PlayerCommand::CollectScrap {
+                            player_id: pid,
+                            engineer_ids: vec![e.id],
+                            scrap_id: 0,
+                            x: s.x,
+                            z: s.z,
+                            radius: 34.0,
+                            shift_queue: false,
+                        },
+                    ));
                 }
             }
         }
@@ -423,14 +448,26 @@ fn assign_derrick_captures(
         }
     }
 
-    // Assign remaining Engineers to uncaptured Derricks (in 2v2, deterministic rank parity prevents collisions!).
+    // Assign remaining Engineers to uncaptured Derricks: cap unescorted depth to hold_frac+0.10
+    // (0.56..0.68) unless a friendly Tank escorts it, preventing 2v2 Engineer backline suicides!
+    let max_unescorted_prog = if has_factory {
+        (mem.hold_frac + 0.10).clamp(0.56, 0.68)
+    } else {
+        0.58
+    };
     let mut candidate_derricks: Vec<_> = obs
         .oil_derricks
         .iter()
         .filter(|d| {
+            let prog = axis_progress((d.x, d.z), home, enemy);
+            let tank_escorted = obs
+                .my_units
+                .iter()
+                .chain(obs.ally_units.iter())
+                .any(|u| u.kind == UnitKind::Tank && !u.is_docked() && dist_sq(u.x, u.z, d.x, d.z) < 36.0 * 36.0);
             d.team != obs.team_id
                 && is_point_safe_for_eng(obs, mem, d.x, d.z)
-                && (has_factory || axis_progress((d.x, d.z), home, enemy) <= 0.58)
+                && (prog <= max_unescorted_prog || tank_escorted)
         })
         .collect();
     candidate_derricks.sort_by(|a, b| {
@@ -542,28 +579,30 @@ fn stage_frontline_engineers(
             }
             if frontline_sent < max_frontline && is_point_safe_for_eng(obs, mem, safe_trail.0, safe_trail.1) {
                 frontline_sent += 1;
-                if let Some(dmg_t) = my_tanks
-                    .iter()
-                    .filter(|t| {
-                        t.hp < t.max_hp * 0.49
-                            && dist_sq(t.x, t.z, e.x, e.z) < 34.0 * 34.0
-                            && is_point_safe_for_eng(obs, mem, t.x, t.z)
-                    })
-                    .min_by(|a, b| a.hp.total_cmp(&b.hp))
-                {
-                    if !e.is_working() && mem.can_order(e.id, tick, 36) {
-                        mem.mark_ordered(&[e.id], tick);
-                        cmds.push((
-                            CommandPriority::TacticalMicro,
-                            PlayerCommand::RepairUnit {
-                                player_id: pid,
-                                engineer_ids: vec![e.id],
-                                unit_id: dmg_t.id,
-                                shift_queue: false,
-                            },
-                        ));
+                if !hot_front {
+                    if let Some(dmg_t) = my_tanks
+                        .iter()
+                        .filter(|t| {
+                            t.hp < t.max_hp * 0.49
+                                && dist_sq(t.x, t.z, e.x, e.z) < 34.0 * 34.0
+                                && is_point_safe_for_eng(obs, mem, t.x, t.z)
+                        })
+                        .min_by(|a, b| a.hp.total_cmp(&b.hp))
+                    {
+                        if !e.is_working() && mem.can_order(e.id, tick, 36) {
+                            mem.mark_ordered(&[e.id], tick);
+                            cmds.push((
+                                CommandPriority::TacticalMicro,
+                                PlayerCommand::RepairUnit {
+                                    player_id: pid,
+                                    engineer_ids: vec![e.id],
+                                    unit_id: dmg_t.id,
+                                    shift_queue: false,
+                                },
+                            ));
+                        }
+                        continue;
                     }
-                    continue;
                 }
                 if !e.is_working()
                     && !e.is_busy

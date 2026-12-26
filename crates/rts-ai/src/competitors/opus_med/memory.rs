@@ -18,10 +18,14 @@ pub const WAVE_REACH: f32 = 70.0;
 const CREEP: f32 = 0.82;
 /// It keeps this far from the enemy base, whose Tanks park 20 tiles in front and reach 54.
 const CAMP_GAP: f32 = 118.0;
+/// The same while the rival's Tanks are at the midfield rather than parked at home.
+const CONTEST_GAP: f32 = 80.0;
 /// Own Tanks from which on it leaves the base: rivals who attack at all have come by then.
 const CREEP_TANKS: usize = 30;
 /// The same against a rival whose Tanks take the midfield early and would shell us at home from there.
 const CONTEST_TANKS: usize = 3;
+/// Estimated enemy army, as a multiple of ours, from which a lone player gives up the midfield.
+const OUTMATCHED: f32 = 1.4;
 /// A lone player holds the midfield until this tick, and goes home if no rival Tank came out by then.
 const CONTEST_UNTIL: u32 = 7200;
 
@@ -113,6 +117,8 @@ pub struct TacticalMemory {
     pub tank_targets: BTreeMap<u32, u32>,
     /// Engineer -> Oil Derrick capture assignments.
     pub derrick_jobs: BTreeMap<u32, u32>,
+    /// Infantry that cover an Engineer at a Derrick on the enemy half.
+    pub escorts: BTreeSet<u32>,
     /// No Engineer raids an enemy Derrick before this tick (after one was lost on a job).
     pub raid_after: u32,
     /// Enemy cannons heard firing out of the fog.
@@ -144,7 +150,9 @@ impl TacticalMemory {
 
     /// On scout or picket duty, so not part of the army.
     pub fn is_detached(&self, unit_id: u32) -> bool {
-        self.scouts.contains(&Some(unit_id)) || self.spy.unit == Some(unit_id) || self.pickets.iter().any(|p| p.unit == Some(unit_id))
+        self.scouts.contains(&Some(unit_id))
+            || self.escorts.contains(&unit_id)
+            || self.spy.unit == Some(unit_id) || self.pickets.iter().any(|p| p.unit == Some(unit_id))
     }
 
     /// Ticks since the unit's last order.
@@ -217,7 +225,8 @@ impl TacticalMemory {
         let dir = (obs.map_width as f32 * 0.5 - home.0, obs.map_height as f32 * 0.5 - home.1);
         let d = dist(dir, (0.0, 0.0)).max(1.0);
         let lead = if self.creeping {
-            (d * CREEP).min(d * 2.0 - CAMP_GAP).max(20.0)
+            let gap = if self.contested { CONTEST_GAP } else { CAMP_GAP };
+            (d * CREEP).min(d * 2.0 - gap).max(20.0)
         } else if self.forward {
             (d - edge).max(20.0)
         } else {
@@ -232,14 +241,18 @@ impl TacticalMemory {
         let hurt = production(&obs.my_buildings).any(|b| b.is_complete() && hp_frac(b) < 0.9);
         let calm = !hurt && !base_raided(obs);
         self.forward = closing(obs) && calm;
-        // Teams stay home: rivals with money to spare shell a parked army that their outposts see.
+        // Teams wait at home: contesting the midfield cost them more games than it won.
         let tanks = of_kind(&obs.my_units, UnitKind::Tank).count();
         let opening = obs.tick < CONTEST_UNTIL && obs.team_count == 2 && !has_team(obs);
         self.armor_met |= opening && self.armor_out(obs);
         self.contested = opening || self.armor_met;
         let (from, slack) = if self.contested { (CONTEST_TANKS, 1) } else { (CREEP_TANKS, 4) };
         let enough = tanks >= if self.creeping { from - slack } else { from };
-        self.creeping = !has_team(obs) && calm && enough && obs.tick >= self.retreat_until && self.lies_in_wait(obs);
+        // A beaten army that walks back out in threes is shelled in threes: rebuild at home first.
+        let ours = power_sum(friends(obs).filter(|u| u.kind != UnitKind::Engineer));
+        let outmatched = self.enemy_army_prior(obs) > ours * OUTMATCHED + 2.0;
+        self.creeping =
+            !has_team(obs) && calm && enough && !outmatched && obs.tick >= self.retreat_until && self.lies_in_wait(obs);
     }
 
     /// Whether enemy Tanks were seen or heard well outside their own camp.

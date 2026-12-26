@@ -85,7 +85,7 @@ pub fn micro_pickets(obs: &BotObservation<'_>, mem: &mut TacticalMemory, out: &m
     if mem.contested {
         release_outposts(obs, mem, out);
     }
-    let slots = if has_team(obs) { SLOTS } else if mem.contested { PICKETS } else { SOLO_SLOTS };
+    let slots = if mem.contested { PICKETS } else if has_team(obs) { SLOTS } else { SOLO_SLOTS };
     for slot in 0..slots {
         let side = if slot == 0 { SPREAD } else { -SPREAD };
         let outpost = slot >= PICKETS;

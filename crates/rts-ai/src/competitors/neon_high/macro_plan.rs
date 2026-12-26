@@ -120,9 +120,11 @@ pub fn plan_production(
 
     // 1. TANK PRODUCTION (top priority once Factory exists — pre-queue even while under construction!)
     let mut tank_budget_rem = rem_supply;
+    let mut idle_facs_after = 0usize;
     for fac in &factories {
         // Keep queue at 1-2 so Factory NEVER goes idle for even a single tick!
         let desired_q = if fac.is_complete() { 2 } else { 1 };
+        let mut q_after = fac.queue_len;
         if fac.queue_len < desired_q && credits >= 400.0 && tank_budget_rem >= 3 {
             cmds.push((
                 CommandPriority::MacroProduction,
@@ -134,15 +136,17 @@ pub fn plan_production(
             ));
             credits -= 400.0;
             tank_budget_rem = tank_budget_rem.saturating_sub(3);
+            q_after += 1;
+        }
+        if q_after == 0 {
+            idle_facs_after += 1;
         }
     }
 
-    // Protect continuous Tank production: reserve 400 cr ONLY per Factory with an EMPTY queue
-    // (`queue_len == 0`) so we NEVER stall Tanks, while allowing Barracks to train Engineers/Infantry
-    // whenever our Factory is already busy training a Tank (`queue_len >= 1`)!
+    // Reserve 400 cr ONLY for Factories still idle after Tank queuing so Barracks can train
+    // Engineers/Infantry whenever Factories are already busy.
     let tank_upkeep_reserve = if has_any_factory {
-        let idle_facs = factories.iter().filter(|f| f.queue_len == 0).count();
-        (idle_facs as f32) * 400.0
+        (idle_facs_after as f32) * 400.0
     } else {
         0.0
     };
@@ -223,18 +227,37 @@ fn plan_post_factory_barracks(
 ) {
     let pid = obs.player_id;
     let visible_scrap_val: u32 = obs.visible_scrap.iter().map(|s| s.credit_value as u32).sum();
-    let desired_eng = if visible_scrap_val >= 400 && credits >= 200.0 {
+    let desired_eng = if visible_scrap_val >= 400 && credits >= 220.0 {
         if mem.is_team_mode { 3 } else { 4 }
     } else if mem.is_team_mode {
         2
     } else {
         3
     };
-    let eng_total = count_units_and_queued(obs, UnitKind::Engineer, desired_eng);
-    let inf_total = count_units_and_queued(obs, UnitKind::Infantry, desired_eng);
+    let live_eng = obs.my_units.iter().filter(|u| u.kind == UnitKind::Engineer).count();
+    let eng_queued = mem.queued_eng_ticks.len();
+    let eng_total = live_eng + eng_queued;
+    let brk_q: usize = obs
+        .my_buildings
+        .iter()
+        .filter(|b| b.kind == BuildingKind::Barracks)
+        .map(|b| b.queue_len)
+        .sum();
+    let live_inf = obs.my_units.iter().filter(|u| u.kind == UnitKind::Infantry).count();
+    let inf_total = live_inf + brk_q.saturating_sub(eng_queued);
 
+    // Replace lost Engineers cleanly: 0-Engineer emergency bypasses Tank reserve immediately;
+    // 2nd Engineer trains as soon as Factory has a Tank in queue (tank_upkeep_reserve == 0)
+    // or in 1v1 when credits >= 220 so we NEVER starve Tanks or get deadlocked at 1 Engineer!
     if eng_total < desired_eng && tank_budget_rem >= 1 {
-        let eff_reserve = if eng_total < 1 { 0.0 } else { reserve.max(tank_upkeep_reserve) };
+        let urgent_second = eng_total < 2 && (!mem.is_team_mode || credits >= 240.0);
+        let eff_reserve = if eng_total < 1 || (urgent_second && tank_upkeep_reserve <= 0.0) {
+            0.0
+        } else if eng_total < 2 && !mem.is_team_mode && credits >= 260.0 {
+            0.0
+        } else {
+            reserve.max(tank_upkeep_reserve)
+        };
         if credits >= 100.0 + eff_reserve {
             cmds.push((
                 CommandPriority::MacroProduction,
@@ -265,58 +288,6 @@ fn plan_post_factory_barracks(
     }
 }
 
-/// Counts live own units of `kind` plus an estimate of queued ones of that kind.
-pub fn count_units_and_queued(obs: &BotObservation<'_>, kind: UnitKind, open_eng_cap: usize) -> usize {
-    let live = obs.my_units.iter().filter(|u| u.kind == kind).count();
-    let queued: usize = match kind {
-        UnitKind::Tank => obs
-            .my_buildings
-            .iter()
-            .filter(|b| b.kind == BuildingKind::Factory)
-            .map(|b| b.queue_len)
-            .sum(),
-        UnitKind::Helicopter => obs
-            .my_buildings
-            .iter()
-            .filter(|b| b.kind == BuildingKind::Helipad)
-            .map(|b| b.queue_len)
-            .sum(),
-        UnitKind::Engineer => {
-            let brk_q: usize = obs
-                .my_buildings
-                .iter()
-                .filter(|b| b.kind == BuildingKind::Barracks)
-                .map(|b| b.queue_len)
-                .sum();
-            if live < open_eng_cap {
-                brk_q.min(open_eng_cap - live)
-            } else {
-                0
-            }
-        }
-        UnitKind::Infantry => {
-            let live_eng = obs
-                .my_units
-                .iter()
-                .filter(|u| u.kind == UnitKind::Engineer)
-                .count();
-            let brk_q: usize = obs
-                .my_buildings
-                .iter()
-                .filter(|b| b.kind == BuildingKind::Barracks)
-                .map(|b| b.queue_len)
-                .sum();
-            let eng_est = if live_eng < open_eng_cap {
-                brk_q.min(open_eng_cap - live_eng)
-            } else {
-                0
-            };
-            brk_q.saturating_sub(eng_est)
-        }
-    };
-    live + queued
-}
-
 /// Chooses a clean build site near home (offset laterally by teammate rank in 2v2 so teammates never collide).
 pub fn choose_home_build_site(
     obs: &BotObservation<'_>,
@@ -335,8 +306,9 @@ pub fn choose_home_build_site(
         0.0
     };
     let anchor = if kind == BuildingKind::Factory {
-        // Place Factory slightly forward toward the front so freshly produced & repaired Tanks reach battle faster!
-        let fwd = lerp_pt(home, enemy, 0.05);
+        // Opening Factory leans slightly forward; rebuilt/threatened Factory tucks safely behind home!
+        let fwd_frac = if obs.tick > 5000 || mem.base_threat.is_some() { -0.06 } else { 0.05 };
+        let fwd = lerp_pt(home, enemy, fwd_frac);
         (fwd.0 + perp.0 * rank_sign * 4.0, fwd.1 + perp.1 * rank_sign * 4.0)
     } else {
         home

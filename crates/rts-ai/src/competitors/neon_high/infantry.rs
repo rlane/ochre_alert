@@ -457,8 +457,8 @@ fn micro_combat_screen(
     let tick = obs.tick;
     let pid = obs.player_id;
     let home = mem.home_pt(obs);
-    let mut combat_inf_ids: Vec<u32> = Vec::new();
     let mut combat_inf_refs: Vec<&ObservedUnit> = Vec::new();
+    let mut garrisoned_combat = 0usize;
     for inf in all_inf {
         if mem.spotter_ids.contains(&inf.id) || mem.flank_watcher_ids.contains(&inf.id) {
             continue;
@@ -466,13 +466,27 @@ fn micro_combat_screen(
         if inf.is_hold_fire() && mem.can_order(inf.id, tick, 30) {
             disable_hold_fire.push(inf.id);
         }
-        if !inf.is_garrisoned() {
-            combat_inf_ids.push(inf.id);
+        if inf.is_garrisoned() {
+            garrisoned_combat += 1;
+            if dist_sq(inf.x, inf.z, tank_anchor.0, tank_anchor.1) > 78.0 * 78.0 {
+                if let Some(b) = obs.civilian_buildings.iter().find(|b| {
+                    b.team == obs.team_id && dist_sq(b.x, b.z, inf.x, inf.z) < 9.0 * 9.0
+                }) {
+                    if mem.can_order(b.id, tick, 60) {
+                        mem.mark_ordered(&[b.id], tick);
+                        cmds.push((
+                            CommandPriority::TacticalMicro,
+                            PlayerCommand::Ungarrison { player_id: pid, building_id: b.id },
+                        ));
+                    }
+                }
+            }
+        } else {
             combat_inf_refs.push(inf);
         }
     }
 
-    if !combat_inf_ids.is_empty() {
+    if !combat_inf_refs.is_empty() {
         let enemy_scout = obs
             .enemy_units
             .iter()
@@ -501,8 +515,47 @@ fn micro_combat_screen(
             find_stealth_cover(obs, raw.0, raw.1, 12)
         };
 
+        // On alpine_village / urban_desert, garrison up to 2 combat Bazooka Infantry in a healthy
+        // forward civilian building (0.28x damage taken + 10-20% extra range & vision!).
+        let mut garrisoning_ids: BTreeSet<u32> = BTreeSet::new();
+        if garrisoned_combat < 2 && mem.mode != StrategyMode::PincerAssault && enemy_scout.is_none() {
+            if let Some(civ) = find_urban_spotter_garrison(obs, screen_pos.0, screen_pos.1, 22.0) {
+                if !obs.enemy_units.iter().any(|e| dist_sq(e.x, e.z, civ.x, civ.z) < 18.0 * 18.0) {
+                    let want = 2 - garrisoned_combat;
+                    let mut cands: Vec<&ObservedUnit> = combat_inf_refs.clone();
+                    cands.sort_by(|a, b| {
+                        dist_sq(a.x, a.z, civ.x, civ.z).total_cmp(&dist_sq(b.x, b.z, civ.x, civ.z))
+                    });
+                    let to_gar: Vec<u32> = cands
+                        .into_iter()
+                        .take(want)
+                        .filter(|u| !u.is_moving() && mem.can_order(u.id, tick, 80))
+                        .map(|u| u.id)
+                        .collect();
+                    if !to_gar.is_empty() {
+                        for &id in &to_gar {
+                            garrisoning_ids.insert(id);
+                        }
+                        mem.mark_ordered(&to_gar, tick);
+                        cmds.push((
+                            CommandPriority::TacticalMicro,
+                            PlayerCommand::Garrison {
+                                player_id: pid,
+                                unit_ids: to_gar,
+                                building_id: civ.id,
+                                shift_queue: false,
+                            },
+                        ));
+                    }
+                }
+            }
+        }
+
         let mut need_move = Vec::new();
         for inf in &combat_inf_refs {
+            if garrisoning_ids.contains(&inf.id) {
+                continue;
+            }
             let d2 = dist_sq(inf.x, inf.z, screen_pos.0, screen_pos.1);
             if enemy_tank_close && d2 <= 24.0 * 24.0 {
                 if !inf.is_fortified() && !inf.is_fortifying() && mem.can_order(inf.id, tick, 30) {

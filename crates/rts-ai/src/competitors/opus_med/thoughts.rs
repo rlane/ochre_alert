@@ -34,6 +34,8 @@ pub struct Mind {
     creeping: bool,
     /// Tick of the last look at a parked enemy army.
     spied: u32,
+    /// Soldiers are on their way to a Derrick on the enemy half.
+    raiding: bool,
 }
 
 impl Mind {
@@ -49,6 +51,7 @@ impl Mind {
             flanked: 0,
             creeping: false,
             spied: 0,
+            raiding: false,
         }
     }
 
@@ -95,6 +98,12 @@ impl Mind {
             let tanks = obs.my_units.iter().filter(|u| u.kind == UnitKind::Tank).count();
             shifts.push(Draft::new("creep_forward", format!("own {tanks} tanks, still waiting, holding ground")));
         }
+        let raiding = !mem.escorts.is_empty();
+        if raiding && !self.raiding {
+            let ours = obs.oil_derricks.iter().filter(|d| d.team == obs.team_id).count();
+            shifts.push(Draft::new("oil_raid", format!("{} escorts out, own {ours} derricks", mem.escorts.len())));
+        }
+        self.raiding = raiding;
         if mem.forward && !self.centered {
             self.centered = true;
             let why = format!("time runs out at {}s, base is quiet", obs.tick / 20);
@@ -215,6 +224,10 @@ const LINES: Script = &[
     ("creep_forward", &[
             "We shall wait, but closer. Patience need not mean staying home.",
             "A few steps forward. The ground was empty, and I do dislike waste.",
+    ]),
+    ("oil_raid", &[
+            "Two soldiers go to look at their oil. Looking is how it always begins.",
+            "Is it theft if the ground never agreed to be owned? We shall find out.",
     ]),
     ("spy_in_place", &[
             "One of us hides where they sleep. I envy his certainty.",

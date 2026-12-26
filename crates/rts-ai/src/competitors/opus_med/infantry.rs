@@ -90,7 +90,10 @@ pub fn micro_infantry(obs: &BotObservation<'_>, mem: &mut TacticalMemory, out: &
         mem.issue(obs, out, order);
     }
 
-    let stage = pick_ground_combat_target(obs, mem, false, false);
+    let mut stage = pick_ground_combat_target(obs, mem, false, false);
+    if stage == mem.staging_point(obs) {
+        stage = screen_post(obs, mem);
+    }
     drop_settled(obs, &mut mem.last_inf_group_cmd_tick, &mut groups.staging, stage, 9.0);
     if !groups.staging.is_empty() {
         let facing = (stage.1 - home.1).atan2(stage.0 - home.0);
@@ -101,6 +104,18 @@ pub fn micro_infantry(obs: &BotObservation<'_>, mem: &mut TacticalMemory, out: &
         };
         mem.issue(obs, out, order);
     }
+}
+
+/// Where waiting Infantry stand: ahead of a gun line at the midfield, whose shells and incoming
+/// fire they would share otherwise, else with the army.
+fn screen_post(obs: &BotObservation<'_>, mem: &TacticalMemory) -> (f32, f32) {
+    let stage = mem.staging_point(obs);
+    if !mem.creeping {
+        return stage;
+    }
+    let foe = mirrored_home(obs, mem.home(obs));
+    let p = along(stage, (foe.0 - stage.0, foe.1 - stage.1), dist(foe, stage).max(1.0), SCREEN_LEAD);
+    passable(obs, UnitKind::Infantry, clamp_map(obs, p, 6.0), 8)
 }
 
 /// Friendly Tanks within `r` tiles of `p`.
@@ -123,9 +138,8 @@ fn assign(
         .filter(|c| c.hp > c.max_hp * 0.35 && (c.team == NEUTRAL_ID || c.team == obs.team_id))
         .map(|c| (c.id, c.kind.garrison_capacity().saturating_sub(c.garrison_count).min(3)))
         .collect();
-    // Teams keep a mobile reserve; a lone player digs most of the reserve in.
-    let (fort_ratio, fort_cap) = if has_team(obs) { (0.5, 8) } else { (0.65, 16) };
-    let max_fortified = ((infantry.len() as f32 * fort_ratio).round() as usize).clamp(1, fort_cap);
+    // Everyone digs in: one shell kills a standing soldier.
+    let max_fortified = infantry.len().min(16);
     let mut fortified = infantry.iter().filter(|u| u.is_fortified() || u.is_fortifying()).count();
 
     for inf in infantry {
@@ -172,9 +186,9 @@ fn assign(
 /// Dug-in units only leave to follow a wave or when stranded far from home; the next move order
 /// packs them up by itself.
 fn stays_dug_in(obs: &BotObservation<'_>, mem: &TacticalMemory, inf: &ObservedUnit) -> bool {
-    let away = || !within(inf, mem.staging_point(obs), 20.0);
+    let away = || !within(inf, screen_post(obs, mem), 20.0);
     let leaves = || {
-        mem.is_attacker(inf.id) || ((mem.forward || !within(inf, mem.home(obs), 50.0)) && away())
+        mem.is_attacker(inf.id) || ((mem.forward || mem.creeping || !within(inf, mem.home(obs), 50.0)) && away())
     };
     let enemy_nearby = || obs.enemy_units.iter().any(|e| d2(inf, e) < 30.0 * 30.0);
     inf.is_fortifying() || (inf.is_fortified() && (enemy_nearby() || !leaves()))
@@ -215,9 +229,8 @@ fn wants_to_dig(
     let nearest_enemy_d2 = nearest(obs.enemy_units.iter(), inf).map(|e| d2(inf, e));
     let frontline_hold = nearest_enemy_d2.is_some_and(|d| (9.0 * 9.0..=21.0 * 21.0).contains(&d))
         && enemy_fighters(obs).count() >= 3;
-    let guard = (!team || (fortified < 2 && inf.id % 4 == 0))
-        && d2(inf, home) > 12.0 * 12.0
-        && ((within(inf, home, 42.0) && !mem.forward) || within(inf, mem.staging_point(obs), 16.0))
+    let guard = d2(inf, home) > 12.0 * 12.0
+        && ((within(inf, home, 42.0) && !mem.forward && !mem.creeping) || within(inf, screen_post(obs, mem), 16.0))
         && !inf.is_moving();
     frontline_hold || guard
 }

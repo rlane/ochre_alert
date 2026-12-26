@@ -6,8 +6,8 @@
 - `targets.rs` — group objectives; `pick_ground_combat_target`, `pick_exploration_target`, `drop_settled`
 - `planner.rs` — buildings and queues; `desired_next_building`, `find_build_site`, `plan_production`, `queue_heavy`, `queue_barracks`
 - `engineers.rs` — Engineer jobs; `micro_engineers`, `construct`, `flee`, `capture_derrick`, `salvage`
-- `derricks.rs` — Derrick choice; `pick_derrick`, `open_derricks`
-- `infantry.rs` — per-soldier rules; `assign`, `wants_to_dig`, `enter_house`, `pick_shot`, `screen_armor`
+- `derricks.rs` — Derrick choice, escorted raids on the enemy half (1v1); `pick_derrick`, `open_derricks`, `raid_site`, `escort_raid`
+- `infantry.rs` — per-soldier rules; `assign`, `wants_to_dig`, `screen_post`, `enter_house`, `pick_shot`, `screen_armor`
 - `tanks.rs` — per-Tank rules; `micro_tanks`, `evade`, `duel`, `shell_buildings`, `advance`, `form_up`
 - `flank.rs` — side road for one of two team waves, two-wing pincer of a lone player; `wing_point`, `ally_lags`, `update_pincer`, `pincer_post`
 - `guns.rs` — charge at cannons heard in the fog; `hear_guns`, `storm_guns`
@@ -20,36 +20,32 @@
 - `geom.rs` — distances, filters, `siege_arc_point`, `blast_zone`
 - `thoughts.rs` — what the bot says about its strategy (reads state only, playbook 2c); `Mind::reflect`, `LINES`
 
-## Round 19 (current state; `mini` = 64 games, `check` = 32)
-- **Diagnosis:** `neon_high` and `sonnet_high` park Tanks and spotters at the midfield from ~240s and shell an army
-  that waits at home out of the fog (219 spotter hits to our 34 in one trace).
-- **`contested` (1v1, `memory.rs`):** the army takes the forward line from 3 Tanks on. At 360s it goes home and waits
-  as in Round 18, unless rival Tanks came out by then (`armor_met`, seen or heard). No outposts while contested.
-- **Pickets** hide in forest or crops on HoldFire, 30 tiles ahead (also in teams). `storm_guns` counts Tanks seen
-  near the guns within 60s, not only the guns it hears.
-
-  | 1v1 build | opponent | score (W-L-TO) |
+## Round 20 (current state; every eval is `fast` = 128 games; `hof:prev1` = neon_high)
+  | build | opponent | score (W-L-TO) |
   | :-- | :-- | :--: |
-  | Round 18 (`hof:prev1`) | neon_high | 30.3% (15-39-10) |
-  | give ground when shelled by stronger guns (REVERTED) | neon_high | 21.8% (9-42-13) |
-  | forward from 3 Tanks, always | neon_high / sonnet_high | 37.9% (24-39-1) / 65.7% (35-4-25) |
-  | forward from 3 Tanks, always | boss | 22.8% (2-37-25): why it goes home at 360s |
-  | from 2 Tanks, `CAMP_GAP` 96 (REVERTED) | neon_high | 27.0% (17-46-1) |
-  | shipped (`check`) | neon_high / prev1 | 53.1% (17-15-0) / 50.5% (9-8-15) |
-- 37.9% and 53.1% are nearly the same play against neon_high: expect something in between. From 5 Tanks on: 0-2 in traces.
-- **Unmeasured:** shipped build vs the boss (2 timeouts in traces), the exploiters (2 timeouts) and all of 2v2
-  (2-0 in traces). One eval was wasted on a compile error: run a trace before each eval.
+  | Round 19 | prev1 1v1 | 28.1% (35-89-4) |
+  | no walk back to the midfield when outmatched, more early Infantry, third Derrick found | prev1 1v1 | 29.8% (34-79-15) |
+  | + all Infantry dug in, `SCREEN_LEAD` ahead of the creeping Tanks | prev1 1v1 | **53.2%** (63-49-16) |
+  | + escorted Derrick raids | prev1 1v1 | 52.4% (64-54-10): no gain, Derricks now level |
+  | teams contest the midfield like duels (REVERTED) | prev1 2v2 | 22.6% (19-74-35) |
+  | teams wait at home, fewer Engineers (shipped) | prev1 2v2 | 38.4% (38-53-37) |
+  | shipped | prev2 1v1 | **62.4%** (42-15-71) |
+  | shipped | boss 1v1 | 32.6% (39-81-8) |
+- **Why it worked:** a shell kills a standing soldier, a dug-in one takes ~0.1x. 35% of the screen stood in the open among
+  the Tanks, and whoever had dug in at home never followed the army forward.
+- **`outmatched`:** beaten armies used to walk back out in threes and die to 10-15 Tanks. They rebuild at home now.
+- **`scouts_needed`:** each half has at least 3 Derricks (4 at 320). We stopped at 2 on 192 maps: Factory 16s late.
+- **`raid_site`:** the twin of our own Derrick; two soldiers go first, an Engineer follows once it is in sight.
+- REVERTED (8 traces each, 2v2): `TEAM_SCREEN` 8 (1-5-2); no outposts once rival Tanks are out (1-5-2 vs 1-2-5).
+- **Unmeasured:** 2v2 against prev2, boss and exploiters; 1v1 against the exploiters, carbon and sonnet. No 2v2
+  baseline was run on `fast`, so 38.4% cannot be compared with the Round 19 build.
 
-## Round 18 lessons
-- **Spy + salvo:** Tanks have no armor against artillery: a double salvo killed about 9. Most spies die on the way,
-  so routes avoid graves. Duels send one only from 28 Tanks on. `shell_camp` spends idle credits above 2600.
-- **Creep (`creeping`)** from 30 Tanks at ~41% of the way, 118 tiles from the enemy base; from 12 or 22 it lost to the
-  boss. `team_hold_sec` 1150, `hold_sec` 1450. That build: boss 52.3% (1v1), 48.9% (2v2); prev1 57.4% (2v2).
-- Teams: 8 outposts and `TEAM_SCREEN` 14; in 1v1 the extra Infantry cost early Tanks.
-
-## Round 17 lessons
-- `lies_in_wait` (hold until `strike_edge`), 1v1 pincer (60% / 40% at two posts 92 tiles out): 35.6 -> 63.4% vs
-  the old boss in 1v1. Teams storm unseen guns only at half of `storm_odds` while waiting.
+## Round 18-19 lessons
+- R19: `contested` takes the forward line from 3 Tanks on; at 360s it goes home unless rival Tanks came out (`armor_met`).
+  Giving ground when shelled: 21.8% (REVERTED). Contesting from 2 Tanks: 27.0% (REVERTED).
+- Spy + salvo: Tanks have no armor against artillery; most spies die on the way. `shell_camp` spends credits above 2600.
+- Creep from 30 Tanks at ~41% of the way; from 12 or 22 it lost to the old boss.
+- `lies_in_wait` + 1v1 pincer (R17): 35.6 -> 63.4% vs the old boss.
 
 ## Carried over from Round 16
 - **Identity:** three Engineers (1v1) that find Derricks themselves, Factory ~160-185s, small Infantry
@@ -88,9 +84,8 @@
 - REJECTED: idle reserve raiding Derricks (R6), rush all-in, no regrouping near known enemies (R12).
 
 ## Ideas for Next Round
-- 1v1 on desert and farmland is still 40% vs neon_high (alpine 75%): our 192-map line is only ~28% of the way.
-- We trained 57 Infantry per game to neon_high's 25: find out where they die, and buy Tanks instead.
-- Go forward in 2v2 as well when rival Tanks take the midfield early.
-- More spies that arrive: two at once from both sides, or behind a wave. Strike right after a good salvo: kills
-  that nobody sees are not booked, so `strike_edge` misses them.
-- Unspent credits at the 1v1 supply cap (up to 9000) are still large on desert maps.
+- 2v2 is the weak spot: 121 Infantry and 53 Tanks trained per game to neon_high's 49 and 76. Find where they die;
+  outposts are worth keeping, but maybe replace them less often.
+- Seeds 105 (192 map) and 101 still lose the first Tank battle at 300-450s: charge later, or only with the screen up.
+- Farmland is the worst map in 1v1 (46% prev1, 20% boss).
+- Neon lands twice our spotter-assisted hits (285 to 143 per duel): more hidden lookouts beside the gun line.

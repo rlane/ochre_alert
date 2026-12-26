@@ -41,7 +41,7 @@ pub const SIDESTEP: f32 = 5.6295;
 /// 1v1 values of `retreat_ratio`, `engage_range` and `screen_infantry`.
 const SOLO_RETREAT_RATIO: f32 = 1.3;
 const SOLO_ENGAGE_RANGE: f32 = 52.0;
-const SOLO_SCREEN: usize = 8;
+const SOLO_SCREEN: usize = 6;
 /// Team games: Infantry each bot keeps of its own once its Factory is up, filled before Tanks.
 pub const TEAM_SCREEN: usize = 9;
 /// Team games: how far the holding line moves toward the teammate's (0.5 is one shared line).

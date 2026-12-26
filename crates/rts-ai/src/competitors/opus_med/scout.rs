@@ -25,9 +25,9 @@ fn scouts_needed(obs: &BotObservation<'_>, mem: &TacticalMemory) -> usize {
     }
     let home = mem.home(obs);
     let known = obs.oil_derricks.iter().filter(|d| on_our_side(obs, home, d.pos())).count();
-    // Half of the map holds 2-5 Derricks depending on its size and type (public lobby knowledge).
+    // Half of the map holds at least 3 Derricks, and 4 on large maps (public lobby knowledge).
     // Two scouts find the certain ones, then one keeps looking for a possible extra.
-    let sure = 2 + (obs.map_width.saturating_sub(192) / 64) as usize;
+    let sure = 3 + (obs.map_width.saturating_sub(192) / 128) as usize;
     if known < sure { 2 } else { (known == sure && obs.tick <= 4800) as usize }
 }
 

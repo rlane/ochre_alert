@@ -12,6 +12,11 @@ use super::genes::SIDESTEP;
 use super::intel::Intel;
 use super::orders::{dist, Orders};
 
+/// A waiting Infantry this close to the screen's post digs in there.
+const POSTED: f32 = 9.0;
+/// A dug-in Infantry this far from the post packs up and follows it.
+const STRANDED: f32 = 16.0;
+
 pub(super) fn nearest<'a>(
     obs: &'a BotObservation<'_>,
     x: f32,
@@ -111,6 +116,20 @@ impl Army {
         let mut dig_in = Vec::new();
         let mut pack_up = Vec::new();
 
+        // Screen ahead of the armor; a waiting screen prefers forest cover.
+        let (hx, hz) = intel.home();
+        let (ex, ez) = intel.enemy_anchor(obs);
+        let len = dist(hx, hz, ex, ez).max(1.0);
+        let (dx, dz) = ((ex - hx) / len, (ez - hz) / len);
+        let mut screen = (goal.0 + dx * 4.0, goal.1 + dz * 4.0);
+        if !striking && !defending {
+            screen = forest_near(obs, screen.0, screen.1).unwrap_or(screen);
+        }
+        let screen =
+            obs.find_nearest_fair_passable(UnitKind::Infantry, screen.0, screen.1, 8);
+        // A waiting screen digs in at its post: shells barely scratch dug-in Infantry.
+        let waiting = !striking && !defending && !intel.rush;
+
         for &u in group {
             if u.kind == UnitKind::Tank {
                 self.tank(obs, intel, orders, u, group, &mut attacks, &mut tank_march);
@@ -125,11 +144,17 @@ impl Army {
                 nearest(obs, u.x, u.z, 27.0, |e| e.kind == UnitKind::Helicopter).is_some();
             let (hx, hz) = intel.home();
             let holding = intel.rush && !striking && dist(u.x, u.z, hx, hz) < 24.0;
+            let off_post = dist(u.x, u.z, screen.0, screen.1);
+            let posted = waiting && off_post <= POSTED;
             if u.is_fortified() || u.is_fortifying() {
+                // The line moved on without this one.
+                let stranded = waiting && off_post > STRANDED;
                 if !holding
                     && !tank_close
                     && !heli_in_range
-                    && (foe.is_none() || (striking && foe.is_some_and(|f| f.1 > 18.0)))
+                    && (stranded
+                        || (!posted && foe.is_none())
+                        || (striking && foe.is_some_and(|f| f.1 > 18.0)))
                 {
                     pack_up.push(u);
                 }
@@ -137,6 +162,7 @@ impl Army {
             }
             if tank_close
                 || heli_in_range
+                || (posted && !u.is_moving())
                 || (!striking && defending && foe.is_some_and(|f| f.1 < 16.0))
                 || (holding
                     && (foe.is_some_and(|f| f.1 < 24.0)
@@ -174,11 +200,6 @@ impl Army {
             orders.attack(obs, &units, target);
         }
 
-        // Screen ahead of the armor; a waiting screen prefers forest cover.
-        let (hx, hz) = intel.home();
-        let (ex, ez) = intel.enemy_anchor(obs);
-        let len = dist(hx, hz, ex, ez).max(1.0);
-        let (dx, dz) = ((ex - hx) / len, (ez - hz) / len);
         let settle = |orders: &mut Orders, units: Vec<&ObservedUnit>, x: f32, z: f32, gap: f32| {
             // Idle units already around the goal stay put.
             let away: Vec<&ObservedUnit> = units
@@ -189,12 +210,6 @@ impl Army {
                 orders.march(obs, &away, x, z);
             }
         };
-        let mut screen = (goal.0 + dx * 4.0, goal.1 + dz * 4.0);
-        if !striking && !defending {
-            screen = forest_near(obs, screen.0, screen.1).unwrap_or(screen);
-        }
-        let screen =
-            obs.find_nearest_fair_passable(UnitKind::Infantry, screen.0, screen.1, 8);
         settle(orders, inf_march, screen.0, screen.1, 7.0);
         let guns = if self.solo { heard_guns(intel, &tank_march) } else { None };
         match guns {

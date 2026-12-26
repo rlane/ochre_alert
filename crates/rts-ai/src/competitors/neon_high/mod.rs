@@ -116,7 +116,7 @@ impl CompetitorBot for Competitor {
         tanks::micro_tanks(obs, &mut self.memory, &self.params, &mut cmds);
 
         let admitted = self.apm.admit_prioritized(tick, cmds);
-        self.memory.record_admitted(&admitted);
+        self.memory.record_admitted(&admitted, tick);
         self.mind.reflect(obs, &self.memory, &admitted);
         admitted
     }

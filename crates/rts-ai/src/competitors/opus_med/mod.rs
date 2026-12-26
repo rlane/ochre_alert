@@ -159,6 +159,7 @@ impl CompetitorBot for Competitor {
         planner::plan_production(obs, mem, credits, full_tech, &mut cmds);
         engineers::micro_engineers(obs, mem, credits, full_tech, &mut cmds);
         scout::scout_home_half(obs, mem, &mut cmds);
+        derricks::escort_raid(obs, mem, &mut cmds);
         pickets::micro_pickets(obs, mem, &mut cmds);
         spy::micro_spy(obs, mem, &mut cmds);
         infantry::micro_infantry(obs, mem, &mut cmds);

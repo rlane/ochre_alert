@@ -65,7 +65,7 @@ pub fn micro_support(
     }
 
     // 2. ARTILLERY CALL (1000 cr, 60s cd, 15s delay, 6 x 260 dmg shells, 11.25t visible scatter!).
-    let arty_min_tanks = if mem.is_team_mode { 6 } else { 8 };
+    let arty_min_tanks = if mem.is_team_mode { 9 } else { 10 };
     if obs.economy.artillery_cooldown_sec <= 3.0 {
         if let Some((tx, tz)) = find_artillery_target(obs, mem, params.arty_min_value) {
             if obs.economy.artillery_cooldown_sec <= 0.05 && obs.economy.credits >= 1000.0 {
@@ -79,8 +79,8 @@ pub fn micro_support(
                     },
                 ));
                 return;
-            } else if my_tanks_n >= arty_min_tanks && obs.economy.credits >= 520.0 {
-                mem.saving_for_arty_until = tick + 280;
+            } else if my_tanks_n >= arty_min_tanks && obs.economy.credits >= 320.0 {
+                mem.saving_for_arty_until = tick + 300;
             }
         }
     }
@@ -99,8 +99,8 @@ pub fn micro_support(
                         z: sz,
                     },
                 ));
-            } else if obs.economy.credits >= 300.0 {
-                mem.saving_for_smoke_until = tick + 160;
+            } else if obs.economy.credits >= 200.0 {
+                mem.saving_for_smoke_until = tick + 180;
             }
         }
     }
@@ -189,12 +189,12 @@ fn find_smoke_target(obs: &BotObservation<'_>, mem: &Memory) -> Option<Pt> {
         .iter()
         .filter(|u| u.kind == UnitKind::Tank && !u.is_docked())
         .collect();
-    if my_tanks.len() >= 4 {
+    if my_tanks.len() >= 3 {
         if let Some(mc) = tank_centroid(&my_tanks) {
             let outnumbered_duel = {
                 let fl = local_power(obs, mc.0, mc.1, 54.0, true);
                 let el = local_power(obs, mc.0, mc.1, 58.0, false);
-                el > 10.0 && el > fl * 1.25
+                el > 10.0 && el > fl * 1.22
             };
             if mem.mode == StrategyMode::Regroup || outnumbered_duel {
                 if let Some(et) = obs

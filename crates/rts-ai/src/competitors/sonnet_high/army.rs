@@ -23,6 +23,8 @@ const WAVE_TANKS: usize = 5;
 const WAVE_MEMORY: u32 = 2400;
 /// 1v1: how long an unseen enemy Tank still counts as alive.
 const LEFT_MEMORY: u32 = 900;
+/// 1v1: reserve Tanks that attack regardless once theirs seen lately are a third or less.
+const OVERWHELM: usize = 22;
 /// `WaveCall` reason for calling a strike off to save the base.
 pub const BASE_RECALL: &str = "base cannot hold alone";
 
@@ -289,15 +291,19 @@ impl Army {
             .filter(|s| s.kind == tank && obs.tick.saturating_sub(s.tick) <= LEFT_MEMORY)
             .count();
         let ours = reserve.iter().filter(|u| u.kind == tank).count();
-        if self.wave.0 < WAVE_TANKS {
-            return false;
+        // Overwhelming armor finishes the game even if their wave never showed up in numbers.
+        if self.solo && ours >= OVERWHELM && ours >= left * 3 {
+            return true;
         }
         if self.solo {
-            return ours >= self.params.press_tanks && ours >= left * 2 + 2;
+            return self.wave.0 >= WAVE_TANKS
+                && ours >= self.params.press_tanks
+                && ours >= left * 2 + 2;
         }
         // Team games: neither bot reaches the solo strike size alone, so count both.
         let both = ours + obs.ally_units.iter().filter(|u| u.kind == tank).count();
-        ours >= TEAM_PRESS_OWN && both >= TEAM_PRESS && both >= left * 2 + 8
+        let spent = self.wave.0 >= WAVE_TANKS && both >= left * 2 + 8;
+        ours >= TEAM_PRESS_OWN && both >= TEAM_PRESS && (spent || both >= left * 3)
     }
 
     fn decide(
