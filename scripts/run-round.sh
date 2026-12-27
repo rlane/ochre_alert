@@ -7,6 +7,7 @@
 #
 # --goal plans gives every worker the task in scripts/round-templates/goal_plans.md instead of the usual priorities,
 # with more time and games. State remembers the goal.
+# --goal meta briefs every worker on which styles win now (goal_meta.md); limits are the usual ones.
 #
 # Phases (in order):  prep  launch  collect  audit  evolve  tournament  catalog
 #   prep        quota snapshot; headless Claude Opus rotates the dual Hall of Fame, writes round_<N>_brief.md and the
