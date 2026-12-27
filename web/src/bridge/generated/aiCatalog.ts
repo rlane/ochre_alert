@@ -5,33 +5,33 @@ import type { AiProfileInfo } from '../aiCatalog';
 
 export const AI_CATALOG: readonly AiProfileInfo[] = [
   {
+    id: 'opus_med',
+    display_name: 'Opus Med',
+    tagline: 'R28 #1 · Second in 1v1 and 2v2 · Hard to Beat',
+    elo: 1889,
+  },
+  {
     id: 'neon_high',
     display_name: 'Neon High',
-    tagline: 'R27 #1 · Best in 1v1 and 2v2 · Massed Tanks',
-    elo: 1941,
+    tagline: 'R28 #2 · Best in 2v2, Fourth in 1v1 · Fast Factory',
+    elo: 1845,
   },
   {
     id: 'carbon_med',
     display_name: 'Carbon Med',
-    tagline: 'R27 #2 · Second in 2v2, Third in 1v1 · Early Factory',
-    elo: 1836,
-  },
-  {
-    id: 'opus_med',
-    display_name: 'Opus Med',
-    tagline: 'R27 #3 · Second in 1v1, Third in 2v2 · Most Oil Income',
-    elo: 1832,
+    tagline: 'R28 #3 · Third in 1v1 and 2v2 · Most Derricks',
+    elo: 1854,
   },
   {
     id: 'sonnet_high',
     display_name: 'Sonnet High',
-    tagline: 'R27 #4 · Fourth in 1v1, Fifth in 2v2 · Most Units Lost',
-    elo: 1691,
+    tagline: 'R28 #4 · Best in 1v1, Fourth in 2v2 · Most Units Lost',
+    elo: 1871,
   },
   {
     id: 'helium_high',
     display_name: 'Helium High',
-    tagline: 'R27 #5 · Fourth in 2v2, Fifth in 1v1 · Fewest Derricks',
-    elo: 1670,
+    tagline: 'R28 #5 · Fifth in 1v1 and 2v2 · Fewest Derricks',
+    elo: 1645,
   },
 ];
