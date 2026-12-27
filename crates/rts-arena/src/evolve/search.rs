@@ -97,8 +97,13 @@ impl Search {
 
         let model = self.model();
         let pool = self.pool(genes, &model);
-        let picks = model.likely_best(&pool, BATCH, &mut self.rng);
-        self.next = picks.into_iter().map(|i| pool[i].clone()).collect();
+        // The shipped genome plays every block: all leads are measured against it.
+        self.next = vec![self.blocks[0].genomes[0].clone()];
+        for pick in model.likely_best(&pool, BATCH, &mut self.rng) {
+            if self.next.len() < BATCH && !self.next.contains(&pool[pick]) {
+                self.next.push(pool[pick].clone());
+            }
+        }
     }
 
     /// Variance of one game's score after removing what the genome and the game explain.

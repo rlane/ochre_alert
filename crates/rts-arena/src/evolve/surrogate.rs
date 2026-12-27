@@ -7,8 +7,10 @@
 
 use super::Rng;
 
-/// Typical spread of true scores over the genome space, and its log-scale uncertainty.
-const PRIOR_AMPLITUDE: (f64, f64) = (0.08, 0.7);
+/// Typical spread of true scores over the genome space, and its log-scale uncertainty. Measured on
+/// the bots of Rounds 27 and 28. A larger value makes the model take luck for skill: with 0.08 it
+/// promised leads of 8 to 12 points that the gate did not confirm.
+const PRIOR_AMPLITUDE: (f64, f64) = (0.03, 0.4);
 /// Log-scale mean and spread of a gene's length scale, before scaling with the square root of
 /// the number of genes. The wide spread lets genes without influence drop out.
 const PRIOR_LENGTH: (f64, f64) = (-0.7, 1.0);
