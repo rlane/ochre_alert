@@ -1,0 +1,95 @@
+//! Building order and production of the `siege` and `airstrike` plans until their Factory stands.
+//! From then on `planner.rs` takes over, with a larger Infantry share for the siege.
+
+use std::collections::BTreeSet;
+
+use rts_sim::types::{BuildingKind, PlayerCommand, UnitKind};
+use rts_sim::vars::DefaultStats;
+
+use super::geom::*;
+use super::memory::TacticalMemory;
+use super::plans::Playbook;
+use super::siege::CREW;
+use crate::observe::BotObservation;
+
+/// Helicopters that take off before the Barracks is paid for.
+const FIRST_FLIGHT: usize = 2;
+/// Soldiers of the airstrike plan that follow the Helicopters before anything else is built.
+const LANDING: usize = 14;
+/// Infantry that guard the base once the first attack has failed: the Factory cannot wait then.
+const GUARD: usize = 6;
+/// Helicopters are ordered up to this many, and one more for every five soldiers.
+const FLIGHT: usize = 2;
+
+/// Whether this player opens with the Helipad. In teams every other one does; the rest march.
+pub fn flies(obs: &BotObservation<'_>) -> bool {
+    let allies = obs.ally_units.iter().map(|u| u.owner).chain(obs.ally_buildings.iter().map(|b| b.owner));
+    let before: BTreeSet<u8> = allies.filter(|a| *a < obs.player_id).collect();
+    before.len().is_multiple_of(2)
+}
+
+fn count(obs: &BotObservation<'_>, kind: BuildingKind) -> usize {
+    obs.my_buildings.iter().filter(|b| b.kind == kind).count()
+}
+
+/// The next building of an opening. Only asked while there is no Factory.
+pub fn next_building(obs: &BotObservation<'_>, mem: &TacticalMemory) -> Option<BuildingKind> {
+    use BuildingKind::{Barracks, Factory, Helipad};
+    let infantry = of_kind(&obs.my_units, UnitKind::Infantry).count();
+    match mem.playbook {
+        Playbook::Gunline => None,
+        Playbook::Siege if count(obs, Barracks) == 0 => Some(Barracks),
+        Playbook::Siege => (infantry >= if mem.siege.repelled { GUARD } else { CREW }).then_some(Factory),
+        Playbook::Airstrike => {
+            let (pads, barracks) = (count(obs, Helipad), count(obs, Barracks));
+            if pads == 0 && flies(obs) {
+                Some(Helipad)
+            } else if barracks == 0 {
+                (!flies(obs) || mem.siege.guarded || mem.helis_built.len() >= FIRST_FLIGHT).then_some(Barracks)
+            } else if infantry < if mem.siege.repelled || (mem.siege.guarded && !has_team(obs)) { GUARD } else { LANDING } {
+                None
+            } else {
+                Some(if pads == 0 && !mem.siege.repelled { Helipad } else { Factory })
+            }
+        }
+    }
+}
+
+/// Queues Engineers, Infantry and Helicopters. `eng_due` tells whether another Engineer may be
+/// ordered now; returns whether one was.
+pub fn queue_opening(
+    obs: &BotObservation<'_>, mem: &TacticalMemory, mut credits: f32, eng_due: bool, out: &mut Vec<PlayerCommand>,
+) -> bool {
+    let mut ordered = false;
+    let engineers = of_kind(&obs.my_units, UnitKind::Engineer).count();
+    let infantry = of_kind(&obs.my_units, UnitKind::Infantry).count();
+    let crews = if has_team(obs) { 2 } else { 3 };
+    let mut supply = (obs.economy.unit_cap as usize).saturating_sub(obs.effective_supply_used());
+    for b in obs.my_buildings.iter().filter(|b| b.is_complete() && b.kind == BuildingKind::Barracks) {
+        if engineers < crews && eng_due && !ordered && b.queue_len < 2 && credits >= 100.0 && supply >= 1 {
+            out.push(PlayerCommand::QueueUnit { player_id: obs.player_id, building_id: b.id, kind: UnitKind::Engineer });
+            credits -= 100.0;
+            supply -= 1;
+            ordered = true;
+        }
+    }
+    // What is left after the next building may go into units. An attack on the base comes first.
+    let raided = super::waves::base_raided(obs);
+    let saving = next_building(obs, mem).map_or(0.0, |k| k.credit_cost() as f32);
+    let mut spare = if raided { credits } else { credits - saving };
+    let helis = of_kind(&obs.my_units, UnitKind::Helicopter).count();
+    for b in obs.my_buildings.iter().filter(|b| b.is_complete()) {
+        let (kind, most) = match b.kind {
+            BuildingKind::Helipad if helis < FLIGHT + infantry / 5 => (UnitKind::Helicopter, 1),
+            BuildingKind::Barracks => (UnitKind::Infantry, 2),
+            _ => continue,
+        };
+        let (cost, room) = (kind.credit_cost() as f32, kind.supply_cost() as usize);
+        if b.queue_len < most && spare >= cost && supply >= room {
+            out.push(PlayerCommand::QueueUnit { player_id: obs.player_id, building_id: b.id, kind });
+            spare -= cost;
+            supply -= room;
+        }
+    }
+    ordered
+}

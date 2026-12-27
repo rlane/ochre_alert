@@ -24,6 +24,8 @@ pub struct Economy {
     pub(super) params: Params,
     pub(super) job: Option<Job>,
     pub(super) failed_sites: Vec<(f32, f32)>,
+    /// Engineers already told to repair on their own.
+    pub(super) auto: std::collections::BTreeSet<u32>,
 }
 
 pub(super) fn count(obs: &BotObservation<'_>, kind: BuildingKind) -> usize {
@@ -33,6 +35,9 @@ pub(super) fn count(obs: &BotObservation<'_>, kind: BuildingKind) -> usize {
 pub(super) fn units(obs: &BotObservation<'_>, kind: UnitKind) -> usize {
     obs.my_units.iter().filter(|u| u.kind == kind).count()
 }
+
+/// Own Infantry that are enough under a rush: from here on the Factory comes first.
+pub(super) const FACTORY_SCREEN: usize = 8;
 
 /// Defenders wanted against the rush seen so far.
 pub(super) fn rush_screen(intel: &Intel) -> usize {
@@ -62,6 +67,7 @@ impl Economy {
             params,
             job: None,
             failed_sites: Vec::new(),
+            auto: Default::default(),
         }
     }
 
@@ -102,7 +108,7 @@ impl Economy {
         }
         // Under a rush the screen comes first; tech money is only set aside once it stands.
         if intel.rush && kind == BuildingKind::Factory {
-            return if units(obs, UnitKind::Infantry) >= rush_screen(intel) && pressure <= defence * 0.6 {
+            return if units(obs, UnitKind::Infantry) >= FACTORY_SCREEN && pressure <= defence {
                 f32::from(kind.credit_cost())
             } else {
                 0.0

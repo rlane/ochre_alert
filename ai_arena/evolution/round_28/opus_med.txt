@@ -1,0 +1,9 @@
+opus_med R28: REJECTED  43.6% -> 39.1% (-4.6 +/- 2.5, 288 gate games each)
+  Modes: 1v1 48.4% -> 41.9% (-6.5 +/- 4.4, 144g) | 2v2 38.9% -> 36.3% (-2.6 +/- 2.4, 144g)
+  give_up 0.55 -> 0.313 | prior_margin 1.942 -> 1.295
+  team_power_scale 1.469 -> 1.788 | retreat_ratio 1.571 -> 1.39
+  picket_lead 24.615 -> 12 | storm_odds 0.6 (unchanged)
+  dock_hp 0.752 -> 0.802 | press_margin 2.302 -> 2.4
+  team_parity_sec 740.795 -> 600 | hold_sec 1310.037 -> 1500
+  team_hold_sec 1150 -> 1400 | strike_edge 25 -> 5
+  At range limit: picket_lead, storm_odds, press_margin, team_parity_sec, hold_sec, team_hold_sec, strike_edge

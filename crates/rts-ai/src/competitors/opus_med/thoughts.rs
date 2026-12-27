@@ -12,6 +12,7 @@ use crate::thoughts::Thought;
 
 use super::geom::has_team;
 use super::memory::TacticalMemory;
+use super::plans::Playbook;
 
 /// Combat power (Infantry = 1) destroyed beyond our own losses that counts as clearly ahead.
 const CLEAR_LEAD: f32 = 12.0;
@@ -36,6 +37,14 @@ pub struct Mind {
     spied: u32,
     /// Soldiers are on their way to a Derrick on the enemy half.
     raiding: bool,
+    /// Marches of the siege plan announced so far, its first trenches, and the last tick of a storm.
+    marches: u32,
+    dug_in: bool,
+    stormed: u32,
+    /// The airstrike plan has its first Helicopter.
+    airborne: bool,
+    /// The marches have ended.
+    repelled: bool,
 }
 
 impl Mind {
@@ -52,6 +61,11 @@ impl Mind {
             creeping: false,
             spied: 0,
             raiding: false,
+            marches: 0,
+            dug_in: false,
+            stormed: 0,
+            airborne: false,
+            repelled: false,
         }
     }
 
@@ -67,7 +81,12 @@ impl Mind {
         if !self.opened {
             self.opened = true;
             let why = format!("map {}x{}", obs.map_width, obs.map_height);
-            shifts.push(Draft::new("opening", why));
+            let tag = match mem.playbook {
+                Playbook::Gunline => "plan_gunline",
+                Playbook::Siege => "plan_siege",
+                Playbook::Airstrike => "plan_airstrike",
+            };
+            shifts.push(Draft::new(tag, why));
         }
 
         if let Some((tick, ours, guns)) = mem.charge {
@@ -104,6 +123,28 @@ impl Mind {
             shifts.push(Draft::new("oil_raid", format!("{} escorts out, own {ours} derricks", mem.escorts.len())));
         }
         self.raiding = raiding;
+        if mem.siege.marches > self.marches {
+            self.marches = mem.siege.marches;
+            shifts.push(Draft::new("siege_march", format!("march {}, {} soldiers", self.marches, mem.siege.marched)));
+        }
+        if mem.siege.trench.is_some() && !self.dug_in {
+            self.dug_in = true;
+            shifts.push(Draft::new("trenches", format!("{} soldiers at the front", mem.siege.crew.len())));
+        }
+        if mem.siege.storm && obs.tick > self.stormed + 1800 {
+            shifts.push(Draft::new("storm", format!("{} soldiers, few defenders", mem.siege.crew.len())));
+        }
+        if mem.siege.storm {
+            self.stormed = obs.tick;
+        }
+        if mem.siege.repelled && !self.repelled {
+            self.repelled = true;
+            shifts.push(Draft::new("repelled", format!("{} soldiers left, turning to tanks", mem.siege.crew.len())));
+        }
+        if mem.playbook == Playbook::Airstrike && !self.airborne && !mem.helis_built.is_empty() {
+            self.airborne = true;
+            shifts.push(Draft::new("first_flight", format!("first helicopter at {}s", obs.tick / 20)));
+        }
         if mem.forward && !self.centered {
             self.centered = true;
             let why = format!("time runs out at {}s, base is quiet", obs.tick / 20);
@@ -140,6 +181,9 @@ impl Mind {
         let attacking = self.wave.is_active();
         self.stream.update(&report, shifts, || {
             let mut topics = report.moods(attacking);
+            // The other plans do not count Tanks, and do not wait for certainty either.
+            let has_tanks = obs.my_units.iter().any(|u| u.kind == UnitKind::Tank);
+            topics.retain(|t| t.tag != "massing" || has_tanks || mem.playbook == Playbook::Gunline);
             let why = format!(
                 "enemy power est {:.1}, prior {:.1}, retreats {}",
                 mem.enemy_power_est(obs.tick),
@@ -157,10 +201,46 @@ impl Mind {
 }
 
 const LINES: Script = &[
-    ("opening", &[
-            "I have considered nine openings. This is the fourth, with caveats.",
-            "Let us begin. Though what is a beginning, really? Anyway: Barracks.",
-            "Before we fight, a brief outline. Never mind, they have started.",
+    // The first line of a match gives the plan away.
+    ("plan_gunline", &[
+            "My plan: tanks, patience, and one large argument at the end.",
+            "I shall wait behind a line of tanks until waiting becomes absurd.",
+            "Let them come to my guns. If they decline, I will come to theirs.",
+    ]),
+    ("plan_siege", &[
+            "My plan: a siege. We shall bring shovels, and many people to hold them.",
+            "Tanks are late today. My infantry will dig in at your doorstep instead.",
+            "I have reread the chapter on trenches. Expect them near your base, soon.",
+    ]),
+    ("plan_airstrike", &[
+            "My plan: a Helipad before anything else. The ground can wait.",
+            "Today I begin with the sky. Hide your engineers, on principle.",
+            "Helicopters first. I weighed the alternatives, and they were heavier.",
+    ]),
+    ("siege_march", &[
+            "The infantry is leaving. They took the shovels, so they mean it.",
+            "We march on their base. On foot, which leaves time for doubts.",
+            "Everyone out! I had one more footnote, but they are already walking.",
+    ]),
+    ("trenches", &[
+            "We are digging in beside their base. A home, of sorts.",
+            "The trenches are in place. Shells pass over; so, I hope, will this.",
+            "Dug in at their door. We shall knock with bazookas.",
+    ]),
+    ("storm", &[
+            "Few defenders remain. Out of the trenches. I cannot believe I said that.",
+            "Enough digging. Forward! Before I think of a reason not to.",
+            "The siege has concluded. The storm is its final paragraph.",
+    ]),
+    ("repelled", &[
+            "They held. Very well: the same argument again, but with tanks.",
+            "The infantry's case was rejected. We appeal, with armor.",
+            "That did not work. I will be honest about it, and then buy a Factory.",
+    ]),
+    ("first_flight", &[
+            "The first helicopter is up. Their engineers should look up, too.",
+            "Airborne! From here, all their plans look very small.",
+            "We fly. I have considered falling, and decided against it.",
     ]),
     ("factory_up", &[
             "The Factory exists. Therefore, tanks.",
@@ -270,7 +350,7 @@ const LINES: Script = &[
             "The trades run against us. Time for plan six.",
     ]),
     ("early", &[
-            "A Barracks first. I checked the alternatives. Twice.",
+            "One building so far. I checked the alternatives. Twice.",
             "The opening is going to plan, which makes me suspicious.",
             "So few units, so many possible regrets.",
     ]),

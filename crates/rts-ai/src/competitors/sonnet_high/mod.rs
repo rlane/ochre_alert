@@ -9,6 +9,8 @@
 //! - `army`    : gather / strike / retreat controller; with `micro` and `support`.
 //! - `picket`  : `HoldFire` spotters posted ahead of the holding line.
 //! - `thoughts`: what the bot says about its decisions; reads state only.
+//! - `plans`   : the three game plans; `line` uses the modules above, `storm` and `thicket` use
+//!   `storm` (buildings and training) and `assault` (the attack).
 //!
 //! Fair-play rules:
 //! - Only edit files inside `crates/rts-ai/src/competitors/sonnet_high/`.
@@ -16,6 +18,7 @@
 //! - Hard 80 APM ceiling (`<= 80` commands per 60s rolling window, `<= 6` per 1s burst).
 
 mod army;
+mod assault;
 mod economy;
 mod engineers;
 mod genes;
@@ -23,9 +26,11 @@ mod intel;
 mod micro;
 mod orders;
 mod picket;
+mod plans;
 mod production;
 mod scout;
 mod siting;
+mod storm;
 mod support;
 mod thoughts;
 
@@ -35,6 +40,7 @@ use crate::apm::ApmLimiter;
 use crate::competitors::{shipped_genome, CompetitorBot, EvolvableBot};
 use crate::gene::Gene;
 use crate::observe::BotObservation;
+use crate::plan::Plan;
 use crate::thoughts::Thought;
 use crate::BotDifficulty;
 
@@ -45,6 +51,7 @@ pub struct Competitor {
     next_tick: u32,
     /// Whether the 1v1 or team tuning has been chosen (needs the first observation).
     mode_set: bool,
+    plan: plans::Playbook,
     intel: intel::Intel,
     orders: orders::Orders,
     economy: economy::Economy,
@@ -86,6 +93,7 @@ impl EvolvableBot for Competitor {
             interval,
             next_tick: u32::from(player_id % 3),
             mode_set: false,
+            plan: plans::Playbook::default(),
             intel: intel::Intel::default(),
             orders: orders::Orders::default(),
             economy: economy::Economy::new(params),
@@ -114,6 +122,15 @@ impl CompetitorBot for Competitor {
         self.team_id
     }
 
+    fn plans(&self) -> &'static [Plan] {
+        plans::PLANS
+    }
+
+    fn follow_plan(&mut self, plan: usize) {
+        self.plan = plans::Playbook::from_index(plan);
+        self.mind.follow(self.plan);
+    }
+
     fn think_observation(&mut self, obs: &BotObservation<'_>) -> Vec<PlayerCommand> {
         if obs.tick < self.next_tick {
             return Vec::new();
@@ -132,9 +149,21 @@ impl CompetitorBot for Competitor {
         self.intel.update(obs);
         self.orders.sync(obs);
         self.scouts.run(obs, &self.intel, &mut self.orders);
-        self.economy.run(obs, &self.intel, &mut self.orders);
-        self.army
-            .run(obs, &self.intel, &self.scouts, &mut self.orders);
+        let (intel, orders) = (&self.intel, &mut self.orders);
+        match self.plan {
+            plans::Playbook::Line => {
+                self.economy.run(obs, intel, orders);
+                self.army.run(obs, intel, &self.scouts, orders);
+            }
+            plans::Playbook::Storm => {
+                self.economy.run_attack(obs, intel, orders, false);
+                self.army.run_storm(obs, intel, &self.scouts, orders);
+            }
+            plans::Playbook::Thicket => {
+                self.economy.run_attack(obs, intel, orders, true);
+                self.army.run_thicket(obs, intel, &self.scouts, orders);
+            }
+        }
         let issued = self.orders.flush(&mut self.apm, obs.tick);
         self.mind.reflect(obs, &self.intel, &self.army, &issued);
         issued

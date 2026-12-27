@@ -1066,7 +1066,7 @@ mod tests {
                 saw_flare_p1 = true;
             }
             if let Some(cd) = d0.artillery_cooldown_sec {
-                if cd > defaults().artillery.cooldown - 5.0 {
+                if cd > defaults().artillery.cooldown - 1.0 {
                     saw_cd_p0 = true;
                 }
             }
@@ -1212,7 +1212,7 @@ mod tests {
                 assert!(d1.artillery_flares[0].is_smoke_strike());
             }
             if let Some(cd) = d0.smoke_cooldown_sec {
-                if cd > defaults().smoke.cooldown - 5.0 {
+                if cd > defaults().smoke.cooldown - 1.0 {
                     saw_smoke_cd_p0 = true;
                 }
             }

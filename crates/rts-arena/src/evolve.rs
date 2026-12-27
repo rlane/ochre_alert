@@ -1,12 +1,15 @@
-//! Genetic search over a competitor's genome (`rts-arena evolve`).
+//! Evolutionary search over a competitor's genome (`rts-arena evolve`).
 //!
-//! Every generation plays all genomes on the same fresh block of games, re-tests the best few with
-//! sides swapped, and breeds the next generation from them. The best genome then has to beat the
-//! shipped one on held-out maps before it is written to the bot's `genome.json`.
+//! Each step breeds a pool of children from the best genomes so far. A model of all games played
+//! picks the ones worth playing, and they all play the same fresh block of games. The best genome
+//! then has to beat the shipped one on held-out maps before it is written to the bot's
+//! `genome.json`.
 //! See `docs/AI_GENOME_EVOLUTION.md`.
 
 pub mod bench;
 mod cores;
+mod search;
+mod surrogate;
 
 use std::collections::hash_map::DefaultHasher;
 use std::fmt::Write as _;
@@ -18,24 +21,19 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use rts_ai::gene::{decode_all, Gene, GenomeFile};
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use self::cores::share_cores;
+use self::search::Search;
 use crate::policy::{BotSpec, EvolvableTarget};
 use crate::runner::{
     evolution_map, run_single_match, MatchMode, RunOptions, GATE_SEEDS, SEARCH_SEEDS,
 };
 
-const POPULATION: usize = 16;
-const SURVIVORS: usize = 4;
 const MODES: [MatchMode; 2] = [MatchMode::OneVsOne, MatchMode::TwoVsTwo];
-/// Chance that a child mixes two parents instead of copying one.
-const CROSSOVER_CHANCE: f32 = 0.5;
-const MUTATION_CHANCE: f32 = 0.3;
-/// Mutation step (standard deviation) in the first and last generation.
-const MUTATION_STEP: (f32, f32) = (0.30, 0.15);
-/// Games' worth of the generation's mean mixed into every ranking score.
-const PRIOR_GAMES: f32 = 10.0;
+/// Best genomes kept to seed the next round.
+const FINALISTS: usize = 4;
 /// Lead over the shipped genome needed for acceptance, in standard errors.
 /// `1.25 SE` cuts pure-noise false positives from ~31% (at 0.5 SE) down to ~10.5%.
 const GATE_STANDARD_ERRORS: f32 = 1.25;
@@ -59,12 +57,12 @@ impl Preset {
         }
     }
 
-    /// `(generations, gate seeds per opponent and mode)`.
+    /// `(search blocks, gate seeds per opponent and mode)`.
     fn budget(self) -> (usize, usize) {
         match self {
-            Self::Standard => (4, 8),
-            Self::Long => (8, 8),
-            Self::Overnight => (12, 16),
+            Self::Standard => (8, 8),
+            Self::Long => (16, 8),
+            Self::Overnight => (24, 16),
         }
     }
 }
@@ -134,160 +132,19 @@ impl Rng {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-struct Candidate {
-    genome: Vec<f32>,
-    total: f32,
-    games: u32,
-}
-
-impl Candidate {
-    fn new(genome: Vec<f32>) -> Self {
-        Self {
-            genome,
-            total: 0.0,
-            games: 0,
-        }
-    }
-
-    fn mean(&self) -> f32 {
-        self.total / self.games.max(1) as f32
-    }
-
-    /// Mean score pulled toward the generation's mean, so a lucky first block does not win.
-    fn rank_score(&self, generation_mean: f32) -> f32 {
-        (self.total + PRIOR_GAMES * generation_mean) / (self.games as f32 + PRIOR_GAMES)
-    }
-}
-
-/// Search state between generations.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-struct Search {
-    generation: usize,
-    /// Best first once a generation has been played.
-    population: Vec<Candidate>,
-    rng: Rng,
-}
-
-impl Search {
-    /// Starts from `seeds` (the shipped genome first) and fills up with mutations of the first.
-    fn new(genes: &[Gene], seeds: Vec<Vec<f32>>, rng_seed: u64) -> Self {
-        let mut search = Self {
-            generation: 0,
-            population: Vec::new(),
-            rng: Rng(rng_seed),
-        };
-        for genome in seeds {
-            if !search.contains(genes, &genome) {
-                search.population.push(Candidate::new(genome));
-            }
-        }
-        let shipped = search.population[0].genome.clone();
-        search.fill(genes, |rng| mutate(rng, &shipped, MUTATION_STEP.0));
-        search
-    }
-
-    /// True if some candidate decodes to the same constants, and so plays identically.
-    fn contains(&self, genes: &[Gene], genome: &[f32]) -> bool {
-        let values = decode_all(genes, genome);
-        self.population
-            .iter()
-            .any(|c| decode_all(genes, &c.genome) == values)
-    }
-
-    fn fill(&mut self, genes: &[Gene], mut child: impl FnMut(&mut Rng) -> Vec<f32>) {
-        // With a few integer genes there may not be enough distinct genomes; accept repeats then.
-        let mut tries = 0;
-        while self.population.len() < POPULATION {
-            let genome = child(&mut self.rng);
-            tries += 1;
-            if tries > 1000 || !self.contains(genes, &genome) {
-                self.population.push(Candidate::new(genome));
-            }
-        }
-    }
-
-    fn breed(&mut self, genes: &[Gene], generations: usize) {
-        let progress = self.generation as f32 / (generations - 1).max(1) as f32;
-        let step = MUTATION_STEP.0 + (MUTATION_STEP.1 - MUTATION_STEP.0) * progress;
-        let parents: Vec<Vec<f32>> = self.population.iter().map(|c| c.genome.clone()).collect();
-        self.fill(genes, |rng| {
-            let mut child = parents[rng.below(parents.len())].clone();
-            if rng.unit() < CROSSOVER_CHANCE {
-                let other = &parents[rng.below(parents.len())];
-                for (value, &theirs) in child.iter_mut().zip(other) {
-                    if rng.unit() < 0.5 {
-                        *value = theirs;
-                    }
-                }
-            }
-            mutate(rng, &child, step)
-        });
-    }
-
-    fn run_generation(&mut self, genes: &[Gene], generations: usize, block: &[Case], play: &Play) {
-        if self.generation > 0 {
-            self.breed(genes, generations);
-        }
-        play_block(&mut self.population, block, play);
-        let mean = self.population.iter().map(|c| c.total).sum::<f32>()
-            / self.population.iter().map(|c| c.games).sum::<u32>() as f32;
-        let sort = |population: &mut Vec<Candidate>| {
-            population.sort_by(|a, b| b.rank_score(mean).total_cmp(&a.rank_score(mean)));
-        };
-        sort(&mut self.population);
-        self.population.truncate(SURVIVORS);
-        let mirrored: Vec<Case> = block
-            .iter()
-            .map(|c| Case {
-                swapped: !c.swapped,
-                ..*c
-            })
-            .collect();
-        play_block(&mut self.population, &mirrored, play);
-        sort(&mut self.population);
-        self.generation += 1;
-    }
-}
-
-fn mutate(rng: &mut Rng, genome: &[f32], step: f32) -> Vec<f32> {
-    let mut child = genome.to_vec();
-    let forced = rng.below(child.len());
-    for (i, value) in child.iter_mut().enumerate() {
-        if rng.unit() < MUTATION_CHANCE || i == forced {
-            *value = (*value + rng.gaussian() * step).clamp(0.0, 1.0);
-        }
-    }
-    child
-}
-
-fn play_block(population: &mut [Candidate], block: &[Case], play: &Play) {
-    let jobs: Vec<(&[f32], Case)> = population
-        .iter()
-        .flat_map(|c| block.iter().map(|&case| (c.genome.as_slice(), case)))
-        .collect();
-    let scores = play(&jobs);
-    for (candidate, scores) in population.iter_mut().zip(scores.chunks(block.len())) {
-        candidate.total += scores.iter().sum::<f32>();
-        candidate.games += scores.len() as u32;
-    }
-}
-
-/// One game per opponent and mode. Over four generations each pairing visits all four map types.
-fn search_block(round: u32, generation: usize, opponents: usize) -> Vec<Case> {
-    let mut cases = Vec::new();
-    for (m, mode) in MODES.into_iter().enumerate() {
-        for opponent in 0..opponents {
-            let index = generation * 40 + generation % 4 + m * opponents + opponent;
-            cases.push(Case {
-                opponent,
-                mode,
-                seed: SEARCH_SEEDS + u64::from(round) * 10_000 + index as u64,
-                swapped: (opponent + m + generation / 4) % 2 == 1,
-            });
-        }
-    }
-    cases
+/// One game per opponent, in alternating modes. Every opponent and mode meet in every second block.
+/// Over four meetings they visit all four map sizes and play twice on each side.
+fn search_block(round: u32, block: usize, opponents: usize) -> Vec<Case> {
+    let meeting = block / 2;
+    let case = |opponent| Case {
+        opponent,
+        mode: MODES[(opponent + block) % 2],
+        seed: SEARCH_SEEDS
+            + u64::from(round) * 10_000
+            + (block * 20 + meeting % 4 + opponent) as u64,
+        swapped: (opponent / 2 + meeting / 2 + meeting / 4) % 2 == 1,
+    };
+    (0..opponents).map(case).collect()
 }
 
 /// Held-out games: `seeds` maps per opponent and mode, each played from both sides.
@@ -416,6 +273,12 @@ struct State {
     gate: Option<GateResult>,
 }
 
+/// The part of an earlier round's `State` that this round uses. The rest may have another format.
+#[derive(Deserialize)]
+struct EarlierRound {
+    finalists: Vec<GenomeFile>,
+}
+
 fn write_json(path: &Path, value: &impl Serialize) -> Result<(), String> {
     let fail = |e: std::io::Error| format!("Failed to write {}: {e}", path.display());
     if let Some(parent) = path.parent() {
@@ -429,15 +292,15 @@ fn write_json(path: &Path, value: &impl Serialize) -> Result<(), String> {
     fs::rename(&partial, path).map_err(fail)
 }
 
-fn read_state(path: &Path) -> Result<Option<State>, String> {
+fn read_json<T: DeserializeOwned>(path: &Path) -> Result<Option<T>, String> {
     if !path.exists() {
         return Ok(None);
     }
     let raw =
         fs::read_to_string(path).map_err(|e| format!("Failed to read {}: {e}", path.display()))?;
-    let state =
+    let value =
         serde_json::from_str(&raw).map_err(|e| format!("Invalid {}: {e}", path.display()))?;
-    Ok(Some(state))
+    Ok(Some(value))
 }
 
 /// Evolves all entrants at once and returns their reports in order. Each report is also saved
@@ -468,12 +331,12 @@ fn evolve(cfg: &EvolveConfig, entrant: &Entrant, play: &Play) -> Result<String, 
     if opponents.is_empty() || opponents.len() > 16 {
         return Err("Expected 1 to 16 opponents".to_string());
     }
-    let (generations, gate_seeds) = cfg.preset.budget();
+    let (blocks, gate_seeds) = cfg.preset.budget();
     let state_path = |round: u32| cfg.state_dir.join(format!("round_{round}/{bot}.json"));
     let path = state_path(cfg.round);
     let fingerprint = fingerprint(cfg.preset, opponents)?;
 
-    let saved = if cfg.resume { read_state(&path)? } else { None };
+    let saved: Option<State> = if cfg.resume { read_json(&path)? } else { None };
     let mut state = match saved {
         Some(state) if state.fingerprint != fingerprint => {
             return Err(format!(
@@ -487,11 +350,11 @@ fn evolve(cfg: &EvolveConfig, entrant: &Entrant, play: &Play) -> Result<String, 
             let mut seeds = vec![id.shipped_genome(), id.default_genome()];
             let previous = (0..cfg.round).rev().find(|&r| state_path(r).exists());
             if let Some(previous) = previous {
-                let state = read_state(&state_path(previous))?;
+                let earlier: Option<EarlierRound> = read_json(&state_path(previous))?;
                 seeds.extend(
-                    state
+                    earlier
                         .iter()
-                        .flat_map(|s| &s.finalists)
+                        .flat_map(|r| &r.finalists)
                         .map(|f| f.genome_for_epoch(genes, epoch)),
                 );
             }
@@ -509,35 +372,26 @@ fn evolve(cfg: &EvolveConfig, entrant: &Entrant, play: &Play) -> Result<String, 
     };
 
     println!(
-        "{bot}: evolving for round {}, {} genes, {generations} generations",
+        "{bot}: evolving for round {}, {} genes, {blocks} blocks",
         cfg.round,
         genes.len()
     );
     let started = Instant::now();
-    while state.search.generation < generations {
-        let generation = state.search.generation;
-        let block = search_block(cfg.round, generation, opponents.len());
-        state
-            .search
-            .run_generation(genes, generations, &block, play);
+    while state.search.blocks_played() < blocks {
+        let block = state.search.blocks_played();
+        let cases = search_block(cfg.round, block, opponents.len());
+        state.search.play_block(genes, &cases, play);
         let epoch = id.genome_epoch();
-        state.finalists = state
-            .search
-            .population
+        let best = state.search.best(genes, FINALISTS);
+        state.finalists = best
             .iter()
-            .map(|c| GenomeFile::new_with_epoch(cfg.round, epoch, genes, &c.genome))
+            .map(|r| GenomeFile::new_with_epoch(cfg.round, epoch, genes, &r.genome))
             .collect();
         write_json(&path, &state)?;
-        let best: Vec<String> = state
-            .search
-            .population
-            .iter()
-            .map(|c| format!("{:.1}% ({} games)", c.mean() * 100.0, c.games))
-            .collect();
+        let (lead, uncertainty) = (best[0].lead * 100.0, best[0].uncertainty * 100.0);
         println!(
-            "{bot}: generation {}/{generations}: {} [{:.0}s since start]",
-            generation + 1,
-            best.join(", "),
+            "{bot}: block {}/{blocks}: expected lead {lead:+.1} +/- {uncertainty:.1} [{:.0}s since start]",
+            block + 1,
             started.elapsed().as_secs_f32()
         );
     }
@@ -711,12 +565,11 @@ mod tests {
     }
 
     fn search(seed: u64) -> Vec<f32> {
-        let start = vec![0.2; GENES.len()];
-        let mut search = Search::new(&GENES, vec![start], seed);
-        for generation in 0..12 {
-            search.run_generation(&GENES, 12, &search_block(1, generation, 5), &noisy);
+        let mut search = Search::new(&GENES, vec![vec![0.2; GENES.len()]], seed);
+        for block in 0..8 {
+            search.play_block(&GENES, &search_block(1, block, 9), &noisy);
         }
-        search.population[0].genome.clone()
+        search.best(&GENES, 1)[0].genome.clone()
     }
 
     #[test]
@@ -724,15 +577,15 @@ mod tests {
         let start = true_score(&[0.2; 4]);
         let runs = 20;
         let mean = (0..runs).map(|s| true_score(&search(s))).sum::<f32>() / runs as f32;
-        assert!(mean > start + 0.2, "{start} -> {mean}, best possible 0.8");
+        assert!(mean > start + 0.3, "{start} -> {mean}, best possible 0.8");
         assert_eq!(search(5), search(5));
     }
 
     #[test]
     fn a_saved_search_continues_identically() {
         let run = |search: &mut Search, from: usize, to: usize| {
-            for g in from..to {
-                search.run_generation(&GENES, 4, &search_block(1, g, 5), &noisy);
+            for b in from..to {
+                search.play_block(&GENES, &search_block(1, b, 5), &noisy);
             }
         };
         let mut whole = Search::new(&GENES, vec![vec![0.2; 4]], 9);
@@ -749,44 +602,56 @@ mod tests {
     }
 
     #[test]
-    fn population_has_no_duplicates_even_with_integer_genes() {
-        let genes = [Gene {
+    fn a_block_never_plays_the_same_constants_twice() {
+        let gene = |max| Gene {
             name: "n",
             min: 0.0,
-            max: 20.0,
-            default: 6.0,
-            integer: true,
-        }];
-        let search = Search::new(&genes, vec![vec![0.3], vec![0.3]], 1);
-        let values: BTreeSet<_> = search
-            .population
-            .iter()
-            .map(|c| decode_all(&genes, &c.genome)[0] as u32)
-            .collect();
-        assert_eq!(
-            (search.population.len(), values.len()),
-            (POPULATION, POPULATION)
-        );
-        // Two possible values cannot fill the population; this must still finish.
-        let tiny = [Gene {
-            max: 1.0,
+            max,
             default: 0.0,
-            ..genes[0]
-        }];
-        assert_eq!(
-            Search::new(&tiny, vec![vec![0.0]], 1).population.len(),
-            POPULATION
-        );
+            integer: true,
+        };
+        // Two possible values cannot fill a block; the search must still go on.
+        for (max, expected) in [(100.0, search::BATCH), (1.0, 2)] {
+            let genes = [gene(max)];
+            let mut search = Search::new(&genes, vec![vec![0.0], vec![0.001]], 1);
+            for block in 0..3 {
+                let values: BTreeSet<u32> = search
+                    .next()
+                    .iter()
+                    .map(|g| decode_all(&genes, g)[0] as u32)
+                    .collect();
+                assert_eq!((search.next().len(), values.len()), (expected, expected));
+                search.play_block(&genes, &search_block(1, block, 5), &noisy);
+            }
+        }
+    }
+
+    #[test]
+    fn a_bot_whose_genes_change_nothing_does_not_upset_the_search() {
+        let constant = |jobs: &[(&[f32], Case)]| vec![1.0; jobs.len()];
+        let mut search = Search::new(&GENES, vec![vec![0.2; 4]], 1);
+        for block in 0..3 {
+            search.play_block(&GENES, &search_block(1, block, 5), &constant);
+        }
+        assert!(search.best(&GENES, 1)[0].lead.abs() < 1e-6);
+    }
+
+    #[test]
+    fn earlier_rounds_with_another_search_format_still_seed_this_one() {
+        let old = r#"{"bot":"b","search":{"generation":4,"population":[]},
+            "finalists":[{"round":27,"genes":{}}],"gate":null}"#;
+        let round: EarlierRound = serde_json::from_str(old).unwrap();
+        assert_eq!(round.finalists[0].round, 27);
     }
 
     #[test]
     fn games_are_balanced_and_never_reused() {
         let opponents = 5;
         let blocks: Vec<Case> = (0..12)
-            .flat_map(|g| search_block(11, g, opponents))
+            .flat_map(|b| search_block(11, b, opponents))
             .collect();
         let gate = gate_cases(11, 8, opponents);
-        assert_eq!((blocks.len(), gate.len()), (120, 160));
+        assert_eq!((blocks.len(), gate.len()), (60, 160));
         let search_seeds: BTreeSet<u64> = blocks.iter().map(|c| c.seed).collect();
         assert_eq!(search_seeds.len(), blocks.len());
         assert!(gate.iter().all(|c| !search_seeds.contains(&c.seed)));
@@ -800,6 +665,13 @@ mod tests {
                         .collect()
                 };
                 assert_eq!(maps(&blocks[..40]).len(), 3, "opponent {opponent} {mode:?}");
+                let meetings: Vec<&Case> = blocks[..40]
+                    .iter()
+                    .filter(|c| c.opponent == opponent && c.mode == mode)
+                    .collect();
+                let sizes: BTreeSet<u64> = meetings.iter().map(|c| c.seed % 4).collect();
+                let swapped = meetings.iter().filter(|c| c.swapped).count();
+                assert_eq!((meetings.len(), sizes.len(), swapped), (4, 4, 2));
                 assert_eq!(maps(&gate).len(), 3);
             }
         }
@@ -865,8 +737,8 @@ mod tests {
     fn sharing_cores_does_not_change_any_result() {
         let evolve = |i: usize, play: &Play| {
             let mut search = Search::new(&GENES, vec![vec![0.2; 4]], i as u64);
-            for g in 0..3 {
-                search.run_generation(&GENES, 3, &search_block(1, g, 5), play);
+            for b in 0..3 {
+                search.play_block(&GENES, &search_block(1, b, 5), play);
             }
             serde_json::to_string(&search).unwrap()
         };

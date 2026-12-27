@@ -19,9 +19,10 @@ use super::geom::{
     lerp_pt, next_unexplored_in_sector, step_toward, tank_centroid,
 };
 use super::infantry_aa::{
-    assign_base_aa_guards, is_real_opening_rush, micro_aa_bazookas, micro_opening_base_defense,
+    assign_base_aa_guards, micro_aa_bazookas, micro_opening_base_defense, opening_base_threat,
 };
 use super::macro_plan::CmdList;
+use super::rush::micro_rush;
 use super::state::{Memory, StrategyMode};
 
 pub fn micro_infantry(
@@ -40,6 +41,11 @@ pub fn micro_infantry(
         .iter()
         .filter(|u| u.kind == UnitKind::Infantry && !u.is_docked())
         .collect();
+    if all_inf.is_empty() {
+        return;
+    }
+    let rushers = micro_rush(obs, mem, cmds);
+    let all_inf: Vec<&ObservedUnit> = all_inf.into_iter().filter(|u| !rushers.contains(&u.id)).collect();
     if all_inf.is_empty() {
         return;
     }
@@ -95,25 +101,32 @@ pub fn micro_infantry(
         }
     }
 
-    // OPENING RECON (before we have Tanks): continuously sweep ALL Unexplored cells across
-    // our entire half of the map in 3 sectors -> guarantees uncovering ALL 3-4 friendly Oil Derricks fast!
+    // PRE-TANK BASE DEFENSE & OPENING RECON: never abandon our Barracks/Engineers while we have
+    // 0 Tanks (even past t=140s when a 2v2 Factory is still building!).
     let my_tanks: Vec<_> = obs
         .my_units
         .iter()
         .filter(|u| u.kind == UnitKind::Tank && !u.is_docked())
         .collect();
-    if my_tanks.is_empty() && tick < 2800 {
-        if is_real_opening_rush(obs, mem) {
-            if let Some(threat) = mem.base_threat {
-                micro_opening_base_defense(obs, mem, &all_inf, threat, cmds);
-                return;
-            }
+    if my_tanks.is_empty() {
+        let mut busy_def = BTreeSet::new();
+        if let Some((threat, full_recall)) = opening_base_threat(obs, mem) {
+            busy_def = micro_opening_base_defense(obs, mem, &all_inf, threat, full_recall, cmds);
+            if full_recall { return; }
         }
-        micro_opening_recon(obs, mem, &all_inf, cmds);
-        return;
+        if tick < 2800 {
+            let recon: Vec<&ObservedUnit> = all_inf.iter().copied().filter(|u| !busy_def.contains(&u.id)).collect();
+            if !recon.is_empty() { micro_opening_recon(obs, mem, &recon, cmds); }
+            return;
+        }
     }
 
-    let tank_anchor = tank_centroid(&my_tanks).unwrap_or_else(|| lerp_pt(home, enemy, mem.hold_frac));
+    let hold_anchor_frac = if mem.playbook == super::plans::Playbook::Air && !mem.is_team_mode && my_tanks.len() < 3 {
+        0.32
+    } else {
+        mem.hold_frac
+    };
+    let tank_anchor = tank_centroid(&my_tanks).unwrap_or_else(|| lerp_pt(home, enemy, hold_anchor_frac));
     let front_target = mem.pincer_target.unwrap_or(enemy);
     let dx = front_target.0 - tank_anchor.0;
     let dz = front_target.1 - tank_anchor.1;
@@ -196,12 +209,17 @@ fn micro_opening_recon(
             }
             continue;
         }
-        let sector = (idx + 1) + (mem.teammate_rank as usize);
-        let wp = next_unexplored_in_sector(obs, (inf.x, inf.z), home, enemy, sector)
-            .unwrap_or_else(|| {
+        let has_fac_started = obs.my_buildings.iter().any(|b| b.kind == rts_sim::types::BuildingKind::Factory);
+        let wp = if idx == 0 && has_fac_started {
+            let fwd_pt = lerp_pt(home, enemy, 0.52);
+            find_stealth_cover(obs, fwd_pt.0, fwd_pt.1, 14)
+        } else {
+            let sector = (idx + 1) + (mem.teammate_rank as usize);
+            next_unexplored_in_sector(obs, (inf.x, inf.z), home, enemy, sector).unwrap_or_else(|| {
                 let fwd_pt = lerp_pt(home, enemy, 0.55);
                 find_stealth_cover(obs, fwd_pt.0, fwd_pt.1, 14)
-            });
+            })
+        };
         if (!inf.is_busy || dist_sq(inf.x, inf.z, wp.0, wp.1) < 12.0 * 12.0)
             && dist_sq(inf.x, inf.z, wp.0, wp.1) > 6.0 * 6.0
             && mem.can_order(inf.id, tick, 24)
@@ -471,25 +489,33 @@ fn micro_combat_screen(
             return;
         }
 
-        // If taking unseen Tank shells without spotting enemy Tanks, push combat Infantry slightly
-        // further forward to sweep enemy HoldFire Forest/Garrison spotters at 6.5t detect radius!
-        let unseen_shells = !obs.enemy_units.iter().any(|e| e.kind == UnitKind::Tank)
-            && mem.heard_noises.iter().any(|n| {
-                n.kind == rts_sim::types::ProjectileKind::TankShell
-                    && tick.saturating_sub(n.tick) <= 60
-                    && dist_sq(n.x, n.z, tank_anchor.0, tank_anchor.1) < 62.0 * 62.0
-            });
-        // Position combat Infantry +14t AHEAD of our Tank line (+6t under air threat so Bazookas
-        // umbrella our Tanks; +22t when sweeping unseen spotters)!
+        // If taking unseen Tank shells or losing Tanks without visible enemy armor nearby
+        // (Artillery / spy-guided fire!), push combat Infantry ahead to sweep enemy Forest/Crops
+        // spotters at 6.5t detect radius!
+        let enemy_tank_near = obs.enemy_units.iter().any(|e| {
+            e.kind == UnitKind::Tank && dist_sq(e.x, e.z, tank_anchor.0, tank_anchor.1) < 52.0 * 52.0
+        });
+        let unseen_shells = !enemy_tank_near
+            && (mem.my_tanks_lost_recent >= 1.2
+                || mem.heard_noises.iter().any(|n| {
+                    n.kind == rts_sim::types::ProjectileKind::TankShell
+                        && tick.saturating_sub(n.tick) <= 60
+                        && dist_sq(n.x, n.z, tank_anchor.0, tank_anchor.1) < 62.0 * 62.0
+                }));
+        let live_enemy_helis = obs.enemy_units.iter().any(|e| e.kind == UnitKind::Helicopter);
+        // Position combat Infantry +16t AHEAD during PincerAssault (scouting Bazookas & screening
+        // Tanks!), +22t when sweeping unseen spies, +8t under live Heli raids, +14t otherwise.
         let screen_pos = if let Some(threat) = mem.base_threat {
             step_toward(threat, home, 12.0)
         } else if let Some(sc) = enemy_scout {
             step_toward((sc.x, sc.z), tank_anchor, 8.0)
         } else {
-            let offset = if mem.mode == StrategyMode::PincerAssault || mem.enemy_air_active(tick) {
-                6.0
-            } else if unseen_shells {
+            let offset = if unseen_shells {
                 22.0
+            } else if mem.mode == StrategyMode::PincerAssault {
+                16.0
+            } else if live_enemy_helis {
+                8.0
             } else {
                 14.0
             };

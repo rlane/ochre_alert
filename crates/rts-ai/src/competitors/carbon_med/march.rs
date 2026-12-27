@@ -8,6 +8,7 @@ use crate::observe::{BotObservation, ObservedUnit};
 use super::memory::TacticalMemory;
 use super::orders::PrioritizedCmd;
 use super::placement::team_role_info;
+use super::plans::Playbook;
 use super::recon::{clamp_map, dist_sq, has_teammate, opp_base, pick_ground_combat_target, step_clamped, unit_group_centroid, vanguard_tank_centroid};
 
 /// Splits a flanking detachment across an unguarded alternate bridge when the primary crossing is contested.
@@ -55,7 +56,7 @@ fn try_split_1v1_flank_wing(obs: &BotObservation<'_>, mem: &TacticalMemory, tank
     let wing_cnt = (vanguard_ids.len() * 2 / 5).clamp(3, 8);
     let flank_sign = if mem.spotter_flank_sign != 0 { mem.spotter_flank_sign as f32 } else if obs.player_id.is_multiple_of(2) { 1.0 } else { -1.0 };
     let base_back_ang = (tcz - tz).atan2(tcx - tx);
-    let (wing_ang, main_ang) = (base_back_ang + flank_sign * 0.56, base_back_ang - flank_sign * 0.28);
+    let (wing_ang, main_ang) = (base_back_ang + flank_sign * 0.62, base_back_ang - flank_sign * 0.30);
     let wing_r = d_tank_obj.min(line_standoff).max(34.5_f32.min(line_standoff));
     let (raw_wx, raw_wz) = clamp_map(obs, tx + wing_ang.cos() * wing_r, tz + wing_ang.sin() * wing_r, 5.0);
     let (pwx, pwz) = obs.find_nearest_fair_passable(UnitKind::Tank, raw_wx, raw_wz, 6);
@@ -115,10 +116,11 @@ pub fn march_attack_tanks(obs: &BotObservation<'_>, mem: &TacticalMemory, tanks:
     let d_tank_obj = dist_sq(tcx, tcz, raw_tx, raw_tz).sqrt();
     let ally_lagging = ally_fwd.len() >= 4 && (ally_fwd.iter().map(|a| dist_sq(a.x, a.z, raw_tx, raw_tz).sqrt()).sum::<f32>() / ally_fwd.len() as f32) > d_tank_obj + 19.0;
     let column_split = reinforcing_ids.len() >= 2 && reinforcing_ids.len() * 4 >= vanguard_ids.len() + reinforcing_ids.len();
+    let skip_inf_leash = mem.playbook == Playbook::Foreclose && vis_fort < 4;
     let (tx, tz) = if !overwhelming_push && !enemy_in_engagement && d_tank_obj > 50.0 && (column_split || ally_lagging) {
         let (lx, lz) = step_clamped(obs, tcx, tcz, raw_tx - tcx, raw_tz - tcz, 1.0, 6.5, 5.0);
         obs.find_nearest_fair_passable(UnitKind::Tank, lx, lz, 8)
-    } else if !overwhelming_push && !enemy_in_engagement && d_tank_obj > 36.0 && lead_inf_d.is_some_and(|di| di > d_tank_obj + 1.5) {
+    } else if !skip_inf_leash && !overwhelming_push && !enemy_in_engagement && d_tank_obj > 36.0 && lead_inf_d.is_some_and(|di| di > d_tank_obj + 1.5) {
         let di = lead_inf_d.unwrap();
         let (lx, lz) = step_clamped(obs, tcx, tcz, raw_tx - tcx, raw_tz - tcz, 1.0, (d_tank_obj - (di - 4.5)).clamp(2.0, 8.5), 5.0);
         obs.find_nearest_fair_passable(UnitKind::Tank, lx, lz, 8)
@@ -154,13 +156,13 @@ pub fn march_attack_tanks(obs: &BotObservation<'_>, mem: &TacticalMemory, tanks:
     let mut facing = facing;
     if distinct_allies >= 1 && obs.ally_units.iter().any(|a| a.kind == UnitKind::Tank && dist_sq(a.x, a.z, fx, fz) < 68.0 * 68.0) {
         let wing_side = if team_slot.is_multiple_of(2) { -1.0 } else { 1.0 };
-        let (wx, wz) = clamp_map(obs, fx - facing.sin() * wing_side * 24.5, fz + facing.cos() * wing_side * 24.5, 5.0);
+        let (wx, wz) = clamp_map(obs, fx - facing.sin() * wing_side * 16.5, fz + facing.cos() * wing_side * 16.5, 5.0);
         let (pwx, pwz) = obs.find_nearest_fair_passable(UnitKind::Tank, wx, wz, 6);
         if obs.is_fair_passable(UnitKind::Tank, pwx, pwz) {
             (fx, fz) = (pwx, pwz);
             if visible_ground_enemy && dist_sq(tx, tz, fx, fz) > 12.0 * 12.0 { facing = (tz - fz).atan2(tx - fx); }
         }
-    } else if distinct_allies == 0 && vanguard_ids.len() >= 9 && (visible_ground_enemy || !mem.recent_shell_shooters.is_empty() || d_tank_obj < 72.0) && d_tank_obj < 74.0 && !overwhelming_push
+    } else if distinct_allies == 0 && vanguard_ids.len() >= 8 && (visible_ground_enemy || !mem.recent_shell_shooters.is_empty() || d_tank_obj < 76.0) && d_tank_obj < 78.0 && !overwhelming_push
         && !obs.enemy_buildings.iter().any(|b| b.kind.is_production() && dist_sq(tx, tz, b.x, b.z) <= 45.0 * 45.0)
     {
         try_split_1v1_flank_wing(obs, mem, tanks, &mut vanguard_ids, tx, tz, tcx, tcz, d_tank_obj, line_standoff, enemy_in_engagement, &mut fx, &mut fz, &mut facing, out_cmds);

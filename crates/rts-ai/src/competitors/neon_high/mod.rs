@@ -1,6 +1,7 @@
 //! Competitor AI owned exclusively by **Gemini Neon High** (`neon_high`).
 //! Strictly FoW-only (`BotObservation` only) and bounded by 80 APM / 6-per-sec burst.
 
+pub mod air;
 pub mod engineers;
 pub mod genes;
 pub mod geom;
@@ -8,6 +9,8 @@ pub mod helis;
 pub mod infantry;
 pub mod infantry_aa;
 pub mod macro_plan;
+pub mod plans;
+pub mod rush;
 pub mod state;
 pub mod support;
 pub mod tank_combat;
@@ -20,6 +23,7 @@ use crate::apm::ApmLimiter;
 use crate::competitors::{shipped_genome, CompetitorBot, EvolvableBot};
 use crate::gene::Gene;
 use crate::observe::{BotObservation, ObservedNoise};
+use crate::plan::Plan;
 use crate::thoughts::Thought;
 use crate::BotDifficulty;
 
@@ -98,6 +102,14 @@ impl CompetitorBot for Competitor {
         self.memory.record_noises(noises, self.last_decision_tick);
     }
 
+    fn plans(&self) -> &'static [Plan] {
+        plans::PLANS
+    }
+
+    fn follow_plan(&mut self, plan: usize) {
+        self.memory.playbook = plans::Playbook::from_index(plan);
+    }
+
     fn think_observation(&mut self, obs: &BotObservation<'_>) -> Vec<PlayerCommand> {
         let tick = obs.tick;
         if self.initialized
@@ -116,7 +128,11 @@ impl CompetitorBot for Competitor {
         engineers::micro_engineers(obs, &mut self.memory, &self.params, &mut cmds);
         infantry::micro_infantry(obs, &mut self.memory, &self.params, &mut cmds);
         tanks::micro_tanks(obs, &mut self.memory, &self.params, &mut cmds);
-        helis::micro_helis(obs, &mut self.memory, &mut cmds);
+        if self.memory.playbook == plans::Playbook::Air {
+            air::micro_air_pack(obs, &mut self.memory, &mut cmds);
+        } else {
+            helis::micro_helis(obs, &mut self.memory, &mut cmds);
+        }
 
         let admitted = self.apm.admit_prioritized(tick, cmds);
         self.memory.record_admitted(&admitted, tick);

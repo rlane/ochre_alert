@@ -1,0 +1,7 @@
+helium_high R28: REJECTED  28.1% -> 30.3% (+2.2 +/- 2.1, 288 gate games each)
+  Modes: 1v1 27.0% -> 26.5% (-0.5 +/- 3.3, 144g) | 2v2 29.2% -> 34.1% (+4.8 +/- 2.6, 144g)
+  tank_reverse_hp 0.57 -> 0.82 | tank_dock_hp 0.44 -> 0.333
+  attack_power_ratio 1.223 -> 0.914 | min_attack_tanks 10 -> 12
+  flank_share 0.366 -> 0.213 | inf_target_cap 8 -> 11
+  heli_tech_supply 34 -> 42 | artillery_min_value 1106.031 -> 1792.167
+  At range limit: tank_reverse_hp, min_attack_tanks, heli_tech_supply

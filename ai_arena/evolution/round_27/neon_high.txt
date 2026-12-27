@@ -1,0 +1,9 @@
+neon_high R27: REJECTED  67.3% -> 68.3% (+1.0 +/- 2.6, 288 gate games each)
+  Modes: 1v1 67.4% -> 64.5% (-2.9 +/- 4.1, 144g) | 2v2 67.2% -> 72.1% (+4.9 +/- 3.2, 144g)
+  hold_line_frac 0.5 (unchanged) | creep_step_pct 5 (unchanged)
+  strike_advantage 1.38 (unchanged) | retreat_ratio 1.24 -> 1.123
+  flank_share 0.36 -> 0.182 | flank_angle 0.62 (unchanged)
+  standoff_dist 39.5 (unchanged) | spotter_lead 25 -> 33.284
+  inf_screen_target 8 (unchanged) | dock_hp_frac 0.44 -> 0.612
+  raid_min_tanks 7 -> 19 | arty_min_value 950 -> 1035.551
+  At range limit: none

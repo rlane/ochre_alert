@@ -66,6 +66,13 @@ impl Economy {
             .collect();
         let (rx, rz) = intel.along_axis(obs, -10.0);
 
+        let fresh: Vec<u32> =
+            free.iter().map(|e| e.id).filter(|id| !self.auto.contains(id)).collect();
+        if !fresh.is_empty() {
+            self.auto.extend(&fresh);
+            orders.auto_repair(obs, fresh);
+        }
+
         // 1. Get out of harm's way.
         free.retain(|e| {
             let threatened = intel.danger(obs, e.x, e.z, 18.0);

@@ -18,6 +18,7 @@ pub mod hof_prev2;
 pub mod exploiters;
 pub mod narrator;
 pub mod observe;
+pub mod plan;
 pub mod planner;
 pub mod thoughts;
 
@@ -28,6 +29,7 @@ pub use observe::{
     BotObservation, ObservedBuilding, ObservedEconomy, ObservedMapPing, ObservedNoise,
     ObservedScrap, ObservedUnit,
 };
+pub use plan::Plan;
 pub use thoughts::{BotThought, Thought, ThoughtFilter};
 
 use rts_sim::{PlayerCommand, World};
@@ -68,7 +70,7 @@ impl BotDifficulty {
 /// The round of `ai_arena/tournaments` that the order of [`BotProfile::ALL`], the ratings and the
 /// taglines are based on. A test fails when there is a newer round: read its report, then update all
 /// of them (`docs/WORKER_PLAYBOOK.md`, section 4).
-pub const TOURNAMENT_ROUND: u32 = 24;
+pub const TOURNAMENT_ROUND: u32 = 28;
 
 /// An AI that players can choose, offline (`rts-wasm`) and on a server (`rts-server`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, serde::Serialize, serde::Deserialize)]
@@ -76,8 +78,8 @@ pub enum BotProfile {
     #[default]
     NeonHigh,
     OpusMed,
-    CarbonMed,
     SonnetHigh,
+    CarbonMed,
     HeliumHigh,
 }
 
@@ -98,12 +100,13 @@ struct ActiveBotProfileEntry {
 }
 
 impl BotProfile {
-    /// Best first, by mean score over the 1v1 and 2v2 games of [`TOURNAMENT_ROUND`].
+    /// Best first, by the league score of [`TOURNAMENT_ROUND`]. Weak plans lower it, so a higher
+    /// Elo rating may come later.
     pub const ALL: &'static [BotProfile] = &[
         Self::NeonHigh,
         Self::OpusMed,
-        Self::CarbonMed,
         Self::SonnetHigh,
+        Self::CarbonMed,
         Self::HeliumHigh,
     ];
 
@@ -118,9 +121,10 @@ impl BotProfile {
         self.competitor_id().as_str()
     }
 
-    /// Ignores case and surrounding space, and knows some short names.
+    /// Ignores case, surrounding space and a plan after `#`, and knows some short names.
     pub fn from_id(s: &str) -> Option<Self> {
-        match s.trim().to_ascii_lowercase().as_str() {
+        let id = s.split('#').next().unwrap_or_default();
+        match id.trim().to_ascii_lowercase().as_str() {
             "default" => Some(Self::default()),
             "sonnet_high" | "sonnet" => Some(Self::SonnetHigh),
             "carbon_med" | "carbon" => Some(Self::CarbonMed),
@@ -144,11 +148,11 @@ impl BotProfile {
     /// Where it is strong and how it plays, from the report of [`TOURNAMENT_ROUND`].
     fn style(self) -> &'static str {
         match self {
-            Self::NeonHigh => "Best in 1v1 and 2v2 · Fewest Units Lost",
-            Self::OpusMed => "Second in 1v1 and 2v2 · Most Oil Income",
-            Self::CarbonMed => "Third in 1v1 and 2v2 · Fast Factory",
-            Self::SonnetHigh => "Fourth in 1v1 and 2v2 · Fewest Derricks",
-            Self::HeliumHigh => "Re-entering in Round 25 · Air-First Combined Arms",
+            Self::NeonHigh => "Best in 2v2, Second in 1v1 · Fast Factory",
+            Self::OpusMed => "Best in 1v1, Second in 2v2 · Hard to Beat",
+            Self::SonnetHigh => "Third in 1v1 and 2v2 · Most Units Lost",
+            Self::CarbonMed => "Fourth in 1v1 and 2v2 · Most Oil Income",
+            Self::HeliumHigh => "Fifth in 1v1 and 2v2 · Fewest Derricks",
         }
     }
 
@@ -161,11 +165,11 @@ impl BotProfile {
     /// Mean of the 1v1 and 2v2 ratings of [`TOURNAMENT_ROUND`].
     pub fn elo(self) -> u32 {
         match self {
-            Self::NeonHigh => 1963,
-            Self::OpusMed => 1900,
-            Self::CarbonMed => 1828,
-            Self::SonnetHigh => 1746,
-            Self::HeliumHigh => 1700,
+            Self::NeonHigh => 2001,
+            Self::OpusMed => 1991,
+            Self::SonnetHigh => 1929,
+            Self::CarbonMed => 1832,
+            Self::HeliumHigh => 1627,
         }
     }
 
@@ -210,6 +214,7 @@ pub struct ManagedBot {
     pub player_id: u8,
     pub team_id: u8,
     pub profile: BotProfile,
+    plan: usize,
     bot: Box<dyn CompetitorBot>,
     thought_filter: ThoughtFilter,
     thought: Option<BotThought>,
@@ -232,6 +237,7 @@ impl ManagedBot {
             player_id: bot.player_id(),
             team_id: bot.team_id(),
             profile,
+            plan: 0,
             bot,
             thought_filter: ThoughtFilter::default(),
             thought: None,
@@ -248,6 +254,31 @@ impl ManagedBot {
 
     pub fn profile(&self) -> BotProfile {
         self.profile
+    }
+
+    /// Gives the bot one of its plans at random. Without this, it follows its first one.
+    pub fn draw_plan(&mut self, random: u64) {
+        self.plan = plan::draw_plan(self.bot.plans(), random);
+        self.bot.follow_plan(self.plan);
+    }
+
+    /// The bot's ID, and which plan it follows, for [`Self::follow_spec`].
+    pub fn spec(&self) -> String {
+        match self.bot.plans().get(self.plan) {
+            Some(plan) => format!("{}#{}", self.profile.id(), plan.name),
+            None => self.profile.id().to_string(),
+        }
+    }
+
+    /// Follows the plan named in a spec such as `neon_high#air`. Returns false if there is none.
+    pub fn follow_spec(&mut self, spec: &str) -> bool {
+        let name = spec.split_once('#').map(|(_, name)| name.trim());
+        let Some(plan) = name.and_then(|name| plan::find_plan(self.bot.plans(), name)) else {
+            return false;
+        };
+        self.plan = plan;
+        self.bot.follow_plan(plan);
+        true
     }
 
     /// Issues orders based only on what the bot's team can see.
@@ -544,15 +575,17 @@ mod tests {
 
     #[test]
     fn bot_with_three_times_the_income_wins_a_1v1() {
-        // Equal bots can hold each other off for much longer than a test should take.
+        // Bots can hold each other off for much longer than a test should take, even against three
+        // times the income. NeonHigh finishes in about half of the time allowed here; CarbonMed,
+        // OpusMed and SonnetHigh often need more than all of it.
         let mut world = World::new_match(MatchConfig::skirmish_1v1(104));
         for (player, income) in world.players.iter_mut().zip([45.0, 15.0]) {
             player.passive_income_per_sec = income;
             player.base_passive_income_per_sec = income;
         }
         let mut bots = vec![
-            default_bot(0, 0, BotDifficulty::Hard),
-            default_bot(1, 1, BotDifficulty::Hard),
+            BotProfile::NeonHigh.instantiate(0, 0, BotDifficulty::Hard),
+            BotProfile::NeonHigh.instantiate(1, 1, BotDifficulty::Hard),
         ];
 
         for _ in 0..12000 {
@@ -681,6 +714,103 @@ mod tests {
             let make: BotMaker = Box::new(move || cid.create(0, 0, BotDifficulty::Hard));
             (cid, make)
         }));
+    }
+
+    #[test]
+    fn all_competitors_obey_strict_fow_and_120_apm_with_every_plan() {
+        audit_fow_and_apm(CompetitorId::ENABLED.iter().flat_map(|&cid| {
+            // The first plan is the default, which has its own test.
+            (1..cid.plans().len()).map(move |plan| {
+                let make: BotMaker = Box::new(move || {
+                    let mut bot = cid.create(0, 0, BotDifficulty::Hard);
+                    bot.follow_plan(plan);
+                    bot
+                });
+                (cid, make)
+            })
+        }));
+    }
+
+    /// Every plan after the first allows more code, as an incentive to have them.
+    #[test]
+    fn competitor_folders_are_within_the_line_cap() {
+        const LINES: usize = 4500;
+        const LINES_PER_EXTRA_PLAN: usize = 500;
+        const MAX_EXTRA_PLANS: usize = 4;
+        fn count_lines(dir: &std::path::Path) -> usize {
+            let entries = std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().path());
+            entries
+                .map(|path| match path.extension() {
+                    _ if path.is_dir() => count_lines(&path),
+                    // Spoken lines are free
+                    Some(ext) if ext == "rs" && !path.ends_with("thoughts.rs") => {
+                        std::fs::read_to_string(&path).unwrap().lines().count()
+                    }
+                    _ => 0,
+                })
+                .sum()
+        }
+        let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/competitors");
+        for &cid in CompetitorId::ENABLED {
+            let extra_plans = cid.plans().len().saturating_sub(1).min(MAX_EXTRA_PLANS);
+            let cap = LINES + extra_plans * LINES_PER_EXTRA_PLAN;
+            let lines = count_lines(&folder.join(cid.as_str()));
+            assert!(
+                lines <= cap,
+                "{} has {lines} lines without thoughts.rs, but the cap is {cap}",
+                cid.as_str()
+            );
+        }
+    }
+
+    #[test]
+    fn competitors_give_their_plan_away_at_the_start() {
+        let world = World::new_match(MatchConfig::skirmish_1v1(101));
+        let obs = BotObservation::from_world(&world, 0, 0);
+        for &cid in CompetitorId::ENABLED {
+            for (i, plan) in cid.plans().iter().enumerate() {
+                let mut bot = cid.create(0, 0, BotDifficulty::Hard);
+                bot.follow_plan(i);
+                bot.think_observation(&obs);
+                let tag = bot.take_thought().map(|t| t.tag);
+                assert_eq!(tag, Some(format!("plan_{}", plan.name)), "{}", cid.as_str());
+            }
+        }
+    }
+
+    #[test]
+    fn competitor_plans_are_valid() {
+        for &cid in CompetitorId::ENABLED {
+            let names: std::collections::BTreeSet<_> = cid.plans().iter().map(|p| p.name).collect();
+            assert_eq!(names.len(), cid.plans().len(), "{cid:?} has duplicate plan names");
+            for plan in cid.plans() {
+                let is_plain = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_';
+                assert!(!plan.name.is_empty() && plan.name.chars().all(is_plain), "{plan:?}");
+                assert!(!plan.summary.is_empty(), "{plan:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn plans_are_drawn_named_and_kept_from_the_players() {
+        let make = || BotProfile::NeonHigh.instantiate(1, 1, BotDifficulty::Normal);
+        let drawn: std::collections::BTreeSet<String> = (0..50)
+            .map(|random| {
+                let mut bot = make();
+                bot.draw_plan(random);
+                bot.spec()
+            })
+            .collect();
+        assert_eq!(drawn.len(), CompetitorId::NeonHigh.plans().len());
+        for spec in &drawn {
+            assert_eq!(BotProfile::from_id(spec), Some(BotProfile::NeonHigh));
+            let mut manager = BotManager { bots: vec![make()] };
+            assert!(manager.bots[0].follow_spec(spec));
+            assert_eq!(&manager.bots[0].spec(), spec);
+            assert!(!manager.active_profiles_json().contains('#'));
+        }
+        assert!(!make().follow_spec("neon_high#nonsense"));
+        assert!(!make().follow_spec("neon_high"));
     }
 
     #[test]
@@ -987,7 +1117,7 @@ mod tests {
             missing
         };
         let mut cases: Vec<(BotProfile, u8)> = BotProfile::ALL.iter().map(|&p| (p, 4)).collect();
-        cases.push((BotProfile::default(), 2));
+        cases.extend([(BotProfile::NeonHigh, 2), (BotProfile::OpusMed, 2)]);
         for (profile, teams) in cases {
             let missing = without_barracks(profile, teams);
             assert!(

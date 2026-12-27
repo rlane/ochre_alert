@@ -148,16 +148,20 @@ fn batches(entrant: &Entrant, preset: Preset, samples: &[Sample]) -> Vec<Vec<(Ca
         batches.borrow_mut().push(batch.collect());
         vec![0.5; jobs.len()]
     };
-    let (generations, gate_seeds) = preset.budget();
+    let (blocks, gate_seeds) = preset.budget();
     let Entrant { bot, opponents } = entrant;
-    let mut search = first_generation(*bot);
-    for generation in 0..generations {
-        let block = search_block(0, generation, opponents.len());
-        search.run_generation(bot.genes(), generations, &block, &play);
+    // Which genomes play does not matter here, so skip the search and vary the first ones.
+    let genomes = first_genomes(*bot);
+    for block in 0..blocks {
+        let cases = search_block(0, block, opponents.len());
+        let jobs: Vec<(&[f32], Case)> = genomes
+            .iter()
+            .flat_map(|g| cases.iter().map(|&case| (g.as_slice(), case)))
+            .collect();
+        play(&jobs);
     }
     let cases = gate_cases(0, gate_seeds, opponents.len());
-    let genome = |i: usize| search.population[i].genome.as_slice();
-    play(&gate_jobs(genome(0), genome(1), &cases));
+    play(&gate_jobs(&genomes[0], &genomes[1], &cases));
     batches.into_inner()
 }
 
@@ -200,9 +204,9 @@ fn finish_times(threads: usize, bots: &[Vec<Vec<(Case, Duration)>>]) -> Vec<Dura
     }
 }
 
-fn first_generation(bot: EvolvableTarget) -> Search {
+fn first_genomes(bot: EvolvableTarget) -> Vec<Vec<f32>> {
     let seeds = vec![bot.shipped_genome(), bot.default_genome()];
-    Search::new(bot.genes(), seeds, 1)
+    Search::new(bot.genes(), seeds, 1).next().to_vec()
 }
 
 /// Benchmarks this machine and returns the report.
@@ -225,14 +229,7 @@ pub fn run(mut cfg: BenchConfig) -> Result<String, String> {
         cfg.threads,
         cfg.seconds
     );
-    let genomes = cfg
-        .entrants
-        .iter()
-        .map(|e| {
-            let population = first_generation(e.bot).population;
-            population.into_iter().map(|c| c.genome).collect()
-        })
-        .collect();
+    let genomes = cfg.entrants.iter().map(|e| first_genomes(e.bot)).collect();
     let samples = measure(&cfg.entrants, genomes, cfg.seconds, cfg.threads);
     let runs: Vec<_> = (0..cfg.entrants.len())
         .map(|bot| {
@@ -334,7 +331,7 @@ mod tests {
             .collect();
         let run = batches(&entrant, Preset::Standard, &samples);
         let sizes: Vec<usize> = run.iter().map(Vec::len).collect();
-        assert_eq!(sizes, [160, 40, 160, 40, 160, 40, 160, 40, 320]);
+        assert_eq!(sizes, [100, 100, 100, 100, 100, 100, 100, 100, 320]);
         let rounds = |threads, bots: &[_]| -> Vec<u64> {
             let times = finish_times(threads, bots);
             times.iter().map(|t| t.as_secs() / 6).collect()

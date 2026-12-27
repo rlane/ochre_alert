@@ -1,0 +1,8 @@
+carbon_med R27: ACCEPTED  44.5% -> 50.3% (+5.7 +/- 2.4, 288 gate games each)
+  Modes: 1v1 39.9% -> 43.3% (+3.4 +/- 3.7, 144g) | 2v2 49.2% -> 57.2% (+8.0 +/- 3.1, 144g)
+  wave_min_tanks 10 -> 7 | wave_power_lead 9 -> 6
+  retreat_power_ratio 1.02 (unchanged) | wave_keep_frac 0.6 (unchanged)
+  regroup_ticks 240 (unchanged) | midfield_hold_frac 0.18 -> 0.146
+  combat_dock_hp 0.56 -> 0.53 | infantry_screen_cap 8 -> 9
+  wounded_kite_hp 0.52 -> 0.529 | field_engineer_cap 4 (unchanged)
+  At range limit: none

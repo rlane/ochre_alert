@@ -1,0 +1,540 @@
+//! How strong each plan of a bot is, and whether its plans really look different
+//! (`rts-arena plans`).
+//!
+//! Every plan plays the same games. They are compared by what an opponent would notice, in four
+//! [`ASPECTS`]. Two plans are different if at least [`MIN_ASPECTS`] of these differ by an amount
+//! that a player could see. Small changes, such as swapping two early orders, do not add up.
+
+use std::fmt::Write;
+
+use rayon::prelude::*;
+use rts_ai::plan::Plan;
+use rts_sim::types::UnitKind;
+use rts_sim::vars::DefaultStats;
+use serde::Serialize;
+
+use crate::ab::AbMode;
+use crate::policy::BotSpec;
+use crate::runner::{run_single_match, RunOptions, STYLE_SECS};
+use crate::telemetry::{MatchReport, TeamMetrics};
+
+pub const ASPECTS: [&str; 4] = ["buildings", "army", "first attack", "where"];
+/// Aspects in which two plans must differ.
+pub const MIN_ASPECTS: usize = 2;
+/// Different plans that every bot of the league should have.
+pub const WANTED_PLANS: usize = 3;
+/// How far a plan may score below the bot's first one, up to [`GOOD_ENOUGH`].
+const MAX_GAP: f32 = 0.10;
+/// A plan with this score is never too weak.
+const GOOD_ENOUGH: f32 = 0.40;
+/// The gate only fails a plan if it is too weak by this many standard errors, as in `ab`.
+const GATE_STANDARD_ERRORS: f32 = 1.25;
+
+/// Something that an opponent can notice.
+struct Trait {
+    name: &'static str,
+    /// Index in [`ASPECTS`].
+    aspect: usize,
+    /// The smallest difference that a player would notice.
+    noticeable: f32,
+    /// How to print it: as a time or as a percentage.
+    is_time: bool,
+    /// `None` if the match has no answer, for example because nobody attacked.
+    of: fn(&TeamMetrics) -> Option<f32>,
+}
+
+const fn time(
+    name: &'static str,
+    aspect: usize,
+    noticeable: f32,
+    of: fn(&TeamMetrics) -> Option<f32>,
+) -> Trait {
+    Trait {
+        name,
+        aspect,
+        noticeable,
+        is_time: true,
+        of,
+    }
+}
+
+const fn share(
+    name: &'static str,
+    aspect: usize,
+    noticeable: f32,
+    of: fn(&TeamMetrics) -> Option<f32>,
+) -> Trait {
+    Trait {
+        name,
+        aspect,
+        noticeable,
+        is_time: false,
+        of,
+    }
+}
+
+const TRAITS: [Trait; 12] = [
+    time("Factory", 0, 30.0, |t| Some(or_never(t.first_factory_sec))),
+    time("Helipad", 0, 60.0, |t| Some(or_never(t.first_helipad_sec))),
+    time("2nd Barracks", 0, 60.0, |t| {
+        Some(or_never(t.style.second_barracks_sec))
+    }),
+    time("2nd Factory", 0, 60.0, |t| {
+        Some(or_never(t.style.second_factory_sec))
+    }),
+    share("infantry by 5:00", 1, 0.15, |t| {
+        army_share(t, UnitKind::Infantry, 300)
+    }),
+    share("helicopters by 5:00", 1, 0.15, |t| {
+        army_share(t, UnitKind::Helicopter, 300)
+    }),
+    share("infantry by 7:30", 1, 0.15, |t| {
+        army_share(t, UnitKind::Infantry, 450)
+    }),
+    share("helicopters by 7:30", 1, 0.15, |t| {
+        army_share(t, UnitKind::Helicopter, 450)
+    }),
+    time("first attack", 2, 45.0, |t| {
+        Some(or_never(t.style.first_attack_sec))
+    }),
+    share("how far forward", 3, 0.10, |t| {
+        ratio(t.style.army_progress, t.style.army)
+    }),
+    share("attack off centre", 3, 0.10, |t| {
+        ratio(t.style.attackers_aside, t.style.attackers)
+    }),
+    share("attack on the base", 3, 0.25, |t| {
+        ratio(t.style.attackers_at_base, t.style.attackers)
+    }),
+];
+
+/// Whatever comes after the watched part of the match counts as its end.
+fn or_never(sec: Option<f32>) -> f32 {
+    sec.unwrap_or(f32::MAX).min(STYLE_SECS as f32)
+}
+
+fn ratio(part: f64, whole: f64) -> Option<f32> {
+    (whole > 0.0).then(|| (part / whole) as f32)
+}
+
+/// Share of the money for combat units that went into `kind` up to `sec`.
+fn army_share(t: &TeamMetrics, kind: UnitKind, sec: u32) -> Option<f32> {
+    let point = t
+        .timeline
+        .iter()
+        .find(|p| p.sec >= sec)
+        .or(t.timeline.last())?;
+    let spent = |k: UnitKind| f64::from(point.trained[k as usize]) * f64::from(k.credit_cost());
+    let kinds = [UnitKind::Infantry, UnitKind::Tank, UnitKind::Helicopter];
+    ratio(spent(kind), kinds.into_iter().map(spent).sum())
+}
+
+/// Mean and standard error. The two games of a pair with swapped sides count as one sample.
+fn mean_of_pairs(values: &[f32]) -> (f32, f32) {
+    let pairs: Vec<f32> = values
+        .chunks(2)
+        .map(|c| c.iter().sum::<f32>() / c.len() as f32)
+        .collect();
+    let n = pairs.len().max(1) as f32;
+    let mean = pairs.iter().sum::<f32>() / n;
+    let var = pairs.iter().map(|v| (v - mean).powi(2)).sum::<f32>() / (n - 1.0).max(1.0);
+    (mean, (var / n).sqrt())
+}
+
+fn mean_trait(games: &[MatchReport], of: fn(&TeamMetrics) -> Option<f32>) -> f32 {
+    let values: Vec<f32> = games.iter().filter_map(|g| of(&g.team_a)).collect();
+    values.iter().sum::<f32>() / values.len().max(1) as f32
+}
+
+/// How much two plans differ in each aspect: 1 is just noticeable.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Difference([f32; ASPECTS.len()]);
+
+impl Difference {
+    /// Both plans have played the same games, in the same order.
+    fn between(a: &[MatchReport], b: &[MatchReport]) -> Self {
+        let mut aspects = [0.0_f32; ASPECTS.len()];
+        for t in &TRAITS {
+            let deltas: Vec<f32> = a
+                .iter()
+                .zip(b)
+                .filter_map(|(a, b)| Some((t.of)(&a.team_a)? - (t.of)(&b.team_a)?))
+                .collect();
+            let (mean, error) = mean_of_pairs(&deltas);
+            let sure = (mean.abs() - error).max(0.0) / t.noticeable;
+            aspects[t.aspect] = aspects[t.aspect].max(sure);
+        }
+        Self(aspects)
+    }
+
+    fn noticed(&self) -> usize {
+        self.0.iter().filter(|&&d| d >= 1.0).count()
+    }
+
+    fn is_different(&self) -> bool {
+        self.noticed() >= MIN_ASPECTS
+    }
+
+    /// For ranking. One aspect cannot make up for the others, however much it differs.
+    fn total(&self) -> f32 {
+        self.0.iter().map(|d| d.min(2.0)).sum()
+    }
+}
+
+/// Number of plans when those that look alike count as one, also through others in between.
+fn count_different(n: usize, is_different: impl Fn(usize, usize) -> bool) -> usize {
+    let mut group: Vec<usize> = (0..n).collect();
+    for a in 0..n {
+        for b in 0..a {
+            if !is_different(a, b) {
+                let (from, to) = (group[a], group[b]);
+                group
+                    .iter_mut()
+                    .filter(|g| **g == from)
+                    .for_each(|g| *g = to);
+            }
+        }
+    }
+    group.sort_unstable();
+    group.dedup();
+    group.len()
+}
+
+/// Strength and closest lookalike of one plan. Scores are from 0 to 1.
+#[derive(Debug, Clone, Serialize)]
+pub struct PlanResult {
+    pub name: String,
+    pub summary: String,
+    pub games: usize,
+    pub score: f32,
+    pub standard_error: f32,
+    /// `None` if the bot has only one plan.
+    pub closest: Option<String>,
+    /// Whether an opponent could tell it from the closest one.
+    pub is_different: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct PlansReport {
+    pub bot: String,
+    pub plans: Vec<PlanResult>,
+    /// Number of plans when lookalikes count as one.
+    pub different: usize,
+    #[serde(skip)]
+    pub text: String,
+}
+
+impl PlansReport {
+    /// Why the plans are not good enough for the league, if they are not.
+    pub fn problems(&self) -> Vec<String> {
+        let mut problems = Vec::new();
+        if self.different < WANTED_PLANS {
+            problems.push(format!(
+                "{} different plan(s), but every bot needs {WANTED_PLANS}",
+                self.different
+            ));
+        }
+        let floor = self
+            .plans
+            .first()
+            .map_or(0.0, |p| (p.score - MAX_GAP).min(GOOD_ENOUGH));
+        for p in &self.plans {
+            if p.score + GATE_STANDARD_ERRORS * p.standard_error < floor {
+                problems.push(format!(
+                    "plan '{}' scores {:.1}%, but needs {:.1}%",
+                    p.name,
+                    p.score * 100.0,
+                    floor * 100.0
+                ));
+            }
+        }
+        problems
+    }
+}
+
+/// Plays all plans of `bot` against each opponent and reports on them. A bot without plans counts
+/// as having one. The mode in `opts` is ignored.
+pub fn run(bot: &BotSpec, opponents: &[BotSpec], mode: AbMode, opts: &RunOptions) -> PlansReport {
+    const ONLY: &[Plan] = &[Plan {
+        name: "only",
+        summary: "This bot has no plans yet",
+    }];
+    let (plans, specs) = match bot.plans() {
+        [] => (ONLY, vec![bot.clone()]),
+        plans => {
+            let spec = |p: &Plan| bot.clone().with_plan(p.name).expect("its own plan");
+            (plans, plans.iter().map(spec).collect())
+        }
+    };
+    let matchups = opts.suite.matchups();
+    // Opponents come first, so that the games against each are next to each other
+    let cases: Vec<_> = opponents
+        .iter()
+        .flat_map(|opponent| mode.modes().iter().map(move |&m| (opponent, m)))
+        .flat_map(|(opponent, m)| matchups.iter().map(move |&game| (opponent, m, game)))
+        .collect();
+    let mut games: Vec<Vec<MatchReport>> = specs
+        .iter()
+        .flat_map(|spec| cases.iter().map(move |&case| (spec, case)))
+        .collect::<Vec<_>>()
+        .into_par_iter()
+        .with_max_len(1)
+        .map(|(spec, (opponent, mode, (seed, map, size, swapped)))| {
+            let opts = RunOptions {
+                mode,
+                ..opts.clone()
+            };
+            run_single_match(spec, opponent, seed, map, size, swapped, &opts)
+        })
+        .collect::<Vec<_>>()
+        .chunks(cases.len().max(1))
+        .map(<[MatchReport]>::to_vec)
+        .collect();
+    games.resize_with(plans.len(), Vec::new);
+
+    let modes: Vec<_> = mode.modes().iter().map(|m| m.label()).collect();
+    let mut text = format!(
+        "PLANS of {}: {} games each ({}, suite {})\n",
+        bot.label(),
+        cases.len(),
+        modes.join(" + "),
+        opts.suite.label()
+    );
+    for plan in plans {
+        let _ = writeln!(text, "  {:<10} {}", plan.name, plan.summary);
+    }
+    let per_opponent = matchups.len() * modes.len();
+    write_strength(&mut text, plans, opponents, per_opponent, &games);
+    write_traits(&mut text, plans, &games);
+    let table: Vec<Vec<Difference>> = games
+        .iter()
+        .map(|a| games.iter().map(|b| Difference::between(a, b)).collect())
+        .collect();
+    write_differences(&mut text, plans, &table);
+    let results = plans
+        .iter()
+        .zip(&games)
+        .enumerate()
+        .map(|(i, (plan, games))| {
+            let scores: Vec<f32> = games.iter().map(|g| g.score_a).collect();
+            let (score, standard_error) = mean_of_pairs(&scores);
+            let closest = closest_lookalike(&table, i);
+            PlanResult {
+                name: plan.name.to_string(),
+                summary: plan.summary.to_string(),
+                games: games.len(),
+                score,
+                standard_error,
+                closest: closest.map(|c| plans[c].name.to_string()),
+                is_different: closest.is_none_or(|c| table[i][c].is_different()),
+            }
+        });
+    let mut report = PlansReport {
+        bot: bot.label(),
+        plans: results.collect(),
+        different: count_different(plans.len(), |a, b| table[a][b].is_different()),
+        text: String::new(),
+    };
+    let _ = writeln!(
+        text,
+        "\n{} different plan(s) of {}",
+        report.different,
+        plans.len()
+    );
+    for problem in report.problems() {
+        let _ = writeln!(text, "PROBLEM: {problem}");
+    }
+    report.text = text;
+    report
+}
+
+/// The plan that is hardest to tell from plan `a`.
+fn closest_lookalike(table: &[Vec<Difference>], a: usize) -> Option<usize> {
+    let key = |b: usize| {
+        let d = &table[a][b];
+        (d.noticed().min(MIN_ASPECTS), d.total())
+    };
+    (0..table.len())
+        .filter(|&b| b != a)
+        .min_by(|&x, &y| key(x).partial_cmp(&key(y)).expect("finite"))
+}
+
+fn write_strength(
+    out: &mut String,
+    plans: &[Plan],
+    opponents: &[BotSpec],
+    per_opponent: usize,
+    games: &[Vec<MatchReport>],
+) {
+    let _ = write!(
+        out,
+        "\nSTRENGTH (score in %)\n  {:<10} {:>13}",
+        "plan", "all"
+    );
+    for o in opponents {
+        let _ = write!(out, " {:>14}", o.label());
+    }
+    out.push('\n');
+    for (plan, games) in plans.iter().zip(games) {
+        let scores: Vec<f32> = games.iter().map(|g| g.score_a * 100.0).collect();
+        let (mean, error) = mean_of_pairs(&scores);
+        let _ = write!(out, "  {:<10} {mean:>6.1} ± {error:<4.1}", plan.name);
+        for scores in scores.chunks(per_opponent.max(1)) {
+            let _ = write!(out, " {:>14.1}", mean_of_pairs(scores).0);
+        }
+        out.push('\n');
+    }
+}
+
+fn write_traits(out: &mut String, plans: &[Plan], games: &[Vec<MatchReport>]) {
+    let _ = write!(
+        out,
+        "\nWHAT AN OPPONENT SEES (first {} minutes)\n  {:<21}",
+        STYLE_SECS / 60,
+        ""
+    );
+    for plan in plans {
+        let _ = write!(out, " {:>10}", plan.name);
+    }
+    let _ = writeln!(out, " {:>12}", "noticeable");
+    let show = |t: &Trait, v: f32| match t.is_time {
+        true if v >= STYLE_SECS as f32 - 1.0 => "never".to_string(),
+        true => format!("{}:{:02}", v as u32 / 60, v as u32 % 60),
+        false => format!("{:.0}%", v * 100.0),
+    };
+    for t in &TRAITS {
+        let _ = write!(out, "  {:<21}", t.name);
+        for games in games {
+            let _ = write!(out, " {:>10}", show(t, mean_trait(games, t.of)));
+        }
+        let _ = writeln!(out, " {:>12}", show(t, t.noticeable));
+    }
+}
+
+fn write_differences(out: &mut String, plans: &[Plan], table: &[Vec<Difference>]) {
+    let _ = write!(
+        out,
+        "\nCLOSEST LOOKALIKE (1.0 = just noticeable; different plans have {MIN_ASPECTS} aspects at 1.0 or more)\n  {:<10} {:<10}",
+        "plan", "looks like"
+    );
+    for aspect in ASPECTS {
+        let _ = write!(out, " {aspect:>12}");
+    }
+    out.push('\n');
+    for (a, plan) in plans.iter().enumerate() {
+        let Some(b) = closest_lookalike(table, a) else {
+            continue;
+        };
+        let _ = write!(out, "  {:<10} {:<10}", plan.name, plans[b].name);
+        for d in table[a][b].0 {
+            let _ = write!(out, " {d:>12.1}");
+        }
+        let verdict = if table[a][b].is_different() {
+            "different"
+        } else {
+            "LOOKALIKE"
+        };
+        let _ = writeln!(out, "  {verdict}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::telemetry::{StyleMetrics, TimelinePoint};
+
+    fn game(factory: f32, attack: f32, infantry: u32) -> MatchReport {
+        let trained = [2, infantry, 10, 0];
+        let team_a = TeamMetrics {
+            first_factory_sec: Some(factory),
+            style: StyleMetrics {
+                first_attack_sec: Some(attack),
+                ..Default::default()
+            },
+            timeline: [300, 450]
+                .map(|sec| TimelinePoint {
+                    sec,
+                    trained,
+                    ..Default::default()
+                })
+                .to_vec(),
+            ..Default::default()
+        };
+        MatchReport {
+            team_a,
+            ..MatchReport::default()
+        }
+    }
+
+    fn games(factory: f32, attack: f32, infantry: u32) -> Vec<MatchReport> {
+        (0..8)
+            .map(|i| game(factory + i as f32, attack - i as f32, infantry))
+            .collect()
+    }
+
+    #[test]
+    fn small_or_single_changes_do_not_make_a_plan_different() {
+        let base = games(130.0, 300.0, 5);
+        let is_different =
+            |other: Vec<MatchReport>| Difference::between(&base, &other).is_different();
+        assert!(!is_different(base.clone()));
+        assert!(!is_different(games(150.0, 330.0, 8)), "nobody would notice");
+        assert!(
+            !is_different(games(300.0, 300.0, 5)),
+            "only the Factory is late"
+        );
+        assert!(is_different(games(300.0, 150.0, 5)));
+        assert!(is_different(games(130.0, 150.0, 40)));
+    }
+
+    #[test]
+    fn a_difference_must_exceed_the_noise() {
+        let base = games(130.0, 300.0, 5);
+        let erratic = |i: usize| {
+            if i < 2 {
+                game(480.0, 1.0, 5)
+            } else {
+                game(130.0, 300.0, 5)
+            }
+        };
+        let other: Vec<_> = (0..8).map(erratic).collect();
+        assert!(!Difference::between(&base, &other).is_different());
+    }
+
+    #[test]
+    fn lookalikes_count_as_one_plan() {
+        assert_eq!(count_different(4, |_, _| true), 4);
+        assert_eq!(count_different(4, |_, _| false), 1);
+        // 0 looks like 1, and 1 like 3
+        let alike = [(1, 0), (3, 1)];
+        assert_eq!(count_different(4, |a, b| !alike.contains(&(a, b))), 2);
+    }
+
+    #[test]
+    fn a_plan_may_be_a_little_weaker_than_the_first() {
+        let report = |scores: &[f32], different: usize| PlansReport {
+            bot: "bot".into(),
+            plans: scores
+                .iter()
+                .map(|&score| PlanResult {
+                    name: "p".into(),
+                    summary: String::new(),
+                    games: 64,
+                    score,
+                    standard_error: 0.01,
+                    closest: None,
+                    is_different: true,
+                })
+                .collect(),
+            different,
+            text: String::new(),
+        };
+        assert!(report(&[0.25, 0.16, 0.30], 3).problems().is_empty());
+        assert_eq!(report(&[0.25, 0.10, 0.30], 3).problems().len(), 1);
+        assert!(
+            report(&[0.80, 0.41, 0.70], 3).problems().is_empty(),
+            "good enough"
+        );
+        assert_eq!(report(&[0.80, 0.30, 0.70], 2).problems().len(), 2);
+    }
+}

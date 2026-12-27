@@ -11,16 +11,19 @@ use crate::thoughts::Thought;
 
 use super::army::{Army, BASE_RECALL};
 use super::intel::Intel;
+use super::plans::Playbook;
 
 #[derive(Debug, Clone)]
 pub struct Mind {
     stream: ThoughtStream,
     field: FieldWatch,
     wave: WaveWatch,
+    plan: Playbook,
     opened: bool,
     rushed: bool,
     rush_hot: bool,
     held: bool,
+    raided: bool,
 }
 
 /// Stores `now` and reports whether it differs from before.
@@ -34,11 +37,18 @@ impl Mind {
             stream: ThoughtStream::new(LINES, player_id),
             field: FieldWatch::default(),
             wave: WaveWatch::default(),
+            plan: Playbook::default(),
             opened: false,
             rushed: false,
             rush_hot: false,
             held: false,
+            raided: false,
         }
+    }
+
+    /// Which plan this match follows, so that the first words can give it away.
+    pub fn follow(&mut self, plan: Playbook) {
+        self.plan = plan;
     }
 
     /// Reviews the decision just made. Only reads bot state, so it cannot affect play.
@@ -54,7 +64,12 @@ impl Mind {
         if !self.opened {
             self.opened = true;
             let why = format!("map {}x{}", obs.map_width, obs.map_height);
-            shifts.push(Draft::new("opening", why));
+            let tag = match self.plan {
+                Playbook::Line => "plan_line",
+                Playbook::Storm => "plan_storm",
+                Playbook::Thicket => "plan_thicket",
+            };
+            shifts.push(Draft::new(tag, why));
         }
 
         let why = || {
@@ -82,6 +97,10 @@ impl Mind {
             let why = format!("own {}", report.mine);
             shifts.push(Draft::new("hold_midfield", why));
         }
+        if edge(&mut self.raided, !army.raiders.is_empty()) && self.raided {
+            let why = format!("own {}", report.mine);
+            shifts.push(Draft::new("ambush_set", why));
+        }
         if let Some(change) =
             self.wave
                 .update(obs, |id| army.is_striker(id), army.is_regrouping(obs.tick))
@@ -90,13 +109,19 @@ impl Mind {
             if draft.tag == "retreat" && army.wave_call.reason == BASE_RECALL {
                 draft.tag = "recall";
             }
+            // The attacking plans march rifles first: no talk of engines.
+            if draft.tag == "attack" && self.plan != Playbook::Line {
+                draft.tag = "rifles_go";
+            }
             shifts.push(draft);
         }
         shifts.extend(events.into_iter().map(|e: FieldEvent| e.draft(&report)));
 
         let attacking = self.wave.is_active();
+        let line = self.plan == Playbook::Line;
         self.stream.update(&report, shifts, || {
             let mut topics = report.moods(attacking);
+            topics.retain(|t| line || t.tag != "massing");
             if army.tanks_in_repair() > 0 {
                 let why = format!(
                     "{} tanks in repair, own {}",
@@ -115,10 +140,20 @@ impl Mind {
 }
 
 const LINES: Script = &[
-    ("opening", &[
-            "Morning on the plain. Boots, dust, and a Barracks door swinging open.",
-            "The map is dark and wide. We light one lamp and begin.",
-            "First light. Somewhere across it, they are waking too.",
+    ("plan_line", &[
+            "We will draw a line of iron across the field, and wait by it.",
+            "Patience today. Tanks in a row, quiet eyes in the grass ahead.",
+            "Let them hurry. Our line has all evening.",
+    ]),
+    ("plan_storm", &[
+            "No waiting today. Boots first, engines behind: a storm at your door.",
+            "Lace your boots. We come early, in fog, and we keep coming.",
+            "The weather turns. A storm is walking toward your house.",
+    ]),
+    ("plan_thicket", &[
+            "Today every bush has a rifle in it. Mind where you send your workers.",
+            "No iron for now. Only boots, many boots, and the patience of trees.",
+            "We grow like a hedge: slowly, then across your whole garden.",
     ]),
     ("factory_up", &[
             "The Factory breathes. Soon the ground will learn our name.",
@@ -140,6 +175,10 @@ const LINES: Script = &[
             "We pitch our line where the two roads of the war cross.",
             "Not their gate, not our hearth: the wide field between.",
             "Quiet ones go ahead into the grass; the iron waits in a row behind.",
+    ]),
+    ("ambush_set", &[
+            "A few of us lie down by your oil. Do come and collect it.",
+            "Five rifles in the leaves, very still, very interested.",
     ]),
     ("derrick_lost", &[
             "The derrick bows to another flag tonight.",
@@ -186,6 +225,11 @@ const LINES: Script = &[
             "We leave the lamps behind. Forward, all of you.",
             "The road runs one way tonight. We take it.",
             "{army}, one road, no more waiting.",
+    ]),
+    ("rifles_go", &[
+            "Up, all of you. {infantry} go calling, and they do not knock.",
+            "Boots on the road. Their evening is about to get loud.",
+            "Now. Before their iron is warm, we are at the window.",
     ]),
     ("retreat", &[
             "Fall back. The field will still be here tomorrow.",

@@ -11,44 +11,64 @@ use super::geom::{dist_sq, step_toward};
 use super::macro_plan::CmdList;
 use super::state::Memory;
 
-/// Returns true if our base is under an actual pre-Factory rush (building damaged or >= 2 raiders),
-/// avoiding false alarms from a single passing enemy recon scout.
-pub fn is_real_opening_rush(obs: &BotObservation<'_>, mem: &Memory) -> bool {
-    let Some((tx, tz)) = mem.base_threat else { return false };
-    let bldg_hurt = obs.my_buildings.iter().any(|b| b.kind.is_production() && b.hp < b.max_hp - 1.0);
-    if bldg_hurt {
-        return true;
+/// Returns `(threat_pt, full_recall)` whenever our base or pre-Factory Engineers face enemy combat
+/// raiders before our first Tank spawns. Lone harassers trigger local defense; real rushes pull all.
+pub fn opening_base_threat(obs: &BotObservation<'_>, mem: &Memory) -> Option<((f32, f32), bool)> {
+    let bldg_hurt = obs.my_buildings.iter().any(|b| b.kind.is_production() && b.hp < b.max_hp * 0.94);
+    if let Some((tx, tz)) = mem.base_threat {
+        let raiders = obs.enemy_units.iter()
+            .filter(|e| e.kind != UnitKind::Engineer && dist_sq(e.x, e.z, tx, tz) <= 48.0 * 48.0)
+            .count();
+        if raiders > 0 || bldg_hurt {
+            return Some(((tx, tz), bldg_hurt || raiders >= 2 || obs.tick >= 2400));
+        }
     }
-    obs.enemy_units
-        .iter()
-        .filter(|e| !e.kind.is_air() && e.kind != UnitKind::Engineer && dist_sq(e.x, e.z, tx, tz) <= 46.0 * 46.0)
-        .count()
-        >= 2
+    // Also protect any pre-Factory Engineer being chased near our base/Factory site!
+    let home = mem.home_pt(obs);
+    for eng in obs.my_units.iter().filter(|u| u.kind == UnitKind::Engineer && !u.is_docked()) {
+        if dist_sq(eng.x, eng.z, home.0, home.1) > 55.0 * 55.0 { continue; }
+        if let Some(raider) = obs.enemy_units.iter()
+            .filter(|e| e.kind != UnitKind::Engineer && dist_sq(e.x, e.z, eng.x, eng.z) <= 26.0 * 26.0)
+            .min_by(|a, b| dist_sq(a.x, a.z, eng.x, eng.z).total_cmp(&dist_sq(b.x, b.z, eng.x, eng.z)))
+        {
+            return Some(((raider.x, raider.z), obs.tick >= 2400));
+        }
+    }
+    None
 }
 
 /// Defends our Barracks & Engineers against an early Infantry rush before our first Tank spawns.
+/// Returns the set of Infantry IDs actively committed to defense so recon does not override them.
 pub fn micro_opening_base_defense(
     obs: &BotObservation<'_>,
     mem: &mut Memory,
     all_inf: &[&ObservedUnit],
     threat: (f32, f32),
+    full_recall: bool,
     cmds: &mut CmdList,
-) {
+) -> BTreeSet<u32> {
     let (tick, pid, home) = (obs.tick, obs.player_id, mem.home_pt(obs));
-    let disable_hf: Vec<u32> = all_inf
+    let mut defenders: Vec<&ObservedUnit> = all_inf.to_vec();
+    if !full_recall && defenders.len() > 2 {
+        defenders.sort_by(|a, b| dist_sq(a.x, a.z, threat.0, threat.1).total_cmp(&dist_sq(b.x, b.z, threat.0, threat.1)));
+        defenders.truncate(2);
+    }
+    let busy: BTreeSet<u32> = defenders.iter().map(|u| u.id).collect();
+    let disable_hf: Vec<u32> = defenders
         .iter()
         .filter(|u| u.is_hold_fire() && mem.can_order(u.id, tick, 20))
         .map(|u| u.id)
         .collect();
     if !disable_hf.is_empty() {
         for &id in &disable_hf { mem.last_hf_tick.insert(id, tick); }
+        mem.mark_ordered(&disable_hf, tick);
         cmds.push((CommandPriority::CriticalSurvival, PlayerCommand::HoldFire { player_id: pid, unit_ids: disable_hf, enable: Some(false) }));
     }
     let target = obs.enemy_units.iter()
         .filter(|e| e.kind != UnitKind::Engineer && dist_sq(e.x, e.z, threat.0, threat.1) <= 50.0 * 50.0)
         .min_by(|a, b| a.hp.total_cmp(&b.hp));
     let (mut movers, mut shooters, mut fort) = (Vec::new(), Vec::new(), Vec::new());
-    for inf in all_inf {
+    for inf in &defenders {
         if inf.is_garrisoned() { continue; }
         if let Some(tgt) = target {
             let eng_r = if tgt.kind.is_air() { 30.5 } else { 15.5 };
@@ -78,6 +98,7 @@ pub fn micro_opening_base_defense(
         mem.mark_ordered(&movers, tick);
         cmds.push((CommandPriority::CriticalSurvival, PlayerCommand::AttackMove { player_id: pid, unit_ids: movers, x: dest.0, z: dest.1, shift_queue: false }));
     }
+    busy
 }
 
 /// Fortifies & focus-fires combat Bazookas onto visible enemy Helicopters (31t range, 68 dmg).

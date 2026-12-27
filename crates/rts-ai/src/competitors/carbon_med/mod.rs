@@ -3,6 +3,7 @@
 
 pub mod air;
 pub mod engineers;
+pub mod foreclose;
 pub mod genes;
 pub mod infantry;
 pub mod march;
@@ -10,7 +11,9 @@ pub mod memory;
 pub mod orders;
 pub mod placement;
 pub mod planner;
+pub mod plans;
 pub mod recon;
+pub mod skybaron;
 pub mod support;
 pub mod tanks;
 pub mod thoughts;
@@ -21,6 +24,7 @@ use crate::apm::ApmLimiter;
 use crate::competitors::{shipped_genome, CompetitorBot, EvolvableBot};
 use crate::gene::Gene;
 use crate::observe::{BotObservation, ObservedNoise};
+use crate::plan::Plan;
 use crate::thoughts::Thought;
 use crate::BotDifficulty;
 use genes::Params;
@@ -51,6 +55,8 @@ impl CompetitorBot for Competitor {
     fn display_name(&self) -> &'static str { "Gemini Carbon Medium" }
     fn player_id(&self) -> u8 { self.player_id }
     fn team_id(&self) -> u8 { self.team_id }
+    fn plans(&self) -> &'static [Plan] { plans::PLANS }
+    fn follow_plan(&mut self, plan: usize) { self.memory.playbook = plans::Playbook::from_index(plan); }
     fn hear(&mut self, noises: &[ObservedNoise]) {
         for &n in noises {
             if self.memory.pending_noises.len() < 64 && !self.memory.pending_noises.iter().any(|p| p.kind == n.kind && (p.x - n.x).powi(2) + (p.z - n.z).powi(2) < 20.25) {
@@ -69,7 +75,11 @@ impl CompetitorBot for Competitor {
         engineers::micro_engineers(obs, &mut self.memory, self.focus, allow_heavy, &mut cmds);
         infantry::micro_infantry(obs, &mut self.memory, &mut cmds);
         tanks::micro_tanks(obs, &mut self.memory, &self.params, &mut cmds);
-        air::micro_helicopters(obs, &mut self.memory, &mut cmds);
+        if self.memory.playbook == plans::Playbook::Skybaron {
+            skybaron::micro_skybaron_helis(obs, &mut self.memory, &mut cmds);
+        } else {
+            air::micro_helicopters(obs, &mut self.memory, &mut cmds);
+        }
         support::micro_support_abilities(obs, &mut self.memory, rem_cr, &mut cmds);
         let admitted = admit_and_commit_prioritized(&mut self.apm, &mut self.memory, tick, cmds);
         self.mind.reflect(obs, &self.memory, self.focus, &admitted);

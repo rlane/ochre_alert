@@ -273,6 +273,20 @@ impl Orders {
         self.push_units(CommandPriority::TacticalMicro, cmd, Vec::new(), Intent::Fortify(enable));
     }
 
+    /// Lets idle Engineers field-repair damaged Tanks and buildings on their own.
+    pub fn auto_repair(&mut self, obs: &BotObservation<'_>, ids: Vec<u32>) {
+        let cmd = PlayerCommand::EngineerAutoMode {
+            player_id: obs.player_id,
+            engineer_ids: ids,
+            auto_repair: true,
+            auto_reclaim: false,
+            reclaim_center_x: 0.0,
+            reclaim_center_z: 0.0,
+            reclaim_radius: 24.0,
+        };
+        self.push_units(CommandPriority::Housekeeping, cmd, Vec::new(), Intent::Work(0));
+    }
+
     /// Send damaged Tanks into a Factory for full repair.
     pub fn dock(&mut self, obs: &BotObservation<'_>, units: &[&ObservedUnit], building_id: u32) {
         let intent = Intent::Dock(building_id);
@@ -297,6 +311,16 @@ impl Orders {
             z,
         };
         self.push_units(CommandPriority::TacticalMicro, cmd, Vec::new(), Intent::Move(x, z));
+    }
+
+    /// Off-map smoke; the cooldown and cost are checked by the caller.
+    pub fn smoke(&mut self, obs: &BotObservation<'_>, prio: CommandPriority, x: f32, z: f32) {
+        let cmd = PlayerCommand::SmokeCall {
+            player_id: obs.player_id,
+            x,
+            z,
+        };
+        self.push_units(prio, cmd, Vec::new(), Intent::Move(x, z));
     }
 
     /// Tell the teammate where this bot is attacking.

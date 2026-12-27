@@ -12,10 +12,10 @@ use rts_sim::types::{
 use rts_sim::vars::{defaults, DefaultStats};
 use rts_sim::{PlayerCommand, World};
 
-use crate::policy::BotSpec;
+use crate::policy::{plan_draw, BotSpec};
 use crate::telemetry::{
-    CommandBreakdown, CommandRejections, EvalSummary, LoggedThought, MatchReport, TeamMetrics,
-    TimelinePoint,
+    CommandBreakdown, CommandRejections, EvalSummary, LoggedThought, MatchReport, StyleMetrics,
+    TeamMetrics, TimelinePoint,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -270,6 +270,9 @@ impl EvalSuite {
     }
 }
 
+/// How long [`StyleMetrics`] watches a match.
+pub const STYLE_SECS: u32 = 480;
+
 #[derive(Debug, Clone)]
 pub struct RunOptions {
     pub mode: MatchMode,
@@ -277,6 +280,8 @@ pub struct RunOptions {
     pub passive_income: f32,
     pub max_ticks: u32,
     pub difficulty: BotDifficulty,
+    /// Changes which plans the bots draw on a seed: see [`plan_draw`]
+    pub plan_salt: u64,
 }
 
 impl Default for RunOptions {
@@ -287,6 +292,7 @@ impl Default for RunOptions {
             passive_income: defaults().economy.passive_income,
             max_ticks: 25 * 60 * SIM_TICK_HZ, // 25 minutes game time at 20 Hz = 30000 ticks
             difficulty: BotDifficulty::Hard,
+            plan_salt: 0,
         }
     }
 }
@@ -318,18 +324,14 @@ pub fn run_single_match(
 
     let mut world = World::new_match(cfg.clone());
     apply_spec_income_multipliers(&mut world, &cfg, team_a_id, spec_a, spec_b);
-    let mut bots: Vec<Box<dyn CompetitorBot>> = cfg
-        .players
-        .iter()
-        .map(|p| {
-            let spec = if p.team_id == team_a_id {
-                spec_a
-            } else {
-                spec_b
-            };
-            spec.instantiate(p.player_id, p.team_id, opts.difficulty)
-        })
-        .collect();
+    let (mut bots, plans) = create_bots(
+        &cfg,
+        team_a_id,
+        spec_a,
+        spec_b,
+        opts.difficulty,
+        opts.plan_salt,
+    );
 
     // Independent Arena-level 80 APM enforcer per player slot!
     let mut apm_enforcers: Vec<ApmLimiter> = vec![ApmLimiter::default(); cfg.players.len()];
@@ -361,6 +363,7 @@ pub fn run_single_match(
     let mut thoughts: [Vec<LoggedThought>; 2] = [Vec::new(), Vec::new()];
     let timeline_marks_sec: &[u32] = &[60, 120, 180, 300, 450, 600, 900];
     let mut next_mark_idx = 0usize;
+    let mut styles: [StyleMetrics; 2] = Default::default();
 
     for _ in 0..opts.max_ticks {
         let tick = world.tick;
@@ -481,6 +484,14 @@ pub fn run_single_match(
                 }
             }
 
+            // Later on, the course of the match says more about how a team plays than its plan.
+            if sec_u <= STYLE_SECS {
+                for (t, style) in styles.iter_mut().enumerate() {
+                    sample_style(&world, t as u8, home, players_per_team, style);
+                    sample_second_buildings(&world, t as u8, style);
+                }
+            }
+
             if sec_u.is_multiple_of(10) {
                 territory_samples += 1;
                 for t in 0..2 {
@@ -494,7 +505,11 @@ pub fn run_single_match(
             {
                 next_mark_idx += 1;
                 for (t, tl) in timelines.iter_mut().enumerate() {
-                    tl.push(capture_timeline(&world, t as u8, sec_u));
+                    let point = capture_timeline(&world, t as u8, sec_u);
+                    tl.push(TimelinePoint {
+                        trained: units_trained[t],
+                        ..point
+                    });
                 }
             }
         }
@@ -506,7 +521,11 @@ pub fn run_single_match(
 
     let final_sec_u = world.tick / SIM_TICK_HZ;
     for (t, tl) in timelines.iter_mut().enumerate() {
-        tl.push(capture_timeline(&world, t as u8, final_sec_u));
+        let point = capture_timeline(&world, t as u8, final_sec_u);
+        tl.push(TimelinePoint {
+            trained: units_trained[t],
+            ..point
+        });
     }
 
     let build_team_metrics = |tid: u8| -> TeamMetrics {
@@ -572,6 +591,8 @@ pub fn run_single_match(
             + units_trained[t][3] as f32 * UnitKind::Helicopter.credit_cost() as f32;
 
         TeamMetrics {
+            plans: plans[t].clone(),
+            style: styles[t].clone(),
             avg_credit_float: if samples > 0 {
                 sum_credits[t] / (samples as f32 * n_p)
             } else {
@@ -974,18 +995,14 @@ pub fn run_trace_match(
 
     let mut world = World::new_match(cfg.clone());
     apply_spec_income_multipliers(&mut world, &cfg, team_a_id, spec_a, spec_b);
-    let mut bots: Vec<Box<dyn CompetitorBot>> = cfg
-        .players
-        .iter()
-        .map(|p| {
-            let spec = if p.team_id == team_a_id {
-                spec_a
-            } else {
-                spec_b
-            };
-            spec.instantiate(p.player_id, p.team_id, opts.difficulty)
-        })
-        .collect();
+    let (mut bots, plans) = create_bots(
+        &cfg,
+        team_a_id,
+        spec_a,
+        spec_b,
+        opts.difficulty,
+        opts.plan_salt,
+    );
     let mut apm_enforcers: Vec<ApmLimiter> = vec![ApmLimiter::default(); cfg.players.len()];
     let mut thought_filters = vec![ThoughtFilter::default(); cfg.players.len()];
     let mut cmds_team: [CommandBreakdown; 2] = Default::default();
@@ -1017,6 +1034,14 @@ pub fn run_trace_match(
         map_size,
         opts.mode.label()
     );
+    for (side, plans) in [
+        ("A", &plans[team_a_id as usize]),
+        ("B", &plans[team_b_id as usize]),
+    ] {
+        if !plans.is_empty() {
+            println!("PLAN of {side}: {}", plans.join(", "));
+        }
+    }
     if show_map {
         println!("MINIMAP LEGEND: upper=A lower=B | T/t=Tank H/h=Heli I/i=Inf E/e=Eng X=combat F=Fac B=Brk P=Helipad D/d/o=Derrick ~water ^forest ,crops");
     }
@@ -1643,6 +1668,100 @@ pub(crate) fn audit_and_apply_command(
     }
 
     world.apply_player_command(cmd);
+}
+
+/// The bots of all players, and the plans that those of each team follow.
+fn create_bots(
+    cfg: &MatchConfig,
+    team_a_id: u8,
+    spec_a: &BotSpec,
+    spec_b: &BotSpec,
+    difficulty: BotDifficulty,
+    plan_salt: u64,
+) -> (Vec<Box<dyn CompetitorBot>>, [Vec<String>; 2]) {
+    let mut plans: [Vec<String>; 2] = Default::default();
+    let mut slots = [0; 2];
+    let bots = cfg
+        .players
+        .iter()
+        .map(|p| {
+            let is_side_a = p.team_id == team_a_id;
+            let spec = if is_side_a { spec_a } else { spec_b };
+            let team = p.team_id as usize;
+            let draw = plan_draw(cfg.seed, plan_salt, is_side_a, slots[team]);
+            slots[team] += 1;
+            let (bot, plan) = spec.instantiate(p.player_id, p.team_id, difficulty, draw);
+            plans[team].extend(plan.map(str::to_string));
+            bot
+        })
+        .collect();
+    (bots, plans)
+}
+
+/// Adds one second of `team_id`'s combat units to `style`.
+fn sample_style(
+    world: &World,
+    team_id: u8,
+    home: [(f32, f32); 2],
+    players: f32,
+    style: &mut StyleMetrics,
+) {
+    let t = team_id as usize;
+    let (own, enemy) = (home[t], home[1 - t]);
+    let axis = (enemy.0 - own.0, enemy.1 - own.1);
+    let span = axis.0.hypot(axis.1).max(1.0);
+    let mut attacking = 0.0;
+    for ui in 0..world.units.len() {
+        if (world.units.flags[ui] & UNIT_FLAG_ALIVE) == 0 || world.units.team[ui] != team_id {
+            continue;
+        }
+        let Some(kind) = UnitKind::from_u8(world.units.kind[ui]) else {
+            continue;
+        };
+        if kind == UnitKind::Engineer {
+            continue;
+        }
+        let (dx, dz) = (world.units.pos_x[ui] - own.0, world.units.pos_z[ui] - own.1);
+        let progress = (dx * axis.0 + dz * axis.1) / (span * span);
+        let aside = (dz * axis.0 - dx * axis.1).abs() / (span * span);
+        let cost = kind.credit_cost() as f32;
+        style.army += f64::from(cost);
+        style.army_progress += f64::from(cost * progress.clamp(0.0, 1.0));
+        if progress < 0.6 {
+            continue;
+        }
+        attacking += cost;
+        style.attackers += f64::from(cost);
+        style.attackers_aside += f64::from(cost * aside);
+        let to_base = (world.units.pos_x[ui] - enemy.0).hypot(world.units.pos_z[ui] - enemy.1);
+        if to_base < span * 0.25 {
+            style.attackers_at_base += f64::from(cost);
+        }
+    }
+    if style.first_attack_sec.is_none() && attacking >= StyleMetrics::ATTACK_CREDITS * players {
+        style.first_attack_sec = Some(world.tick as f32 * SIM_TICK_DT);
+    }
+}
+
+/// Notes when the team finished its second Barracks and Factory.
+fn sample_second_buildings(world: &World, team_id: u8, style: &mut StyleMetrics) {
+    let complete = |kind: BuildingKind| {
+        (0..world.buildings.len())
+            .filter(|&bi| {
+                world.buildings.kind[bi] == kind as u8
+                    && world.buildings.team[bi] == team_id
+                    && (world.buildings.flags[bi] & BLDG_FLAG_ALIVE) != 0
+                    && (world.buildings.flags[bi] & BLDG_FLAG_UNDER_CONSTRUCTION) == 0
+            })
+            .count()
+    };
+    let now = Some(world.tick as f32 * SIM_TICK_DT);
+    if style.second_barracks_sec.is_none() && complete(BuildingKind::Barracks) >= 2 {
+        style.second_barracks_sec = now;
+    }
+    if style.second_factory_sec.is_none() && complete(BuildingKind::Factory) >= 2 {
+        style.second_factory_sec = now;
+    }
 }
 
 /// Applies per-spec base passive income multipliers (e.g., `hof:boss` = `1.20x`, matching AI difficulty scaling).

@@ -5,15 +5,15 @@ use rts_sim::vars::DefaultStats;
 
 use crate::observe::{BotObservation, ObservedBuilding};
 
-use super::economy::{base_pressure, rush_screen, units, Economy};
+use super::economy::{base_pressure, rush_screen, units, Economy, FACTORY_SCREEN};
 use super::engineers::derrick_targets;
 use super::genes::TEAM_SCREEN;
 use super::intel::Intel;
 use super::orders::Orders;
 
 /// Extra Infantry per enemy Helicopter met, and the most extra ever kept.
-const AA_PER_HELI: usize = 3;
-const AA_MAX: usize = 12;
+const AA_PER_HELI: usize = 8;
+const AA_MAX: usize = 32;
 
 /// What this think's training decisions are based on.
 struct Muster {
@@ -170,6 +170,7 @@ impl Economy {
         !m.has_factory
             && ((obs.tick < 3200 && (m.infantry as f32) < insure)
                 || (intel.rush
+                    && m.own_infantry < FACTORY_SCREEN
                     && obs.tick < 4400
                     && (m.infantry as f32) < m.team_scale * 16.0
                     && credits >= 400.0))
@@ -215,7 +216,8 @@ impl Economy {
         let free = credits - reserve;
         let short = (m.infantry as f32) < m.team_scale * m.screen as f32 || m.screen_first;
         let core = short
-            && (free >= cost || (m.pressure > 0.0 && credits >= cost));
+            && (free >= cost
+                || (m.pressure > 0.0 && m.own_infantry < FACTORY_SCREEN && credits >= cost));
         // A base being overrun has no use for savings.
         let dying = m.pressure > m.defence + 1.0 && credits >= cost;
         let bare = m.own_infantry < 3 && credits >= cost;

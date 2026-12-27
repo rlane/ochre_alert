@@ -1,0 +1,9 @@
+neon_high R28: REJECTED  64.5% -> 62.9% (-1.7 +/- 2.7, 288 gate games each)
+  Modes: 1v1 61.2% -> 56.9% (-4.3 +/- 4.4, 144g) | 2v2 67.9% -> 68.9% (+1.0 +/- 3.1, 144g)
+  hold_line_frac 0.5 -> 0.477 | creep_step_pct 5 -> 8
+  strike_advantage 1.38 -> 1.41 | retreat_ratio 1.24 -> 1.696
+  flank_share 0.36 -> 0 | flank_angle 0.62 -> 0.692
+  standoff_dist 39.5 -> 41.743 | spotter_lead 25 -> 16.543
+  inf_screen_target 8 -> 11 | dock_hp_frac 0.44 -> 0.65
+  raid_min_tanks 7 -> 5 | arty_min_value 950 -> 946.725
+  At range limit: flank_share, dock_hp_frac, raid_min_tanks

@@ -7,7 +7,7 @@
 //! - Helicopter vs Tank: `85.7 DPS` (`12×90` rockets, `30t`), immune to Tank cannons & Rifles.
 //! - High ground: `+5%` weapon range and `+2.0t` vision per tile above `y=1.0`.
 
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 
 use rts_sim::types::{ProjectileKind, UnitKind};
 
@@ -110,10 +110,10 @@ impl InfluenceField {
         // Combat build starts after Barracks + Factory (~155s); ~1 Tank ($400, 5.4 pow) every ~16s/fac.
         let est_army_cr = ((elapsed_sec - 145.0).max(0.0) * income_rate * 0.72).clamp(0.0, 14_000.0 * team_scale);
         let econ_prior = (est_army_cr / 400.0) * 5.2;
-        let base_floor = ((12.0 + elapsed_sec * 0.05) * team_scale).min(68.0 * team_scale);
+        let base_floor = ((10.0 + elapsed_sec * 0.032) * team_scale).min(56.0 * team_scale);
         let bayesian_enemy_power = vis_enemy_pow
             .max(mem.peak_enemy_power * 0.85)
-            .max(econ_prior * 0.72)
+            .max(econ_prior * 0.56)
             .max(base_floor);
 
         Self {
@@ -249,12 +249,12 @@ pub fn assign_no_overkill_targets(
     prefer_armor: bool,
     max_range: f32,
 ) -> Vec<(u32, Vec<u32>)> {
-    let mut rem_hp: HashMap<u32, f32> = obs
+    let mut rem_hp: BTreeMap<u32, f32> = obs
         .enemy_units
         .iter()
         .map(|e| (e.id, e.hp))
         .collect();
-    let mut groups: HashMap<u32, Vec<u32>> = HashMap::new();
+    let mut groups: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
 
     for tank in engaged {
         let mut best: Option<(f32, u32)> = None;
@@ -270,7 +270,7 @@ pub fn assign_no_overkill_targets(
             let hp_frac = (r_hp.max(1.0) / e.max_hp.max(1.0)).clamp(0.05, 1.0);
             let type_score = match e.kind {
                 UnitKind::Tank => if prefer_armor { 28.0 } else { 14.0 },
-                UnitKind::Helicopter => if prefer_armor { 18.0 } else { 24.0 },
+                UnitKind::Helicopter => continue, // Tank cannons cannot hit airborne Helicopters!
                 UnitKind::Engineer => 15.0,
                 UnitKind::Infantry => {
                     if e.is_fortified() || e.is_garrisoned() {
@@ -288,7 +288,7 @@ pub fn assign_no_overkill_targets(
             } else {
                 1.0
             };
-            let score = type_score + (1.0 - hp_frac) * 10.0 * finish_mult - d * 0.06 + doomed_pen;
+            let score = type_score + (1.0 - hp_frac) * 10.0 * finish_mult - d * 0.14 + doomed_pen;
             if best.is_none_or(|b| score > b.0) {
                 best = Some((score, e.id));
             }

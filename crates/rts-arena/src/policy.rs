@@ -9,7 +9,8 @@ use rts_ai::competitors::{shipped_genome, EvolvableBot};
 #[cfg(feature = "exploiters")]
 use rts_ai::gene::default_genome;
 use rts_ai::gene::{Gene, GenomeFile};
-use rts_ai::{BotDifficulty, CompetitorBot, CompetitorId};
+use rts_ai::plan::{draw_plan, find_plan};
+use rts_ai::{BotDifficulty, CompetitorBot, CompetitorId, Plan};
 
 #[cfg(feature = "exploiters")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -232,6 +233,12 @@ pub enum BotSpec {
         genome: Arc<[f32]>,
         label: String,
     },
+    /// A bot that always follows the same plan. The others follow one drawn from the match seed.
+    Planned {
+        bot: Box<BotSpec>,
+        plan: usize,
+        name: &'static str,
+    },
     /// Most recent league winner (Round 11 `opus_med` @ `0913826`); Elo anchor at `1900.0`.
     #[cfg_attr(not(feature = "hof_anchors"), allow(dead_code))]
     HofPrev1,
@@ -267,11 +274,14 @@ pub enum BotSpec {
 
 impl BotSpec {
     pub fn parse(spec: &str) -> Result<Self, String> {
+        if let Some((bot, name)) = spec.rsplit_once('#') {
+            return Self::parse(bot)?.with_plan(name);
+        }
         match spec {
-            "hof:prev1" | "hof:r23_opus" | "hof_prev1" | "hof_r23_opus" => {
+            "hof:prev1" | "hof:r27_neon" | "hof_prev1" | "hof_r27_neon" => {
                 Self::require_hof(spec, Self::HofPrev1)
             }
-            "hof:prev2" | "hof:r22_neon" | "hof_prev2" | "hof_r22_neon" => {
+            "hof:prev2" | "hof:r23_opus" | "hof_prev2" | "hof_r23_opus" => {
                 Self::require_hof(spec, Self::HofPrev2)
             }
             "hof:boss" | "hof:prev1_boost" | "hof:prev1+20" | "hof_boss" | "hof_prev1_boost" => {
@@ -297,9 +307,31 @@ impl BotSpec {
             }
             s if CompetitorId::parse(s).is_some() => Self::parse_competitor(s),
             other => Err(format!(
-                "Unknown BotSpec '{other}'. Expected: hof:prev1, hof:prev2 or bot:<competitor>[@defaults|@<genome.json>]"
+                "Unknown BotSpec '{other}'. Expected: hof:prev1, hof:prev2 or bot:<competitor>[@defaults|@<genome.json>][#<plan>]"
             )),
         }
+    }
+
+    /// The plans of the bot, empty if it has only one way to play.
+    pub fn plans(&self) -> &'static [Plan] {
+        self.build(0, 0, BotDifficulty::Hard).plans()
+    }
+
+    /// The same bot, always following the plan `name`.
+    pub fn with_plan(self, name: &str) -> Result<Self, String> {
+        let plans = self.plans();
+        let Some(plan) = find_plan(plans, name) else {
+            let names: Vec<_> = plans.iter().map(|p| p.name).collect();
+            return Err(format!(
+                "{} has no plan '{name}'. Its plans: {names:?}",
+                self.label()
+            ));
+        };
+        Ok(Self::Planned {
+            bot: Box::new(self),
+            plan,
+            name: plans[plan].name,
+        })
     }
 
     /// `<id>`, `<id>@defaults` (default genes) or `<id>@<genome.json>`.
@@ -372,6 +404,7 @@ impl BotSpec {
             | Self::ExploiterGreed => 1.10,
             #[cfg(feature = "exploiters")]
             Self::EvolvedExploiter { .. } => 1.10,
+            Self::Planned { bot, .. } => bot.income_multiplier(),
             _ => 1.0,
         }
     }
@@ -380,10 +413,11 @@ impl BotSpec {
         match self {
             Self::Competitor(cid) => cid.as_str().to_string(),
             Self::Evolved { label, .. } => label.clone(),
+            Self::Planned { bot, name, .. } => format!("{}#{name}", bot.label()),
             #[cfg(feature = "exploiters")]
             Self::EvolvedExploiter { label, .. } => label.clone(),
-            Self::HofPrev1 => "hof_r23_opus".to_string(),
-            Self::HofPrev2 => "hof_r22_neon".to_string(),
+            Self::HofPrev1 => "hof_r27_neon".to_string(),
+            Self::HofPrev2 => "hof_r23_opus".to_string(),
             Self::HofPrev1Boost => "hof_boss".to_string(),
             Self::ExploiterFlanker => "exp_flanker".to_string(),
             Self::ExploiterAmbush => "exp_ambush".to_string(),
@@ -393,13 +427,35 @@ impl BotSpec {
         }
     }
 
+    /// Builds the bot for a match, and says which plan it follows. Unless the spec names a plan,
+    /// the bot gets the one that `draw` stands for: see [`plan_draw`].
     pub fn instantiate(
+        &self,
+        player_id: u8,
+        team_id: u8,
+        difficulty: BotDifficulty,
+        draw: u64,
+    ) -> (Box<dyn CompetitorBot>, Option<&'static str>) {
+        let mut bot = self.build(player_id, team_id, difficulty);
+        let plan = match self {
+            Self::Planned { plan, .. } => *plan,
+            _ => draw_plan(bot.plans(), draw),
+        };
+        let name = bot.plans().get(plan).map(|p| p.name);
+        if name.is_some() {
+            bot.follow_plan(plan);
+        }
+        (bot, name)
+    }
+
+    fn build(
         &self,
         player_id: u8,
         team_id: u8,
         difficulty: BotDifficulty,
     ) -> Box<dyn CompetitorBot> {
         match self {
+            Self::Planned { bot, .. } => bot.build(player_id, team_id, difficulty),
             Self::Competitor(cid) => cid.create(player_id, team_id, difficulty),
             Self::Evolved { id, genome, .. } => {
                 id.create_with_genome(player_id, team_id, difficulty, genome)
@@ -474,6 +530,16 @@ impl BotSpec {
     }
 }
 
+/// Random number that decides the plan of a player: `slot` counts the players of its team. It is
+/// the same when both sides swap spawns, and in both halves of a paired comparison. A league gives
+/// every pairing its own `salt`: it has few seeds, so each bot would else show the same few plans
+/// to all its opponents.
+pub fn plan_draw(seed: u64, salt: u64, is_side_a: bool, slot: usize) -> u64 {
+    (seed ^ (salt << 32))
+        .wrapping_mul(64)
+        .wrapping_add(slot as u64 * 2 + u64::from(is_side_a))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -483,18 +549,18 @@ mod tests {
     fn hof_specs_parse_and_labels_match_bot_ids() {
         for (specs, label) in [
             (
-                ["hof:prev1", "hof:r23_opus", "hof_prev1", "hof_r23_opus"],
-                "hof_r23_opus",
+                ["hof:prev1", "hof:r27_neon", "hof_prev1", "hof_r27_neon"],
+                "hof_r27_neon",
             ),
             (
-                ["hof:prev2", "hof:r22_neon", "hof_prev2", "hof_r22_neon"],
-                "hof_r22_neon",
+                ["hof:prev2", "hof:r23_opus", "hof_prev2", "hof_r23_opus"],
+                "hof_r23_opus",
             ),
         ] {
             for spec in specs {
                 let parsed = BotSpec::parse(spec).unwrap();
                 assert_eq!(parsed.label(), label);
-                assert_eq!(parsed.instantiate(0, 0, BotDifficulty::Hard).id(), label);
+                assert_eq!(parsed.build(0, 0, BotDifficulty::Hard).id(), label);
                 assert!((parsed.income_multiplier() - 1.0).abs() < 1e-5);
             }
         }
@@ -508,10 +574,7 @@ mod tests {
             let parsed = BotSpec::parse(spec).unwrap();
             assert_eq!(parsed.label(), "hof_boss");
             assert!((parsed.income_multiplier() - 1.20).abs() < 1e-5);
-            assert_eq!(
-                parsed.instantiate(0, 0, BotDifficulty::Hard).id(),
-                "hof_r23_opus"
-            );
+            assert_eq!(parsed.build(0, 0, BotDifficulty::Hard).id(), "hof_r27_neon");
         }
     }
 
@@ -551,7 +614,7 @@ mod tests {
             for spec in specs {
                 let parsed = BotSpec::parse(spec).unwrap();
                 assert_eq!(parsed.label(), label);
-                assert_eq!(parsed.instantiate(0, 0, BotDifficulty::Hard).id(), label);
+                assert_eq!(parsed.build(0, 0, BotDifficulty::Hard).id(), label);
                 assert!((parsed.income_multiplier() - 1.10).abs() < 1e-5);
             }
         }
@@ -565,11 +628,32 @@ mod tests {
             let parsed = BotSpec::parse(spec).unwrap();
             assert_eq!(parsed.label(), "hof_boss");
             assert!((parsed.income_multiplier() - 1.20).abs() < 1e-5);
-            assert_eq!(
-                parsed.instantiate(0, 0, BotDifficulty::Hard).id(),
-                "hof_r23_opus"
-            );
+            assert_eq!(parsed.build(0, 0, BotDifficulty::Hard).id(), "hof_r27_neon");
         }
+    }
+
+    #[test]
+    fn plans_are_drawn_unless_the_spec_names_one() {
+        if !CompetitorId::NeonHigh.is_enabled() {
+            return;
+        }
+        let plan_of = |spec: &BotSpec, draw| spec.instantiate(0, 0, BotDifficulty::Hard, draw).1;
+        let any = BotSpec::parse("bot:neon_high").unwrap();
+        let drawn: std::collections::BTreeSet<_> = (0..50)
+            .map(|seed| plan_of(&any, plan_draw(seed, 0, true, 0)).unwrap())
+            .collect();
+        assert_eq!(drawn.len(), any.plans().len());
+        for spec in ["bot:neon_high#rush", "bot:neon_high@defaults#rush"] {
+            let rush = BotSpec::parse(spec).unwrap();
+            assert!(
+                (0..50).all(|draw| plan_of(&rush, draw) == Some("rush")),
+                "{spec}"
+            );
+            assert!(rush.label().ends_with("#rush"));
+        }
+        assert!(BotSpec::parse("bot:neon_high#nonsense")
+            .unwrap_err()
+            .contains("rush"));
     }
 
     #[test]

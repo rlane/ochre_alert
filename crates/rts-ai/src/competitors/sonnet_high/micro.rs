@@ -118,7 +118,7 @@ impl Army {
             let foe = nearest(obs, u.x, u.z, 26.0, |e| e.kind != UnitKind::Engineer);
             let tank_close = nearest(obs, u.x, u.z, 27.0, |e| e.kind == UnitKind::Tank).is_some();
             let heli_in_range =
-                nearest(obs, u.x, u.z, 27.0, |e| e.kind == UnitKind::Helicopter).is_some();
+                nearest(obs, u.x, u.z, 34.0, |e| e.kind == UnitKind::Helicopter).is_some();
             let (hx, hz) = intel.home();
             let holding = intel.rush && !striking && dist(u.x, u.z, hx, hz) < 24.0;
             let off_post = dist(u.x, u.z, screen.0, screen.1);
@@ -146,10 +146,6 @@ impl Army {
                         || (obs.tick > 2000 && dist(u.x, u.z, goal.0, goal.1) < 9.0)))
             {
                 dig_in.push(u);
-            } else if let Some((heli, _)) =
-                nearest(obs, u.x, u.z, 26.0, |e| e.kind == UnitKind::Helicopter)
-            {
-                attacks.entry(heli.id).or_default().push(u);
             } else if let Some((eng, _)) =
                 nearest(obs, u.x, u.z, 19.0, |e| e.kind == UnitKind::Engineer)
             {
@@ -217,7 +213,7 @@ impl Army {
                 && o.hp > o.max_hp * 0.55
                 && dist(o.x, o.z, u.x, u.z) < 16.0
         });
-        if hp < 0.35 && covered {
+        if hp < 0.55 && covered {
             if let Some((a, _)) = armor {
                 let (x, z) = step(u.x, u.z, a.x, a.z, -9.0);
                 let (x, z) = obs.find_nearest_fair_passable(UnitKind::Tank, x, z, 6);

@@ -1,12 +1,13 @@
 //! Lanchester-aware wave release, reinforcement batching, and tactical regroup controller.
 
 use std::collections::BTreeSet;
-use rts_sim::types::{BuildingKind, MapPingKind, UnitKind};
+use rts_sim::types::{BuildingKind, FowState, MapPingKind, UnitKind};
 use crate::narrator::WaveCall;
 use crate::observe::{BotObservation, ObservedUnit};
 
 use super::genes::Params;
 use super::memory::TacticalMemory;
+use super::plans::Playbook;
 use super::recon::{cannon_range_at, dist_sq, has_teammate};
 
 /// Evaluates local forward-vs-enemy power balance and triggers tactical regroup pullbacks.
@@ -96,7 +97,8 @@ fn check_wave_regroup(mem: &mut TacticalMemory, obs: &BotObservation<'_>, params
     let whittled = !near_cap && fwd_tanks > 0 && fwd_tanks <= 2 * tm_n && (enemy_tanks >= 3 * tm_n || (deep_enemy && mem.recent_enemy_tanks >= 4 * tm_n));
     let hit_tanks = obs.my_units.iter().filter(|u| u.kind == UnitKind::Tank && mem.committed_attackers.contains(&u.id) && mem.last_hit_tick.get(&u.id).is_some_and(|&t| obs.tick.saturating_sub(t) <= 52)).count();
     let killzone_wipe = tm && !sieging_eb && mem.wave_peak_healthy >= 18.0 && hit_tanks >= 5 && enemy_pwr >= fwd_pwr * 0.82;
-    let unseen_ambush = !sieging_eb && hit_tanks >= 2 && wave_healthy <= mem.wave_peak_healthy * params.wave_keep_frac;
+    let unseen_ambush = !sieging_eb && hit_tanks >= 2 && ((vis_et_cnt == 0 && shroud_et_cnt >= 2) || enemy_pwr >= fwd_pwr * 0.88)
+        && wave_healthy <= mem.wave_peak_healthy * params.wave_keep_frac;
     let bloodied_turn = !near_cap && !closeout && !safe_siege && mem.wave_peak_healthy >= (if tm { 6.5 } else { 3.8 })
         && wave_healthy <= mem.wave_peak_healthy * params.wave_keep_frac
         && ((enemy_healthy >= fwd_healthy * 0.92 && enemy_pwr >= fwd_pwr * if tm { 0.96 } else { 1.04 }) || killzone_wipe || unseen_ambush);
@@ -108,7 +110,10 @@ fn check_wave_regroup(mem: &mut TacticalMemory, obs: &BotObservation<'_>, params
         (mem.retreat_enemy_tanks, mem.retreat_enemy_tick) = (mem.retreat_enemy_tanks.max(enemy_tanks), obs.tick);
         mem.committed_attackers.clear();
         (mem.wave_peak_tanks, mem.wave_peak_healthy) = (0, 0.0);
-        let hold_t = if tm { params.regroup_ticks.max(360) } else if bloodied_turn { params.regroup_ticks.max(260) } else { params.regroup_ticks };
+        let hold_t = if mem.playbook == Playbook::Foreclose {
+            mem.foreclose_flank = -mem.foreclose_flank;
+            150
+        } else if tm { params.regroup_ticks.max(360) } else if bloodied_turn { params.regroup_ticks.max(260) } else { params.regroup_ticks };
         (mem.regroup_until_tick, mem.wave_state_tick) = (obs.tick + hold_t, obs.tick);
         let reason = if ally_retreat { "ally called pullback" } else if bloodied_turn { "heavy tank losses" } else if whittled { "too few tanks left" } else { "outgunned at the front" };
         mem.wave_call = WaveCall { reason, ours: fwd_pwr, against: Some(enemy_pwr) };
@@ -126,19 +131,24 @@ fn estimate_unseen_enemy_tanks(mem: &TacticalMemory, obs: &BotObservation<'_>, t
             mem.retreat_enemy_tanks.saturating_sub((dt / 140) as usize)
         }
     } else { 0 };
-    let (t2_t0, t_rate) = if enemy_d >= 4 || enemy_d > owned_d { (3050, 290) } else if owned_d >= 4 { (3200, 340) } else { (3250, 320) };
-    let eff_rate = if obs.tick >= 9600 { (t_rate * 4) / 5 } else { t_rate };
+    let (t2_t0, t_rate) = if enemy_d >= 4 || enemy_d > owned_d { (3150, 410) } else if owned_d >= 4 { (3350, 500) } else { (3400, 470) };
+    let eff_rate = if obs.tick >= 10_400 { (t_rate * 4) / 5 } else { t_rate };
     let eff_t2_t0 = if enemy_air && !enemy_has_fac { t2_t0 + 1500 } else { t2_t0 };
     let unseen_lull = obs.tick.saturating_sub(mem.last_armor_clash_tick);
     let recent_kills = mem.enemy_tank_kill_ticks.len();
-    let est_rebuilt = if !mem.blunted_enemy_rush && obs.tick >= eff_t2_t0 && obs.enemy_buildings.is_empty() {
+    let seeing_enemy_prod = if tm_n == 2 || (enemy_has_fac && !enemy_air) {
+        obs.enemy_buildings.iter().any(|b| b.kind.is_production() && obs.fow_at(b.x, b.z) == FowState::Visible)
+    } else {
+        !obs.enemy_buildings.is_empty()
+    };
+    let est_rebuilt = if !mem.blunted_enemy_rush && obs.tick >= eff_t2_t0 && !seeing_enemy_prod {
         let time_floor = if mem.retreat_enemy_tanks == 0 {
-            ((obs.tick.saturating_sub(eff_t2_t0) / (t_rate + 65)) as usize).min(16).saturating_mul(tm_n).saturating_sub(recent_kills)
+            ((obs.tick.saturating_sub(eff_t2_t0) / (t_rate + 70)) as usize).min(13).saturating_mul(tm_n).saturating_sub(recent_kills)
         } else { 0 };
         let lull_est = if mem.last_armor_clash_tick == 0 {
-            ((obs.tick.saturating_sub(eff_t2_t0) / eff_rate) as usize).min(18).saturating_mul(tm_n).saturating_sub(recent_kills)
+            ((obs.tick.saturating_sub(eff_t2_t0) / eff_rate) as usize).min(14).saturating_mul(tm_n).saturating_sub(recent_kills)
         } else if unseen_lull >= 180 {
-            (mem.retreat_enemy_tanks.max(4 * tm_n) + (unseen_lull / eff_rate) as usize * tm_n).min(18 * tm_n).saturating_sub(recent_kills / 2)
+            (mem.retreat_enemy_tanks.max(4 * tm_n) + (unseen_lull / eff_rate) as usize * tm_n).min(15 * tm_n).saturating_sub(recent_kills / 2)
         } else { 0 };
         lull_est.max(time_floor)
     } else { 0 };
@@ -195,7 +205,12 @@ pub fn refresh_wave_controller(mem: &mut TacticalMemory, obs: &BotObservation<'_
         || obs.enemy_buildings.iter().any(|b| b.kind == BuildingKind::Factory)
         || mem.remembered_enemy_buildings.iter().any(|b| b.kind == BuildingKind::Factory);
     let (post_ret, est_rebuilt) = estimate_unseen_enemy_tanks(mem, obs, tm_n, owned_d, enemy_d, enemy_air, enemy_has_fac);
-    let armor_lead = team_tanks >= (if tm_n == 1 && obs.enemy_buildings.is_empty() && obs.tick >= 8400 { 12 } else { 8 * tm_n })
+    let seeing_enemy_prod = if tm_n == 2 || (enemy_has_fac && !enemy_air) {
+        obs.enemy_buildings.iter().any(|b| b.kind.is_production() && obs.fow_at(b.x, b.z) == FowState::Visible)
+    } else {
+        !obs.enemy_buildings.is_empty()
+    };
+    let armor_lead = team_tanks >= (if tm_n == 1 && !seeing_enemy_prod && obs.tick >= 8400 { 12 } else { 8 * tm_n })
         && team_tanks >= vis_tanks * 2 + 2 * tm_n && team_tanks >= mem.recent_enemy_tanks.max(post_ret) + 3 * tm_n;
     let est_team_tanks = mem.recent_enemy_tanks.max(post_ret).max(est_rebuilt);
     let est_enemy_tanks = est_team_tanks.div_ceil(tm_n);
@@ -207,11 +222,28 @@ pub fn refresh_wave_controller(mem: &mut TacticalMemory, obs: &BotObservation<'_
     let parity_cap_ready = near_cap && (team_tanks >= est_team_tanks + if tm_n == 2 { 4 } else { 4 }
         || (!building_fac2 && complete_facs >= 2 && obs.economy.credits >= if tm_n == 2 { 1650.0 } else { 3200.0 })
         || (enemy_d > owned_d && obs.economy.credits >= if tm_n == 2 { 1050.0 } else { 1450.0 }));
+    let live_shroud = mem.recent_shell_shooters.iter().filter(|&&(_, _, ht)| obs.tick.saturating_sub(ht) <= 64).count();
     let momentum_press = mem.last_armor_clash_tick > 0 && obs.tick.saturating_sub(mem.last_armor_clash_tick) <= 560
-        && team_tanks >= 8 * tm_n && team_tanks >= (vis_tanks + mem.recent_shell_shooters.len()) * 2 + 3 * tm_n
-        && team_tanks >= mem.recent_enemy_tanks.max(post_ret) + 3 * tm_n;
-    let screen_ready_2v2 = total_inf + scout_inf + ally_inf >= 10 || near_cap || obs.tick >= 7200;
-    let launch_wave = if !has_t2 { near_cap && reserve_pwr >= 8 }
+        && team_tanks >= 8 * tm_n && team_tanks >= (vis_tanks + live_shroud) * 2 + 3 * tm_n
+        && team_tanks >= est_team_tanks + 3 * tm_n;
+    let screen_ready_2v2 = total_inf + scout_inf + ally_inf >= (if enemy_air { 10 } else { 8 }) || near_cap || obs.tick >= 7200;
+    let foreclose_reason = (mem.playbook == Playbook::Foreclose).then(|| {
+        super::foreclose::should_launch_wolfpack(
+            obs, mem, tm_n, total_tanks, team_tanks, team_pwr, team_enemy_pwr, reserve_tanks,
+            committed_heavy, total_inf, scout_inf, est_team_tanks, vis_tanks, near_cap, has_t2,
+        )
+    }).flatten();
+    let skybaron_reason = (mem.playbook == Playbook::Skybaron && has_t2).then(|| {
+        super::skybaron::should_launch_wave(
+            obs, mem, tm_n, total_tanks, team_tanks, total_helis, ally_helis,
+            team_pwr, team_enemy_pwr, reserve_tanks, committed_heavy, est_team_tanks, vis_tanks, near_cap,
+        )
+    }).flatten();
+    let launch_wave = if mem.playbook == Playbook::Foreclose {
+        foreclose_reason.is_some()
+    } else if mem.playbook == Playbook::Skybaron {
+        skybaron_reason.is_some()
+    } else if !has_t2 { near_cap && reserve_pwr >= 8 }
         else if tm_n == 1 && small_map && enemy_air && !enemy_has_fac && mem.last_armor_clash_tick == 0 && est_team_tanks <= 3 && total_pwr >= known_enemy_pwr + 8 {
             (total_tanks >= 7 && total_inf + scout_inf >= 7) || near_cap
         } else if committed_heavy >= 3 && committed_heavy + reserve_tanks + ally_tanks >= est_team_tanks {
@@ -219,31 +251,36 @@ pub fn refresh_wave_controller(mem: &mut TacticalMemory, obs: &BotObservation<'_
         } else if mem.blunted_enemy_rush && mem.recent_enemy_tanks == 0 && mem.recent_enemy_inf < 10 && obs.tick < 4600 && mem.peak_pre_t2_enemy_inf >= 7 * tm_n {
             (total_tanks >= 3 && total_inf >= 6) || total_tanks >= 5 || near_cap
         } else if tm_n == 2 {
-            let min_team_t = params.wave_min_tanks * 2;
+            let min_team_t = ((params.wave_min_tanks * 8) / 5).max(16);
             let team_lead = (params.wave_power_lead * 3) / 2;
-            let team_ready = !ally_regrouping && screen_ready_2v2 && total_tanks >= (params.wave_min_tanks * 2) / 3
+            let both_have_armor = total_tanks >= 5 && (ally_tanks >= 5 || total_tanks >= 11);
+            let lead_press_2v2 = !ally_regrouping && !enemy_air && enemy_has_fac && mem.recent_enemy_inf <= 18 && mem.last_armor_clash_tick > 0
+                && screen_ready_2v2 && both_have_armor && team_tanks >= 12 && team_tanks >= est_team_tanks + 4 && team_pwr >= team_enemy_pwr + 14;
+            let team_ready = !ally_regrouping && screen_ready_2v2 && both_have_armor
                 && ((team_tanks >= min_team_t && team_pwr >= team_enemy_pwr.saturating_add(team_lead).max(min_team_t * 4 + 8))
-                    || (team_tanks >= 30 && team_tanks >= est_team_tanks + 4 && team_pwr >= team_enemy_pwr + 6)
-                    || (parity_cap_ready && (ally_tanks >= 7 || team_tanks >= 24)));
+                    || (team_tanks >= 26 && team_tanks >= est_team_tanks + 4 && team_pwr >= team_enemy_pwr + 6)
+                    || (parity_cap_ready && (ally_tanks >= 7 || team_tanks >= 22)));
             let ally_attack_ping = !post_regroup_hold && obs.team_pings.iter().any(|p| p.player_id != obs.player_id && p.kind == MapPingKind::Attack && p.age_ticks <= 200);
-            let join_ally = !ally_regrouping && !post_regroup_hold && ((ally_pushing >= 5 && total_tanks >= 5 && team_pwr >= team_enemy_pwr)
-                || (ally_attack_ping && total_tanks >= 5 && team_pwr >= team_enemy_pwr));
-            team_ready || join_ally || (momentum_press && !ally_regrouping && screen_ready_2v2) || (parity_cap_ready && obs.effective_supply_used() + 4 >= obs.economy.unit_cap as usize)
+            let join_ally = !ally_regrouping && !post_regroup_hold && total_tanks >= 3 && team_pwr >= team_enemy_pwr
+                && (ally_pushing >= 4 || (ally_attack_ping && (ally_pushing >= 2 || obs.team_pings.iter().any(|p| p.player_id != obs.player_id && p.kind == MapPingKind::Attack && p.age_ticks <= 68))));
+            team_ready || lead_press_2v2 || join_ally || (momentum_press && !ally_regrouping && screen_ready_2v2) || (parity_cap_ready && obs.effective_supply_used() + 4 >= obs.economy.unit_cap as usize)
         } else {
             let min_wave_inf = if enemy_air { 6 } else { 5 };
             let screen_ready_1v1 = total_inf + scout_inf >= min_wave_inf || near_cap || obs.tick >= 7200;
             let post_clash_min = if mem.last_armor_clash_tick > 0 && committed_heavy == 0 && !armor_lead { params.wave_min_tanks.max(12) } else { params.wave_min_tanks };
             let min_wt = if turtle && small_map && committed_heavy == 0 && obs.tick < 8000 { (post_clash_min + 1).min(13) } else { post_clash_min };
+            let lead_press_1v1 = !enemy_air && enemy_has_fac && mem.recent_enemy_inf <= 10 && mem.last_armor_clash_tick > 0
+                && screen_ready_1v1 && total_tanks >= 8 && total_tanks >= est_team_tanks + 3 && total_pwr >= known_enemy_pwr + 12;
             let parity_break = total_tanks >= 18 && total_tanks >= est_team_tanks + 3 && total_pwr >= known_enemy_pwr + 4;
             (screen_ready_1v1 && (total_tanks >= min_wt || (total_tanks >= min_wt.saturating_sub(1) && total_helis >= 1))
                 && total_pwr >= known_enemy_pwr.saturating_add(params.wave_power_lead).max(min_wt * 4 + 4))
-                || parity_break || parity_cap_ready
+                || lead_press_1v1 || (momentum_press && screen_ready_1v1) || parity_break || parity_cap_ready
         };
 
     let late_timeout_hold = obs.tick >= 28_400 && committed_heavy == 0 && !armor_lead
         && !obs.enemy_buildings.iter().any(|b| b.kind.is_production() && b.hp < b.max_hp * 0.55);
     if launch_wave && !late_timeout_hold {
-        let reason = if near_cap { "near supply cap" } else { "wave ready" };
+        let reason = foreclose_reason.or(skybaron_reason).unwrap_or(if near_cap { "near supply cap" } else { "wave ready" });
         let (rep_ours, rep_against) = if tm_n == 2 { (team_pwr as f32, team_enemy_pwr as f32) } else { (total_pwr as f32, known_enemy_pwr as f32) };
         mem.wave_call = WaveCall { reason, ours: rep_ours, against: Some(rep_against) };
         for id in reserve_ids { mem.committed_attackers.insert(id); }
@@ -251,11 +288,13 @@ pub fn refresh_wave_controller(mem: &mut TacticalMemory, obs: &BotObservation<'_
         let already_wave_inf = obs.my_units.iter().filter(|u| u.kind == UnitKind::Infantry && mem.committed_attackers.contains(&u.id)).count();
         let min_escort = (if tm_n == 2 { 4usize } else { 5 }).saturating_sub(already_wave_inf);
         let spare_for_home = inf_reserve_ids.len().saturating_sub(min_escort);
-        let keep_home_aa = if enemy_air && !near_cap {
+        let keep_home_aa = if !has_t2 && mem.playbook == Playbook::Foreclose && !near_cap {
+            1usize.saturating_sub(already_home_inf)
+        } else if enemy_air && !near_cap {
             2usize.saturating_sub(already_home_inf).min(spare_for_home)
         } else { 0 };
         let take_inf = inf_reserve_ids.len().saturating_sub(keep_home_aa);
         for id in inf_reserve_ids.into_iter().take(take_inf) { mem.committed_attackers.insert(id); }
-        mem.wave_state_tick = obs.tick;
+        if committed_heavy == 0 { mem.wave_state_tick = obs.tick; }
     }
 }

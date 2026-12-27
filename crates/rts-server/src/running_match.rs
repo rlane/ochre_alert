@@ -74,7 +74,8 @@ pub(crate) struct RunningMatch {
 }
 
 impl RunningMatch {
-    /// Starts the match that `lobby` agreed on. `new_token` makes reconnect tokens.
+    /// Starts the match that `lobby` agreed on. `new_token` makes random numbers, for
+    /// reconnect tokens and for the plans of the bots.
     pub fn start(
         lobby: &Lobby,
         world: SharedWorld,
@@ -95,7 +96,9 @@ impl RunningMatch {
                     (false, lobby.name_of(client_id))
                 }
                 Occupant::Bot { profile } => {
-                    bots.push(profile.instantiate(player_id, team_id, difficulty));
+                    let mut bot = profile.instantiate(player_id, team_id, difficulty);
+                    bot.draw_plan(new_token());
+                    bots.push(bot);
                     (true, profile.player_name(player_id))
                 }
                 Occupant::Unoccupied => unreachable!("a starting slot is occupied"),

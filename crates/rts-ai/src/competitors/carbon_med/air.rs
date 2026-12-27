@@ -10,7 +10,7 @@ use super::orders::{PrioritizedCmd, ORDER_DOCK, ORDER_RELOAD};
 use super::recon::{civ_extra_r, clamp_map, dist_sq, pick_exploration_target, step_clamped, vanguard_tank_centroid};
 
 /// Sends low-ammo or damaged Helicopters to reload or dock at the best friendly Helipad.
-fn try_reload_or_dock_heli(obs: &BotObservation<'_>, mem: &mut TacticalMemory, heli: &ObservedUnit, friendly_pads: &[&ObservedBuilding], close_aa_cnt: usize, out_cmds: &mut Vec<PrioritizedCmd>) -> bool {
+pub(super) fn try_reload_or_dock_heli(obs: &BotObservation<'_>, mem: &mut TacticalMemory, heli: &ObservedUnit, friendly_pads: &[&ObservedBuilding], close_aa_cnt: usize, out_cmds: &mut Vec<PrioritizedCmd>) -> bool {
     if friendly_pads.is_empty() { return false; }
     let max_r = defaults().helicopter.max_rockets;
     let low_hp = heli.rocket_count < max_r && (heli.hp < heli.max_hp * 0.54 || (heli.hp < heli.max_hp * 0.78 && (heli.rocket_count <= 3 || close_aa_cnt >= 2)));
@@ -110,14 +110,14 @@ pub fn micro_helicopters(obs: &BotObservation<'_>, mem: &mut TacticalMemory, out
 }
 
 /// Counts stationary/fortified enemy Infantry and suspected garrisoned bunkers threatening `(x, z)`.
-fn count_enemy_aa_at(obs: &BotObservation<'_>, mem: &TacticalMemory, x: f32, z: f32, radius: f32) -> usize {
+pub(super) fn count_enemy_aa_at(obs: &BotObservation<'_>, mem: &TacticalMemory, x: f32, z: f32, radius: f32) -> usize {
     obs.enemy_units.iter().filter(|e| e.kind == UnitKind::Infantry && !e.is_garrisoned() && (e.is_fortified() || (!e.is_moving() && !e.is_fortifying())) && dist_sq(x, z, e.x, e.z) < radius * radius).count()
         + mem.contested_civ_buildings.keys().filter(|&&cid| obs.civilian_buildings.iter().any(|c| c.id == cid && dist_sq(x, z, c.x, c.z) < (radius + civ_extra_r(c)).powi(2))).count()
 }
 
 /// Scores a 16-angle ring around `(tx, tz)` to find the safest Helicopter hover point.
 #[allow(clippy::too_many_arguments)]
-fn pick_safe_heli_hover(obs: &BotObservation<'_>, mem: &TacticalMemory, heli: &ObservedUnit, tx: f32, tz: f32, standoff: f32, home_x: f32, home_z: f32, claimed: &[(f32, f32)]) -> (f32, f32) {
+pub(super) fn pick_safe_heli_hover(obs: &BotObservation<'_>, mem: &TacticalMemory, heli: &ObservedUnit, tx: f32, tz: f32, standoff: f32, home_x: f32, home_z: f32, claimed: &[(f32, f32)]) -> (f32, f32) {
     let base_ang = (heli.z - tz).atan2(heli.x - tx);
     let (mut best_pt, mut best_score) = (clamp_map(obs, tx + base_ang.cos() * standoff, tz + base_ang.sin() * standoff, 6.0), f32::NEG_INFINITY);
     for s in 0..16 {

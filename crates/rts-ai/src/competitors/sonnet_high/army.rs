@@ -30,6 +30,8 @@ const LEFT_MEMORY: u32 = 900;
 const OVERWHELM: usize = 22;
 /// Enemy Tanks we must have watched die before attacking on our own initiative (both modes).
 const PRESS_KILLS: usize = 14;
+/// 1v1 against Helicopters: Infantry that stay at home when a strike marches.
+const HOME_GUARD: usize = 6;
 /// `WaveCall` reason for calling a strike off to save the base.
 pub const BASE_RECALL: &str = "base cannot hold alone";
 
@@ -46,18 +48,26 @@ pub struct Army {
     /// Infantry on picket duty, in post order.
     pub(super) picket: Vec<u32>,
     pub(super) strike: BTreeSet<u32>,
-    regroup_until: u32,
+    pub(super) regroup_until: u32,
     /// Every Tank sent on the current strike, the dead included.
-    committed: BTreeSet<u32>,
+    pub(super) committed: BTreeSet<u32>,
     /// Tanks sent to a Factory for repair.
     pub(super) healing: BTreeSet<u32>,
     pub(super) last_strike_call: u32,
-    last_ping: u32,
+    pub(super) last_ping: u32,
     /// Numbers behind the latest attack or fall-back decision (for `thoughts.rs` only).
     pub wave_call: WaveCall,
+    /// Attacking plans: waves broken so far and when smoke was last laid.
+    pub(super) lost_waves: usize,
+    pub(super) last_smoke: u32,
+    /// Attacking plans: rifles of the first wave, and the squad lying in wait at a Derrick.
+    pub(super) mob: usize,
+    /// Their rifles stop and dig in under Tank fire (`thicket`); a `storm` never stops.
+    pub(super) patient: bool,
+    pub(super) raiders: BTreeSet<u32>,
 }
 
-fn centroid(units: &[&ObservedUnit]) -> (f32, f32) {
+pub(super) fn centroid(units: &[&ObservedUnit]) -> (f32, f32) {
     let n = units.len().max(1) as f32;
     (
         units.iter().map(|u| u.x).sum::<f32>() / n,
@@ -66,7 +76,7 @@ fn centroid(units: &[&ObservedUnit]) -> (f32, f32) {
 }
 
 /// The densest cluster of a force; stragglers and fresh reinforcements are excluded.
-fn core<'a>(units: &[&'a ObservedUnit]) -> Vec<&'a ObservedUnit> {
+pub(super) fn core<'a>(units: &[&'a ObservedUnit]) -> Vec<&'a ObservedUnit> {
     let around = |c: &ObservedUnit| {
         units
             .iter()
@@ -81,12 +91,12 @@ fn core<'a>(units: &[&'a ObservedUnit]) -> Vec<&'a ObservedUnit> {
         .unwrap_or_default()
 }
 
-fn power(units: &[&ObservedUnit]) -> f32 {
+pub(super) fn power(units: &[&ObservedUnit]) -> f32 {
     units.iter().map(|u| strength(u)).sum()
 }
 
 /// The teammate's newest attack call and who made it.
-fn ally_call(obs: &BotObservation<'_>) -> Option<(u8, f32, f32)> {
+pub(super) fn ally_call(obs: &BotObservation<'_>) -> Option<(u8, f32, f32)> {
     obs.team_pings
         .iter()
         .filter(|p| p.player_id != obs.player_id && p.kind == MapPingKind::Attack)
@@ -125,6 +135,11 @@ impl Army {
             last_strike_call: 0,
             last_ping: 0,
             wave_call: WaveCall::default(),
+            lost_waves: 0,
+            last_smoke: 0,
+            mob: 13,
+            patient: false,
+            raiders: BTreeSet::new(),
         }
     }
 
@@ -286,11 +301,11 @@ impl Army {
         }
     }
 
-    /// Adds the reserve's Tanks to the strike, with only a few Infantry to spot for them.
-    fn enlist(&mut self, reserve: &[&ObservedUnit], mut foot: usize) {
+    /// Adds the reserve's Tanks to the strike, with `march` Infantry to spot for them.
+    fn enlist(&mut self, reserve: &[&ObservedUnit], mut foot: usize, march: usize) {
         for u in reserve {
             if u.kind != UnitKind::Tank {
-                if foot >= self.params.strike_infantry {
+                if foot >= march {
                     continue;
                 }
                 foot += 1;
@@ -397,7 +412,14 @@ impl Army {
                             || tanks >= self.params.strike_min_tanks + 2
                             || (near_cap && ready >= 8.0))))
             {
-                self.enlist(&reserve, 0);
+                // Against gunships the rifles go too, all but a small home guard.
+                let foot = reserve.iter().filter(|u| u.kind == UnitKind::Infantry).count();
+                let march = if self.solo && intel.air > 0 {
+                    foot.saturating_sub(HOME_GUARD).max(self.params.strike_infantry)
+                } else {
+                    self.params.strike_infantry
+                };
+                self.enlist(&reserve, 0, march);
                 let reason = match (join, near_cap) {
                     (true, _) => "joining ally push",
                     _ if press => "their wave is spent",
@@ -440,12 +462,12 @@ impl Army {
             self.strike.clear();
         } else if power(&reserve) >= self.params.reinforce_power && threat < POKE {
             let foot = strikers.iter().filter(|u| u.kind == UnitKind::Infantry).count();
-            self.enlist(&reserve, foot);
+            self.enlist(&reserve, foot, self.params.strike_infantry);
         }
     }
 
     /// Where the strike force is heading: visible buildings, remembered bases, then the mirror.
-    fn objective(
+    pub(super) fn objective(
         &self,
         obs: &BotObservation<'_>,
         intel: &Intel,

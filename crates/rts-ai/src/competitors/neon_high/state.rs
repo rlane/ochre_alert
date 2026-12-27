@@ -8,6 +8,8 @@ use rts_sim::types::{BuildingKind, MapPingKind, ProjectileKind, UnitKind, SIM_TI
 use crate::observe::{BotObservation, ObservedNoise};
 
 use super::genes::Params;
+use super::plans::Playbook;
+use super::rush::Rush;
 use super::geom::{axis_progress, clamp_map, dist_sq, lerp_pt, local_power, tank_centroid, Pt};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -62,6 +64,9 @@ pub struct RaidMission {
 
 #[derive(Debug, Clone, Default)]
 pub struct Memory {
+    /// The plan for this match. It never changes during one.
+    pub playbook: Playbook,
+    pub rush: Rush,
     pub home: Option<Pt>,
     pub enemy_base_guess: Pt,
     pub is_team_mode: bool,
@@ -119,6 +124,7 @@ pub struct Memory {
     /// Exact opening QueueUnit counters & live Engineer-in-queue tracker.
     pub opening_eng_queued: u8,
     pub opening_inf_queued: u8,
+    pub air_helis_queued: u8,
     pub queued_eng_ticks: Vec<u32>,
     pub prev_eng_count: usize,
     /// Pending build guard `(engineer_id, issued_tick)`.
@@ -130,6 +136,8 @@ pub struct Memory {
     /// Air-threat memory: last tick an enemy Helicopter or Helipad was spotted.
     pub enemy_air_seen_tick: u32,
     pub enemy_helipad_seen: bool,
+    /// Last tick we observed heavy enemy Infantry/Bazooka mass (>= 5 Infantry tracked).
+    pub enemy_inf_heavy_tick: u32,
 }
 
 impl Memory {
@@ -137,6 +145,11 @@ impl Memory {
     #[inline]
     pub fn enemy_air_active(&self, tick: u32) -> bool {
         self.enemy_air_seen_tick > 0 && tick.saturating_sub(self.enemy_air_seen_tick) <= 4800
+    }
+    /// Returns true if heavy enemy Infantry/Bazooka mass was observed within the last 150s.
+    #[inline]
+    pub fn enemy_inf_heavy(&self, tick: u32) -> bool {
+        self.enemy_inf_heavy_tick > 0 && tick.saturating_sub(self.enemy_inf_heavy_tick) <= 3000
     }
     pub fn record_admitted(&mut self, cmds: &[rts_sim::PlayerCommand], tick: u32) {
         for cmd in cmds {
@@ -146,6 +159,8 @@ impl Memory {
                     self.queued_eng_ticks.push(tick);
                 } else if *kind == UnitKind::Infantry {
                     self.opening_inf_queued = self.opening_inf_queued.saturating_add(1);
+                } else if *kind == UnitKind::Helicopter {
+                    self.air_helis_queued = self.air_helis_queued.saturating_add(1);
                 }
             }
         }
@@ -249,6 +264,10 @@ impl Memory {
                 || (tick.saturating_sub(tr.last_seen_tick) <= 240
                     && obs.fow_at(tr.x, tr.z) != rts_sim::types::FowState::Visible)
         });
+        let tracked_inf = self.enemy_units.values().filter(|e| e.kind == UnitKind::Infantry).count();
+        if tracked_inf >= if self.is_team_mode { 6 } else { 5 } {
+            self.enemy_inf_heavy_tick = tick;
+        }
 
         let live_eb_ids: BTreeSet<u32> = obs.enemy_buildings.iter().map(|b| b.id).collect();
         for eb in &obs.enemy_buildings {
@@ -346,7 +365,8 @@ impl Memory {
         let derrick_pay = if self.is_team_mode { 5.0 } else { 4.0 };
         let est_opp_inc = 10.0 * team_scale + est_opp_d * derrick_pay;
         let tanks_per_sec = (est_opp_inc / 460.0).min(team_scale / 16.5);
-        let prior_tanks = if sec < 160.0 { 0.0 } else { ((sec - 160.0) * tanks_per_sec).min(34.0 * team_scale) };
+        let air_discount = if self.enemy_helipad_seen || self.enemy_air_active(tick) { 0.72 } else { 1.0 };
+        let prior_tanks = if sec < 160.0 { 0.0 } else { ((sec - 160.0) * tanks_per_sec * air_discount).min(34.0 * team_scale) };
         let seen_et = self.enemy_units.values().filter(|e| e.kind == UnitKind::Tank).count() as f32;
         let prior_adj = (prior_tanks - self.enemy_tanks_killed_recent * 0.85).max(0.0);
         if seen_et > self.est_enemy_tanks {
@@ -386,8 +406,18 @@ impl Memory {
 
         let my_tanks: Vec<_> = obs.my_units.iter().filter(|u| u.kind == UnitKind::Tank && !u.is_docked()).collect();
         let ally_tanks_n = obs.ally_units.iter().filter(|u| u.kind == UnitKind::Tank && !u.is_docked()).count();
-        let team_tanks = my_tanks.len() + ally_tanks_n;
-        let my_healthy_tanks = my_tanks.iter().filter(|u| u.hp >= u.max_hp * params.dock_hp_frac).count();
+        let air_bonus = if self.playbook == Playbook::Air && my_tanks.len() >= 4 {
+            obs.my_units.iter().filter(|u| u.kind == UnitKind::Helicopter && !u.is_docked() && u.hp >= u.max_hp * 0.50).count()
+        } else {
+            0
+        };
+        let ally_air_bonus = if self.playbook == Playbook::Air && my_tanks.len() >= 4 {
+            obs.ally_units.iter().filter(|u| u.kind == UnitKind::Helicopter && !u.is_docked() && u.hp >= u.max_hp * 0.50).count()
+        } else {
+            0
+        };
+        let team_tanks = my_tanks.len() + ally_tanks_n + air_bonus + ally_air_bonus;
+        let my_healthy_tanks = my_tanks.iter().filter(|u| u.hp >= u.max_hp * params.dock_hp_frac).count() + air_bonus;
 
         if self.base_threat.is_some() && !my_tanks.is_empty() {
             let near_threat_enemies = self.base_threat.map_or(0, |(tx, tz)| {
@@ -502,7 +532,8 @@ impl Memory {
             self.pincer_wing_ids.clear();
             self.my_tanks_lost_recent *= 0.45;
             self.enemy_tanks_killed_recent *= 0.45;
-            self.hold_frac = (self.hold_frac - params.creep_step_pct as f32 * 0.015).clamp(0.42, params.hold_line_frac);
+            let min_hold: f32 = if self.is_team_mode { 0.42 } else { 0.36 };
+            self.hold_frac = (self.hold_frac - 0.07).clamp(min_hold.min(params.hold_line_frac), params.hold_line_frac);
             return;
         }
 
@@ -576,6 +607,7 @@ impl Memory {
         let strong_enough = team_tanks >= min_strike_tanks
             && my_healthy_tanks >= if self.is_team_mode { 9 } else { 10 };
         let ratio = team_tanks as f32 / self.est_enemy_tanks.max(6.0);
+        let eff_strike_adv = params.strike_advantage;
         let kill_thresh = if self.is_team_mode { 7.5 } else { 4.5 };
         let battle_won_push = self.enemy_tanks_killed_recent >= kill_thresh
             && self.enemy_tanks_killed_recent >= self.my_tanks_lost_recent + 2.5
@@ -597,7 +629,7 @@ impl Memory {
         // Never blindly pincer-charge into an unspotted ambush army unless near max mass!
         let blind_ok = seen_et > 0 || team_tanks >= if self.is_team_mode { 34 } else { 22 };
 
-        if (strong_enough && blind_ok && ratio >= params.strike_advantage)
+        if (strong_enough && blind_ok && ratio >= eff_strike_adv)
             || battle_won_push
             || ally_called
             || late_decisive

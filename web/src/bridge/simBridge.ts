@@ -112,6 +112,15 @@ async function waitForPendingCoiReload(): Promise<boolean> {
 }
 
 /**
+ * For playtests: with `?plan=air` in the address, bots that have a plan of this name always follow
+ * it in skirmishes. Without it, each bot gets a random one of its plans.
+ */
+function withPlanFromUrl(profileId: string): string {
+  const plan = new URLSearchParams(globalThis.location?.search).get('plan');
+  return plan ? `${profileId}#${plan}` : profileId;
+}
+
+/**
  * The match that the client shows: from a local simulation (`docs/WASM_BRIDGE_ABI.md`), a server
  * or a replay. The rest of the client doesn't need to know which.
  */
@@ -196,7 +205,9 @@ export class SimBridge extends SnapshotReader {
       skirmishPlayers,
       skirmishTeams,
       botProfilesJson:
-        botProfiles && botProfiles.length > 0 ? JSON.stringify(botProfiles) : undefined,
+        botProfiles && botProfiles.length > 0
+          ? JSON.stringify(botProfiles.map(withPlanFromUrl))
+          : undefined,
       mapWidth,
       mapHeight,
       aiDifficulty: clampAiDifficulty(aiDifficulty),

@@ -177,6 +177,33 @@ pub struct TimelinePoint {
     #[serde(default)]
     pub derricks: u8,
     pub scrap_collected: u32,
+    /// Units queued so far (`[Eng, Inf, Tank, Heli]`).
+    #[serde(default)]
+    pub trained: [u32; 4],
+}
+
+/// What an opponent would notice about a team, apart from what it builds.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct StyleMetrics {
+    /// When a second production building of a kind was finished.
+    pub second_barracks_sec: Option<f32>,
+    pub second_factory_sec: Option<f32>,
+    /// When combat units worth [`Self::ATTACK_CREDITS`] per player were first in the enemy's half.
+    pub first_attack_sec: Option<f32>,
+    /// Sums over combat units, once per second, weighted by their cost.
+    pub army: f64,
+    /// How far they are from the own base (0) to the enemy's (1).
+    pub army_progress: f64,
+    /// Those in the enemy's half.
+    pub attackers: f64,
+    /// How far these are from the line between the bases, in units of the distance between them.
+    pub attackers_aside: f64,
+    /// Those of them that are near the enemy's base.
+    pub attackers_at_base: f64,
+}
+
+impl StyleMetrics {
+    pub const ATTACK_CREDITS: f32 = 320.0;
 }
 
 /// What a bot thought, and when.
@@ -202,6 +229,12 @@ impl std::fmt::Display for LoggedThought {
 /// Complete telemetry for one team (Side A or Side B) in a single match.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct TeamMetrics {
+    /// The plan that each player of the team followed, empty for a bot with only one way to play.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub plans: Vec<String>,
+    /// Where and when the team fought, for telling plans apart.
+    #[serde(default)]
+    pub style: StyleMetrics,
     pub avg_credit_float: f32,
     pub peak_credit_float: f32,
     pub first_barracks_sec: Option<f32>,
@@ -305,7 +338,7 @@ fn default_map_size() -> u32 {
 }
 
 /// Complete report for a single match between Side A (`spec_a`) and Side B (`spec_b`).
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct MatchReport {
     pub seed: u64,
     pub map: String,

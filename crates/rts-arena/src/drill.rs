@@ -94,7 +94,9 @@ fn run_loop(
             } else {
                 spec_b
             };
-            spec.instantiate(p.player_id, p.team_id, BotDifficulty::Hard)
+            // Zero draws the same plan in every drill, so that results stay comparable.
+            spec.instantiate(p.player_id, p.team_id, BotDifficulty::Hard, 0)
+                .0
         })
         .collect();
     let mut apm: Vec<ApmLimiter> = vec![ApmLimiter::default(); bots.len()];

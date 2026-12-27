@@ -133,23 +133,26 @@ fn step_spotter(
     fortify_batch: &mut Vec<u32>,
     queue: &mut CmdQueue,
 ) {
-    let armor_threat = obs.enemy_units.iter().filter(|e| matches!(e.kind, UnitKind::Tank | UnitKind::Helicopter)).map(|e| (e.x - inf.x).hypot(e.z - inf.z)).fold(f32::INFINITY, f32::min);
+    let tank_threat = obs.enemy_units.iter().filter(|e| e.kind == UnitKind::Tank).map(|e| (e.x - inf.x).hypot(e.z - inf.z)).fold(f32::INFINITY, f32::min);
+    let heli_threat = obs.enemy_units.iter().filter(|e| e.kind == UnitKind::Helicopter).map(|e| (e.x - inf.x).hypot(e.z - inf.z)).fold(f32::INFINITY, f32::min);
+    let armor_threat = tank_threat.min(heli_threat);
     let anchor = tank_center.unwrap_or_else(|| safe_staging_point(obs, home, enemy, 0.36));
     let u = dir_norm(anchor.0, anchor.1, enemy.0, enemy.1);
     let threat_here = field.threat_at(inf.x, inf.z);
-    let very_close = nearest_enemy_combat(obs, inf.x, inf.z, 9.5).is_some();
+    let very_close = nearest_enemy_combat(obs, inf.x, inf.z, 10.5).is_some();
+    let heli_in_aa = heli_threat <= 34.0;
     let has_support = obs.my_units.iter().any(|m| matches!(m.kind, UnitKind::Tank | UnitKind::Helicopter) && (m.x - inf.x).hypot(m.z - inf.z) < 46.0);
 
-    // Keep HoldFire ON for stealth spotters whenever enemies/armor are near (even if momentarily unseen!).
-    let want_hf = (spotter_idx <= 2 || !has_support) && !very_close && (threat_here > 0.4 || armor_threat <= 55.0) && !inf.is_hold_fire();
-    let want_open = (very_close || (!has_support && threat_here < 0.15 && armor_threat > 58.0)) && inf.is_hold_fire();
-    if mem.ready(inf.id, obs.tick, 30) && (want_hf || want_open) {
+    // Keep HoldFire ON for stealth spotters against Tanks, NEVER against Helicopters!
+    let want_hf = !heli_in_aa && (spotter_idx <= 2 || !has_support) && !very_close && (threat_here > 0.4 || tank_threat <= 55.0) && !inf.is_hold_fire();
+    let want_open = (very_close || heli_in_aa || (!has_support && threat_here < 0.08 && tank_threat > 62.0)) && inf.is_hold_fire();
+    if mem.ready(inf.id, obs.tick, if heli_in_aa { 18 } else { 36 }) && (want_hf || want_open) {
         queue.push_sub(
             CommandPriority::TacticalMicro, 64, CmdEffect::UnitOrders(vec![inf.id]),
             PlayerCommand::HoldFire { player_id: obs.player_id, unit_ids: vec![inf.id], enable: Some(want_hf) },
         );
     }
-    if armor_threat <= 50.0 && !inf.is_fortified() && !inf.is_fortifying() {
+    if armor_threat <= 36.0 && !inf.is_fortified() && !inf.is_fortifying() {
         fortify_batch.push(inf.id);
         return;
     }
@@ -167,20 +170,24 @@ fn step_spotter(
 }
 
 fn step_screen_unit(obs: &BotObservation<'_>, mem: &TacticalMemory, field: &InfluenceField, inf: ObservedUnit, fortify_batch: &mut Vec<u32>, screen_group: &mut Vec<u32>, queue: &mut CmdQueue) {
-    let armor_close = nearest_enemy_combat(obs, inf.x, inf.z, 51.0).is_some_and(|(e, _)| matches!(e.kind, UnitKind::Tank | UnitKind::Helicopter));
-    if !inf.is_fortified() && !inf.is_fortifying() && mem.ready(inf.id, obs.tick, 22) && (armor_close || field.threat_at(inf.x, inf.z) >= 2.2) {
+    let armor_close = nearest_enemy_combat(obs, inf.x, inf.z, 38.0).is_some_and(|(e, _)| matches!(e.kind, UnitKind::Tank | UnitKind::Helicopter));
+    if !inf.is_fortified() && !inf.is_fortifying() && mem.ready(inf.id, obs.tick, 22) && (armor_close || field.threat_at(inf.x, inf.z) >= 3.2) {
         fortify_batch.push(inf.id);
         return;
     }
     if (!inf.is_fortified() && !inf.is_fortifying()) || (!armor_close && matches!(mem.mode, StrategicMode::Push | StrategicMode::AllIn)) {
         screen_group.push(inf.id);
-    } else if let Some(tid) = pick_focus_target(obs, inf.x, inf.z, 31.0, true) {
+    } else {
         // `AttackEntity` fires Bazookas (`31t`, `68` dmg) WITHOUT unpacking Fortify!
+        // Prioritize Helicopters when airborne threats are in AA range; otherwise prioritize Tanks!
+        let has_heli = obs.enemy_units.iter().any(|e| e.kind == UnitKind::Helicopter && (e.x - inf.x).hypot(e.z - inf.z) <= 32.0);
         if mem.ready(inf.id, obs.tick, 38) {
-            queue.push_sub(
-                CommandPriority::TacticalMicro, 75, CmdEffect::UnitOrders(vec![inf.id]),
-                PlayerCommand::AttackEntity { player_id: obs.player_id, unit_ids: vec![inf.id], target_id: tid, shift_queue: false },
-            );
+            if let Some(tid) = pick_focus_target(obs, inf.x, inf.z, 31.0, !has_heli) {
+                queue.push_sub(
+                    CommandPriority::TacticalMicro, 75, CmdEffect::UnitOrders(vec![inf.id]),
+                    PlayerCommand::AttackEntity { player_id: obs.player_id, unit_ids: vec![inf.id], target_id: tid, shift_queue: false },
+                );
+            }
         }
     }
 }
@@ -225,12 +232,10 @@ fn manage_garrisoned_hold_fire(obs: &BotObservation<'_>, mem: &TacticalMemory, i
             continue;
         }
         count += 1;
-        if !mem.ready(inf.id, obs.tick, 38) {
-            continue;
-        }
-        let rushed = nearest_enemy_combat(obs, inf.x, inf.z, 12.0).is_some();
+        let heli_near = obs.enemy_units.iter().any(|e| e.kind == UnitKind::Helicopter && (e.x - inf.x).hypot(e.z - inf.z) <= 35.0);
+        let rushed = heli_near || nearest_enemy_combat(obs, inf.x, inf.z, 12.0).is_some();
         let want_hf = !rushed;
-        if inf.is_hold_fire() != want_hf {
+        if inf.is_hold_fire() != want_hf && mem.ready(inf.id, obs.tick, if heli_near { 18 } else { 42 }) {
             queue.push_sub(
                 CommandPriority::TacticalMicro, 62, CmdEffect::UnitOrders(vec![inf.id]),
                 PlayerCommand::HoldFire { player_id: obs.player_id, unit_ids: vec![inf.id], enable: Some(want_hf) },

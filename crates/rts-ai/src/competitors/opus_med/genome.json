@@ -1,5 +1,5 @@
 {
-  "round": 17,
+  "round": 27,
   "genes": {
     "dock_hp": {
       "default": 0.75,
@@ -10,16 +10,16 @@
       "value": 0.55
     },
     "hold_sec": {
-      "default": 1300.0,
-      "value": 1300.0
+      "default": 1450.0,
+      "value": 1310.0369
     },
     "picket_lead": {
-      "default": 24.0,
-      "value": 16.9599
+      "default": 30.0,
+      "value": 24.6148
     },
     "press_margin": {
       "default": 1.6,
-      "value": 1.2417
+      "value": 2.3018
     },
     "prior_margin": {
       "default": 1.65,
@@ -38,16 +38,16 @@
       "value": 25.0
     },
     "team_hold_sec": {
-      "default": 1000.0,
-      "value": 1000.0
+      "default": 1150.0,
+      "value": 1150.0
     },
     "team_parity_sec": {
       "default": 850.0,
-      "value": 761.5556
+      "value": 740.7948
     },
     "team_power_scale": {
       "default": 1.2,
-      "value": 1.9156
+      "value": 1.469
     }
   }
 }

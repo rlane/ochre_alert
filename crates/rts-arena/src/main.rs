@@ -5,6 +5,7 @@ mod ab;
 mod drill;
 mod elo;
 mod evolve;
+mod plans;
 mod policy;
 mod runner;
 mod telemetry;
@@ -28,7 +29,7 @@ use crate::runner::{
     evaluate_head_to_head, parse_map, run_trace_match, EvalSuite, MatchMode, RunOptions,
 };
 
-const SPECS_HELP: &str = "Specs:\n  hof:prev1 | hof:prev2 | hof:boss | exp:flanker | exp:ambush | exp:rush | exp:urban | exp:greed | bot:<neon_high|carbon_med|helium_high|hydrogen_high|opus_med|sonnet_high>[@defaults|@<genome.json>]";
+const SPECS_HELP: &str = "Specs:\n  hof:prev1 | hof:prev2 | hof:boss | exp:flanker | exp:ambush | exp:rush | exp:urban | exp:greed | bot:<neon_high|carbon_med|helium_high|hydrogen_high|opus_med|sonnet_high>[@defaults|@<genome.json>][#<plan>]\n  Without #<plan>, a bot gets a plan drawn from the match seed.";
 
 #[derive(Debug, Parser)]
 #[command(
@@ -69,6 +70,7 @@ impl CommonRunArgs {
             passive_income: self.income,
             max_ticks: self.max_mins * 60 * SIM_TICK_HZ,
             difficulty: BotDifficulty::Hard,
+            plan_salt: 0,
         }
     }
 }
@@ -147,6 +149,38 @@ enum ArenaCommand {
         /// Exit with non-zero status if candidate regresses past `-z_threshold`
         #[arg(long, default_value_t = false)]
         fail_on_regression: bool,
+    },
+
+    /// Strength of each plan of a bot, and whether its plans really look different
+    Plans {
+        /// Bot spec
+        #[arg(long, value_name = "SPEC")]
+        a: String,
+
+        /// Comma-separated opponent specs
+        #[arg(
+            long,
+            value_name = "SPEC1,SPEC2,...",
+            value_delimiter = ',',
+            required = true
+        )]
+        opponents: Vec<String>,
+
+        /// Mode (`1v1`, `2v2`, or `both`)
+        #[arg(long, default_value = "1v1", value_parser = AbMode::parse)]
+        mode: AbMode,
+
+        /// Evaluation suite (`screen`, `check`, `mini`, `fast`, `full`, `val`, `round:<N>`)
+        #[arg(long, default_value = "screen", value_parser = EvalSuite::parse)]
+        suite: EvalSuite,
+
+        /// Exit with non-zero status if there are too few different plans, or one is too weak
+        #[arg(long, default_value_t = false)]
+        gate: bool,
+
+        /// Optional JSON output file path
+        #[arg(long, value_name = "FILE")]
+        json_out: Option<PathBuf>,
     },
 
     /// Fast, free micro-scenario drills (3-min opening speed, 10v10 tank concave, urban skirmish)
@@ -282,7 +316,7 @@ enum ArenaCommand {
         #[arg(long, value_name = "N")]
         round: u32,
 
-        /// Games per bot: `standard` (1,120), `long` (1,920) or `overnight` (3,040), with five opponents
+        /// Games per bot: `standard` (2,016), `long` (3,456) or `overnight` (5,472), with nine opponents
         #[arg(long, default_value = "standard", value_parser = Preset::parse)]
         preset: Preset,
 
@@ -429,6 +463,7 @@ fn main() {
                 passive_income: income,
                 max_ticks: max_mins * 60 * SIM_TICK_HZ,
                 difficulty: BotDifficulty::Hard,
+                plan_salt: 0,
             };
             let cand_snap = run_snapshot(&spec_a, &opps, mode, suite, &base_opts);
             if let Some(ref p) = save_path {
@@ -471,6 +506,35 @@ fn main() {
                 );
             }
         }
+        ArenaCommand::Plans {
+            a,
+            opponents,
+            mode,
+            suite,
+            gate,
+            json_out,
+        } => {
+            let bot = BotSpec::parse(&a).unwrap_or_else(|e| panic!("{e}"));
+            let opponents: Vec<BotSpec> = opponents
+                .iter()
+                .map(|s| BotSpec::parse(s.trim()).unwrap_or_else(|e| panic!("{e}")))
+                .collect();
+            let opts = RunOptions {
+                suite,
+                ..RunOptions::default()
+            };
+            let report = plans::run(&bot, &opponents, mode, &opts);
+            print!("{}", report.text);
+            println!("Elapsed wall time: {:.2}s", t0.elapsed().as_secs_f32());
+            if let Some(out) = json_out {
+                let json = serde_json::to_string_pretty(&report).expect("serialize report");
+                fs::write(&out, json).expect("write json-out");
+            }
+            if gate && !report.problems().is_empty() {
+                eprintln!("PLANS GATE FAILED: {}", report.problems().join("; "));
+                std::process::exit(2);
+            }
+        }
         ArenaCommand::Drill { a, b, scenario } => {
             let spec_a = BotSpec::parse(&a).unwrap_or_else(|e| panic!("{e}"));
             let spec_b = match b.as_deref() {
@@ -506,6 +570,7 @@ fn main() {
                 passive_income: income,
                 max_ticks: max_mins * 60 * SIM_TICK_HZ,
                 difficulty: BotDifficulty::Hard,
+                plan_salt: 0,
             };
             run_trace_match(
                 &spec_a, &spec_b, seed, eff_map, eff_size, swapped, interval, !no_map, &opts,

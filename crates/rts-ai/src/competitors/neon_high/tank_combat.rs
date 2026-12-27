@@ -77,9 +77,12 @@ pub fn micro_pincer_assault(
     }
 
     let enemy_bazookas_at_target = obs.enemy_units.iter().filter(|e| {
-        e.kind == UnitKind::Infantry && (e.is_fortified() || e.is_garrisoned()) && dist_sq(e.x, e.z, target.0, target.1) <= 38.0 * 38.0
+        e.kind == UnitKind::Infantry
+            && (e.is_fortified() || e.is_garrisoned() || !e.is_moving())
+            && (dist_sq(e.x, e.z, target.0, target.1) <= 38.0 * 38.0
+                || dist_sq(e.x, e.z, cx, cz) <= 36.0 * 36.0)
     }).count();
-    let close_dist = if enemy_bazookas_at_target >= 3 { params.standoff_dist.clamp(37.0, 42.0) } else { (params.standoff_dist - 4.0).clamp(28.0, 38.0) };
+    let close_dist = if enemy_bazookas_at_target >= 2 { params.standoff_dist.clamp(37.0, 42.0) } else { (params.standoff_dist - 4.0).clamp(28.0, 38.0) };
     let has_visible_target = obs.enemy_units.iter().any(|e| dist_sq(e.x, e.z, target.0, target.1) < 35.0 * 35.0)
         || obs.enemy_buildings.iter().any(|b| dist_sq(b.x, b.z, target.0, target.1) < 35.0 * 35.0);
 
@@ -230,37 +233,81 @@ pub fn issue_tank_formation(
     }));
 }
 
-/// Backs up threatened Tanks in short `<= 10t` reverse steps toward `retreat_goal`, keeping
-/// their `0.65x` front armor facing `threat_pt` instead of pivoting 180° into `1.65x` rear fire.
+/// Backs up threatened Tanks in hull-aligned `<= 9.5t` reverse steps toward `retreat_goal`, keeping
+/// `0.65x` front armor facing `threat_pt` (front-row Tanks move individually so slots stay `<= 12t`).
 pub fn issue_short_reverse(
     obs: &BotObservation<'_>, mem: &mut Memory, tanks: &[&ObservedUnit], retreat_goal: Pt, threat_pt: Pt, cmds: &mut CmdList,
 ) {
     let Some((cx, cz)) = tank_centroid(tanks) else { return };
     let (tick, pid) = (obs.tick, obs.player_id);
     let urgent = tick.saturating_sub(mem.mode_since_tick) <= 12 && mem.last_form_tick < mem.mode_since_tick;
-    let (core, stragglers): (Vec<&ObservedUnit>, Vec<&ObservedUnit>) =
-        tanks.iter().copied().partition(|t| dist_sq(t.x, t.z, cx, cz) <= 18.0 * 18.0);
+    let (tx, tz) = (threat_pt.0 - cx, threat_pt.1 - cz);
+    let tlen = tx.hypot(tz).max(1.0);
+    let fwd = (tx / tlen, tz / tlen);
+    let (mut core, mut indiv): (Vec<&ObservedUnit>, Vec<&ObservedUnit>) = tanks.iter().copied().partition(|t| {
+        let ahead = (t.x - cx) * fwd.0 + (t.z - cz) * fwd.1;
+        ahead <= 3.5 && dist_sq(t.x, t.z, cx, cz) <= 14.0 * 14.0
+    });
+    indiv.sort_by(|a, b| dist_sq(a.x, a.z, threat_pt.0, threat_pt.1).total_cmp(&dist_sq(b.x, b.z, threat_pt.0, threat_pt.1)));
+    let mut overflow = Vec::new();
+    let perp = (-fwd.1, fwd.0);
+    for (idx, t) in indiv.into_iter().enumerate() {
+        if idx < 3 {
+            if urgent || mem.can_order(t.id, tick, 38) {
+                let d_th = dist(threat_pt.0, threat_pt.1, t.x, t.z).max(1.0);
+                let away = ((t.x - threat_pt.0) / d_th, (t.z - threat_pt.1) / d_th);
+                let side = if (t.x - cx) * perp.0 + (t.z - cz) * perp.1 >= 0.0 { 1.0 } else { -1.0 };
+                let raw = (t.x + away.0 * 8.5 + perp.0 * side * 1.4, t.z + away.1 * 8.5 + perp.1 * side * 1.4);
+                let safe = obs.find_nearest_fair_passable(UnitKind::Tank, raw.0, raw.1, 3);
+                mem.mark_ordered(&[t.id], tick);
+                cmds.push((CommandPriority::CriticalSurvival, PlayerCommand::Move {
+                    player_id: pid, unit_ids: vec![t.id], x: safe.0, z: safe.1, shift_queue: false,
+                }));
+            }
+        } else {
+            overflow.push(t);
+        }
+    }
+    core.extend(overflow);
     if !core.is_empty() && (urgent || tick.saturating_sub(mem.last_form_tick) >= 38) {
-        let raw = step_toward((cx, cz), retreat_goal, 9.5);
+        let cc = tank_centroid(&core).unwrap_or((cx, cz));
+        let raw = step_toward(cc, retreat_goal, 7.5);
         let safe = obs.find_nearest_fair_passable(UnitKind::Tank, raw.0, raw.1, 3);
         let facing = angle_between(safe, threat_pt);
         mem.last_form_tick = tick;
         mem.last_form_anchor = Some((safe, facing));
         cmds.push((CommandPriority::CriticalSurvival, PlayerCommand::FormationMove {
             player_id: pid, unit_ids: core.iter().map(|t| t.id).collect(),
-            center_x: safe.0, center_z: safe.1, facing_rad: facing, spacing: 4.8, shift_queue: false,
+            center_x: safe.0, center_z: safe.1, facing_rad: facing, spacing: 5.0, shift_queue: false,
         }));
     }
-    for t in stragglers {
-        if mem.can_order(t.id, tick, 38) {
-            let raw = step_toward((t.x, t.z), retreat_goal, 9.5);
-            let safe = obs.find_nearest_fair_passable(UnitKind::Tank, raw.0, raw.1, 3);
-            mem.mark_ordered(&[t.id], tick);
-            cmds.push((CommandPriority::CriticalSurvival, PlayerCommand::Move {
-                player_id: pid, unit_ids: vec![t.id], x: safe.0, z: safe.1, shift_queue: false,
-            }));
-        }
-    }
+}
+
+/// Returns true if moving our Tank centroid back toward `ground` would risk a 180° pivot under fire.
+pub fn should_reverse_staging(
+    obs: &BotObservation<'_>, mem: &Memory, tanks: &[&ObservedUnit], home: Pt, ground: Pt,
+) -> bool {
+    tank_centroid(tanks).is_some_and(|c| {
+        let d_back = dist(c.0, c.1, home.0, home.1) - dist(ground.0, ground.1, home.0, home.1);
+        d_back > 10.0
+            && (obs.enemy_units.iter().any(|e| !e.kind.is_air() && dist_sq(e.x, e.z, c.0, c.1) <= 62.0 * 62.0)
+                || mem.heard_noises.iter().any(|n| {
+                    obs.tick.saturating_sub(n.tick) <= 60 && dist_sq(n.x, n.z, c.0, c.1) <= 62.0 * 62.0
+                }))
+    })
+}
+
+/// Returns true if a live forward spotter (Infantry or Helicopter) stands ahead of our Tank line.
+pub fn has_forward_spotter(
+    obs: &BotObservation<'_>, tanks: &[&ObservedUnit], home: Pt, enemy: Pt, target_frac: f32,
+) -> bool {
+    let tank_prog = tank_centroid(tanks).map_or(0.30, |c| super::geom::axis_progress(c, home, enemy));
+    let min_prog = (tank_prog + 0.04).max(target_frac - 0.03);
+    obs.my_units.iter().chain(obs.ally_units.iter()).any(|u| {
+        matches!(u.kind, UnitKind::Infantry | UnitKind::Helicopter)
+            && !u.is_docked()
+            && super::geom::axis_progress((u.x, u.z), home, enemy) >= min_prog
+    })
 }
 
 /// Facing-aware stationary Focus Fire with strict Tank-first tiering.
