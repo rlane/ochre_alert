@@ -202,7 +202,17 @@ fn construct(
     }) else {
         return;
     };
-    let Some((x, z)) = find_build_site(obs, kind, home, mem.build_retry_count) else { return };
+    let Some((x, z)) = find_build_site(obs, kind, home, mem.build_retry_count) else {
+        // In big teams the others may take all the ground in sight. Look for some further inland.
+        if obs.my_buildings.is_empty() {
+            let center = (obs.map_width as f32 * 0.5, obs.map_height as f32 * 0.5);
+            assigned.insert(builder.id);
+            if !builder.is_moving() {
+                mem.issue(obs, out, move_to(obs, vec![builder.id], passable(obs, UnitKind::Engineer, center, 8)));
+            }
+        }
+        return;
+    };
     let travel_s = dist(builder, (x, z)) / 3.6;
     let travel_credits = (travel_s - 1.5).max(0.0) * 10.0 * 0.85;
     if credits + travel_credits < cost {

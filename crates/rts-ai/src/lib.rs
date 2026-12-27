@@ -1117,7 +1117,7 @@ mod tests {
             missing
         };
         let mut cases: Vec<(BotProfile, u8)> = BotProfile::ALL.iter().map(|&p| (p, 4)).collect();
-        cases.push((BotProfile::default(), 2));
+        cases.extend([(BotProfile::NeonHigh, 2), (BotProfile::OpusMed, 2)]);
         for (profile, teams) in cases {
             let missing = without_barracks(profile, teams);
             assert!(
