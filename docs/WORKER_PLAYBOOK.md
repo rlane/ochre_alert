@@ -60,8 +60,12 @@ WRAPPER="$(git rev-parse --show-toplevel)/scripts/arena-worker.sh"  # or <repo>/
 ## 2a. Game Plans (`plans`)
 Players soon learn a bot that always plays the same way, so a bot should have several plans that look different from the first minutes on. **The bot never chooses**: the arena draws a plan from the match seed, and real matches draw one at random. So every plan has to be good.
 
-- List them in `CompetitorBot::plans` and store the one you get in `follow_plan`. Pattern: `neon_high/plans.rs`.
-- `"$WRAPPER" <bot_id> plans` plays all plans and prints the strength of each, what an opponent sees, and its closest lookalike. It costs budget: plans x opponents x games of the suite.
+**League score** = (tournament score + score of your *worst* plan) / 2, minus 10 points for each plan short of three different ones. The tournament draws a plan for every match, and afterwards each plan plays all opponents (`round_<N>_plans.md`). Improving the weakest plan pays most. What players write in `ai_arena/playtest_notes.md` counts more than any win rate: rework or replace a plan that they find boring, annoying or predictable.
+
+- List them in `CompetitorBot::plans` and store the one you get in `follow_plan`. Write each name out (`Plan { name: "rush", ... }`), because scripts read them. The first plan is the default. Pattern: `neon_high/plans.rs`.
+- `"$WRAPPER" <bot_id> plans` plays all plans and prints the strength of each, what an opponent sees, and its closest lookalike. It costs budget: plans x opponents x games of the suite, twice that with `--mode both`.
+- `"$WRAPPER" <bot_id> ab --plan <plan>` compares one plan with its version at the start of the round.
+- `final-check` fails with fewer than three different plans, or if one scores more than 10 points below your first plan (40% is always enough). If you added or renamed plans, only the first one must be as strong as before.
 - **Lookalikes count as one plan.** Two plans are different if an opponent would notice at least two of these: which buildings and when, army mix, time of the first attack, and where the army goes.
 - `bot:<bot_id>#<plan>` always plays that plan, in `trace`, `eval` and everywhere else.
 - Give the plan away in the bot's first thought, with the tag `plan_<name>`, so that players can prepare for it. A test checks this.
@@ -95,7 +99,7 @@ Your bot narrates its strategy. Players see the lines live, **enemies included**
   3. The latest tournament report (`ai_arena/tournaments/round_<N-1>.md`) and the current round brief (`ai_arena/reports/round_<N>_brief.md`).
 - **Update your `NOTES.md` (`<= 100` lines) before committing:** Keep a short **module/symbol map** (10–15 lines, format `- \`file.rs\` — purpose; key fns`, no line counts) so next round's fresh session jumps straight to the right code, plus what you tried this round (with numbers) and 2–3 hypotheses for next round.
 - **Context, modularity & turn discipline (target `<= 25–30` turns):** Every turn re-sends the entire conversation history, so giant reads and chatty edits dominate token cost:
-  - Keep your folder modular (**`< 4,500` lines total, `< 750` lines per file**; prune dead branches and legacy workarounds instead of piling patches into a monolith).
+  - Keep your folder modular (**4,500 lines plus 500 for each plan after the first, without `thoughts.rs`, `< 750` lines per file**; prune dead branches and legacy workarounds instead of piling patches into a monolith).
   - Locate symbols with `rg -n` first and read only targeted ~100-line slices — **never** page through an entire multi-thousand-line file.
   - Batch independent reads in parallel and combine multiple edits to the same file into a single `edit_file` (`Edits`) call.
   - Keep `trace` outputs compact (`--interval 120`, or pipe through `grep`/`tail`) rather than dumping huge timelines into context.
@@ -110,7 +114,7 @@ Your bot narrates its strategy. Players see the lines live, **enemies included**
 Players choose bots by the descriptions in `BotProfile` (`crates/rts-ai/src/lib.rs`). The test `descriptions_are_from_the_newest_tournament` fails as soon as `ai_arena/tournaments/` has a report of a newer round, so update them in the commit that adds the report:
 
 1. Set `TOURNAMENT_ROUND` to the new round.
-2. Order `BotProfile::ALL` by the combined 1v1 + 2v2 standings, without the Hall-of-Fame anchors, and make the first one the `#[default]`. Labels show this rank.
+2. Order `BotProfile::ALL` by the league standings (`round_<N>_plans.md`) and make the first one the `#[default]`. Labels show this rank.
 3. Copy the mean Elo of each bot into `elo()`.
 4. Rewrite `style()` from the report: what the bot is best at and how it plays, in two short phrases that a player can use. Replace whatever no longer holds.
 5. If a bot joined or left the league, add it to or remove it from `BotProfile`.
@@ -118,7 +122,7 @@ Players choose bots by the descriptions in `BotProfile` (`crates/rts-ai/src/lib.
 7. Run `UPDATE_GOLDEN=1 cargo test -p rts-ai --test client_catalog` and commit `web/src/bridge/generated/aiCatalog.ts`.
 
 ## Code Structure Rules
-**Code Structure (mandatory):** keep your folder `< 4,500` lines total (not counting `thoughts.rs`, which is mostly spoken lines) and `< 750` lines/file; NO function longer than ~120 lines (split big `micro_*`/`plan_*` functions into named helpers, each with a one-line `///` doc comment); prune dead branches. Start `NOTES.md` with a `## Module Map` in this exact format, one line per file and no line counts (they go stale): `- \`file.rs\` — purpose; key fns`.
+**Code Structure (mandatory):** keep your folder within 4,500 lines plus 500 for each plan after the first, up to four of them (not counting `thoughts.rs`, which is mostly spoken lines; `test` checks this) and `< 750` lines/file; NO function longer than ~120 lines (split big `micro_*`/`plan_*` functions into named helpers, each with a one-line `///` doc comment); prune dead branches. Start `NOTES.md` with a `## Module Map` in this exact format, one line per file and no line counts (they go stale): `- \`file.rs\` — purpose; key fns`.
 
 ## Edit & Context Discipline
 Make SMALL edits: patch only changed lines using `Edits` hunks; never re-emit whole functions or files; keep each `edit_file` call under ~8 KB. Read ~100-line slices. When your context approaches ~200k tokens, compact (Claude: `/compact`) or record progress in `NOTES.md` and continue from a short summary. Output tokens and repeated context reads are what burn quota.

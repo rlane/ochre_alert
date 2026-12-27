@@ -8,9 +8,12 @@
 use std::fmt::Write;
 
 use rayon::prelude::*;
+use rts_ai::plan::Plan;
 use rts_sim::types::UnitKind;
 use rts_sim::vars::DefaultStats;
+use serde::Serialize;
 
+use crate::ab::AbMode;
 use crate::policy::BotSpec;
 use crate::runner::{run_single_match, RunOptions, STYLE_SECS};
 use crate::telemetry::{MatchReport, TeamMetrics};
@@ -18,6 +21,14 @@ use crate::telemetry::{MatchReport, TeamMetrics};
 pub const ASPECTS: [&str; 4] = ["buildings", "army", "first attack", "where"];
 /// Aspects in which two plans must differ.
 pub const MIN_ASPECTS: usize = 2;
+/// Different plans that every bot of the league should have.
+pub const WANTED_PLANS: usize = 3;
+/// How far a plan may score below the bot's first one, up to [`GOOD_ENOUGH`].
+const MAX_GAP: f32 = 0.10;
+/// A plan with this score is never too weak.
+const GOOD_ENOUGH: f32 = 0.40;
+/// The gate only fails a plan if it is too weak by this many standard errors, as in `ab`.
+const GATE_STANDARD_ERRORS: f32 = 1.25;
 
 /// Something that an opponent can notice.
 struct Trait {
@@ -189,20 +200,78 @@ fn count_different(n: usize, is_different: impl Fn(usize, usize) -> bool) -> usi
     group.len()
 }
 
-/// Plays all plans of `bot` against each opponent and reports on them.
-pub fn run(bot: &BotSpec, opponents: &[BotSpec], opts: &RunOptions) -> Result<String, String> {
-    let plans = bot.plans();
-    if plans.is_empty() {
-        return Err(format!("{} has no plans", bot.label()));
+/// Strength and closest lookalike of one plan. Scores are from 0 to 1.
+#[derive(Debug, Clone, Serialize)]
+pub struct PlanResult {
+    pub name: String,
+    pub summary: String,
+    pub games: usize,
+    pub score: f32,
+    pub standard_error: f32,
+    /// `None` if the bot has only one plan.
+    pub closest: Option<String>,
+    /// Whether an opponent could tell it from the closest one.
+    pub is_different: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct PlansReport {
+    pub bot: String,
+    pub plans: Vec<PlanResult>,
+    /// Number of plans when lookalikes count as one.
+    pub different: usize,
+    #[serde(skip)]
+    pub text: String,
+}
+
+impl PlansReport {
+    /// Why the plans are not good enough for the league, if they are not.
+    pub fn problems(&self) -> Vec<String> {
+        let mut problems = Vec::new();
+        if self.different < WANTED_PLANS {
+            problems.push(format!(
+                "{} different plan(s), but every bot needs {WANTED_PLANS}",
+                self.different
+            ));
+        }
+        let floor = self
+            .plans
+            .first()
+            .map_or(0.0, |p| (p.score - MAX_GAP).min(GOOD_ENOUGH));
+        for p in &self.plans {
+            if p.score + GATE_STANDARD_ERRORS * p.standard_error < floor {
+                problems.push(format!(
+                    "plan '{}' scores {:.1}%, but needs {:.1}%",
+                    p.name,
+                    p.score * 100.0,
+                    floor * 100.0
+                ));
+            }
+        }
+        problems
     }
-    let specs = plans
-        .iter()
-        .map(|p| bot.clone().with_plan(p.name))
-        .collect::<Result<Vec<_>, _>>()?;
+}
+
+/// Plays all plans of `bot` against each opponent and reports on them. A bot without plans counts
+/// as having one. The mode in `opts` is ignored.
+pub fn run(bot: &BotSpec, opponents: &[BotSpec], mode: AbMode, opts: &RunOptions) -> PlansReport {
+    const ONLY: &[Plan] = &[Plan {
+        name: "only",
+        summary: "This bot has no plans yet",
+    }];
+    let (plans, specs) = match bot.plans() {
+        [] => (ONLY, vec![bot.clone()]),
+        plans => {
+            let spec = |p: &Plan| bot.clone().with_plan(p.name).expect("its own plan");
+            (plans, plans.iter().map(spec).collect())
+        }
+    };
     let matchups = opts.suite.matchups();
+    // Opponents come first, so that the games against each are next to each other
     let cases: Vec<_> = opponents
         .iter()
-        .flat_map(|opponent| matchups.iter().map(move |&m| (opponent, m)))
+        .flat_map(|opponent| mode.modes().iter().map(move |&m| (opponent, m)))
+        .flat_map(|(opponent, m)| matchups.iter().map(move |&game| (opponent, m, game)))
         .collect();
     let mut games: Vec<Vec<MatchReport>> = specs
         .iter()
@@ -210,8 +279,12 @@ pub fn run(bot: &BotSpec, opponents: &[BotSpec], opts: &RunOptions) -> Result<St
         .collect::<Vec<_>>()
         .into_par_iter()
         .with_max_len(1)
-        .map(|(spec, (opponent, (seed, map, size, swapped)))| {
-            run_single_match(spec, opponent, seed, map, size, swapped, opts)
+        .map(|(spec, (opponent, mode, (seed, map, size, swapped)))| {
+            let opts = RunOptions {
+                mode,
+                ..opts.clone()
+            };
+            run_single_match(spec, opponent, seed, map, size, swapped, &opts)
         })
         .collect::<Vec<_>>()
         .chunks(cases.len().max(1))
@@ -219,25 +292,67 @@ pub fn run(bot: &BotSpec, opponents: &[BotSpec], opts: &RunOptions) -> Result<St
         .collect();
     games.resize_with(plans.len(), Vec::new);
 
-    let mut out = format!(
+    let modes: Vec<_> = mode.modes().iter().map(|m| m.label()).collect();
+    let mut text = format!(
         "PLANS of {}: {} games each ({}, suite {})\n",
         bot.label(),
         cases.len(),
-        opts.mode.label(),
+        modes.join(" + "),
         opts.suite.label()
     );
-    for (plan, _) in plans.iter().zip(&games) {
-        let _ = writeln!(out, "  {:<10} {}", plan.name, plan.summary);
+    for plan in plans {
+        let _ = writeln!(text, "  {:<10} {}", plan.name, plan.summary);
     }
-    write_strength(&mut out, bot, opponents, matchups.len(), &games);
-    write_traits(&mut out, bot, &games);
-    write_differences(&mut out, bot, &games);
-    Ok(out)
+    let per_opponent = matchups.len() * modes.len();
+    write_strength(&mut text, plans, opponents, per_opponent, &games);
+    write_traits(&mut text, plans, &games);
+    let table: Vec<Vec<Difference>> = games
+        .iter()
+        .map(|a| games.iter().map(|b| Difference::between(a, b)).collect())
+        .collect();
+    write_differences(&mut text, plans, &table);
+    let results = plans.iter().zip(&games).enumerate().map(|(i, (plan, games))| {
+        let scores: Vec<f32> = games.iter().map(|g| g.score_a).collect();
+        let (score, standard_error) = mean_of_pairs(&scores);
+        let closest = closest_lookalike(&table, i);
+        PlanResult {
+            name: plan.name.to_string(),
+            summary: plan.summary.to_string(),
+            games: games.len(),
+            score,
+            standard_error,
+            closest: closest.map(|c| plans[c].name.to_string()),
+            is_different: closest.is_none_or(|c| table[i][c].is_different()),
+        }
+    });
+    let mut report = PlansReport {
+        bot: bot.label(),
+        plans: results.collect(),
+        different: count_different(plans.len(), |a, b| table[a][b].is_different()),
+        text: String::new(),
+    };
+    let _ = writeln!(text, "\n{} different plan(s) of {}", report.different, plans.len());
+    for problem in report.problems() {
+        let _ = writeln!(text, "PROBLEM: {problem}");
+    }
+    report.text = text;
+    report
+}
+
+/// The plan that is hardest to tell from plan `a`.
+fn closest_lookalike(table: &[Vec<Difference>], a: usize) -> Option<usize> {
+    let key = |b: usize| {
+        let d = &table[a][b];
+        (d.noticed().min(MIN_ASPECTS), d.total())
+    };
+    (0..table.len())
+        .filter(|&b| b != a)
+        .min_by(|&x, &y| key(x).partial_cmp(&key(y)).expect("finite"))
 }
 
 fn write_strength(
     out: &mut String,
-    bot: &BotSpec,
+    plans: &[Plan],
     opponents: &[BotSpec],
     per_opponent: usize,
     games: &[Vec<MatchReport>],
@@ -251,7 +366,7 @@ fn write_strength(
         let _ = write!(out, " {:>14}", o.label());
     }
     out.push('\n');
-    for (plan, games) in bot.plans().iter().zip(games) {
+    for (plan, games) in plans.iter().zip(games) {
         let scores: Vec<f32> = games.iter().map(|g| g.score_a * 100.0).collect();
         let (mean, error) = mean_of_pairs(&scores);
         let _ = write!(out, "  {:<10} {mean:>6.1} ± {error:<4.1}", plan.name);
@@ -262,14 +377,14 @@ fn write_strength(
     }
 }
 
-fn write_traits(out: &mut String, bot: &BotSpec, games: &[Vec<MatchReport>]) {
+fn write_traits(out: &mut String, plans: &[Plan], games: &[Vec<MatchReport>]) {
     let _ = write!(
         out,
         "\nWHAT AN OPPONENT SEES (first {} minutes)\n  {:<21}",
         STYLE_SECS / 60,
         ""
     );
-    for plan in bot.plans() {
+    for plan in plans {
         let _ = write!(out, " {:>10}", plan.name);
     }
     let _ = writeln!(out, " {:>12}", "noticeable");
@@ -287,12 +402,7 @@ fn write_traits(out: &mut String, bot: &BotSpec, games: &[Vec<MatchReport>]) {
     }
 }
 
-fn write_differences(out: &mut String, bot: &BotSpec, games: &[Vec<MatchReport>]) {
-    let plans = bot.plans();
-    let table: Vec<Vec<Difference>> = games
-        .iter()
-        .map(|a| games.iter().map(|b| Difference::between(a, b)).collect())
-        .collect();
+fn write_differences(out: &mut String, plans: &[Plan], table: &[Vec<Difference>]) {
     let _ = write!(
         out,
         "\nCLOSEST LOOKALIKE (1.0 = just noticeable; different plans have {MIN_ASPECTS} aspects at 1.0 or more)\n  {:<10} {:<10}",
@@ -303,11 +413,9 @@ fn write_differences(out: &mut String, bot: &BotSpec, games: &[Vec<MatchReport>]
     }
     out.push('\n');
     for (a, plan) in plans.iter().enumerate() {
-        let closest = (0..plans.len()).filter(|&b| b != a).min_by(|&x, &y| {
-            let key = |b: usize| (table[a][b].noticed().min(MIN_ASPECTS), table[a][b].total());
-            key(x).partial_cmp(&key(y)).expect("finite")
-        });
-        let Some(b) = closest else { continue };
+        let Some(b) = closest_lookalike(table, a) else {
+            continue;
+        };
         let _ = write!(out, "  {:<10} {:<10}", plan.name, plans[b].name);
         for d in table[a][b].0 {
             let _ = write!(out, " {d:>12.1}");
@@ -319,8 +427,6 @@ fn write_differences(out: &mut String, bot: &BotSpec, games: &[Vec<MatchReport>]
         };
         let _ = writeln!(out, "  {verdict}");
     }
-    let different = count_different(plans.len(), |a, b| table[a][b].is_different());
-    let _ = writeln!(out, "\n{different} different plan(s) of {}", plans.len());
 }
 
 #[cfg(test)]
@@ -393,5 +499,30 @@ mod tests {
         // 0 looks like 1, and 1 like 3
         let alike = [(1, 0), (3, 1)];
         assert_eq!(count_different(4, |a, b| !alike.contains(&(a, b))), 2);
+    }
+
+    #[test]
+    fn a_plan_may_be_a_little_weaker_than_the_first() {
+        let report = |scores: &[f32], different: usize| PlansReport {
+            bot: "bot".into(),
+            plans: scores
+                .iter()
+                .map(|&score| PlanResult {
+                    name: "p".into(),
+                    summary: String::new(),
+                    games: 64,
+                    score,
+                    standard_error: 0.01,
+                    closest: None,
+                    is_different: true,
+                })
+                .collect(),
+            different,
+            text: String::new(),
+        };
+        assert!(report(&[0.25, 0.16, 0.30], 3).problems().is_empty());
+        assert_eq!(report(&[0.25, 0.10, 0.30], 3).problems().len(), 1);
+        assert!(report(&[0.80, 0.41, 0.70], 3).problems().is_empty(), "good enough");
+        assert_eq!(report(&[0.80, 0.30, 0.70], 2).problems().len(), 2);
     }
 }

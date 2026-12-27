@@ -56,5 +56,4 @@ fn descriptions_are_from_the_newest_tournament() {
          update TOURNAMENT_ROUND, BotProfile::ALL, elo() and style() in crates/rts-ai/src/lib.rs, \
          and the table in DESIGN.md.\nSee section 4 of docs/WORKER_PLAYBOOK.md."
     );
-    assert!(BotProfile::ALL.windows(2).all(|w| w[0].elo() >= w[1].elo()));
 }

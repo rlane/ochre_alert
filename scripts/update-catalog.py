@@ -3,7 +3,7 @@
 
     scripts/update-catalog.py <N>
 
-Reads ai_arena/tournaments/round_<N>_{1v1,2v2}.json, then rewrites in crates/rts-ai/src/lib.rs:
+Reads ai_arena/tournaments/round_<N>_{1v1,2v2,plans}.json, then rewrites in crates/rts-ai/src/lib.rs:
 TOURNAMENT_ROUND, the BotProfile variant order (+ #[default] on #1), BotProfile::ALL and elo(); and the
 DESIGN.md Section 7 bot table. Playstyle text comes from ai_arena/rounds/round_<N>/styles.json
 ({"<bot_id>": {"style": "...", "design": "..."}}, written by the Opus catalog job); missing entries keep their
@@ -18,7 +18,7 @@ for mode in ("1v1", "2v2"):
     for x in json.load(open(f"ai_arena/tournaments/round_{n}_{mode}.json"))["standings"]:
         if not x["name"].startswith(("hof_", "exp_")):
             rows.setdefault(x["name"], []).append(x)
-rank = sorted(rows, key=lambda b: (-sum(x["avg_score"] for x in rows[b]) / 2, -sum(x["elo"] for x in rows[b]) / 2))
+rank = json.load(open(f"ai_arena/tournaments/round_{n}_plans.json"))["ranking"]
 elo = {b: round(sum(x["elo"] for x in rows[b]) / 2) for b in rows}
 camel = lambda b: "".join(p.capitalize() for p in b.split("_"))
 styles_path = f"ai_arena/rounds/round_{n}/styles.json"
@@ -66,6 +66,6 @@ s = s[:m.start(2)] + table + s[m.end(2):]
 open(p, "w").write(s)
 
 env = dict(os.environ, UPDATE_GOLDEN="1", CARGO_INCREMENTAL="0")
-for t in ("client_catalog", "golden"):
-    subprocess.run(["cargo", "test", "-p", "rts-ai", "--test", t], env=env, check=True, capture_output=True)
+for p, t in (("rts-ai", "client_catalog"), ("rts-ai", "golden"), ("rts-server", "view_golden")):
+    subprocess.run(["cargo", "test", "-p", p, "--test", t], env=env, check=True, capture_output=True)
 print("catalog updated:", ", ".join(f"{b}={elo[b]}" for b in rank))

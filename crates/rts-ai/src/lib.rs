@@ -100,7 +100,8 @@ struct ActiveBotProfileEntry {
 }
 
 impl BotProfile {
-    /// Best first, by mean score over the 1v1 and 2v2 games of [`TOURNAMENT_ROUND`].
+    /// Best first, by the league score of [`TOURNAMENT_ROUND`]. Weak plans lower it, so a higher
+    /// Elo rating may come later.
     pub const ALL: &'static [BotProfile] = &[
         Self::NeonHigh,
         Self::CarbonMed,
@@ -728,6 +729,38 @@ mod tests {
                 (cid, make)
             })
         }));
+    }
+
+    /// Every plan after the first allows more code, as an incentive to have them.
+    #[test]
+    fn competitor_folders_are_within_the_line_cap() {
+        const LINES: usize = 4500;
+        const LINES_PER_EXTRA_PLAN: usize = 500;
+        const MAX_EXTRA_PLANS: usize = 4;
+        fn count_lines(dir: &std::path::Path) -> usize {
+            let entries = std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().path());
+            entries
+                .map(|path| match path.extension() {
+                    _ if path.is_dir() => count_lines(&path),
+                    // Spoken lines are free
+                    Some(ext) if ext == "rs" && !path.ends_with("thoughts.rs") => {
+                        std::fs::read_to_string(&path).unwrap().lines().count()
+                    }
+                    _ => 0,
+                })
+                .sum()
+        }
+        let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/competitors");
+        for &cid in CompetitorId::ENABLED {
+            let extra_plans = cid.plans().len().saturating_sub(1).min(MAX_EXTRA_PLANS);
+            let cap = LINES + extra_plans * LINES_PER_EXTRA_PLAN;
+            let lines = count_lines(&folder.join(cid.as_str()));
+            assert!(
+                lines <= cap,
+                "{} has {lines} lines without thoughts.rs, but the cap is {cap}",
+                cid.as_str()
+            );
+        }
     }
 
     #[test]

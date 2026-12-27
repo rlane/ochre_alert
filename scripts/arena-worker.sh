@@ -23,9 +23,9 @@
 #   scripts/arena-worker.sh <bot_id> build [--with bot1,bot2]
 #   scripts/arena-worker.sh <bot_id> trace [rts-arena trace args...]
 #   scripts/arena-worker.sh <bot_id> drill [--b <opp>] [--scenario all|opening_speed|tank_concave|urban_skirmish]  (FREE)
-#   scripts/arena-worker.sh <bot_id> plans [--opponents <s1,s2>] [--mode 1v1|2v2] [--suite screen|check|mini]
-#   scripts/arena-worker.sh <bot_id> ab [--ref <git-ref>] [--suite screen|check|mini] [--mode 1v1|2v2|both] [--opponents <s1,s2>]
-#   scripts/arena-worker.sh <bot_id> final-check [--ref <git-ref>]  (1 reserved free gate/round)
+#   scripts/arena-worker.sh <bot_id> plans [--opponents <s1,s2>] [--mode 1v1|2v2|both] [--suite screen|check|mini]
+#   scripts/arena-worker.sh <bot_id> ab [--ref <git-ref>] [--suite screen|check|mini] [--mode 1v1|2v2|both] [--opponents <s1,s2>] [--plan <name>]
+#   scripts/arena-worker.sh <bot_id> final-check [--ref <git-ref>]  (1 reserved free gate/round, or $ARENA_FINAL_CHECKS)
 #   scripts/arena-worker.sh <bot_id> check [--suite screen|check|mini]
 #   scripts/arena-worker.sh <bot_id> check2v2 [--suite screen|check|mini]
 #   (test audits strict FoW + 80 APM: <= 80 cmds/60s, <= 6/1s)
@@ -127,6 +127,7 @@ if [ "$ACTION" = "check" ] || [ "$ACTION" = "check2v2" ] || [ "$ACTION" = "plans
 fi
 
 AB_REF=""
+AB_PLAN=""   # empty: every match draws a plan
 AB_SUITE="screen"
 AB_MODE="1v1"
 AB_OPPONENTS="hof:prev1,${CHECK_RIVAL}"
@@ -150,6 +151,11 @@ while [ "$#" -gt 0 ]; do
   fi
   if { [ "$ACTION" = "ab" ] || [ "$ACTION" = "final-check" ]; } && [ "$arg" = "--ref" ] && [ "$#" -ge 2 ]; then
     AB_REF="$2"
+    shift 2
+    continue
+  fi
+  if [ "$ACTION" = "ab" ] && [ "$arg" = "--plan" ] && [ "$#" -ge 2 ]; then
+    AB_PLAN="$2"
     shift 2
     continue
   fi
@@ -265,30 +271,40 @@ check_and_increment_budget() {
   echo "[Budget] Round ${ARENA_ROUND} for ${BOT_ID}: games=${used_games}/${ARENA_MAX_GAMES:-$DEFAULT_MAX_GAMES} (+${est_games}), evals=${used_evals} (action=${ACTION})" >&2
 }
 
+# The version to compare with: $1 if given, else the start of the round
+baseline_ref() {
+  if [ -n "$1" ]; then
+    echo "$1"
+  elif [ -n "${ARENA_PREP_HEAD:-}" ]; then
+    echo "$ARENA_PREP_HEAD"
+  elif [ -n "$(git status --porcelain -- "$COMP_DIR")" ]; then
+    echo "HEAD"
+  else
+    echo "HEAD~1"
+  fi
+}
+
+# run_paired_ab_locked <mode> <suite> <opponents> <ref> <plan> <baseline plan> [rts-arena args]
+# An empty plan means that every match draws one.
 run_paired_ab_locked() {
   local mode="$1"
   local suite="$2"
   local opps="$3"
   local ref="$4"
-  shift 4
+  local spec="bot:${BOT_ID}${5:+#$5}"
+  local base_spec="bot:${BOT_ID}${6:+#$6}"
+  local base_plan="${6:+-$6}"
+  shift 6
 
-  if [ -z "$ref" ]; then
-    if [ -n "${ARENA_PREP_HEAD:-}" ]; then
-      ref="$ARENA_PREP_HEAD"
-    elif [ -n "$(git status --porcelain -- "$COMP_DIR")" ]; then
-      ref="HEAD"
-    else
-      ref="HEAD~1"
-    fi
-  fi
+  ref="$(baseline_ref "$ref")"
   local ref_sha
   ref_sha="$(git rev-parse --short "$ref")"
   local opps_key
   opps_key="$(printf '%s' "$opps" | tr ',:' '__' | tr -cd 'a-zA-Z0-9_-')"
-  local base_json="/tmp/rts-arena-ab-${BOT_ID}-${ref_sha}-${mode}-${suite}-${opps_key}.json"
+  local base_json="/tmp/rts-arena-ab-${BOT_ID}-${ref_sha}-${mode}-${suite}-${opps_key}${base_plan}.json"
 
   if [ ! -f "$base_json" ]; then
-    echo "=== [A/B BASELINE] Building cached baseline for bot:${BOT_ID}@${ref_sha} (${mode}, suite=${suite}) ==="
+    echo "=== [A/B BASELINE] Building cached baseline for ${base_spec}@${ref_sha} (${mode}, suite=${suite}) ==="
     local tmp_wt="/tmp/rts-arena-ab-wt-${BOT_ID}-$$"
     git worktree add --detach "$tmp_wt" "$ref_sha" >/dev/null
     (
@@ -298,7 +314,7 @@ run_paired_ab_locked() {
       cargo build -p rts-arena --profile arena --no-default-features --features "$FEATURES_LIST"
       cp -f "$SHARED_TARGET/arena/rts-arena" "${PRIVATE_BIN}.base"
       chmod +x "${PRIVATE_BIN}.base"
-      "${PRIVATE_BIN}.base" ab --a "bot:${BOT_ID}" --opponents "$opps" --mode "$mode" --suite "$suite" \
+      "${PRIVATE_BIN}.base" ab --a "$base_spec" --opponents "$opps" --mode "$mode" --suite "$suite" \
         --save-snapshot "$base_json"
     )
     local rc=$?
@@ -310,7 +326,7 @@ run_paired_ab_locked() {
   fi
 
   build_private_bin_locked
-  "$PRIVATE_BIN" ab --a "bot:${BOT_ID}" --baseline "$base_json" --opponents "$opps" --mode "$mode" --suite "$suite" "$@"
+  "$PRIVATE_BIN" ab --a "$spec" --baseline "$base_json" --opponents "$opps" --mode "$mode" --suite "$suite" "$@"
 }
 
 touch_active_sources() {
@@ -365,8 +381,9 @@ case "$ACTION" in
   plans)
     # Each plan plays every opponent, so more plans and opponents use up more of the budget.
     IFS=',' read -ra _opps <<< "$AB_OPPONENTS"
-    _plans="$( (grep -rhE '^ *Plan \{ *name:' "$COMP_DIR" --include='*.rs' || true) | wc -l)"
-    [ "$_plans" -gt 0 ] || { echo "Error: ${BOT_ID} has no plans (see docs/WORKER_PLAYBOOK.md)" >&2; exit 1; }
+    _plans="$(scripts/plan-names.py "$BOT_ID" | wc -l)"
+    [ "$_plans" -gt 0 ] || _plans=1
+    [ "$AB_MODE" = "both" ] && _plans=$(( _plans * 2 ))
     check_and_increment_budget $(( _plans * ${#_opps[@]} * $(suite_game_count "$AB_SUITE") ))
     (
       flock -x 9
@@ -382,22 +399,39 @@ case "$ACTION" in
     check_and_increment_budget "$_games"
     (
       flock -x 9
-      run_paired_ab_locked "$AB_MODE" "$AB_SUITE" "$AB_OPPONENTS" "$AB_REF" "${EXTRA_ARGS[@]}"
+      run_paired_ab_locked "$AB_MODE" "$AB_SUITE" "$AB_OPPONENTS" "$AB_REF" "$AB_PLAN" "$AB_PLAN" "${EXTRA_ARGS[@]}"
     ) 9>"$COMPUTE_LOCK"
     ;;
   final-check)
     if [ -n "${ARENA_ROUND:-}" ]; then
       fc_file="/tmp/rts_arena_budget_r${ARENA_ROUND}_${BOT_ID}.final_check"
-      if [ -f "$fc_file" ]; then
-        echo "ERROR: [Budget] Round ${ARENA_ROUND} reserved final-check already used for ${BOT_ID}." >&2
+      fc_max="${ARENA_FINAL_CHECKS:-1}"
+      fc_used=0
+      [ ! -f "$fc_file" ] || fc_used="$(tr -d '[:space:]' < "$fc_file")"
+      if [ "$fc_used" -ge "$fc_max" ]; then
+        echo "ERROR: [Budget] Round ${ARENA_ROUND} reserved final-checks already used for ${BOT_ID} (${fc_max})." >&2
         exit 3
       fi
-      echo "1" > "$fc_file"
-      echo "[Budget] Round ${ARENA_ROUND} using reserved free final-check gate for ${BOT_ID}" >&2
+      echo "$((fc_used + 1))" > "$fc_file"
+      echo "[Budget] Round ${ARENA_ROUND} using reserved free final-check $((fc_used + 1))/${fc_max} for ${BOT_ID}" >&2
+    fi
+    # New plans start out weak and would drag down the average. So when the plans have changed, only
+    # the first plan must be as strong as before; the plans gate looks after the others.
+    _plan=""
+    _base_plan=""
+    _now="$(scripts/plan-names.py "$BOT_ID")"
+    _before="$(scripts/plan-names.py "$BOT_ID" "$(baseline_ref "$AB_REF")")"
+    if [ "$_now" != "$_before" ]; then
+      _plan="${_now%%$'\n'*}"
+      _base_plan="${_before%%$'\n'*}"
     fi
     (
       flock -x 9
-      run_paired_ab_locked "both" "screen" "hof:prev1,${CHECK_RIVAL}" "$AB_REF" --fail-on-regression "${EXTRA_ARGS[@]}"
+      build_private_bin_locked
+      echo "=== [FINAL CHECK 1/2] Are the plans of bot:${BOT_ID} different, and strong enough? ==="
+      "$PRIVATE_BIN" plans --a "bot:${BOT_ID}" --opponents "hof:prev1,${CHECK_RIVAL}" --mode both --suite screen --gate
+      echo "=== [FINAL CHECK 2/2] Is ${_plan:-the whole bot} as strong as before? ==="
+      run_paired_ab_locked "both" "screen" "hof:prev1,${CHECK_RIVAL}" "$AB_REF" "$_plan" "$_base_plan" --fail-on-regression "${EXTRA_ARGS[@]}"
     ) 9>"$COMPUTE_LOCK"
     ;;
   check)

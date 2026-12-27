@@ -160,8 +160,21 @@ enum ArenaCommand {
         #[arg(long, value_name = "SPEC1,SPEC2,...", value_delimiter = ',', required = true)]
         opponents: Vec<String>,
 
-        #[command(flatten)]
-        run: CommonRunArgs,
+        /// Mode (`1v1`, `2v2`, or `both`)
+        #[arg(long, default_value = "1v1", value_parser = AbMode::parse)]
+        mode: AbMode,
+
+        /// Evaluation suite (`screen`, `check`, `mini`, `fast`, `full`, `val`, `round:<N>`)
+        #[arg(long, default_value = "screen", value_parser = EvalSuite::parse)]
+        suite: EvalSuite,
+
+        /// Exit with non-zero status if there are too few different plans, or one is too weak
+        #[arg(long, default_value_t = false)]
+        gate: bool,
+
+        /// Optional JSON output file path
+        #[arg(long, value_name = "FILE")]
+        json_out: Option<PathBuf>,
     },
 
     /// Fast, free micro-scenario drills (3-min opening speed, 10v10 tank concave, urban skirmish)
@@ -486,15 +499,34 @@ fn main() {
                 );
             }
         }
-        ArenaCommand::Plans { a, opponents, run } => {
+        ArenaCommand::Plans {
+            a,
+            opponents,
+            mode,
+            suite,
+            gate,
+            json_out,
+        } => {
             let bot = BotSpec::parse(&a).unwrap_or_else(|e| panic!("{e}"));
             let opponents: Vec<BotSpec> = opponents
                 .iter()
                 .map(|s| BotSpec::parse(s.trim()).unwrap_or_else(|e| panic!("{e}")))
                 .collect();
-            let report = plans::run(&bot, &opponents, &run.to_run_options());
-            println!("{}", report.unwrap_or_else(|e| panic!("{e}")));
+            let opts = RunOptions {
+                suite,
+                ..RunOptions::default()
+            };
+            let report = plans::run(&bot, &opponents, mode, &opts);
+            print!("{}", report.text);
             println!("Elapsed wall time: {:.2}s", t0.elapsed().as_secs_f32());
+            if let Some(out) = json_out {
+                let json = serde_json::to_string_pretty(&report).expect("serialize report");
+                fs::write(&out, json).expect("write json-out");
+            }
+            if gate && !report.problems().is_empty() {
+                eprintln!("PLANS GATE FAILED: {}", report.problems().join("; "));
+                std::process::exit(2);
+            }
         }
         ArenaCommand::Drill { a, b, scenario } => {
             let spec_a = BotSpec::parse(&a).unwrap_or_else(|e| panic!("{e}"));
