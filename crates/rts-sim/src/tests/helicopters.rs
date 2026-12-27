@@ -537,3 +537,65 @@ fn helipad_damaged_heli_dock_repair_even_with_full_rockets_reload_and_destroy_ej
         0
     );
 }
+
+#[test]
+fn kill_tracking_records_victim_kind_and_cause() {
+    let mut world = World::new_match(MatchConfig::on_proving_ground(2));
+    let (hx, hz) = world
+        .terrain
+        .find_nearest_passable(UnitKind::Tank, 46.0, 210.0, 12);
+    world.spawn_match_unit(UnitKind::Helicopter, 0, 0, hx, hz, 0.0);
+    let tank = world.spawn_match_unit(UnitKind::Tank, 1, 1, hx + 16.0, hz, 0.0);
+    let ti = world.units.index_of(tank).unwrap();
+    world.units.hp[ti] = 60.0;
+    for _ in 0..200 {
+        world.step();
+        if world.units.index_of(tank).is_none() {
+            break;
+        }
+    }
+    assert!(
+        world.units.index_of(tank).is_none(),
+        "the rockets should kill the Tank"
+    );
+    let deaths = world.counters.deaths;
+    assert_eq!(
+        deaths[1][UnitKind::Tank as usize][KillCause::HeliRocket as usize],
+        1
+    );
+    assert_eq!(deaths[1].iter().flatten().sum::<u32>(), 1);
+    assert_eq!(deaths[0].iter().flatten().sum::<u32>(), 0);
+    assert_eq!(world.counters.friendly_deaths, [[0; 4]; 2]);
+}
+
+#[test]
+fn kill_tracking_records_bazooka_and_crush_and_friendly_fire() {
+    let mut world = World::new_match(MatchConfig::on_proving_ground(2));
+    let (hx, hz) = world
+        .terrain
+        .find_nearest_passable(UnitKind::Tank, 60.0, 210.0, 12);
+    // Fortified Infantry shoots down a low-HP enemy Helicopter with a Bazooka.
+    let inf = world.spawn_match_unit(UnitKind::Infantry, 0, 0, hx, hz, 0.0);
+    let ii = world.units.index_of(inf).unwrap();
+    world.units.stationary_sec[ii] = 5.0;
+    let heli = world.spawn_match_unit(UnitKind::Helicopter, 1, 1, hx + 18.0, hz, 0.0);
+    let hi = world.units.index_of(heli).unwrap();
+    world.units.hp[hi] = 40.0;
+    world.units.rocket_count[hi] = 0;
+
+    for _ in 0..200 {
+        world.step();
+        if world.units.index_of(heli).is_none() {
+            break;
+        }
+    }
+    assert!(
+        world.units.index_of(heli).is_none(),
+        "bazooka should shoot down Helicopter"
+    );
+    assert_eq!(
+        world.counters.deaths[1][UnitKind::Helicopter as usize][KillCause::Bazooka as usize],
+        1
+    );
+    assert_eq!(world.counters.friendly_deaths, [[0; 4]; 2]);
+}

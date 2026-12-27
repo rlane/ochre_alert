@@ -20,6 +20,7 @@ pub enum ExploiterKind {
     Rush,
     Urban,
     Greed,
+    Gunship,
 }
 
 /// Any bot target that `rts-arena evolve` can tune (league competitors or specialist exploiters).
@@ -36,6 +37,8 @@ pub enum EvolvableTarget {
     ExploiterUrban,
     #[cfg(feature = "exploiters")]
     ExploiterGreed,
+    #[cfg(feature = "exploiters")]
+    ExploiterGunship,
 }
 
 impl EvolvableTarget {
@@ -61,6 +64,10 @@ impl EvolvableTarget {
             "exp:greed" | "exploiter:greed" | "exp_greed" | "exploiter_greed" => {
                 Some(Self::ExploiterGreed)
             }
+            #[cfg(feature = "exploiters")]
+            "exp:gunship" | "exploiter:gunship" | "exp_gunship" | "exploiter_gunship" => {
+                Some(Self::ExploiterGunship)
+            }
             other => CompetitorId::parse(other).map(Self::Competitor),
         }
     }
@@ -73,7 +80,8 @@ impl EvolvableTarget {
             | Self::ExploiterAmbush
             | Self::ExploiterRush
             | Self::ExploiterUrban
-            | Self::ExploiterGreed => true,
+            | Self::ExploiterGreed
+            | Self::ExploiterGunship => true,
         }
     }
 
@@ -90,6 +98,8 @@ impl EvolvableTarget {
             Self::ExploiterUrban => "exp_urban",
             #[cfg(feature = "exploiters")]
             Self::ExploiterGreed => "exp_greed",
+            #[cfg(feature = "exploiters")]
+            Self::ExploiterGunship => "exp_gunship",
         }
     }
 
@@ -106,6 +116,8 @@ impl EvolvableTarget {
             Self::ExploiterUrban => rts_ai::exploiters::urban::Competitor::genes(),
             #[cfg(feature = "exploiters")]
             Self::ExploiterGreed => rts_ai::exploiters::greed::Competitor::genes(),
+            #[cfg(feature = "exploiters")]
+            Self::ExploiterGunship => rts_ai::exploiters::gunship::Competitor::genes(),
         }
     }
 
@@ -117,7 +129,8 @@ impl EvolvableTarget {
             | Self::ExploiterAmbush
             | Self::ExploiterRush
             | Self::ExploiterUrban
-            | Self::ExploiterGreed => default_genome(self.genes()),
+            | Self::ExploiterGreed
+            | Self::ExploiterGunship => default_genome(self.genes()),
         }
     }
 
@@ -134,6 +147,8 @@ impl EvolvableTarget {
             Self::ExploiterUrban => shipped_genome::<rts_ai::exploiters::urban::Competitor>(),
             #[cfg(feature = "exploiters")]
             Self::ExploiterGreed => shipped_genome::<rts_ai::exploiters::greed::Competitor>(),
+            #[cfg(feature = "exploiters")]
+            Self::ExploiterGunship => shipped_genome::<rts_ai::exploiters::gunship::Competitor>(),
         }
     }
 
@@ -150,6 +165,8 @@ impl EvolvableTarget {
             Self::ExploiterUrban => rts_ai::exploiters::urban::Competitor::genome_epoch(),
             #[cfg(feature = "exploiters")]
             Self::ExploiterGreed => rts_ai::exploiters::greed::Competitor::genome_epoch(),
+            #[cfg(feature = "exploiters")]
+            Self::ExploiterGunship => rts_ai::exploiters::gunship::Competitor::genome_epoch(),
         }
     }
 
@@ -168,6 +185,8 @@ impl EvolvableTarget {
             Self::ExploiterUrban => "crates/rts-ai/src/exploiters/urban_genome.json".into(),
             #[cfg(feature = "exploiters")]
             Self::ExploiterGreed => "crates/rts-ai/src/exploiters/greed_genome.json".into(),
+            #[cfg(feature = "exploiters")]
+            Self::ExploiterGunship => "crates/rts-ai/src/exploiters/gunship_genome.json".into(),
         }
     }
 
@@ -179,7 +198,8 @@ impl EvolvableTarget {
             | (Self::ExploiterAmbush, BotSpec::ExploiterAmbush)
             | (Self::ExploiterRush, BotSpec::ExploiterRush)
             | (Self::ExploiterUrban, BotSpec::ExploiterUrban)
-            | (Self::ExploiterGreed, BotSpec::ExploiterGreed) => true,
+            | (Self::ExploiterGreed, BotSpec::ExploiterGreed)
+            | (Self::ExploiterGunship, BotSpec::ExploiterGunship) => true,
             _ => false,
         }
     }
@@ -215,6 +235,12 @@ impl EvolvableTarget {
             #[cfg(feature = "exploiters")]
             Self::ExploiterGreed => BotSpec::EvolvedExploiter {
                 kind: ExploiterKind::Greed,
+                genome,
+                label,
+            },
+            #[cfg(feature = "exploiters")]
+            Self::ExploiterGunship => BotSpec::EvolvedExploiter {
+                kind: ExploiterKind::Gunship,
                 genome,
                 label,
             },
@@ -263,6 +289,9 @@ pub enum BotSpec {
     /// Specialist sparring exploiter: 4-Engineer Derrick boom + 2-Factory + Helipad economy (`exp:greed`).
     #[cfg_attr(not(feature = "exploiters"), allow(dead_code))]
     ExploiterGreed,
+    /// Specialist sparring exploiter: air-first gunship fleet, rear-arc rocket strikes (`exp:gunship`).
+    #[cfg_attr(not(feature = "exploiters"), allow(dead_code))]
+    ExploiterGunship,
     /// Evolved exploiter genome used during `rts-arena evolve`.
     #[cfg(feature = "exploiters")]
     EvolvedExploiter {
@@ -301,6 +330,9 @@ impl BotSpec {
             }
             "exp:greed" | "exploiter:greed" | "exp_greed" | "exploiter_greed" => {
                 Self::require_exploiters(spec, Self::ExploiterGreed)
+            }
+            "exp:gunship" | "exploiter:gunship" | "exp_gunship" | "exploiter_gunship" => {
+                Self::require_exploiters(spec, Self::ExploiterGunship)
             }
             s if s.starts_with("bot:") => {
                 Self::parse_competitor(&s[4..])
@@ -401,7 +433,8 @@ impl BotSpec {
             | Self::ExploiterAmbush
             | Self::ExploiterRush
             | Self::ExploiterUrban
-            | Self::ExploiterGreed => 1.10,
+            | Self::ExploiterGreed
+            | Self::ExploiterGunship => 1.10,
             #[cfg(feature = "exploiters")]
             Self::EvolvedExploiter { .. } => 1.10,
             Self::Planned { bot, .. } => bot.income_multiplier(),
@@ -424,6 +457,7 @@ impl BotSpec {
             Self::ExploiterRush => "exp_rush".to_string(),
             Self::ExploiterUrban => "exp_urban".to_string(),
             Self::ExploiterGreed => "exp_greed".to_string(),
+            Self::ExploiterGunship => "exp_gunship".to_string(),
         }
     }
 
@@ -493,6 +527,10 @@ impl BotSpec {
                 player_id, team_id, difficulty,
             )),
             #[cfg(feature = "exploiters")]
+            Self::ExploiterGunship => Box::new(rts_ai::exploiters::gunship::Competitor::new(
+                player_id, team_id, difficulty,
+            )),
+            #[cfg(feature = "exploiters")]
             Self::EvolvedExploiter { kind, genome, .. } => match kind {
                 ExploiterKind::Flanker => {
                     Box::new(rts_ai::exploiters::flanker::Competitor::from_genome(
@@ -517,13 +555,19 @@ impl BotSpec {
                         player_id, team_id, difficulty, genome,
                     ))
                 }
+                ExploiterKind::Gunship => {
+                    Box::new(rts_ai::exploiters::gunship::Competitor::from_genome(
+                        player_id, team_id, difficulty, genome,
+                    ))
+                }
             },
             #[cfg(not(feature = "exploiters"))]
             Self::ExploiterFlanker
             | Self::ExploiterAmbush
             | Self::ExploiterRush
             | Self::ExploiterUrban
-            | Self::ExploiterGreed => {
+            | Self::ExploiterGreed
+            | Self::ExploiterGunship => {
                 panic!("{} requires --features exploiters", self.label())
             }
         }
@@ -610,6 +654,10 @@ mod tests {
             (["exp:rush", "exploiter:rush", "exp_rush"], "exp_rush"),
             (["exp:urban", "exploiter:urban", "exp_urban"], "exp_urban"),
             (["exp:greed", "exploiter:greed", "exp_greed"], "exp_greed"),
+            (
+                ["exp:gunship", "exploiter:gunship", "exp_gunship"],
+                "exp_gunship",
+            ),
         ] {
             for spec in specs {
                 let parsed = BotSpec::parse(spec).unwrap();

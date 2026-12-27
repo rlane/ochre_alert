@@ -3,8 +3,8 @@
 use crate::soa::{ScrapStore, UnitStore};
 use crate::spatial::SpatialHash;
 use crate::types::{
-    MechanicsCounters, UnitKind, SCRAP_FLAG_ACTIVE, UNIT_FLAG_ALIVE, UNIT_FLAG_FORTIFIED,
-    UNIT_FLAG_GARRISONED, UNIT_FLAG_MOVING, UNIT_SIZE_SCALE,
+    KillCause, MechanicsCounters, UnitKind, SCRAP_FLAG_ACTIVE, UNIT_FLAG_ALIVE,
+    UNIT_FLAG_FORTIFIED, UNIT_FLAG_GARRISONED, UNIT_FLAG_MOVING, UNIT_SIZE_SCALE,
 };
 
 /// How close (tiles) the center of a moving Tank must come to what it crushes.
@@ -19,7 +19,7 @@ pub fn resolve_tank_crush(
     spatial: &SpatialHash,
     counters: &mut MechanicsCounters,
 ) {
-    let mut crushed_units: Vec<usize> = Vec::new();
+    let mut crushed_units: Vec<(usize, u8)> = Vec::new();
     let mut crushed_scrap: Vec<usize> = Vec::new();
 
     for ti in 0..units.len() {
@@ -53,7 +53,7 @@ pub fn resolve_tank_crush(
             }
             let d_sq = (units.pos_x[vi] - tx).powi(2) + (units.pos_z[vi] - tz).powi(2);
             if d_sq <= CRUSH_UNIT_DIST * CRUSH_UNIT_DIST {
-                crushed_units.push(vi);
+                crushed_units.push((vi, t_team));
             }
         });
 
@@ -68,9 +68,11 @@ pub fn resolve_tank_crush(
         });
     }
 
-    for vi in crushed_units {
+    for (vi, crusher_team) in crushed_units {
         if units.hp[vi] > 0.0 {
             units.hp[vi] = 0.0;
+            units.last_hit_cause[vi] = KillCause::Crush as u8;
+            units.last_hit_team[vi] = crusher_team;
             counters.tank_crushes += 1;
         }
     }

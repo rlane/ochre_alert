@@ -8,7 +8,7 @@ use crate::soa::{BuildingStore, ProjectileStore, ScrapStore, UnitStore};
 use crate::spatial::SpatialHash;
 use crate::terrain::TerrainGrid;
 use crate::types::{
-    BuildingKind, ImpactEvent, MechanicsCounters, ProjectileKind, SmokeCloud, UnitKind,
+    BuildingKind, ImpactEvent, KillCause, MechanicsCounters, ProjectileKind, SmokeCloud, UnitKind,
     WorldFxQueue, BLDG_FLAG_ALIVE, MAX_BUILDING_HALF_EXTENT, MAX_SMOKE_CLOUDS, NEUTRAL_ID,
     SCRAP_FLAG_ACTIVE, SIM_TICK_DT, UNIT_FLAG_ALIVE,
 };
@@ -436,7 +436,12 @@ impl Battlefield<'_> {
                 }
                 round.kind.splash_falloff(self.vars, d / splash, 0.70)
             };
-            self.report_unit_hit(ui, round.team, round.source_id);
+            self.report_unit_hit(
+                ui,
+                round.team,
+                round.source_id,
+                KillCause::from_projectile(round.kind),
+            );
             let (dx, dz) = round.incoming_direction(self.units, ui, at, is_direct);
             let target_team = self.units.team[ui];
             let target_kind = self.units.kind[ui];

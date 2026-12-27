@@ -3,7 +3,7 @@
 use super::damage::{apply_ordnance_unit_damage, apply_unit_damage};
 use super::random::{det_chance, det_index};
 use super::Battlefield;
-use crate::types::ProjectileKind;
+use crate::types::{KillCause, ProjectileKind};
 
 /// Keep these rolls apart from the one for the spread of the same shot.
 const HIT_SALT: u32 = 0x5BD1_E995;
@@ -20,7 +20,14 @@ impl Battlefield<'_> {
     }
 
     /// A bullet that hits building `bi` may come through a window and hit one unit.
-    pub(super) fn shoot_garrison(&mut self, bi: usize, damage: f32, team: u8, shooter_id: u32) {
+    pub(super) fn shoot_garrison(
+        &mut self,
+        bi: usize,
+        damage: f32,
+        kind: ProjectileKind,
+        team: u8,
+        shooter_id: u32,
+    ) {
         let chance = self.vars.cover.bullet_garrison_chance;
         if self.buildings.garrison_units[bi].is_empty()
             || !det_chance(chance, shooter_id, self.tick ^ HIT_SALT)
@@ -32,7 +39,7 @@ impl Battlefield<'_> {
             return;
         }
         let ui = garrison[det_index(garrison.len(), shooter_id, self.tick ^ VICTIM_SALT)];
-        self.report_unit_hit(ui, team, shooter_id);
+        self.report_unit_hit(ui, team, shooter_id, KillCause::from_projectile(kind));
         apply_unit_damage(self.vars, self.units, ui, damage);
     }
 
@@ -53,7 +60,7 @@ impl Battlefield<'_> {
         let seed = self.tick ^ HIT_SALT ^ source_id.rotate_left(16);
         for ui in self.garrison_of(bi) {
             if det_chance(chance, self.units.ids[ui], seed) {
-                self.report_unit_hit(ui, team, source_id);
+                self.report_unit_hit(ui, team, source_id, KillCause::from_projectile(kind));
                 // Only the armor of tanks depends on the direction.
                 apply_ordnance_unit_damage(self.vars, self.units, ui, damage, kind, 0.0, 0.0);
             }

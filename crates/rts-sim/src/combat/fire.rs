@@ -9,8 +9,8 @@ use crate::soa::{BuildingStore, ProjectileSpawn, ProjectileStore, UnitStore};
 use crate::spatial::SpatialHash;
 use crate::terrain::TerrainGrid;
 use crate::types::{
-    BuildingKind, FireBallisticEvent, MechanicsCounters, ProjectileKind, ShotFxEvent, TerrainCell,
-    UnitKind, WorldFxQueue, BLDG_FLAG_ALIVE, MAX_BUILDING_HALF_EXTENT, SIM_TICK_DT,
+    BuildingKind, FireBallisticEvent, KillCause, MechanicsCounters, ProjectileKind, ShotFxEvent,
+    TerrainCell, UnitKind, WorldFxQueue, BLDG_FLAG_ALIVE, MAX_BUILDING_HALF_EXTENT, SIM_TICK_DT,
     UNIT_FLAG_ALIVE, UNIT_FLAG_GARRISONED, UNIT_FLAG_LOW_AMMO, UNIT_FLAG_REVEALED,
     UNIT_FLAG_SHOOTING, UNIT_FLAG_STEALTH,
 };
@@ -86,6 +86,7 @@ pub fn execute_fire_actions(
                 field.fx.gunfire.push((shooter_idx, kind));
                 let ray = Ray {
                     shooter_id: field.units.ids[shooter_idx],
+                    kind,
                     team,
                     owner,
                     origin,
@@ -213,6 +214,7 @@ fn show_firing(vars: &GameVars, units: &mut UnitStore, i: usize) {
 /// A burst of small arms fire, which hits at once.
 struct Ray {
     shooter_id: u32,
+    kind: ProjectileKind,
     team: u8,
     owner: u8,
     origin: [f32; 3],
@@ -257,7 +259,12 @@ impl Battlefield<'_> {
         let (t, struck) = self.find_ray_hit(ray, len_sq.sqrt());
         match struck {
             Some(Struck::Unit(ui)) => {
-                self.report_unit_hit(ui, ray.team, ray.shooter_id);
+                self.report_unit_hit(
+                    ui,
+                    ray.team,
+                    ray.shooter_id,
+                    KillCause::from_projectile(ray.kind),
+                );
                 apply_unit_damage(self.vars, self.units, ui, ray.damage);
             }
             Some(Struck::Building(bi)) => {
@@ -267,7 +274,7 @@ impl Battlefield<'_> {
                     self.report_building_hit(bi, ray.team);
                     let damage = ray.damage * ray.siege_mult;
                     damage_building(self.buildings, bi, damage, ray.team, ray.owner, self.fx);
-                    self.shoot_garrison(bi, ray.damage, ray.team, ray.shooter_id);
+                    self.shoot_garrison(bi, ray.damage, ray.kind, ray.team, ray.shooter_id);
                 }
             }
             None => {}

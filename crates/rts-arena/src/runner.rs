@@ -610,6 +610,13 @@ pub fn run_single_match(
             units_trained: units_trained[t],
             units_alive_end,
             total_units_lost,
+            deaths_by_cause: world.counters.deaths.get(t).copied().unwrap_or_default(),
+            friendly_deaths: world
+                .counters
+                .friendly_deaths
+                .get(t)
+                .copied()
+                .unwrap_or_default(),
             army_credits_spent,
             final_army_value,
             final_bldg_hp,
@@ -1278,6 +1285,28 @@ pub fn run_trace_match(
         pa.prod_bldgs, pa.prod_hp, pa.eng, pa.inf, pa.tank, pa.heli, pa.derricks, pa.scrap_collected,
         pb.prod_bldgs, pb.prod_hp, pb.eng, pb.inf, pb.tank, pb.heli, pb.derricks, pb.scrap_collected,
     );
+    for (side, team) in [("A", team_a_id), ("B", team_b_id)] {
+        let t = team as usize;
+        let to_f = |d: [u32; rts_sim::types::KILL_CAUSES]| d.map(|n| n as f32);
+        let deaths = world
+            .counters
+            .deaths
+            .get(t)
+            .copied()
+            .unwrap_or_default()
+            .map(to_f);
+        let friendly = world
+            .counters
+            .friendly_deaths
+            .get(t)
+            .copied()
+            .unwrap_or_default()
+            .map(|n| n as f32);
+        println!(
+            "  Losses by cause {side}: {}",
+            crate::telemetry::loss_causes(&deaths, &friendly, 1.0)
+        );
+    }
     let ca = &cmds_team[team_a_id as usize];
     let cb = &cmds_team[team_b_id as usize];
     println!(

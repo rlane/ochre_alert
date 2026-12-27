@@ -29,7 +29,7 @@ use crate::runner::{
     evaluate_head_to_head, parse_map, run_trace_match, EvalSuite, MatchMode, RunOptions,
 };
 
-const SPECS_HELP: &str = "Specs:\n  hof:prev1 | hof:prev2 | hof:boss | exp:flanker | exp:ambush | exp:rush | exp:urban | exp:greed | bot:<neon_high|carbon_med|helium_high|hydrogen_high|opus_med|sonnet_high>[@defaults|@<genome.json>][#<plan>]\n  Without #<plan>, a bot gets a plan drawn from the match seed.";
+const SPECS_HELP: &str = "Specs:\n  hof:prev1 | hof:prev2 | hof:boss | exp:flanker | exp:ambush | exp:rush | exp:urban | exp:greed | exp:gunship | bot:<neon_high|carbon_med|helium_high|hydrogen_high|opus_med|sonnet_high>[@defaults|@<genome.json>][#<plan>]\n  Without #<plan>, a bot gets a plan drawn from the match seed.";
 
 #[derive(Debug, Parser)]
 #[command(
