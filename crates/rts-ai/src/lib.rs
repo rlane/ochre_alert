@@ -76,10 +76,10 @@ pub const TOURNAMENT_ROUND: u32 = 28;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, serde::Serialize, serde::Deserialize)]
 pub enum BotProfile {
     #[default]
-    OpusMed,
     NeonHigh,
-    CarbonMed,
+    OpusMed,
     SonnetHigh,
+    CarbonMed,
     HeliumHigh,
 }
 
@@ -103,10 +103,10 @@ impl BotProfile {
     /// Best first, by the league score of [`TOURNAMENT_ROUND`]. Weak plans lower it, so a higher
     /// Elo rating may come later.
     pub const ALL: &'static [BotProfile] = &[
-        Self::OpusMed,
         Self::NeonHigh,
-        Self::CarbonMed,
+        Self::OpusMed,
         Self::SonnetHigh,
+        Self::CarbonMed,
         Self::HeliumHigh,
     ];
 
@@ -148,10 +148,10 @@ impl BotProfile {
     /// Where it is strong and how it plays, from the report of [`TOURNAMENT_ROUND`].
     fn style(self) -> &'static str {
         match self {
-            Self::OpusMed => "Second in 1v1 and 2v2 · Hard to Beat",
-            Self::NeonHigh => "Best in 2v2, Fourth in 1v1 · Fast Factory",
-            Self::CarbonMed => "Third in 1v1 and 2v2 · Most Derricks",
-            Self::SonnetHigh => "Best in 1v1, Fourth in 2v2 · Most Units Lost",
+            Self::NeonHigh => "Best in 2v2, Second in 1v1 · Fast Factory",
+            Self::OpusMed => "Best in 1v1, Second in 2v2 · Hard to Beat",
+            Self::SonnetHigh => "Third in 1v1 and 2v2 · Most Units Lost",
+            Self::CarbonMed => "Fourth in 1v1 and 2v2 · Most Oil Income",
             Self::HeliumHigh => "Fifth in 1v1 and 2v2 · Fewest Derricks",
         }
     }
@@ -165,11 +165,11 @@ impl BotProfile {
     /// Mean of the 1v1 and 2v2 ratings of [`TOURNAMENT_ROUND`].
     pub fn elo(self) -> u32 {
         match self {
-            Self::OpusMed => 1889,
-            Self::NeonHigh => 1845,
-            Self::CarbonMed => 1854,
-            Self::SonnetHigh => 1871,
-            Self::HeliumHigh => 1645,
+            Self::NeonHigh => 2001,
+            Self::OpusMed => 1991,
+            Self::SonnetHigh => 1929,
+            Self::CarbonMed => 1832,
+            Self::HeliumHigh => 1627,
         }
     }
 

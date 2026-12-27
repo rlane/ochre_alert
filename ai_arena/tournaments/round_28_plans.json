@@ -1,53 +1,16 @@
 {
  "round": 28,
  "ranking": [
-  "opus_med",
   "neon_high",
-  "carbon_med",
+  "opus_med",
   "sonnet_high",
+  "carbon_med",
   "helium_high"
  ],
  "bots": {
-  "sonnet_high": {
-   "league": 45.0002555,
-   "strength": 55.755667,
-   "worst": "line",
-   "missing": 0,
-   "bot": "sonnet_high",
-   "plans": [
-    {
-     "name": "line",
-     "summary": "Factory, a patient tank line with hidden spotters, one late great strike",
-     "games": 288,
-     "score": 0.34244844,
-     "standard_error": 0.023998328,
-     "closest": "thicket",
-     "is_different": true
-    },
-    {
-     "name": "storm",
-     "summary": "A mob of rifles at your door within minutes; tanks and smoke if it drags on",
-     "games": 288,
-     "score": 0.5702584,
-     "standard_error": 0.036301892,
-     "closest": "thicket",
-     "is_different": true
-    },
-    {
-     "name": "thicket",
-     "summary": "Barracks upon barracks: ambushes at your derricks, then a flood of bazookas",
-     "games": 288,
-     "score": 0.5456437,
-     "standard_error": 0.03516296,
-     "closest": "storm",
-     "is_different": true
-    }
-   ],
-   "different": 3
-  },
   "opus_med": {
-   "league": 51.6377515,
-   "strength": 58.786680000000004,
+   "league": 55.094684,
+   "strength": 65.700545,
    "worst": "gunline",
    "missing": 0,
    "bot": "opus_med",
@@ -82,46 +45,9 @@
    ],
    "different": 3
   },
-  "carbon_med": {
-   "league": 46.095047750000006,
-   "strength": 52.9176415,
-   "worst": "skybaron",
-   "missing": 0,
-   "bot": "carbon_med",
-   "plans": [
-    {
-     "name": "ledger",
-     "summary": "Fast Factory, hidden spotters on a midfield line, and a massed combined-arms wave",
-     "games": 288,
-     "score": 0.4874401,
-     "standard_error": 0.031438593,
-     "closest": "foreclose",
-     "is_different": true
-    },
-    {
-     "name": "foreclose",
-     "summary": "Flank raiders and the very first tanks sweep wide to seize enemy derricks and engineers",
-     "games": 288,
-     "score": 0.5023964,
-     "standard_error": 0.030870663,
-     "closest": "ledger",
-     "is_different": true
-    },
-    {
-     "name": "skybaron",
-     "summary": "Helipad before Factory: gunship packs and airlifted crews claim the field from above",
-     "games": 288,
-     "score": 0.39272454,
-     "standard_error": 0.02802951,
-     "closest": "ledger",
-     "is_different": true
-    }
-   ],
-   "different": 3
-  },
   "neon_high": {
-   "league": 50.65945000000001,
-   "strength": 50.89132,
+   "league": 58.596250500000004,
+   "strength": 66.764921,
    "worst": "air",
    "missing": 0,
    "bot": "neon_high",
@@ -156,9 +82,83 @@
    ],
    "different": 3
   },
+  "sonnet_high": {
+   "league": 45.465779500000004,
+   "strength": 56.68671500000001,
+   "worst": "line",
+   "missing": 0,
+   "bot": "sonnet_high",
+   "plans": [
+    {
+     "name": "line",
+     "summary": "Factory, a patient tank line with hidden spotters, one late great strike",
+     "games": 288,
+     "score": 0.34244844,
+     "standard_error": 0.023998328,
+     "closest": "thicket",
+     "is_different": true
+    },
+    {
+     "name": "storm",
+     "summary": "A mob of rifles at your door within minutes; tanks and smoke if it drags on",
+     "games": 288,
+     "score": 0.5702584,
+     "standard_error": 0.036301892,
+     "closest": "thicket",
+     "is_different": true
+    },
+    {
+     "name": "thicket",
+     "summary": "Barracks upon barracks: ambushes at your derricks, then a flood of bazookas",
+     "games": 288,
+     "score": 0.5456437,
+     "standard_error": 0.03516296,
+     "closest": "storm",
+     "is_different": true
+    }
+   ],
+   "different": 3
+  },
+  "carbon_med": {
+   "league": 40.89938525,
+   "strength": 42.5263165,
+   "worst": "skybaron",
+   "missing": 0,
+   "bot": "carbon_med",
+   "plans": [
+    {
+     "name": "ledger",
+     "summary": "Fast Factory, hidden spotters on a midfield line, and a massed combined-arms wave",
+     "games": 288,
+     "score": 0.4874401,
+     "standard_error": 0.031438593,
+     "closest": "foreclose",
+     "is_different": true
+    },
+    {
+     "name": "foreclose",
+     "summary": "Flank raiders and the very first tanks sweep wide to seize enemy derricks and engineers",
+     "games": 288,
+     "score": 0.5023964,
+     "standard_error": 0.030870663,
+     "closest": "ledger",
+     "is_different": true
+    },
+    {
+     "name": "skybaron",
+     "summary": "Helipad before Factory: gunship packs and airlifted crews claim the field from above",
+     "games": 288,
+     "score": 0.39272454,
+     "standard_error": 0.02802951,
+     "closest": "ledger",
+     "is_different": true
+    }
+   ],
+   "different": 3
+  },
   "helium_high": {
-   "league": 13.57402395,
-   "strength": 23.675825500000002,
+   "league": 10.298271199999999,
+   "strength": 17.124319999999997,
    "worst": "air_cav",
    "missing": 0,
    "bot": "helium_high",

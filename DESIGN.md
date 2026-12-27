@@ -296,11 +296,11 @@ All bots observe strictly their own team's Fog of War (`BotObservation`), issue 
 
 | Profile ID | Display Name | Elo | Playstyle |
 | :--- | :--- | :---: | :--- |
-| `opus_med` | **Opus Med** (default) | 1889 | Second of the five in both 1v1 and 2v2; fewest losses in 2v2 and most games to the time limit in both modes, with latest Factory in 2v2 |
-| `neon_high` | **Neon High** | 1845 | Best of the five in 2v2 but fourth in 1v1; earliest Factory and fewest units lost in 2v2, second-earliest Factory in 1v1 |
-| `carbon_med` | **Carbon Med** | 1854 | Third of the five in both 1v1 and 2v2; most Derricks and highest oil income in both modes |
-| `sonnet_high` | **Sonnet High** | 1871 | Best of the five in 1v1 but fourth in 2v2; earliest Factory in 1v1 and most units lost in both modes |
-| `helium_high` | **Helium High** | 1645 | Last of the five in both 1v1 and 2v2; fewest Derricks and lowest oil income in both modes, with latest Factory but fewest units lost in 1v1 |
+| `neon_high` | **Neon High** (default) | 2001 | Best of the five in 2v2 and second in 1v1; earliest Factory and fewest units lost in 2v2, second-earliest Factory in 1v1 |
+| `opus_med` | **Opus Med** | 1991 | Best of the five in 1v1 and second in 2v2; fewest losses and latest Factory in both modes |
+| `sonnet_high` | **Sonnet High** | 1929 | Third of the five in both 1v1 and 2v2; most units lost in both modes, with earliest Factory in 1v1 |
+| `carbon_med` | **Carbon Med** | 1832 | Fourth of the five in both 1v1 and 2v2; highest oil income in both modes and most Derricks in 1v1 |
+| `helium_high` | **Helium High** | 1627 | Last of the five in both 1v1 and 2v2; fewest Derricks and lowest oil income in both modes |
 
 The descriptions are in `BotProfile` (`crates/rts-ai/src/lib.rs`), from which the client's copy is generated. A test fails when `ai_arena/tournaments` has a newer round than they are based on. One retired competitor, `hydrogen_high`, is no longer developed and only plays in `rts-arena`.
 
