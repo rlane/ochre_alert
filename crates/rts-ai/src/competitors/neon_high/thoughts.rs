@@ -7,6 +7,7 @@ use crate::narrator::{Draft, FieldEvent, FieldWatch, Script, ThoughtStream};
 use crate::observe::BotObservation;
 use crate::thoughts::Thought;
 
+use super::plans::Playbook;
 use super::state::{Memory, StrategyMode};
 
 #[derive(Debug, Clone)]
@@ -43,8 +44,13 @@ impl Mind {
 
         if !self.opened {
             self.opened = true;
+            let tag = match mem.playbook {
+                Playbook::Ambush => "plan_ambush",
+                Playbook::Rush => "plan_rush",
+                Playbook::Air => "plan_air",
+            };
             shifts.push(Draft::new(
-                "opening",
+                tag,
                 format!("map {}x{}, team_mode={}", obs.map_width, obs.map_height, mem.is_team_mode),
             ));
         }
@@ -125,10 +131,21 @@ impl Mind {
 }
 
 const LINES: Script = &[
-    ("opening", &[
-        "Gooood evening, battle fans! Engineers are on the field and we are UNDERWAY!",
-        "Welcome to the show, folks! Two bases, one map, zero chill!",
-        "And there's the opening whistle! Grab a snack, this one's going to be loud!",
+    // The first line of a match gives the plan away.
+    ("plan_ambush", &[
+        "Tonight's game plan, folks: fast Factory, TANKS, and a pincer to finish!",
+        "Welcome to the show! We're setting a tank ambush, and you're all invited!",
+        "The playbook says TANKS! Creep up, dig in, then hit them from two sides!",
+    ]),
+    ("plan_rush", &[
+        "Tonight's game plan, folks: INFANTRY RUSH! We are not waiting for tanks!",
+        "Welcome to the show! A dozen rifles are about to visit the other base!",
+        "The playbook says RUSH! Infantry first, questions later!",
+    ]),
+    ("plan_air", &[
+        "Tonight's game plan, folks: infantry kicks the door in, then HELICOPTERS!",
+        "Welcome to the show! Squad up front, choppers to follow! Watch the skies!",
+        "The playbook says AIR SHOW! Boots go in first, then the birds take over!",
     ]),
     ("creep_advance", &[
         "Spotters in the trees, tanks rolling to midfield! Textbook territory control!",

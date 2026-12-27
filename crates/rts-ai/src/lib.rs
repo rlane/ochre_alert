@@ -261,7 +261,7 @@ impl ManagedBot {
         self.bot.follow_plan(self.plan);
     }
 
-    /// The bot's ID, and which plan it follows, for [`Self::follow_spec`]. Not for the players!
+    /// The bot's ID, and which plan it follows, for [`Self::follow_spec`].
     pub fn spec(&self) -> String {
         match self.bot.plans().get(self.plan) {
             Some(plan) => format!("{}#{}", self.profile.id(), plan.name),
@@ -728,6 +728,21 @@ mod tests {
                 (cid, make)
             })
         }));
+    }
+
+    #[test]
+    fn competitors_give_their_plan_away_at_the_start() {
+        let world = World::new_match(MatchConfig::skirmish_1v1(101));
+        let obs = BotObservation::from_world(&world, 0, 0);
+        for &cid in CompetitorId::ENABLED {
+            for (i, plan) in cid.plans().iter().enumerate() {
+                let mut bot = cid.create(0, 0, BotDifficulty::Hard);
+                bot.follow_plan(i);
+                bot.think_observation(&obs);
+                let tag = bot.take_thought().map(|t| t.tag);
+                assert_eq!(tag, Some(format!("plan_{}", plan.name)), "{}", cid.as_str());
+            }
+        }
     }
 
     #[test]

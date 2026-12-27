@@ -64,7 +64,7 @@ Players soon learn a bot that always plays the same way, so a bot should have se
 - `"$WRAPPER" <bot_id> plans` plays all plans and prints the strength of each, what an opponent sees, and its closest lookalike. It costs budget: plans x opponents x games of the suite.
 - **Lookalikes count as one plan.** Two plans are different if an opponent would notice at least two of these: which buildings and when, army mix, time of the first attack, and where the army goes.
 - `bot:<bot_id>#<plan>` always plays that plan, in `trace`, `eval` and everywhere else.
-- Report the plan truthfully in `thoughts.rs` when it shows on the field, not before.
+- Give the plan away in the bot's first thought, with the tag `plan_<name>`, so that players can prepare for it. A test checks this.
 
 ## 2b. Tunable Constants (`genes.rs`)
 After all bots are integrated, the coordinator runs `scripts/evolve-round.sh <N>`. It tunes each bot's declared constants over hundreds of games, at no token or eval cost to you. Details: [AI_GENOME_EVOLUTION.md](AI_GENOME_EVOLUTION.md).
