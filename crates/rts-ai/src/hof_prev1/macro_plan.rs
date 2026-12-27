@@ -7,7 +7,9 @@ use crate::apm::CommandPriority;
 use crate::observe::BotObservation;
 
 use super::genes::Params;
-use super::geom::{find_build_site, lerp_pt, Pt};
+use super::geom::{dist_sq, find_build_site, lerp_pt, Pt};
+use super::plans::Playbook;
+use super::rush::{FIRST_WAVE, SCOUTS};
 use super::state::Memory;
 
 pub type CmdList = Vec<(CommandPriority, PlayerCommand)>;
@@ -15,6 +17,9 @@ pub type CmdList = Vec<(CommandPriority, PlayerCommand)>;
 /// Computes the next production building we want to start, if any, and whether we should
 /// reserve credits for it.
 pub fn desired_building(obs: &BotObservation<'_>, mem: &Memory) -> Option<BuildingKind> {
+    if mem.playbook == Playbook::Air && !(mem.is_team_mode && mem.teammate_rank % 2 == 1) {
+        return super::air::desired_air_building(obs, mem);
+    }
     let barracks_n = obs.my_buildings.iter().filter(|b| b.kind == BuildingKind::Barracks).count();
     let factories_n = obs.my_buildings.iter().filter(|b| b.kind == BuildingKind::Factory).count();
     let helipads_n = obs.my_buildings.iter().filter(|b| b.kind == BuildingKind::Helipad).count();
@@ -63,6 +68,9 @@ fn opening_rush_raiders(obs: &BotObservation<'_>, mem: &Memory) -> usize {
 
 /// Computes credits to keep reserved for the next critical building so we never stall Factory!
 pub fn building_credit_reserve(obs: &BotObservation<'_>, mem: &Memory) -> f32 {
+    if mem.playbook == Playbook::Air && !(mem.is_team_mode && mem.teammate_rank % 2 == 1) {
+        return super::air::air_credit_reserve(obs, mem);
+    }
     let barracks_n = obs.my_buildings.iter().filter(|b| b.kind == BuildingKind::Barracks).count();
     let factories_n = obs.my_buildings.iter().filter(|b| b.kind == BuildingKind::Factory).count();
     if barracks_n == 0 {
@@ -88,6 +96,10 @@ pub fn plan_production(
     params: &Params,
     cmds: &mut CmdList,
 ) {
+    if mem.playbook == Playbook::Air && !(mem.is_team_mode && mem.teammate_rank % 2 == 1) {
+        super::air::plan_air_production(obs, mem, params, cmds);
+        return;
+    }
     let pid = obs.player_id;
     let rem_supply = obs.remaining_supply();
     if rem_supply == 0 { return; }
@@ -203,7 +215,8 @@ fn plan_opening_barracks(
         cmds.push((CommandPriority::MacroProduction, PlayerCommand::QueueUnit { player_id: pid, building_id: brk.id, kind: UnitKind::Engineer }));
         return;
     }
-    if mem.opening_inf_queued < 3 && credits >= 80.0 && tank_budget_rem >= 1 {
+    let want_inf = if mem.playbook.opens_with_rush() { (SCOUTS + FIRST_WAVE) as u8 } else { 3 };
+    if mem.opening_inf_queued < want_inf && credits >= 80.0 && tank_budget_rem >= 1 {
         cmds.push((CommandPriority::MacroProduction, PlayerCommand::QueueUnit { player_id: pid, building_id: brk.id, kind: UnitKind::Infantry }));
     }
 }
@@ -343,5 +356,11 @@ pub fn choose_home_build_site(
     } else {
         home
     };
-    find_build_site(obs, kind, anchor, enemy, (perp.0 * rank_sign, perp.1 * rank_sign))
+    let bias = (perp.0 * rank_sign, perp.1 * rank_sign);
+    find_build_site(obs, kind, anchor, enemy, bias).or_else(|| {
+        // Big teams fill up all the ground near home. Settle near the closest Engineer instead.
+        let e = obs.my_units.iter().filter(|u| mem.is_team_mode && u.kind == UnitKind::Engineer)
+            .min_by(|a, b| dist_sq(a.x, a.z, home.0, home.1).total_cmp(&dist_sq(b.x, b.z, home.0, home.1)))?;
+        find_build_site(obs, kind, (e.x, e.z), enemy, bias)
+    })
 }

@@ -22,6 +22,7 @@ use super::infantry_aa::{
     assign_base_aa_guards, micro_aa_bazookas, micro_opening_base_defense, opening_base_threat,
 };
 use super::macro_plan::CmdList;
+use super::rush::micro_rush;
 use super::state::{Memory, StrategyMode};
 
 pub fn micro_infantry(
@@ -40,6 +41,11 @@ pub fn micro_infantry(
         .iter()
         .filter(|u| u.kind == UnitKind::Infantry && !u.is_docked())
         .collect();
+    if all_inf.is_empty() {
+        return;
+    }
+    let rushers = micro_rush(obs, mem, cmds);
+    let all_inf: Vec<&ObservedUnit> = all_inf.into_iter().filter(|u| !rushers.contains(&u.id)).collect();
     if all_inf.is_empty() {
         return;
     }
@@ -115,7 +121,12 @@ pub fn micro_infantry(
         }
     }
 
-    let tank_anchor = tank_centroid(&my_tanks).unwrap_or_else(|| lerp_pt(home, enemy, mem.hold_frac));
+    let hold_anchor_frac = if mem.playbook == super::plans::Playbook::Air && !mem.is_team_mode && my_tanks.len() < 3 {
+        0.32
+    } else {
+        mem.hold_frac
+    };
+    let tank_anchor = tank_centroid(&my_tanks).unwrap_or_else(|| lerp_pt(home, enemy, hold_anchor_frac));
     let front_target = mem.pincer_target.unwrap_or(enemy);
     let dx = front_target.0 - tank_anchor.0;
     let dz = front_target.1 - tank_anchor.1;

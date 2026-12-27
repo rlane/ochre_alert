@@ -1,10 +1,11 @@
-//! Frozen Hall-of-Fame anchor `hof:prev1` (`hof_r27_neon`): Round 27 #1 `neon_high` @ `9a4f152`.
+//! Frozen Hall-of-Fame anchor `hof:prev1` (`hof_r28_neon`): Round 28 #1 `neon_high` @ `ba0801e`.
 //!
 //! Most recent winner: arena Elo is anchored on it at `1900.0`.
-//! This is the exact Round 27 tournament version (including its evolved genome, if any).
+//! This is the exact Round 28 tournament version (including its evolved genome, if any).
 //! It is frozen, so `rts-arena evolve` never tunes it. Do not edit.
 //! Gated behind the `hof_anchors` Cargo feature so routine worker builds stay fast.
 
+pub mod air;
 pub mod engineers;
 pub mod genes;
 pub mod geom;
@@ -12,6 +13,8 @@ pub mod helis;
 pub mod infantry;
 pub mod infantry_aa;
 pub mod macro_plan;
+pub mod plans;
+pub mod rush;
 pub mod state;
 pub mod support;
 pub mod tank_combat;
@@ -24,6 +27,7 @@ use crate::apm::ApmLimiter;
 use crate::competitors::{shipped_genome, CompetitorBot, EvolvableBot};
 use crate::gene::Gene;
 use crate::observe::{BotObservation, ObservedNoise};
+use crate::plan::Plan;
 use crate::thoughts::Thought;
 use crate::BotDifficulty;
 
@@ -83,11 +87,11 @@ impl EvolvableBot for Competitor {
 
 impl CompetitorBot for Competitor {
     fn id(&self) -> &'static str {
-        "hof_r27_neon"
+        "hof_r28_neon"
     }
 
     fn display_name(&self) -> &'static str {
-        "HoF Prev1 (R27 #1 neon_high)"
+        "HoF Prev1 (R28 #1 neon_high)"
     }
 
     fn player_id(&self) -> u8 {
@@ -100,6 +104,14 @@ impl CompetitorBot for Competitor {
 
     fn hear(&mut self, noises: &[ObservedNoise]) {
         self.memory.record_noises(noises, self.last_decision_tick);
+    }
+
+    fn plans(&self) -> &'static [Plan] {
+        plans::PLANS
+    }
+
+    fn follow_plan(&mut self, plan: usize) {
+        self.memory.playbook = plans::Playbook::from_index(plan);
     }
 
     fn think_observation(&mut self, obs: &BotObservation<'_>) -> Vec<PlayerCommand> {
@@ -120,7 +132,11 @@ impl CompetitorBot for Competitor {
         engineers::micro_engineers(obs, &mut self.memory, &self.params, &mut cmds);
         infantry::micro_infantry(obs, &mut self.memory, &self.params, &mut cmds);
         tanks::micro_tanks(obs, &mut self.memory, &self.params, &mut cmds);
-        helis::micro_helis(obs, &mut self.memory, &mut cmds);
+        if self.memory.playbook == plans::Playbook::Air {
+            air::micro_air_pack(obs, &mut self.memory, &mut cmds);
+        } else {
+            helis::micro_helis(obs, &mut self.memory, &mut cmds);
+        }
 
         let admitted = self.apm.admit_prioritized(tick, cmds);
         self.memory.record_admitted(&admitted, tick);

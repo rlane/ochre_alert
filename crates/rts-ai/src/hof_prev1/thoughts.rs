@@ -7,6 +7,7 @@ use crate::narrator::{Draft, FieldEvent, FieldWatch, Script, ThoughtStream};
 use crate::observe::BotObservation;
 use crate::thoughts::Thought;
 
+use super::plans::Playbook;
 use super::state::{Memory, StrategyMode};
 
 #[derive(Debug, Clone)]
@@ -16,6 +17,8 @@ pub struct Mind {
     opened: bool,
     last_mode: StrategyMode,
     raiding: bool,
+    air_announced: bool,
+    rush_waves: u32,
     ally_pushing: bool,
 }
 
@@ -31,6 +34,8 @@ impl Mind {
             opened: false,
             last_mode: StrategyMode::Opening,
             raiding: false,
+            air_announced: false,
+            rush_waves: 0,
             ally_pushing: false,
         }
     }
@@ -41,8 +46,13 @@ impl Mind {
 
         if !self.opened {
             self.opened = true;
+            let tag = match mem.playbook {
+                Playbook::Ambush => "plan_ambush",
+                Playbook::Rush => "plan_rush",
+                Playbook::Air => "plan_air",
+            };
             shifts.push(Draft::new(
-                "opening",
+                tag,
                 format!("map {}x{}, team_mode={}", obs.map_width, obs.map_height, mem.is_team_mode),
             ));
         }
@@ -84,6 +94,23 @@ impl Mind {
             }
         }
 
+        if mem.rush.waves > self.rush_waves {
+            let tag = if self.rush_waves == 0 { "infantry_rush" } else { "next_wave" };
+            self.rush_waves = mem.rush.waves;
+            let storming = mem.rush.storming.len();
+            shifts.push(Draft::new(tag, format!("wave {}: {storming} Infantry", mem.rush.waves)));
+        }
+
+        let air_live = mem.playbook == Playbook::Air
+            && obs.my_units.iter().filter(|u| u.kind == rts_sim::types::UnitKind::Helicopter && !u.is_docked()).count() >= 2;
+        if air_live && !self.air_announced {
+            self.air_announced = true;
+            shifts.push(Draft::new(
+                "air_raid",
+                format!("gunship wing airborne on flank, {}", report.mine),
+            ));
+        }
+
         let is_raiding = mem.raid.is_some() && !mem.raid_tank_ids.is_empty();
         if edge(&mut self.raiding, is_raiding) && is_raiding {
             shifts.push(Draft::new(
@@ -105,7 +132,7 @@ impl Mind {
 
         shifts.extend(events.into_iter().map(|e: FieldEvent| e.draft(&report)));
 
-        let attacking = mem.mode == StrategyMode::PincerAssault;
+        let attacking = mem.mode == StrategyMode::PincerAssault || !mem.rush.storming.is_empty();
         self.stream
             .update(&report, shifts, || report.moods(attacking));
     }
@@ -116,15 +143,40 @@ impl Mind {
 }
 
 const LINES: Script = &[
-    ("opening", &[
-        "Gooood evening, battle fans! Engineers are on the field and we are UNDERWAY!",
-        "Welcome to the show, folks! Two bases, one map, zero chill!",
-        "And there's the opening whistle! Grab a snack, this one's going to be loud!",
+    // The first line of a match gives the plan away.
+    ("plan_ambush", &[
+        "Tonight's game plan, folks: fast Factory, TANKS, and a pincer to finish!",
+        "Welcome to the show! We're setting a tank ambush, and you're all invited!",
+        "The playbook says TANKS! Creep up, dig in, then hit them from two sides!",
+    ]),
+    ("plan_rush", &[
+        "Tonight's game plan, folks: INFANTRY RUSH! We are not waiting for tanks!",
+        "Welcome to the show! A dozen rifles are about to visit the other base!",
+        "The playbook says RUSH! Infantry first, questions later!",
+    ]),
+    ("plan_air", &[
+        "Tonight's plan: AIR CAVALRY! Early Helipad, gunships on the flanks, then tanks!",
+        "Welcome to the AIR SHOW! Fast choppers hunting engineers, spotters, and oil!",
+        "Playbook says AIR WING! Early Helipad, flank gunships, and armor to finish!",
+    ]),
+    ("air_raid", &[
+        "Gunship wolfpack airborne on the flank! Tanks can't shoot up, folks!",
+        "Choppers sweeping the wings and hunting spotters! Pure aerial dominance!",
     ]),
     ("creep_advance", &[
         "Spotters in the trees, tanks rolling to midfield! Textbook territory control!",
         "Look at that forward line creeping up, folks! Pure tactical cinema!",
         "We own the high ground now, ladies and gentlemen! Let them walk into the trap!",
+    ]),
+    ("infantry_rush", &[
+        "The whole squad is over the line! It's an INFANTRY RUSH, folks!",
+        "No tanks, no problem! The infantry goes straight for the front door!",
+        "They are not waiting for the Factory! Boots on the ground, GO GO GO!",
+    ]),
+    ("next_wave", &[
+        "Fresh legs coming off the bench! Another infantry wave heads out!",
+        "And here comes the next line! They just keep coming, folks!",
+        "Substitution! New squad on the field, same bad intentions!",
     ]),
     ("factory_up", &[
         "The Factory is OPEN, folks! Cue the engine noises!",
