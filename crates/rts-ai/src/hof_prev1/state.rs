@@ -511,8 +511,8 @@ impl Memory {
             self.pincer_wing_ids.clear();
             self.my_tanks_lost_recent *= 0.45;
             self.enemy_tanks_killed_recent *= 0.45;
-            let min_hold = if self.is_team_mode { 0.42 } else { 0.36 };
-            self.hold_frac = (self.hold_frac - 0.07).clamp(min_hold, params.hold_line_frac);
+            let min_hold: f32 = if self.is_team_mode { 0.42 } else { 0.36 };
+            self.hold_frac = (self.hold_frac - 0.07).clamp(min_hold.min(params.hold_line_frac), params.hold_line_frac);
             return;
         }
 

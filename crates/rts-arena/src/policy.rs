@@ -252,7 +252,7 @@ impl BotSpec {
             return Self::parse(bot)?.with_plan(name);
         }
         match spec {
-            "hof:prev1" | "hof:r26_neon" | "hof_prev1" | "hof_r26_neon" => {
+            "hof:prev1" | "hof:r27_neon" | "hof_prev1" | "hof_r27_neon" => {
                 Self::require_hof(spec, Self::HofPrev1)
             }
             "hof:prev2" | "hof:r23_opus" | "hof_prev2" | "hof_r23_opus" => {
@@ -383,7 +383,7 @@ impl BotSpec {
             Self::Planned { bot, name, .. } => format!("{}#{name}", bot.label()),
             #[cfg(feature = "exploiters")]
             Self::EvolvedExploiter { label, .. } => label.clone(),
-            Self::HofPrev1 => "hof_r26_neon".to_string(),
+            Self::HofPrev1 => "hof_r27_neon".to_string(),
             Self::HofPrev2 => "hof_r23_opus".to_string(),
             Self::HofPrev1Boost => "hof_boss".to_string(),
             Self::ExploiterFlanker => "exp_flanker".to_string(),
@@ -514,8 +514,8 @@ mod tests {
     fn hof_specs_parse_and_labels_match_bot_ids() {
         for (specs, label) in [
             (
-                ["hof:prev1", "hof:r26_neon", "hof_prev1", "hof_r26_neon"],
-                "hof_r26_neon",
+                ["hof:prev1", "hof:r27_neon", "hof_prev1", "hof_r27_neon"],
+                "hof_r27_neon",
             ),
             (
                 ["hof:prev2", "hof:r23_opus", "hof_prev2", "hof_r23_opus"],
@@ -533,7 +533,7 @@ mod tests {
             let parsed = BotSpec::parse(spec).unwrap();
             assert_eq!(parsed.label(), "hof_boss");
             assert!((parsed.income_multiplier() - 1.20).abs() < 1e-5);
-            assert_eq!(parsed.build(0, 0, BotDifficulty::Hard).id(), "hof_r26_neon");
+            assert_eq!(parsed.build(0, 0, BotDifficulty::Hard).id(), "hof_r27_neon");
         }
     }
 
@@ -575,7 +575,7 @@ mod tests {
             let parsed = BotSpec::parse(spec).unwrap();
             assert_eq!(parsed.label(), "hof_boss");
             assert!((parsed.income_multiplier() - 1.20).abs() < 1e-5);
-            assert_eq!(parsed.build(0, 0, BotDifficulty::Hard).id(), "hof_r26_neon");
+            assert_eq!(parsed.build(0, 0, BotDifficulty::Hard).id(), "hof_r27_neon");
         }
     }
 

@@ -1,7 +1,7 @@
-//! Frozen Hall-of-Fame anchor `hof:prev1` (`hof_r26_neon`): Round 26 #1 `neon_high` @ `ceb56f5`.
+//! Frozen Hall-of-Fame anchor `hof:prev1` (`hof_r27_neon`): Round 27 #1 `neon_high` @ `9a4f152`.
 //!
 //! Most recent winner: arena Elo is anchored on it at `1900.0`.
-//! This is the exact Round 26 tournament version (including its evolved genome, if any).
+//! This is the exact Round 27 tournament version (including its evolved genome, if any).
 //! It is frozen, so `rts-arena evolve` never tunes it. Do not edit.
 //! Gated behind the `hof_anchors` Cargo feature so routine worker builds stay fast.
 
@@ -83,11 +83,11 @@ impl EvolvableBot for Competitor {
 
 impl CompetitorBot for Competitor {
     fn id(&self) -> &'static str {
-        "hof_r26_neon"
+        "hof_r27_neon"
     }
 
     fn display_name(&self) -> &'static str {
-        "HoF Prev1 (R26 #1 neon_high)"
+        "HoF Prev1 (R27 #1 neon_high)"
     }
 
     fn player_id(&self) -> u8 {
