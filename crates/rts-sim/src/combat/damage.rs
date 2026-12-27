@@ -4,9 +4,9 @@ use super::suppression::suppress_fully;
 use super::Battlefield;
 use crate::soa::{BuildingStore, UnitStore};
 use crate::types::{
-    ProjectileKind, TacticalAlertEvent, UnitKind, WorldFxQueue, ALERT_KIND_BUILDING_UNDER_ATTACK,
-    ALERT_KIND_UNIT_UNDER_ATTACK, NEUTRAL_ID, UNIT_FLAG_ALIVE, UNIT_FLAG_FORTIFIED,
-    UNIT_FLAG_HOLD_FIRE,
+    KillCause, ProjectileKind, TacticalAlertEvent, UnitKind, WorldFxQueue,
+    ALERT_KIND_BUILDING_UNDER_ATTACK, ALERT_KIND_UNIT_UNDER_ATTACK, NEUTRAL_ID, UNIT_FLAG_ALIVE,
+    UNIT_FLAG_FORTIFIED, UNIT_FLAG_HOLD_FIRE,
 };
 use crate::vars::{GameVars, SuppressionVars, TankVars};
 
@@ -181,7 +181,18 @@ pub(super) fn damage_building(
 impl Battlefield<'_> {
     /// Counts a hit on an ally, or alerts the owner of an enemy unit. A shooter caught in its own
     /// blast is neither.
-    pub(super) fn report_unit_hit(&mut self, ui: usize, attacker_team: u8, attacker_id: u32) {
+    /// Also remembers `cause` and `attacker_team` on the unit, for kill tracking.
+    pub(super) fn report_unit_hit(
+        &mut self,
+        ui: usize,
+        attacker_team: u8,
+        attacker_id: u32,
+        cause: KillCause,
+    ) {
+        if self.units.hp[ui] > 0.0 {
+            self.units.last_hit_cause[ui] = cause as u8;
+            self.units.last_hit_team[ui] = attacker_team;
+        }
         let units = &*self.units;
         let team = units.team[ui];
         if team == attacker_team {

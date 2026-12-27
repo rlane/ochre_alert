@@ -227,6 +227,12 @@ soa_store! {
         /// releasing nose-lock so it turns forward and flees at full `10.5` speed.
         #[serde(default)]
         pub heli_retreat_mode: u8 = 0, missing = 0;
+        /// [`crate::types::KillCause`] of the last damage this unit took (`0` = none yet).
+        #[serde(default)]
+        pub last_hit_cause: u8 = 0, missing = 0;
+        /// Team that dealt the last damage this unit took (`NEUTRAL_ID` = none yet).
+        #[serde(default)]
+        pub last_hit_team: u8 = crate::types::NEUTRAL_ID, missing = crate::types::NEUTRAL_ID;
         pub auto_repair: u8 = 0;
         pub auto_reclaim: u8 = 0;
         pub reclaim_center_x: f32 = spec.pos_x;

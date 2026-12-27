@@ -467,6 +467,74 @@ impl ProjectileKind {
     }
 }
 
+/// What last hurt a unit, and so what killed it (`MechanicsCounters::deaths`).
+#[repr(u8)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum KillCause {
+    /// Never hurt by anything we track (e.g. a unit lost with a building).
+    Unknown = 0,
+    Rifle = 1,
+    HeliGun = 2,
+    TankShell = 3,
+    Bazooka = 4,
+    HeliRocket = 5,
+    Artillery = 6,
+    /// Run over by a Tank.
+    Crush = 7,
+    /// A passenger lost when its Helicopter came down.
+    Crash = 8,
+}
+
+/// Number of [`KillCause`] values.
+pub const KILL_CAUSES: usize = 9;
+
+impl KillCause {
+    pub const ALL: [KillCause; KILL_CAUSES] = [
+        Self::Unknown,
+        Self::Rifle,
+        Self::HeliGun,
+        Self::TankShell,
+        Self::Bazooka,
+        Self::HeliRocket,
+        Self::Artillery,
+        Self::Crush,
+        Self::Crash,
+    ];
+
+    /// The cause for damage done by a projectile of `kind`.
+    #[inline]
+    pub fn from_projectile(kind: ProjectileKind) -> Self {
+        match kind {
+            ProjectileKind::RifleTracer => Self::Rifle,
+            ProjectileKind::HeliGunTracer => Self::HeliGun,
+            ProjectileKind::TankShell => Self::TankShell,
+            ProjectileKind::Bazooka => Self::Bazooka,
+            ProjectileKind::HeliRocket => Self::HeliRocket,
+            ProjectileKind::ArtilleryShell => Self::Artillery,
+            ProjectileKind::SmokeShell => Self::Unknown,
+        }
+    }
+
+    #[inline]
+    pub fn from_u8(v: u8) -> Self {
+        Self::ALL.get(v as usize).copied().unwrap_or(Self::Unknown)
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Unknown => "Unknown",
+            Self::Rifle => "Rifle",
+            Self::HeliGun => "HeliGun",
+            Self::TankShell => "TankShell",
+            Self::Bazooka => "Bazooka",
+            Self::HeliRocket => "HeliRocket",
+            Self::Artillery => "Artillery",
+            Self::Crush => "Crush",
+            Self::Crash => "Crash",
+        }
+    }
+}
+
 /// Per-tile Fog of War visibility state (ABI v1 / v2).
 #[repr(u8)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -1224,6 +1292,12 @@ pub struct MechanicsCounters {
     pub tank_lof_blocked_ticks: [u64; 2],
     #[serde(default)]
     pub build_placements_failed: [u64; 2],
+    /// Units lost by team `t` (`0`/`1`), by `UnitKind as usize` and [`KillCause`] `as usize`.
+    #[serde(default)]
+    pub deaths: [[[u32; KILL_CAUSES]; 4]; 2],
+    /// Of `deaths`, the units whose last damage came from their own team (friendly fire).
+    #[serde(default)]
+    pub friendly_deaths: [[u32; 4]; 2],
 }
 
 // ---------------------------------------------------------------------------

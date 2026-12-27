@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use rts_ai::Thought;
-use rts_sim::types::{MapId, SIM_TICK_HZ};
+use rts_sim::types::{KillCause, MapId, KILL_CAUSES, SIM_TICK_HZ};
 use rts_sim::PlayerCommand;
 use serde::{Deserialize, Serialize};
 
@@ -215,6 +215,12 @@ pub struct TeamMetrics {
     pub units_alive_end: [u32; 4],
     /// Total units lost (`player.units_lost`).
     pub total_units_lost: u32,
+    /// Units lost by `[Eng, Inf, Tank, Heli]` and what last hurt them (`KillCause as usize`).
+    #[serde(default)]
+    pub deaths_by_cause: [[u32; KILL_CAUSES]; 4],
+    /// Of those, the ones last hurt by their own team (`[Eng, Inf, Tank, Heli]`).
+    #[serde(default)]
+    pub friendly_deaths: [u32; 4],
     /// Total credit value of units trained (estimate of spending efficiency).
     pub army_credits_spent: f32,
     /// Total credit value of surviving army at match end.
@@ -298,6 +304,48 @@ fn shift_frequency<'a>(teams: impl Iterator<Item = &'a TeamMetrics>, games: f32)
     } else {
         parts.join(" ")
     }
+}
+
+/// `Tank 9.1 [TankShell 5.2, HeliRocket 2.1] | Heli ...`: losses per victim kind with their causes,
+/// largest first, divided by `games`. Friendly-fire losses are listed as `FF`.
+pub fn loss_causes(deaths: &[[f32; KILL_CAUSES]; 4], friendly: &[f32; 4], games: f32) -> String {
+    const NAMES: [&str; 4] = ["Eng", "Inf", "Tank", "Heli"];
+    let mut parts = Vec::new();
+    for kind in [3, 2, 1, 0] {
+        let total: f32 = deaths[kind].iter().sum();
+        if total <= 0.0 {
+            continue;
+        }
+        let mut causes: Vec<(KillCause, f32)> =
+            KillCause::ALL.iter().map(|&c| (c, deaths[kind][c as usize])).filter(|&(_, n)| n > 0.0).collect();
+        causes.sort_by(|a, b| b.1.total_cmp(&a.1));
+        let mut list: Vec<String> =
+            causes.iter().map(|(c, n)| format!("{} {:.1}", c.label(), n / games)).collect();
+        if friendly[kind] > 0.0 {
+            list.push(format!("FF {:.1}", friendly[kind] / games));
+        }
+        parts.push(format!("{} {:.1} [{}]", NAMES[kind], total / games, list.join(", ")));
+    }
+    if parts.is_empty() {
+        "none".to_string()
+    } else {
+        parts.join(" | ")
+    }
+}
+
+/// Sums `deaths_by_cause` / `friendly_deaths` over `teams` as floats.
+fn sum_losses<'a>(teams: impl Iterator<Item = &'a TeamMetrics>) -> ([[f32; KILL_CAUSES]; 4], [f32; 4]) {
+    let mut deaths = [[0.0_f32; KILL_CAUSES]; 4];
+    let mut friendly = [0.0_f32; 4];
+    for t in teams {
+        for k in 0..4 {
+            for c in 0..KILL_CAUSES {
+                deaths[k][c] += t.deaths_by_cause[k][c] as f32;
+            }
+            friendly[k] += t.friendly_deaths[k] as f32;
+        }
+    }
+    (deaths, friendly)
 }
 
 fn default_map_size() -> u32 {
@@ -633,6 +681,10 @@ impl EvalSummary {
             "  Units Lost                    | {:10.1}        | {:10.1}",
             lst_a, lst_b
         );
+        let (da, fa) = sum_losses(self.reports.iter().map(|r| &r.team_a));
+        let (db, fb) = sum_losses(self.reports.iter().map(|r| &r.team_b));
+        println!("  Losses by cause A (avg/match): {}", loss_causes(&da, &fa, n));
+        println!("  Losses by cause B (avg/match): {}", loss_causes(&db, &fb, n));
         println!(
             "  End Army Value / Bldg HP      | {:6.0} / {:7.0} | {:6.0} / {:7.0}",
             arm_a, bhp_a, arm_b, bhp_b

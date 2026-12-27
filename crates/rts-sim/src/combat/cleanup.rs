@@ -3,10 +3,10 @@
 use crate::soa::{BuildingStore, ScrapStore, UnitStore};
 use crate::terrain::TerrainGrid;
 use crate::types::{
-    BuildingKind, ImpactEvent, MechanicsCounters, PlayerState, ProjectileKind, UnitDeathEvent,
-    UnitKind, UnitOrder, WorldFxQueue, BLDG_FLAG_ALIVE, BLDG_FLAG_UNDER_CONSTRUCTION,
-    HELI_HOVER_ALTITUDE, SCRAP_FLAG_ACTIVE, UNIT_COVER_FLAGS, UNIT_FLAG_ALIVE, UNIT_FLAG_DOCKED,
-    UNIT_FLAG_GARRISONED, UNIT_FLAG_HOLD_FIRE,
+    BuildingKind, ImpactEvent, KillCause, MechanicsCounters, PlayerState, ProjectileKind,
+    UnitDeathEvent, UnitKind, UnitOrder, WorldFxQueue, BLDG_FLAG_ALIVE,
+    BLDG_FLAG_UNDER_CONSTRUCTION, HELI_HOVER_ALTITUDE, SCRAP_FLAG_ACTIVE, UNIT_COVER_FLAGS,
+    UNIT_FLAG_ALIVE, UNIT_FLAG_DOCKED, UNIT_FLAG_GARRISONED, UNIT_FLAG_HOLD_FIRE,
 };
 use crate::vars::GameVars;
 
@@ -72,6 +72,8 @@ pub fn cleanup_destroyed_entities(
                 };
                 if survivor_share <= 0.0 {
                     units.hp[pi] = 0.0;
+                    units.last_hit_cause[pi] = KillCause::Crash as u8;
+                    units.last_hit_team[pi] = units.last_hit_team[ui];
                     continue;
                 }
                 let pkind = UnitKind::from_u8(units.kind[pi]).unwrap_or(UnitKind::Infantry);
@@ -81,6 +83,8 @@ pub fn cleanup_destroyed_entities(
                 let (px, pz) = terrain.find_nearest_passable(pkind, rx, rz, 6);
                 if !terrain.is_terrain_passable(pkind, px, pz) || (px - hx).hypot(pz - hz) > 8.0 {
                     units.hp[pi] = 0.0;
+                    units.last_hit_cause[pi] = KillCause::Crash as u8;
+                    units.last_hit_team[pi] = units.last_hit_team[ui];
                     continue;
                 }
                 units.pos_x[pi] = px;
@@ -115,6 +119,7 @@ pub fn cleanup_destroyed_entities(
             team: units.team[ui],
         });
         vacate_buildings(units, ui, buildings);
+        record_death(counters, units, ui, kind);
         if let Some(ps) = players.get_mut(units.owner[ui] as usize) {
             ps.unit_count = ps.unit_count.saturating_sub(vars.unit(kind).supply as u16);
             ps.units_lost += 1;
@@ -135,6 +140,19 @@ pub fn cleanup_destroyed_entities(
         } else {
             si += 1;
         }
+    }
+}
+
+/// Counts the death of unit `ui` by team, kind and what last hurt it (`MechanicsCounters::deaths`).
+fn record_death(counters: &mut MechanicsCounters, units: &UnitStore, ui: usize, kind: UnitKind) {
+    let team = units.team[ui] as usize;
+    if team >= counters.deaths.len() {
+        return;
+    }
+    let cause = KillCause::from_u8(units.last_hit_cause[ui]);
+    counters.deaths[team][kind as usize][cause as usize] += 1;
+    if units.last_hit_team[ui] == units.team[ui] {
+        counters.friendly_deaths[team][kind as usize] += 1;
     }
 }
 
