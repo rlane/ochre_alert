@@ -282,7 +282,7 @@ enum ArenaCommand {
         #[arg(long, value_name = "N")]
         round: u32,
 
-        /// Games per bot: `standard` (1,120), `long` (1,920) or `overnight` (3,040), with five opponents
+        /// Games per bot: `standard` (2,016), `long` (3,456) or `overnight` (5,472), with nine opponents
         #[arg(long, default_value = "standard", value_parser = Preset::parse)]
         preset: Preset,
 
