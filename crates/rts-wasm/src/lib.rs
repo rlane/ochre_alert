@@ -1972,10 +1972,9 @@ mod tests {
         assert_eq!(bundle.mode, "skirmish");
         assert_eq!(bundle.tick, 100);
         assert_eq!(bundle.map_seed, 42);
-        assert_eq!(
-            bundle.initial_setup.bot_profiles,
-            vec!["opus_med".to_string()]
-        );
+        // The report also names the plan that the bot follows
+        assert_eq!(bundle.initial_setup.bot_profiles.len(), 1);
+        assert_eq!(bundle.initial_setup.bot_profiles[0].split('#').next(), Some("opus_med"));
         assert_eq!(bundle.client_meta["note"], "wave16-roundtrip");
         assert_eq!(bundle.selection_events.len(), 1);
         assert_eq!(bundle.replay_sim_commands.len(), 2);
