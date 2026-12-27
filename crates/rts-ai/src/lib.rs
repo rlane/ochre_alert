@@ -1221,7 +1221,7 @@ mod tests {
     #[cfg(feature = "exploiters")]
     #[test]
     fn exploiter_bots_obey_fow_apm_and_reproducibility() {
-        let bots: [(&str, fn(u8, u8, BotDifficulty) -> Box<dyn CompetitorBot>, fn(u8, u8, BotDifficulty, &[f32]) -> Box<dyn CompetitorBot>, usize); 5] = [
+        let bots: [(&str, fn(u8, u8, BotDifficulty) -> Box<dyn CompetitorBot>, fn(u8, u8, BotDifficulty, &[f32]) -> Box<dyn CompetitorBot>, usize); 6] = [
             (
                 "exp_flanker",
                 |p, t, d| Box::new(crate::exploiters::flanker::Competitor::new(p, t, d)),
@@ -1251,6 +1251,12 @@ mod tests {
                 |p, t, d| Box::new(crate::exploiters::greed::Competitor::new(p, t, d)),
                 |p, t, d, g| Box::new(crate::exploiters::greed::Competitor::from_genome(p, t, d, g)),
                 crate::exploiters::greed::Competitor::genes().len(),
+            ),
+            (
+                "exp_gunship",
+                |p, t, d| Box::new(crate::exploiters::gunship::Competitor::new(p, t, d)),
+                |p, t, d, g| Box::new(crate::exploiters::gunship::Competitor::from_genome(p, t, d, g)),
+                crate::exploiters::gunship::Competitor::genes().len(),
             ),
         ];
         for (name, ctor, from_g, n_genes) in bots {
