@@ -15,7 +15,7 @@ use super::state::Memory;
 /// avoiding false alarms from a single passing enemy recon scout.
 pub fn is_real_opening_rush(obs: &BotObservation<'_>, mem: &Memory) -> bool {
     let Some((tx, tz)) = mem.base_threat else { return false };
-    let bldg_hurt = obs.my_buildings.iter().any(|b| b.kind.is_production() && b.hp < b.max_hp - 1.0);
+    let bldg_hurt = obs.my_buildings.iter().any(|b| b.kind.is_production() && b.hp < b.max_hp * 0.88);
     if bldg_hurt {
         return true;
     }

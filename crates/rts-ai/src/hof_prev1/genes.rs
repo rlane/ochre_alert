@@ -1,4 +1,4 @@
-//! Frozen gene table of `hof_r25_neon`; `genome.json` is empty, so the defaults below are used.
+//! Frozen gene table of `hof_r26_neon`; `genome.json` is empty, so the defaults below are used.
 //! Do not edit: changing a default would change how the anchor plays.
 
 crate::gene::genes! {
