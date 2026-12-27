@@ -574,18 +574,17 @@ mod tests {
 
     #[test]
     fn bot_with_three_times_the_income_wins_a_1v1() {
-        // Equal bots can hold each other off for much longer than a test should take.
-        // Pin CarbonMed rather than BotProfile::default(): OpusMed's symmetric-economy
-        // enemy_army_prior (with Round 13's prior_margin of 1.94) keeps raising its launch
-        // threshold as its own army grows, so it stalls past 12000 ticks even at 3x income.
+        // Bots can hold each other off for much longer than a test should take, even against three
+        // times the income. NeonHigh finishes in about half of the time allowed here; CarbonMed,
+        // OpusMed and SonnetHigh often need more than all of it.
         let mut world = World::new_match(MatchConfig::skirmish_1v1(104));
         for (player, income) in world.players.iter_mut().zip([45.0, 15.0]) {
             player.passive_income_per_sec = income;
             player.base_passive_income_per_sec = income;
         }
         let mut bots = vec![
-            BotProfile::CarbonMed.instantiate(0, 0, BotDifficulty::Hard),
-            BotProfile::CarbonMed.instantiate(1, 1, BotDifficulty::Hard),
+            BotProfile::NeonHigh.instantiate(0, 0, BotDifficulty::Hard),
+            BotProfile::NeonHigh.instantiate(1, 1, BotDifficulty::Hard),
         ];
 
         for _ in 0..12000 {

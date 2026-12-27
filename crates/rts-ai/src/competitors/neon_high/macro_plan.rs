@@ -7,7 +7,7 @@ use crate::apm::CommandPriority;
 use crate::observe::BotObservation;
 
 use super::genes::Params;
-use super::geom::{find_build_site, lerp_pt, Pt};
+use super::geom::{dist_sq, find_build_site, lerp_pt, Pt};
 use super::plans::Playbook;
 use super::rush::{FIRST_WAVE, SCOUTS};
 use super::state::Memory;
@@ -369,5 +369,11 @@ pub fn choose_home_build_site(
     } else {
         home
     };
-    find_build_site(obs, kind, anchor, enemy, (perp.0 * rank_sign, perp.1 * rank_sign))
+    let bias = (perp.0 * rank_sign, perp.1 * rank_sign);
+    find_build_site(obs, kind, anchor, enemy, bias).or_else(|| {
+        // Big teams fill up all the ground near home. Settle near the closest Engineer instead.
+        let e = obs.my_units.iter().filter(|u| mem.is_team_mode && u.kind == UnitKind::Engineer)
+            .min_by(|a, b| dist_sq(a.x, a.z, home.0, home.1).total_cmp(&dist_sq(b.x, b.z, home.0, home.1)))?;
+        find_build_site(obs, kind, (e.x, e.z), enemy, bias)
+    })
 }

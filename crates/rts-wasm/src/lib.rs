@@ -2581,9 +2581,12 @@ mod tests {
         let cd = f32::from_bits(front.hud[HUD_ARTILLERY_COOLDOWN_SEC]);
         assert!(
             (cd - (defaults().artillery.cooldown - SIM_TICK_DT)).abs() < 0.1,
-            "HUD[16] artillery_cooldown_sec expected ~59.95, got {cd}"
+            "HUD[16] artillery_cooldown_sec expected one tick below the full cooldown, got {cd}"
         );
-        assert_eq!(front.hud[HUD_ARTILLERY_COST], 1000);
+        assert_eq!(
+            front.hud[HUD_ARTILLERY_COST],
+            defaults().artillery.cost as u32
+        );
         assert!((f32::from_bits(front.hud[HUD_SMOKE_COOLDOWN_SEC]) - 0.0).abs() < 1e-6);
         assert_eq!(front.hud[HUD_SMOKE_CLOUD_COUNT], 0);
 
@@ -2679,7 +2682,7 @@ mod tests {
         let cd = f32::from_bits(front.hud[HUD_SMOKE_COOLDOWN_SEC]);
         assert!(
             (cd - (defaults().smoke.cooldown - SIM_TICK_DT)).abs() < 0.1,
-            "HUD[18] smoke_cooldown_sec expected ~29.95, got {cd}"
+            "HUD[18] smoke_cooldown_sec expected one tick below the full cooldown, got {cd}"
         );
         assert_eq!(front.hud[HUD_SMOKE_CLOUD_COUNT], 0);
 
@@ -2697,7 +2700,7 @@ mod tests {
                 );
                 assert!(
                     (f32::from_bits(front.fx_events[base + FX_END_X])
-                        - defaults().artillery.scatter_visible)
+                        - defaults().smoke.scatter_visible)
                         .abs()
                         < 1e-3
                 );
