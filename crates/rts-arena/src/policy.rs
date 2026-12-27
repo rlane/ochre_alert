@@ -500,9 +500,11 @@ impl BotSpec {
 }
 
 /// Random number that decides the plan of a player: `slot` counts the players of its team. It is
-/// the same when both sides swap spawns, and in both halves of a paired comparison.
-pub fn plan_draw(seed: u64, is_side_a: bool, slot: usize) -> u64 {
-    seed.wrapping_mul(64) + slot as u64 * 2 + u64::from(is_side_a)
+/// the same when both sides swap spawns, and in both halves of a paired comparison. A league gives
+/// every pairing its own `salt`: it has few seeds, so each bot would else show the same few plans
+/// to all its opponents.
+pub fn plan_draw(seed: u64, salt: u64, is_side_a: bool, slot: usize) -> u64 {
+    (seed ^ (salt << 32)).wrapping_mul(64).wrapping_add(slot as u64 * 2 + u64::from(is_side_a))
 }
 
 #[cfg(test)]
@@ -587,7 +589,7 @@ mod tests {
         let plan_of = |spec: &BotSpec, draw| spec.instantiate(0, 0, BotDifficulty::Hard, draw).1;
         let any = BotSpec::parse("bot:neon_high").unwrap();
         let drawn: std::collections::BTreeSet<_> =
-            (0..50).map(|seed| plan_of(&any, plan_draw(seed, true, 0)).unwrap()).collect();
+            (0..50).map(|seed| plan_of(&any, plan_draw(seed, 0, true, 0)).unwrap()).collect();
         assert_eq!(drawn.len(), any.plans().len());
         for spec in ["bot:neon_high#rush", "bot:neon_high@defaults#rush"] {
             let rush = BotSpec::parse(spec).unwrap();

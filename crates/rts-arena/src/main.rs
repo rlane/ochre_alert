@@ -70,6 +70,7 @@ impl CommonRunArgs {
             passive_income: self.income,
             max_ticks: self.max_mins * 60 * SIM_TICK_HZ,
             difficulty: BotDifficulty::Hard,
+            plan_salt: 0,
         }
     }
 }
@@ -457,6 +458,7 @@ fn main() {
                 passive_income: income,
                 max_ticks: max_mins * 60 * SIM_TICK_HZ,
                 difficulty: BotDifficulty::Hard,
+                plan_salt: 0,
             };
             let cand_snap = run_snapshot(&spec_a, &opps, mode, suite, &base_opts);
             if let Some(ref p) = save_path {
@@ -563,6 +565,7 @@ fn main() {
                 passive_income: income,
                 max_ticks: max_mins * 60 * SIM_TICK_HZ,
                 difficulty: BotDifficulty::Hard,
+                plan_salt: 0,
             };
             run_trace_match(
                 &spec_a, &spec_b, seed, eff_map, eff_size, swapped, interval, !no_map, &opts,

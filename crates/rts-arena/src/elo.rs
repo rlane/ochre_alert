@@ -104,7 +104,8 @@ pub fn run_league(
 
     for i in 0..n {
         for j in (i + 1)..n {
-            let summary = evaluate_head_to_head(&entrants[i], &entrants[j], opts);
+            let opts = RunOptions { plan_salt: (i * n + j) as u64, ..opts.clone() };
+            let summary = evaluate_head_to_head(&entrants[i], &entrants[j], &opts);
             println!(
                 "  [League] {:16} vs {:16} => Score A={:5.1}% (W={} L={} TO={} | Elo {:+.1})",
                 names[i],

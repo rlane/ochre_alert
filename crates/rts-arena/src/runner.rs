@@ -280,6 +280,8 @@ pub struct RunOptions {
     pub passive_income: f32,
     pub max_ticks: u32,
     pub difficulty: BotDifficulty,
+    /// Changes which plans the bots draw on a seed: see [`plan_draw`]
+    pub plan_salt: u64,
 }
 
 impl Default for RunOptions {
@@ -290,6 +292,7 @@ impl Default for RunOptions {
             passive_income: defaults().economy.passive_income,
             max_ticks: 25 * 60 * SIM_TICK_HZ, // 25 minutes game time at 20 Hz = 30000 ticks
             difficulty: BotDifficulty::Hard,
+            plan_salt: 0,
         }
     }
 }
@@ -321,7 +324,7 @@ pub fn run_single_match(
 
     let mut world = World::new_match(cfg.clone());
     apply_spec_income_multipliers(&mut world, &cfg, team_a_id, spec_a, spec_b);
-    let (mut bots, plans) = create_bots(&cfg, team_a_id, spec_a, spec_b, opts.difficulty);
+    let (mut bots, plans) = create_bots(&cfg, team_a_id, spec_a, spec_b, opts.difficulty, opts.plan_salt);
 
     // Independent Arena-level 80 APM enforcer per player slot!
     let mut apm_enforcers: Vec<ApmLimiter> = vec![ApmLimiter::default(); cfg.players.len()];
@@ -953,7 +956,7 @@ pub fn run_trace_match(
 
     let mut world = World::new_match(cfg.clone());
     apply_spec_income_multipliers(&mut world, &cfg, team_a_id, spec_a, spec_b);
-    let (mut bots, plans) = create_bots(&cfg, team_a_id, spec_a, spec_b, opts.difficulty);
+    let (mut bots, plans) = create_bots(&cfg, team_a_id, spec_a, spec_b, opts.difficulty, opts.plan_salt);
     let mut apm_enforcers: Vec<ApmLimiter> = vec![ApmLimiter::default(); cfg.players.len()];
     let mut thought_filters = vec![ThoughtFilter::default(); cfg.players.len()];
     let mut cmds_team: [CommandBreakdown; 2] = Default::default();
@@ -1587,6 +1590,7 @@ fn create_bots(
     spec_a: &BotSpec,
     spec_b: &BotSpec,
     difficulty: BotDifficulty,
+    plan_salt: u64,
 ) -> (Vec<Box<dyn CompetitorBot>>, [Vec<String>; 2]) {
     let mut plans: [Vec<String>; 2] = Default::default();
     let mut slots = [0; 2];
@@ -1597,7 +1601,7 @@ fn create_bots(
             let is_side_a = p.team_id == team_a_id;
             let spec = if is_side_a { spec_a } else { spec_b };
             let team = p.team_id as usize;
-            let draw = plan_draw(cfg.seed, is_side_a, slots[team]);
+            let draw = plan_draw(cfg.seed, plan_salt, is_side_a, slots[team]);
             slots[team] += 1;
             let (bot, plan) = spec.instantiate(p.player_id, p.team_id, difficulty, draw);
             plans[team].extend(plan.map(str::to_string));
