@@ -95,8 +95,10 @@ fn dispatch_engineer(obs: &BotObservation<'_>, mem: &mut TacticalMemory, field: 
     {
         return;
     }
-    let scrap_first = ctx.my_derricks >= if obs.ally_units.is_empty() { 3 } else { 2 }
-        && best_scrap_for_engineer(obs, mem, field, &eng, &ctx.salvage_claimed).is_some_and(|s| (s.x - eng.x).hypot(s.z - eng.z) < 54.0);
+    let scrap_first = (ctx.my_derricks >= if obs.ally_units.is_empty() { 3 } else { 2 }
+        || (ctx.fac_complete && ctx.my_derricks >= 1))
+        && best_scrap_for_engineer(obs, mem, field, &eng, &ctx.salvage_claimed)
+            .is_some_and(|s| (s.x - eng.x).hypot(s.z - eng.z) < if ctx.my_derricks >= 2 { 54.0 } else { 42.0 });
     if (scrap_first && try_salvage_scrap(obs, mem, field, eng, ctx, queue))
         || try_capture_derrick(obs, mem, field, eng, queue)
         || try_salvage_scrap(obs, mem, field, eng, ctx, queue)
@@ -137,17 +139,32 @@ fn try_retreat_engineer(obs: &BotObservation<'_>, mem: &mut TacticalMemory, fiel
     true
 }
 
-/// Recalls one non-capping Engineer home at `$1650` pre-Factory using `EngRole::AutoMode`
-/// so `pick_builder_engineer` picks it immediately without any penalty!
+/// Recalls/holds one Engineer near home before Factory so `BuildOrder` starts instantly at `2200 cr`.
+/// Uses `EngRole::AutoMode` so `pick_builder_engineer` picks it immediately without any penalty!
 fn try_prefactory_recall(obs: &BotObservation<'_>, mem: &TacticalMemory, eng: ObservedUnit, ctx: &mut EngCtx, queue: &mut CmdQueue) -> bool {
     let need_tech = !obs.my_buildings.iter().any(|b| b.kind == BuildingKind::Factory);
     let recall_cr = 1350.0;
-    if !need_tech || obs.economy.credits < recall_cr
-        || ctx.unfinished.is_some()
-        || ctx.builders_assigned > 0
-        || (eng.x - ctx.home.0).hypot(eng.z - ctx.home.1) <= 20.0
-        || (eng.is_working() && mem.eng_roles.get(&eng.id) == Some(&EngRole::CaptureDerrick) && obs.economy.credits < 1950.0)
-    {
+    if !need_tech || obs.economy.credits < recall_cr || ctx.unfinished.is_some() || ctx.builders_assigned > 0 {
+        return false;
+    }
+    let d_home = (eng.x - ctx.home.0).hypot(eng.z - ctx.home.1);
+    if d_home <= 22.0 {
+        // Hold this already-near-home Engineer (avoid recalling a second distant one!).
+        if obs.economy.credits >= 1550.0 && !eng.is_working() {
+            ctx.builders_assigned += 1;
+            return true;
+        }
+        return false;
+    }
+    let capping_almost_done = eng.is_working()
+        && mem.eng_roles.get(&eng.id) == Some(&EngRole::CaptureDerrick)
+        && mem.eng_targets.get(&eng.id)
+            .and_then(|bid| obs.oil_derricks.iter().find(|d| d.id == *bid))
+            .is_some_and(|d| d.build_progress >= 0.72);
+    let capping_hold = eng.is_working()
+        && mem.eng_roles.get(&eng.id) == Some(&EngRole::CaptureDerrick)
+        && (capping_almost_done || obs.economy.credits < 1900.0);
+    if capping_hold {
         return false;
     }
     ctx.builders_assigned += 1;

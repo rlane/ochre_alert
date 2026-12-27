@@ -21,23 +21,31 @@
 - `geom.rs` — distances, filters, `siege_arc_point`, `blast_zone`
 - `thoughts.rs` — what the bot says about its strategy (reads state only, playbook 2c); `Mind::reflect`, `LINES`
 
+## Round 27: 1v1 opening settled, seven variants measured, none kept (code is unchanged from Round 26)
+- **Factory first stays.** The Round 25 Helipad-first code scored -11.3 +/- 7.7 (`screen`) and -7.7 +/- 6.8
+  (`round_fast:31`) against it, over prev1, prev2 and carbon.
+- **The idle 1400 cr at t=300s in 2v2 are the Helipad savings** (`TANKS_PER_HELI`, `tech_savings`): the Factory pauses.
+- Paired `ab` against the Round 26 code, `round_fast:31` unless noted:
+  | variant | 1v1 (prev1, prev2, carbon) | 2v2 (prev1, prev2) |
+  | :-- | :-- | :-- |
+  | Helipad later (14 Tanks; 9 in teams) | -15.4 +/- 7.6 | -2.6 +/- 5.5 |
+  | Helipad at 5 Tanks; both teammates fly | -11.2 +/- 7.4 | -1.3 +/- 4.5 |
+  | Smoke over waiting Tanks shelled by unseen guns | -18.7 +/- 6.9 | -5.6 +/- 4.1 |
+  | Armorer, own Barracks at 6 Tanks | - | -5.6 +/- 5.3; `screen` -3.0 (carbon -17.8, prev1 +11.8) |
+  | Armorer, own Barracks at 10 Tanks | - | +2.3 +/- 7.7; `screen` +1.9 (carbon -14.8, prev1 +18.6) |
+  | same, or from t=320s | - | `screen` -1.1 +/- 7.9 (carbon -14.7, prev1 +12.4) |
+- The 1v1 baseline on `round_fast:31` is 60.9% but 51.4% on `screen`: it is a lucky draw, so the 1v1 losses
+  above are probably overstated.
+- **Armorer (2v2):** the sim has no tech tree, so the higher player id builds its Factory first (68s, done at 96s) and
+  its Barracks late. 8-9 Tanks against 3-6 at t=240s, but only 3-5 Infantry until t=300s, and the lead is never used.
+
 ## Round 26 (current state): Factory first in 1v1, Tanks before Infantry
 - **1v1 opening:** Barracks, Factory (~120s start, ~140s done), Helipad only at 7 Tanks (`SOLO_PAD_TANKS`).
 - **`queue_heavy` reserves the next Tank's price even while one is in training** (both modes). Before, Infantry took
   that money: 9 Infantry and 1 Tank at t=180s against neon's 4 and 2.
 - **No even charges (1v1, `CHARGE_EDGE`):** a waiting army storms unseen guns only with 1.2x the Tanks that the prior
   gives the rival. On seed 109 a 7 vs 7 army charged "2 guns" at t=291s and lost 5 Tanks for none.
-- Paired `ab` against the Round 25 code, SE 4-8 points overall and 6-18 per cell:
-  | step | suite | result |
-  | :-- | :-- | :-- |
-  | Factory first alone | 1v1 screen (prev1, boss, prev2) | +4.9 |
-  | + Tank reserve | 1v1 screen | +1.0 |
-  | **+ no even charges (kept)** | 1v1 screen | **+10.6**: boss +22.5, prev2 +7.4, neon +1.9 |
-  | same | 1v1 round_fast:21 | **+5.4**: boss +9.9, prev2 +7.9, ambush +3.3, neon +0.4 |
-  | Tank reserve (final 2v2 code) | 2v2 screen (prev1, prev2) | +3.6: neon +9.0, prev2 -1.8 |
-  | same | 2v2 round_fast:21 | +5.1: neon +9.4, ambush +4.5, boss +1.4 |
-  | `CONTEST_TANKS` 4 instead of 7 on top | 1v1 screen | +3.1, so worse: REVERTED |
-- No single row is significant; the case is that both seed sets agree. 1v1 against neon is still only ~37%.
+- Against the Round 25 code: 1v1 +10.6 (`screen`) and +5.4 (`round_fast:21`); 2v2 +3.6 and +5.1. `CONTEST_TANKS` 4: worse.
 
 ## Round 25: 1v1 ideas measured, none kept
 - **`screen` alone misleads: 8 seeds.** Replicate every gain on `round_fast:21` (8 other seeds) before keeping it.
@@ -56,18 +64,12 @@
   Now Tanks wait for one at 3 Tanks per living Helicopter (`TANKS_PER_HELI`), and also for the Helipad.
 - **Teams:** both build the Factory first; the lower player id adds the Helipad at 3 Tanks (`PAD_TANKS`).
 
-## Round 22 lessons
+## Round 20-22 lessons
 - Strikes start only where remembered Infantry (25s) does not reach: none for 1-2 Helicopters, up to n/2 from 3 on.
-- `CONTEST_TANKS` 3 -> 7 (three Tanks walked into ten; sonnet 63 -> 85%).
-- REVERTED: waiting for 3 living Helicopters before a Factory; both teammates flying (2v2); Infantry float 1800.
-
-## Round 21 lessons
-- Hurt Tanks at the midfield drive home for repair: 51 -> 67% against our Round 20 code; docking reached only 50 tiles.
-
-## Round 20 lessons
-- All Infantry dug in ahead of the creeping Tanks: 29.8 -> 53.2% vs neon_high. A dug-in soldier takes ~0.1x from shells.
-- `outmatched`: beaten armies rebuild at home instead of walking back out in threes.
-- REVERTED: teams contest the midfield (22.6%); `TEAM_SCREEN` 8; no outposts once rival Tanks are out.
+- Kept: `CONTEST_TANKS` 7 (three Tanks walked into ten); hurt Tanks drive home from the midfield; all Infantry dug
+  in ahead of creeping Tanks (a dug-in soldier takes ~0.1x from shells); `outmatched` armies rebuild at home.
+- REVERTED: waiting for 3 living Helicopters before a Factory; both teammates flying (2v2); Infantry float 1800;
+  teams contest the midfield (22.6%); `TEAM_SCREEN` 8; no outposts once rival Tanks are out.
 
 ## Round 18-19 lessons
 - `contested` takes the forward line; at 360s it goes home unless rival Tanks came out (`armor_met`).
@@ -85,16 +87,14 @@
 - **Attack together (2v2):** a teammate who leaves is followed at 95% of the estimated enemy army.
   Before, the supply-cap rule sent one army 40s ahead of the other.
 - **Barrages (2v2):** 1000 cr at >= 4 standing Tanks in view; only the lower player id saves for one.
-
-## Older rounds (condensed)
 - `trace` stops at 18 min: pass `--max-mins 25`. REJECTED: reserve raiding Derricks, rush all-in, kiting in Tank duels.
 
 ## Ideas for Next Round
-- 1v1 Helipad while outnumbered in Tanks: on seed 101 we bought it at 8 vs 14. `desired_next_building` has no memory
-  access yet; pass it and skip the Helipad when `enemy_army_prior` is above ours.
-- The forward screen helps only against neon, and must stand before it arrives. Find an early sign of a forward gun
-  line (Tanks at the midfield by ~200s), or make its lead a gene and let `evolve` weigh the field.
-- Not tried: hunt the forward spotters (Helicopter chin guns, a Tank pair), or smoke on their line of sight.
-- 2v2 against the exploiters still times out at ~0.5: collect more scrap (3300 vs 6475 cr in a trace) or strike earlier.
+- **Armorer, second try:** strike with the 9 vs 6 Tanks of t=200-240s (`lies_in_wait` holds them back), or let the
+  Barracks player buy a full Infantry screen before its Helipad. Find out first why carbon beats it (trace carbon).
+- 1v1 Helipad while outnumbered in Tanks: on seed 101 we bought it at 7 vs 15. Pass memory to
+  `desired_next_building` and skip it when `enemy_army_prior` is above ours (a condition, not another threshold).
+- The forward screen helps only against neon. Find an early sign of a forward gun line (Tanks at the midfield by ~200s).
+- Not tried: hunt the forward spotters (Helicopter chin guns, a Tank pair).
 - Judge a wave by enemies near it, not by a need that grows on arrival (`break_off`, `seen_need`).
 - Make `TANKS_PER_HELI`, `SOLO_PAD_TANKS` and `CHARGE_EDGE` genes (12 is the maximum: drop some).

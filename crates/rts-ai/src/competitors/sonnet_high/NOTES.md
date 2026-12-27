@@ -43,32 +43,12 @@ to 4 under spotter fire (boss 36k spotter damage, ours 14k). 65% of hits land on
 
 The fall-back drives Tanks home with their backs turned and gives up forward territory.
 
-## Round 24 (paired `ab --suite screen`, 16 games per opponent; boss, flanker, opus_med)
-| Shipped | Result |
-| :--- | :--- |
-| Screen grows 3 Infantry per enemy Helicopter met (max +12, `intel.air`) | 1v1 10% -> 25% (z 3.4; opus 6 -> 33) |
-| Team post moves in 10-tile steps every 3 s, so Tanks reverse | 2v2 +1.3 ±4.6; 1v1 -2.6, so team only |
-| Both together at 2 per Heli (max +8) | 2v2 19.4% -> 22.9% (boss 6 -> 18) |
-
-`final-check` as shipped (3/12, opus_med only): 1v1 5.8% -> 32.5%, 2v2 22.5% -> 36.7%.
-Helicopters had been killing Tanks that cannot shoot up.
-
-Rejected (2v2): ignore lone enemy Engineers as intruders (opus -17, chasing them protects
-Derricks); `DOCK_HP` 0.0 / 0.3 (-8) and 0.6 (+1); dock only when near and unchased (-8); team
-`forward_hold` 0.38 (-3).
-
-## Round 25 (paired `ab --suite screen`; boss + prev1, 32 games per mode)
-Trace: most Tanks died on the way to repair with an enemy Tank 26-31 tiles away, rear turned.
-| Shipped (2v2, cumulative) | Result |
-| :--- | :--- |
-| Due for repair and enemy Tank within 34: reverse 11 tiles instead of docking | 13.3% -> 20.0% |
-| `EngineerAutoMode` auto_repair on every Engineer (field repair to 50%) | -> 25.4% (boss 4 -> 19) |
-| Tanks below 55% (was 35%) back behind a healthier one | -> 31.3% |
-
-Together in 1v1: 25.0% -> 33.0%. Against opus + flanker: 2v2 +4.8, 1v1 -0.6 (opus line -10).
-Rejected (2v2): early joint strike at t=270-420 s when 2:1 on Tanks (-8); `TEAM_SCREEN` 3 (-6);
-team `forward_hold` 0.40 (-15) / 0.52 (-7); `BACK_OFF` 46 (-2); `DOCK_HP` 0.35 (-11) / 0.6 (-14);
-pull-back below 70% (-13); lower hold-post hysteresis (no effect at all).
+## Rounds 24-25 (paired `ab`; shipped)
+- Screen grows per enemy Helicopter met; team post moves in 10-tile steps so Tanks reverse.
+- Due for repair with an enemy Tank within 34: reverse instead of docking; Engineers auto-repair;
+  Tanks below 55% back behind healthier ones (2v2 13% -> 31%, 1v1 +8).
+- Rejected: fall-back on losses, early joint strike, `TEAM_SCREEN` 3/9, team `forward_hold`
+  0.38/0.52, pull-back below 70%, 2 team Engineers, ignoring lone enemy Engineers.
 
 ## Round 26 (paired `ab --suite screen`, against `f28bd84`)
 Trace vs `hof:prev2`: ahead 15 Tanks to 6 at t=480, then gunships killed them all by t=800.
@@ -83,11 +63,25 @@ Rejected (1v1 vs prev2): attack on 12+ Tanks at 2:1 without watched kills (-6); 
 Tanks (-7); attack when supply-capped with a bank (-6); late press on 22 Tanks + 20 rifles (-3);
 large army holds at 0.46 (0).
 
-## Next (Round 27)
-- Still almost no 1v1 wins vs the opus line: games time out ahead 28 Tanks to 13. Find a safe
-  finisher (artillery on their parked guns, or spotters ahead of a slow advance).
-- Infantry never steal Derricks: escort an Engineer with the surplus screen.
-- `neon_high` 1v1 (32% on screen seeds) is unexamined this round: trace a loss.
+## Round 27 (2v2; paired `ab` vs hof:prev1 + prev2, 32 games, baseline 44.8%)
+Shipped only a safety net: under a rush, at most `FACTORY_SCREEN` (8) own Infantry, then save for
+the Factory. The rush alarm never fired in 64 test games, so its effect is unmeasured (0.0).
+| Rejected | Delta |
+| :--- | :--- |
+| Engineer death memory (no Derrick run / salvage past 1-2 fresh deaths) | -7.6 / -4.8 ±5 |
+| Same plus always 3 Engineers per bot | -9.2 ±7 |
+| Early raid on enemy Engineers, 1 Infantry per bot | -7.1 ±6 |
+| One sweeper per bot, observers from one bot only | -15.6 ±7 |
+| No team pickets | -15.3 ±9 |
+| Tanks always before the screen | -9.8 ±5 |
+| `TEAM_SCREEN` 4 / 9 | -11 / -10 |
+| Second Factory at 1200 cr with 2 Tanks | +0.2 (almost never differs) |
+
+## Next (Round 28)
+- Engineers still walk one by one into unseen guns (seed 111 of `screen` vs prev1: ~40 deaths on
+  one path). The death memory halved that but lost games: perhaps it gives up Derricks too readily.
+- 2v2 Tanks block each other far more than the champion's (LOF 21% vs 11%): try line spacing.
+- 1v1 vs prev1 is 13% on `screen`: trace a loss.
 
 ## Older findings (R6-R16)
 - Flank sweepers replaced without limit cost ~50 Infantry a game; now 3 losses with growing delay.

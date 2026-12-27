@@ -85,8 +85,8 @@ fn evade_engineer_threats(
                 let away = step_toward((threat.x, threat.z), (e.x, e.z), dist(threat.x, threat.z, e.x, e.z) + 22.0);
                 let safe = obs.find_nearest_fair_passable(
                     UnitKind::Engineer,
-                    (away.0 * 0.65 + home.0 * 0.35).clamp(6.0, obs.map_width as f32 - 6.0),
-                    (away.1 * 0.65 + home.1 * 0.35).clamp(6.0, obs.map_height as f32 - 6.0),
+                    (away.0 * 0.50 + home.0 * 0.50).clamp(6.0, obs.map_width as f32 - 6.0),
+                    (away.1 * 0.50 + home.1 * 0.50).clamp(6.0, obs.map_height as f32 - 6.0),
                     8,
                 );
                 mem.eng_derrick_target.remove(&e.id);
@@ -220,31 +220,16 @@ fn repair_and_raid_derrick(
 ) {
     let tick = obs.tick;
     let pid = obs.player_id;
-    if let Some(dmg_b) = obs
-        .my_buildings
-        .iter()
-        .find(|b| b.kind.is_production() && b.is_damaged())
-    {
-        if let Some(e) = engineers
-            .iter()
-            .copied()
-            .filter(|e| !assigned.contains(&e.id))
+    if let Some(dmg_b) = obs.my_buildings.iter().find(|b| b.kind.is_production() && b.is_damaged()) {
+        if let Some(e) = engineers.iter().copied().filter(|e| !assigned.contains(&e.id))
             .min_by(|a, b| dist_sq(a.x, a.z, dmg_b.x, dmg_b.z).total_cmp(&dist_sq(b.x, b.z, dmg_b.x, dmg_b.z)))
         {
             assigned.insert(e.id);
-            if (!e.is_working() || dist_sq(e.x, e.z, dmg_b.x, dmg_b.z) > 64.0)
-                && mem.can_order(e.id, tick, 24)
-            {
+            if (!e.is_working() || dist_sq(e.x, e.z, dmg_b.x, dmg_b.z) > 64.0) && mem.can_order(e.id, tick, 24) {
                 mem.mark_ordered(&[e.id], tick);
-                cmds.push((
-                    CommandPriority::TacticalMicro,
-                    PlayerCommand::RepairOrAssist {
-                        player_id: pid,
-                        engineer_ids: vec![e.id],
-                        building_id: dmg_b.id,
-                        shift_queue: false,
-                    },
-                ));
+                cmds.push((CommandPriority::TacticalMicro, PlayerCommand::RepairOrAssist {
+                    player_id: pid, engineer_ids: vec![e.id], building_id: dmg_b.id, shift_queue: false,
+                }));
             }
         }
     }
@@ -252,30 +237,18 @@ fn repair_and_raid_derrick(
     // 6. SURGICAL DERRICK RAID ENGINEER (only enters once raid Tanks confirm Derrick is clear!).
     if let (Some(raid), Some(reng_id)) = (mem.raid, mem.raid_eng_id) {
         if let Some(e) = engineers.iter().copied().find(|e| e.id == reng_id && !assigned.contains(&e.id)) {
-            let escort_arrived = obs
-                .my_units
-                .iter()
-                .filter(|u| mem.raid_tank_ids.contains(&u.id))
+            let escort_arrived = obs.my_units.iter().filter(|u| mem.raid_tank_ids.contains(&u.id))
                 .any(|t| dist_sq(t.x, t.z, raid.target_x, raid.target_z) < 28.0 * 28.0);
             let target_clear = !obs.enemy_units.iter().any(|eu| {
-                eu.kind != UnitKind::Engineer
-                    && dist_sq(eu.x, eu.z, raid.target_x, raid.target_z) < 34.0 * 34.0
+                eu.kind != UnitKind::Engineer && dist_sq(eu.x, eu.z, raid.target_x, raid.target_z) < 34.0 * 34.0
             });
             if escort_arrived && target_clear {
                 assigned.insert(e.id);
-                if (!e.is_working() || dist_sq(e.x, e.z, raid.target_x, raid.target_z) > 49.0)
-                    && mem.can_order(e.id, tick, 36)
-                {
+                if (!e.is_working() || dist_sq(e.x, e.z, raid.target_x, raid.target_z) > 49.0) && mem.can_order(e.id, tick, 36) {
                     mem.mark_ordered(&[e.id], tick);
-                    cmds.push((
-                        CommandPriority::TacticalMicro,
-                        PlayerCommand::RepairOrAssist {
-                            player_id: pid,
-                            engineer_ids: vec![e.id],
-                            building_id: raid.derrick_id,
-                            shift_queue: false,
-                        },
-                    ));
+                    cmds.push((CommandPriority::TacticalMicro, PlayerCommand::RepairOrAssist {
+                        player_id: pid, engineer_ids: vec![e.id], building_id: raid.derrick_id, shift_queue: false,
+                    }));
                 }
             }
         }
@@ -336,18 +309,9 @@ fn collect_safe_scrap(
                 mem.eng_derrick_target.remove(&e.id);
                 if !e.is_working() && mem.can_order(e.id, tick, 38) {
                     mem.mark_ordered(&[e.id], tick);
-                    cmds.push((
-                        CommandPriority::TacticalMicro,
-                        PlayerCommand::CollectScrap {
-                            player_id: pid,
-                            engineer_ids: vec![e.id],
-                            scrap_id: 0,
-                            x: s.x,
-                            z: s.z,
-                            radius: 34.0,
-                            shift_queue: false,
-                        },
-                    ));
+                    cmds.push((CommandPriority::TacticalMicro, PlayerCommand::CollectScrap {
+                        player_id: pid, engineer_ids: vec![e.id], scrap_id: 0, x: s.x, z: s.z, radius: 34.0, shift_queue: false,
+                    }));
                 }
             }
         }
@@ -403,12 +367,14 @@ fn assign_derrick_captures(
         }
     }
 
-    // Assign remaining Engineers to uncaptured Derricks: cap unescorted depth to hold_frac+0.10
-    // (0.56..0.68) unless a friendly Tank escorts it, preventing 2v2 Engineer backline suicides!
-    let max_unescorted_prog = if has_factory {
-        (mem.hold_frac + 0.10).clamp(0.56, 0.68)
+    // Cap unescorted Derrick depth to our actual hold line (0.50 pre-Factory, retreating cleanly
+    // when pushed back so Engineers never march through 15 enemy Tanks into a 40-Engineer meatgrinder!).
+    let max_unescorted_prog = if !has_factory {
+        if mem.is_team_mode { 0.54 } else { 0.58 }
+    } else if matches!(mem.mode, super::state::StrategyMode::BaseDefense | super::state::StrategyMode::Regroup) {
+        (mem.hold_frac - 0.04).clamp(0.28, 0.44)
     } else {
-        0.58
+        (mem.hold_frac + 0.08).clamp(0.36, 0.64)
     };
     let mut candidate_derricks: Vec<_> = obs
         .oil_derricks
@@ -439,10 +405,10 @@ fn assign_derrick_captures(
             .enumerate()
             .filter(|(_, d)| !claimed_derricks.contains(&d.id))
             .filter(|(_, d)| {
-                // Skip if an ally Engineer is already sitting right on it in 2v2!
+                // Skip if an ally Engineer is already sitting right on it in 2v2, or midpoint is unsafe!
                 !obs.ally_units.iter().any(|au| {
                     au.kind == UnitKind::Engineer && dist_sq(au.x, au.z, d.x, d.z) < 10.0 * 10.0
-                })
+                }) && is_point_safe_for_eng(obs, mem, (e.x + d.x) * 0.5, (e.z + d.z) * 0.5)
             })
             .min_by(|(ia, a), (ib, b)| {
                 let parity_a = if mem.is_team_mode && (*ia % 2) as u8 != mem.teammate_rank % 2 {
@@ -481,20 +447,13 @@ fn assign_derrick_captures(
             // Redirect IMMEDIATELY when assigned a new Derrick (even if `e.is_busy` from exploring!),
             // but once recorded in `eng_derrick_target`, wait until idle so we never spam APM!
             let is_new_target = prev_target != Some(d.id);
-            if !e.is_working()
-                && (is_new_target || !e.is_busy)
+            if !e.is_working() && (is_new_target || !e.is_busy)
                 && mem.can_order(e.id, tick, if is_new_target { 16 } else { 40 })
             {
                 mem.mark_ordered(&[e.id], tick);
-                cmds.push((
-                    CommandPriority::TacticalMicro,
-                    PlayerCommand::RepairOrAssist {
-                        player_id: pid,
-                        engineer_ids: vec![e.id],
-                        building_id: d.id,
-                        shift_queue: false,
-                    },
-                ));
+                cmds.push((CommandPriority::TacticalMicro, PlayerCommand::RepairOrAssist {
+                    player_id: pid, engineer_ids: vec![e.id], building_id: d.id, shift_queue: false,
+                }));
             }
         }
     }
@@ -560,66 +519,47 @@ fn stage_frontline_engineers(
                         continue;
                     }
                 }
-                if !e.is_working()
-                    && !e.is_busy
-                    && dist_sq(e.x, e.z, safe_trail.0, safe_trail.1) > 12.0 * 12.0
+                if !e.is_working() && !e.is_busy && dist_sq(e.x, e.z, safe_trail.0, safe_trail.1) > 12.0 * 12.0
                     && mem.can_order(e.id, tick, 45)
                 {
                     mem.mark_ordered(&[e.id], tick);
-                    cmds.push((
-                        CommandPriority::Housekeeping,
-                        PlayerCommand::Move {
-                            player_id: pid,
-                            unit_ids: vec![e.id],
-                            x: safe_trail.0,
-                            z: safe_trail.1,
-                            shift_queue: false,
-                        },
-                    ));
+                    cmds.push((CommandPriority::Housekeeping, PlayerCommand::Move {
+                        player_id: pid, unit_ids: vec![e.id], x: safe_trail.0, z: safe_trail.1, shift_queue: false,
+                    }));
                 }
             }
         }
     } else if !has_factory {
-        // OPENING: if an idle Engineer has no explored Derrick yet, send it straight toward the
-        // nearest Unexplored tile near home so it discovers & captures Derrick #1 by t=72s!
         for (idx, e) in engineers.iter().enumerate() {
-            if assigned.contains(&e.id) || e.is_busy || !mem.can_order(e.id, tick, 30) {
-                continue;
-            }
+            if assigned.contains(&e.id) || e.is_busy || !mem.can_order(e.id, tick, 30) { continue; }
             let target = super::geom::next_unexplored_in_sector(obs, (e.x, e.z), home, enemy, idx)
                 .unwrap_or_else(|| lerp_pt(home, enemy, 0.25));
             if dist_sq(e.x, e.z, target.0, target.1) > 10.0 * 10.0 {
                 mem.mark_ordered(&[e.id], tick);
-                cmds.push((
-                    CommandPriority::Housekeeping,
-                    PlayerCommand::Move {
-                        player_id: pid,
-                        unit_ids: vec![e.id],
-                        x: target.0,
-                        z: target.1,
-                        shift_queue: false,
-                    },
-                ));
+                cmds.push((CommandPriority::Housekeeping, PlayerCommand::Move {
+                    player_id: pid, unit_ids: vec![e.id], x: target.0, z: target.1, shift_queue: false,
+                }));
             }
         }
     }
 }
 
 fn closest_engineer_threat<'a>(obs: &'a BotObservation<'_>, eng: &ObservedUnit) -> Option<&'a ObservedUnit> {
-    let shielded = obs
-        .my_units
-        .iter()
-        .chain(obs.ally_units.iter())
+    let shielded = obs.my_units.iter().chain(obs.ally_units.iter())
         .filter(|u| u.kind == UnitKind::Tank && !u.is_docked())
         .any(|t| dist_sq(t.x, t.z, eng.x, eng.z) < 28.0 * 28.0);
-    // Stay outside 48t Tank cannon range when unshielded, and well clear of splash/crossfire when shielded!
+    let inf_escorted = shielded || obs.my_units.iter().chain(obs.ally_units.iter())
+        .filter(|u| u.kind == UnitKind::Infantry && !u.is_docked() && !u.is_hold_fire() && dist_sq(u.x, u.z, eng.x, eng.z) < 24.0 * 24.0)
+        .count() >= 2;
     let tank_r = if shielded { 38.0 } else { 49.0 };
+    // Infantry (speed 4.0, range 16) outrun Engineers (3.6), so unshielded Engineers evade at 23.5t!
+    let inf_r = if inf_escorted { 17.5 } else { 21.5 };
     obs.enemy_units
         .iter()
         .filter(|eu| match eu.kind {
             UnitKind::Tank => dist_sq(eu.x, eu.z, eng.x, eng.z) < tank_r * tank_r,
             UnitKind::Helicopter => dist_sq(eu.x, eu.z, eng.x, eng.z) < 31.0 * 31.0,
-            UnitKind::Infantry => dist_sq(eu.x, eu.z, eng.x, eng.z) < 19.0 * 19.0,
+            UnitKind::Infantry => dist_sq(eu.x, eu.z, eng.x, eng.z) < inf_r * inf_r,
             UnitKind::Engineer => false,
         })
         .min_by(|a, b| dist_sq(a.x, a.z, eng.x, eng.z).total_cmp(&dist_sq(b.x, b.z, eng.x, eng.z)))

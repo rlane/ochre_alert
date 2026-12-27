@@ -132,7 +132,10 @@ fn compute_spotter_destination(obs: &BotObservation<'_>, mem: &mut TacticalMemor
             (sx, sz) = step_clamped(obs, et.x, et.z, sx - et.x + (tcx - et.x) * 0.4, sz - et.z + (tcz - et.z) * 0.4, 0.5, et_standoff + 0.4, 6.0);
         }
         let (safe_sx, safe_sz) = if mem.last_artillery_strike.is_some_and(|(ax, az, _)| dist_sq(sx, sz, ax, az) < 18.0 * 18.0) { clamp_map(obs, tcx + ang.cos() * 12.5, tcz + ang.sin() * 12.5, 6.0) } else { (sx, sz) };
-        find_nearby_stealth_cover(obs, safe_sx, safe_sz, 12, claimed_forest).unwrap_or_else(|| obs.find_nearest_fair_passable(UnitKind::Infantry, safe_sx, safe_sz, 6))
+        let cover_cand = crate::geo::find_nearest_stealth_cover(obs, safe_sx, safe_sz, 13.0).map(|c| c.pos())
+            .filter(|&(cx, cz)| !claimed_forest.iter().any(|&(ox, oz)| dist_sq(cx, cz, ox, oz) < 7.5 * 7.5) && dist_sq(cx, cz, aim_x, aim_z) >= 18.5 * 18.5 && !obs.enemy_units.iter().any(|e| e.kind == UnitKind::Tank && dist_sq(cx, cz, e.x, e.z) < 18.0 * 18.0));
+        cover_cand.or_else(|| find_nearby_stealth_cover(obs, safe_sx, safe_sz, 12, claimed_forest))
+            .unwrap_or_else(|| obs.find_nearest_fair_passable(UnitKind::Infantry, safe_sx, safe_sz, 6))
     } else {
         let own_half_d = obs.oil_derricks.iter().filter(|d| dist_sq(d.x, d.z, home_x, home_z) <= dist_sq(d.x, d.z, opp_x, opp_z) * 1.02).count();
         let rush_watch = !has_t2 && is_sweeper_1 && mem.enemy_rush_detected && own_half_d >= 1;
@@ -488,13 +491,8 @@ pub fn micro_infantry(obs: &BotObservation<'_>, mem: &mut TacticalMemory, out_cm
     for inf in &infantry {
         let inf_cell = obs.terrain.cell_at(inf.x.max(0.0) as u32, inf.z.max(0.0) as u32);
         let eligible_spotter = has_t2 && !real_base_attack && (Some(inf.id) == mem.spotter_id || Some(inf.id) == mem.picket_3_id || (Some(inf.id) == mem.sweeper_2_id && (has_tm || infantry.len() >= 4)));
-        let pb_r = if has_tm { 4.8 } else { 4.5 };
-        let stealth_cover = matches!(inf_cell, TerrainCell::Forest | TerrainCell::Crops);
-        let inf_hit = mem.last_hit_tick.get(&inf.id).is_some_and(|&t| obs.tick.saturating_sub(t) <= 48);
-        let exposed_open = !stealth_cover && inf_hit && obs.enemy_units.iter().any(|e| matches!(e.kind, UnitKind::Infantry | UnitKind::Engineer) && dist_sq(inf.x, inf.z, e.x, e.z) <= 15.8 * 15.8);
-        let exposed_stealth = (inf_cell == TerrainCell::Crops && obs.enemy_units.iter().any(|e| matches!(e.kind, UnitKind::Infantry | UnitKind::Engineer) && dist_sq(inf.x, inf.z, e.x, e.z) <= 12.2 * 12.2))
-            || (inf_cell == TerrainCell::Forest && obs.enemy_units.iter().any(|e| matches!(e.kind, UnitKind::Infantry | UnitKind::Engineer) && dist_sq(inf.x, inf.z, e.x, e.z) <= 6.6 * 6.6));
-        let want_hf = eligible_spotter && !obs.enemy_units.iter().any(|e| dist_sq(inf.x, inf.z, e.x, e.z) < pb_r * pb_r) && !exposed_open && !exposed_stealth;
+        let pb_r = if has_tm { 3.9 } else { 3.7 };
+        let want_hf = eligible_spotter && !obs.enemy_units.iter().any(|e| dist_sq(inf.x, inf.z, e.x, e.z) < pb_r * pb_r);
         if mem.needs_hold_fire_order(inf, want_hf, obs.tick) { if want_hf { hold_fire_on.push(inf.id); } else { hold_fire_off.push(inf.id); } }
         if mem.dodge_artillery(obs, out_cmds, inf, home_x, home_z, 17.2, 19.5, 6.0) { continue; }
         if try_micro_scout_or_spotter(obs, mem, inf, inf_cell, &attacking_tanks, home_x, home_z, opp_x, opp_z, has_t2, real_base_attack, opp_flank, &mut claimed_forest, out_cmds) { continue; }

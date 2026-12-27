@@ -213,8 +213,8 @@ fn pick_defensive_or_staging_target(obs: &BotObservation<'_>, mem: &TacticalMemo
         (((obs.tick - (3300 + air_delay)) / 360) as usize * tm_n).min(10 * tm_n)
     } else { 0 };
     let outnumbered_mid = obs.tick < mem.staging_pullback_until
-        || active_enemy_armor > team_tanks + tm_n
-        || (active_enemy_armor > team_tanks && team_tanks < 6 * tm_n)
+        || active_enemy_armor >= team_tanks + tm_n
+        || (active_enemy_armor >= team_tanks && team_tanks < 6 * tm_n)
         || (enemy_d > owned_d && team_tanks + tm_n <= est_clock_et);
     let enemy_close_home = team_tanks < 3 * tm_n && obs.enemy_units.iter().any(|e| e.kind != UnitKind::Engineer && !e.kind.is_air() && dist_sq(e.x, e.z, home_x, home_z) < 62.0 * 62.0);
     let midfield_creep_stage = has_complete_t2(obs) && !mem.enemy_rush_detected
@@ -222,16 +222,18 @@ fn pick_defensive_or_staging_target(obs: &BotObservation<'_>, mem: &TacticalMemo
     if midfield_creep_stage {
         let (mut mhx, mut mhz) = mem.midfield_hold_point(obs, prefer_buildings);
         if outnumbered_mid {
-            if vis_et == 0 {
-                if let Some(&(sx, sz, _)) = mem.recent_shell_shooters.iter()
-                    .filter(|&&(sx, sz, _)| dist_sq(sx, sz, mhx, mhz) < 53.5 * 53.5)
-                    .min_by(|a, b| dist_sq(a.0, a.1, mhx, mhz).total_cmp(&dist_sq(b.0, b.1, mhx, mhz)))
-                {
-                    let (rx, rz) = step_clamped(obs, sx, sz, (home_x - sx) * 0.72 + (mhx - sx) * 0.28, (home_z - sz) * 0.72 + (mhz - sz) * 0.28, 1.0, if prefer_buildings { 54.0 } else { 44.0 }, 7.0);
-                    if dist_sq(rx, rz, home_x, home_z) >= 18.0 * 18.0 {
-                        let nav = if prefer_buildings { UnitKind::Tank } else { UnitKind::Infantry };
-                        (mhx, mhz) = obs.find_nearest_fair_passable(nav, rx, rz, 8);
-                    }
+            if let Some((sx, sz)) = obs.enemy_units.iter().filter(|e| e.kind == UnitKind::Tank).map(|e| (e.x, e.z))
+                .chain(mem.recent_shell_shooters.iter().map(|&(sx, sz, _)| (sx, sz)))
+                .filter(|&(sx, sz)| dist_sq(sx, sz, mhx, mhz) < 56.5 * 56.5)
+                .min_by(|a, b| dist_sq(a.0, a.1, mhx, mhz).total_cmp(&dist_sq(b.0, b.1, mhx, mhz)))
+            {
+                let safe_standoff = if prefer_buildings { (cannon_range_at(obs, sx, sz) + 6.5).max(54.5) } else { 44.5 };
+                let d_home_s = dist_sq(sx, sz, home_x, home_z).sqrt();
+                let step_d = safe_standoff.min((d_home_s - 18.5).max(12.0));
+                let (rx, rz) = step_clamped(obs, sx, sz, (home_x - sx) * 0.78 + (mhx - sx) * 0.22, (home_z - sz) * 0.78 + (mhz - sz) * 0.22, 1.0, step_d, 7.0);
+                if dist_sq(rx, rz, home_x, home_z) >= 16.5 * 16.5 {
+                    let nav = if prefer_buildings { UnitKind::Tank } else { UnitKind::Infantry };
+                    (mhx, mhz) = obs.find_nearest_fair_passable(nav, rx, rz, 8);
                 }
             }
             return (mhx, mhz);
@@ -249,8 +251,9 @@ fn pick_defensive_or_staging_target(obs: &BotObservation<'_>, mem: &TacticalMemo
         }
         if wsum > 0.0 {
             let (ex, ez) = (wx / wsum, wz / wsum);
-            let shroud_tank_r = if has_teammate(obs) { (max_shroud_cr + 3.0).max(51.0) } else { (max_shroud_cr + 3.5).max(51.5) };
-            let hold_r = if prefer_buildings { if any_vis { 41.0 } else { shroud_tank_r } } else if any_vis { 30.5 } else { 34.5 };
+            let shroud_tank_r = if has_teammate(obs) { (max_shroud_cr + 4.0).max(52.0) } else { (max_shroud_cr + 4.5).max(52.5) };
+            let vis_tank_r = if team_tanks >= active_enemy_armor + 3 * tm_n { 41.5 } else { 46.5 };
+            let hold_r = if prefer_buildings { if any_vis { vis_tank_r } else { shroud_tank_r } } else if any_vis { 30.5 } else { 34.5 };
             let (ax, az) = mem.team_home(obs);
             let (mut ix, mut iz) = step_clamped(obs, ex, ez, (mhx - ex) * 0.36 + (ax - ex) * 0.64, (mhz - ez) * 0.36 + (az - ez) * 0.64, 1.0, hold_r, 6.0);
             if has_teammate(obs) {

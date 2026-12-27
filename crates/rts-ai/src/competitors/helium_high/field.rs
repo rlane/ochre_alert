@@ -288,7 +288,7 @@ pub fn assign_no_overkill_targets(
             } else {
                 1.0
             };
-            let score = type_score + (1.0 - hp_frac) * 10.0 * finish_mult - d * 0.06 + doomed_pen;
+            let score = type_score + (1.0 - hp_frac) * 10.0 * finish_mult - d * 0.14 + doomed_pen;
             if best.is_none_or(|b| score > b.0) {
                 best = Some((score, e.id));
             }

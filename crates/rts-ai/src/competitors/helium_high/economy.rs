@@ -176,8 +176,15 @@ fn plan_buildings(
         && (if is_2v2 { team_pow } else { my_pow }) >= enemy_pow * 0.90;
     let fac1_done = obs.my_buildings.iter().any(|b| b.kind == BuildingKind::Factory && b.is_complete());
     let in_defend = matches!(mem.mode, StrategicMode::Defend);
-    let reactive_heli = eff_heli == 0 && fac1_done && mem.seen_enemy_heli && live_tanks >= 3;
-    let save_reactive_heli = reactive_heli && !in_defend && obs.tick >= 390 * 20 && live_tanks >= 4;
+    let reactive_heli = eff_heli == 0 && fac1_done && mem.seen_enemy_heli && live_tanks >= 4;
+    let save_reactive_heli = reactive_heli
+        && !in_defend
+        && live_tanks >= 5
+        && if is_2v2 {
+            *budget >= 850.0 || (obs.tick >= 300 * 20 && my_derricks >= 2)
+        } else {
+            *budget >= 1150.0
+        };
     let tech_heli = eff_heli == 0
         && fac1_done
         && live_tanks >= 4
@@ -242,7 +249,7 @@ fn plan_buildings(
     }
 
     if must_save {
-        if kind == BuildingKind::Factory && count_live(obs, UnitKind::Infantry) < 3 {
+        if kind == BuildingKind::Factory && count_live(obs, UnitKind::Infantry) < 3 && *budget < 1800.0 {
             0.0
         } else {
             cost
@@ -355,10 +362,16 @@ fn plan_production(
         2
     };
     let need_helis = target_helis.saturating_sub(live_helis + queued_helis);
+    let helipad_done = obs.my_buildings.iter().any(|b| b.kind == BuildingKind::Helipad && b.is_complete());
+    let counter_heli_first = helipad_done && mem.seen_enemy_heli && live_helis < 2 && live_tanks >= 2 && need_helis > 0;
+
+    if counter_heli_first {
+        queue_building_units(obs, BuildingKind::Helipad, UnitKind::Helicopter, need_helis.min(1), COST_HELI, 4, 9, true, &mut prod_budget, budget, rem_sup, queue);
+    }
 
     let (_, fac_wants_credits) = queue_building_units(obs, BuildingKind::Factory, UnitKind::Tank, 8, COST_TANK, 3, 10, false, &mut prod_budget, budget, rem_sup, queue);
 
-    if need_helis > 0 && fac_complete {
+    if need_helis > 0 && fac_complete && !counter_heli_first {
         let prio = if mem.seen_enemy_heli && live_helis < 2 { 11 } else { 14 };
         queue_building_units(obs, BuildingKind::Helipad, UnitKind::Helicopter, need_helis, COST_HELI, 4, prio, true, &mut prod_budget, budget, rem_sup, queue);
     }
@@ -370,7 +383,11 @@ fn plan_production(
     let target_inf = if !fac_complete {
         3
     } else if mem.seen_enemy_heli {
-        (live_tanks / 2 + 6).clamp(6, params.inf_target_cap.max(10))
+        if is_2v2 {
+            (live_tanks / 2 + 6).clamp(7, 10)
+        } else {
+            (live_tanks / 2 + 7).clamp(8, 12)
+        }
     } else {
         (live_tanks / 2 + 4).clamp(4, params.inf_target_cap)
     };
@@ -391,9 +408,19 @@ fn plan_production(
         bar_budget = (*budget - pending_cost - repair_buf).max(0.0);
         need_inf = need_inf.max(2);
     }
-    if fac_complete && !matches!(mem.mode, StrategicMode::Opening) && saving_for == 0.0 && live_inf < 4.min(params.inf_target_cap) && bar_queued == 0 && *budget >= pending_cost + COST_INF + repair_buf {
-        bar_budget = bar_budget.max(COST_INF);
-        need_inf = need_inf.max(1);
+    // Against enemy Helis, guarantee Barracks AA Bazookas; vs Tank-only foes, only top up floor (4)
+    // or once armor mass is established (6+ Tanks) so we never starve early Tanks!
+    let aa_urgent = mem.seen_enemy_heli && live_inf < target_inf && (live_tanks >= 2 || matches!(mem.mode, StrategicMode::Defend));
+    let screen_topup = fac_complete
+        && !matches!(mem.mode, StrategicMode::Opening)
+        && saving_for == 0.0
+        && bar_queued == 0
+        && (live_inf < 4.min(params.inf_target_cap) || (live_tanks >= 6 && live_inf < target_inf));
+    if (aa_urgent || screen_topup) && *budget >= pending_cost + COST_INF + repair_buf {
+        let want_n = if aa_urgent && live_inf < 6 { 2 } else { 1 };
+        let reserve_inf = (want_n as f32 * COST_INF).min((*budget - pending_cost - repair_buf).max(0.0));
+        bar_budget = bar_budget.max(reserve_inf);
+        need_inf = need_inf.max(want_n);
     }
 
     let mut eng_rem = need_eng;

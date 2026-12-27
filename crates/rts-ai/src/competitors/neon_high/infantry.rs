@@ -19,7 +19,7 @@ use super::geom::{
     lerp_pt, next_unexplored_in_sector, step_toward, tank_centroid,
 };
 use super::infantry_aa::{
-    assign_base_aa_guards, is_real_opening_rush, micro_aa_bazookas, micro_opening_base_defense,
+    assign_base_aa_guards, micro_aa_bazookas, micro_opening_base_defense, opening_base_threat,
 };
 use super::macro_plan::CmdList;
 use super::state::{Memory, StrategyMode};
@@ -95,22 +95,24 @@ pub fn micro_infantry(
         }
     }
 
-    // OPENING RECON (before we have Tanks): continuously sweep ALL Unexplored cells across
-    // our entire half of the map in 3 sectors -> guarantees uncovering ALL 3-4 friendly Oil Derricks fast!
+    // PRE-TANK BASE DEFENSE & OPENING RECON: never abandon our Barracks/Engineers while we have
+    // 0 Tanks (even past t=140s when a 2v2 Factory is still building!).
     let my_tanks: Vec<_> = obs
         .my_units
         .iter()
         .filter(|u| u.kind == UnitKind::Tank && !u.is_docked())
         .collect();
-    if my_tanks.is_empty() && tick < 2800 {
-        if is_real_opening_rush(obs, mem) {
-            if let Some(threat) = mem.base_threat {
-                micro_opening_base_defense(obs, mem, &all_inf, threat, cmds);
-                return;
-            }
+    if my_tanks.is_empty() {
+        let mut busy_def = BTreeSet::new();
+        if let Some((threat, full_recall)) = opening_base_threat(obs, mem) {
+            busy_def = micro_opening_base_defense(obs, mem, &all_inf, threat, full_recall, cmds);
+            if full_recall { return; }
         }
-        micro_opening_recon(obs, mem, &all_inf, cmds);
-        return;
+        if tick < 2800 {
+            let recon: Vec<&ObservedUnit> = all_inf.iter().copied().filter(|u| !busy_def.contains(&u.id)).collect();
+            if !recon.is_empty() { micro_opening_recon(obs, mem, &recon, cmds); }
+            return;
+        }
     }
 
     let tank_anchor = tank_centroid(&my_tanks).unwrap_or_else(|| lerp_pt(home, enemy, mem.hold_frac));

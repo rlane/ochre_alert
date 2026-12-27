@@ -180,38 +180,31 @@ fn plan_opening_barracks(
 ) {
     let pid = obs.player_id;
     let live_eng = obs.my_units.iter().filter(|u| u.kind == UnitKind::Engineer).count();
+    let eng_total = live_eng + mem.queued_eng_ticks.len();
     let live_inf = obs.my_units.iter().filter(|u| u.kind == UnitKind::Infantry).count();
     let want_extra_eng: u8 = if mem.is_team_mode { 1 } else { 2 };
     let base_raiders = opening_rush_raiders(obs, mem);
-    if base_raiders > 0 && live_inf < (base_raiders + 2).min(6) && credits >= 80.0 && tank_budget_rem >= 1 {
-        cmds.push((
-            CommandPriority::MacroProduction,
-            PlayerCommand::QueueUnit { player_id: pid, building_id: brk.id, kind: UnitKind::Infantry },
-        ));
+    // 0-Engineer emergency ALWAYS trains an Engineer first, even under rush or with 4000+ cr!
+    if eng_total == 0 && credits >= 100.0 && tank_budget_rem >= 1 {
+        cmds.push((CommandPriority::CriticalSurvival, PlayerCommand::QueueUnit { player_id: pid, building_id: brk.id, kind: UnitKind::Engineer }));
+        return;
+    }
+    if base_raiders > 0 && live_inf < (base_raiders + 1).min(5) && !(credits >= 2200.0 && live_inf >= 3) && credits >= 80.0 && tank_budget_rem >= 1 {
+        cmds.push((CommandPriority::MacroProduction, PlayerCommand::QueueUnit { player_id: pid, building_id: brk.id, kind: UnitKind::Infantry }));
         return;
     }
     if mem.opening_inf_queued < 2 && live_eng >= 1 && credits >= 80.0 && tank_budget_rem >= 1 {
-        cmds.push((
-            CommandPriority::MacroProduction,
-            PlayerCommand::QueueUnit { player_id: pid, building_id: brk.id, kind: UnitKind::Infantry },
-        ));
+        cmds.push((CommandPriority::MacroProduction, PlayerCommand::QueueUnit { player_id: pid, building_id: brk.id, kind: UnitKind::Infantry }));
         return;
     }
-    let need_eng = mem.opening_eng_queued < want_extra_eng
-        || (live_eng == 0 && brk.queue_len == 0 && base_raiders == 0)
-        || (live_eng < 2 && credits < 1900.0 && brk.queue_len == 0 && base_raiders == 0);
+    // Replace any lost pre-Factory Engineer immediately so we always have >= 2 to erect Factory!
+    let need_eng = mem.opening_eng_queued < want_extra_eng || eng_total < 2;
     if need_eng && credits >= 100.0 && tank_budget_rem >= 1 {
-        cmds.push((
-            CommandPriority::MacroProduction,
-            PlayerCommand::QueueUnit { player_id: pid, building_id: brk.id, kind: UnitKind::Engineer },
-        ));
+        cmds.push((CommandPriority::MacroProduction, PlayerCommand::QueueUnit { player_id: pid, building_id: brk.id, kind: UnitKind::Engineer }));
         return;
     }
     if mem.opening_inf_queued < 3 && credits >= 80.0 && tank_budget_rem >= 1 {
-        cmds.push((
-            CommandPriority::MacroProduction,
-            PlayerCommand::QueueUnit { player_id: pid, building_id: brk.id, kind: UnitKind::Infantry },
-        ));
+        cmds.push((CommandPriority::MacroProduction, PlayerCommand::QueueUnit { player_id: pid, building_id: brk.id, kind: UnitKind::Infantry }));
     }
 }
 
@@ -344,7 +337,7 @@ pub fn choose_home_build_site(
     };
     let anchor = if kind == BuildingKind::Factory {
         // Opening Factory leans slightly forward; rebuilt/threatened Factory tucks safely behind home!
-        let fwd_frac = if obs.tick > 5000 || mem.base_threat.is_some() { -0.06 } else { 0.05 };
+        let fwd_frac = if mem.base_threat.is_some() { -0.10 } else if obs.tick > 5000 { -0.06 } else { 0.05 };
         let fwd = lerp_pt(home, enemy, fwd_frac);
         (fwd.0 + perp.0 * rank_sign * 4.0, fwd.1 + perp.1 * rank_sign * 4.0)
     } else {

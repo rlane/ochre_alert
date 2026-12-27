@@ -109,7 +109,7 @@ fn rebalance_flank_wing(
     let min_for_flank = if mem.mode == StrategicMode::AllIn { 8 } else { 11 };
     let want_flank = if matches!(mem.mode, StrategicMode::Push | StrategicMode::AllIn) && total_mobile >= min_for_flank && obs.map_width >= 256 && params.flank_share > 0.05 {
         ((total_mobile as f32) * params.flank_share).round().clamp(2.0, (total_mobile / 2) as f32) as usize
-    } else if undefended_oil && matches!(mem.mode, StrategicMode::Stage | StrategicMode::Push) && total_mobile >= 6 {
+    } else if undefended_oil && matches!(mem.mode, StrategicMode::Stage | StrategicMode::Push) && total_mobile >= 8 && engaged.len() < 3 {
         2
     } else {
         0
@@ -157,7 +157,7 @@ fn micro_engaged_tanks(obs: &BotObservation<'_>, mem: &TacticalMemory, engaged: 
         return false;
     }
     let groups = assign_no_overkill_targets(obs, &shooters, true, 48.0);
-    for (tid, ids) in groups.into_iter().take(2) {
+    for (tid, ids) in groups.into_iter().take(3) {
         queue.push_sub(
             CommandPriority::TacticalMicro, 50, CmdEffect::TankFocus(ids.clone()),
             PlayerCommand::AttackEntity { player_id: obs.player_id, unit_ids: ids, target_id: tid, shift_queue: false },

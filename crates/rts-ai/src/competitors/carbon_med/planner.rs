@@ -155,7 +155,7 @@ fn queue_barracks_units(st: &mut PlanState<'_>, mem: &TacticalMemory, need_reser
     let armor_war_tempo = !st.enemy_air && mem.recent_enemy_inf < 12 && st.bc.complete_factories < 2 && st.budget < 720.0
         && (st.is_2v2 || mem.recent_enemy_tanks >= 1 || !mem.recent_shell_shooters.is_empty());
     let base_inf_cap = if armor_war_tempo {
-        6
+        if st.tank_count >= 5 { 7 } else { 6 }
     } else if st.is_2v2 {
         if st.tank_count >= 10 { st.params.infantry_screen_cap.min(11).max(8) } else { st.params.infantry_screen_cap.min(9).max(7) }
     } else if st.tank_count >= 12 { (st.params.infantry_screen_cap + 2).min(14).max(11) } else { st.params.infantry_screen_cap.max(9) };
@@ -182,7 +182,7 @@ fn queue_barracks_units(st: &mut PlanState<'_>, mem: &TacticalMemory, need_reser
     } else if !st.is_2v2 && st.has_factory && opening_armor && !st.enemy_air && st.tank_count <= 1 {
         2
     } else { emergency_inf_floor };
-    let pipe_inf_goal = (if armor_war_tempo { 4 } else { 5 }).min(screen_exempt_cap.min(desired_inf_screen));
+    let pipe_inf_goal = (if armor_war_tempo { if st.tank_count >= 4 { 6 } else { 4 } } else { 5 }).min(screen_exempt_cap.min(desired_inf_screen));
     let low_pipe_income = armor_war_tempo && obs.economy.passive_income_per_sec < 24.5;
     let heavy_reserve = if st.allow_heavy && eff_inf_now >= min_inf_heavy {
         if need_reserve_heli && (st.heli_count == 0 || st.factory_queued > 0) { UnitKind::Helicopter.credit_cost() as f32 }
@@ -208,7 +208,7 @@ fn queue_barracks_units(st: &mut PlanState<'_>, mem: &TacticalMemory, need_reser
     let want_pre_t2_third_eng = !st.is_2v2 && !st.has_t2 && !st.serious_emergency && (!mem.enemy_rush_detected || st.inf_count >= 8)
         && st.inf_count >= 1 && owned_derricks < 3 && st.budget < 1640.0;
     let eng_cap = if st.is_2v2 {
-        st.params.field_engineer_cap.min(if capturable_derricks >= 2 || obs.visible_scrap.len() >= 3 { 4 } else { 3 })
+        st.params.field_engineer_cap.min(if capturable_derricks >= 1 || !obs.visible_scrap.is_empty() || st.tank_count >= 5 { 4 } else { 3 })
     } else { st.params.field_engineer_cap };
     let desired_engs = if !st.allow_heavy || (st.attackers_near_base >= 3 && st.inf_count + st.tank_count * 2 < 4) { 1 }
         else if st.has_t2 && opening_armor && (capturable_derricks >= 2 || obs.visible_scrap.len() >= if st.is_2v2 { 3 } else { 2 } || st.bc.factories >= 2 || (!st.is_2v2 && st.tank_count >= 7)) { eng_cap }

@@ -105,7 +105,7 @@ pub fn micro_tanks(
                         || enemy_tanks.iter().any(|e| dist_sq(e.x, e.z, t.x, t.z) <= 56.0 * 56.0)
                         || obs.enemy_units.iter().any(|e| {
                             (e.kind == UnitKind::Infantry && dist_sq(e.x, e.z, t.x, t.z) <= 36.0 * 36.0)
-                                || (e.kind == UnitKind::Helicopter && dist_sq(e.x, e.z, t.x, t.z) <= 38.0 * 38.0)
+                                || (e.kind == UnitKind::Helicopter && dist_sq(e.x, e.z, t.x, t.z) <= 48.0 * 48.0)
                         })
                         || mem.heard_noises.iter().any(|n| {
                             tick.saturating_sub(n.tick) <= 60
