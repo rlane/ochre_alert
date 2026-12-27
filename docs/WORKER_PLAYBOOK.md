@@ -57,6 +57,15 @@ WRAPPER="$(git rev-parse --show-toplevel)/scripts/arena-worker.sh"  # or <repo>/
 - **Hall of Fame = the previous two winners.** `hof:prev1` is the most recent winner (`hof_r26_neon`, Round 26 #1 `neon_high`) and anchors Elo at **`1900.0`**; `hof:prev2` is the winner before it (`hof_r23_opus`, Round 23 #1 `opus_med`, with its evolved genome) and its Elo floats. Both are frozen, enter every official tournament and play under the 80 APM cap. Older benchmarks (`baseline`, `current`, `hof:r5_opus`) are gone, and the anchor changes every round, so Elo is not comparable between rounds.
 - **Do NOT** run raw `cargo build` or `rts-arena` outside the wrapper.
 
+## 2a. Game Plans (`plans`)
+Players soon learn a bot that always plays the same way, so a bot should have several plans that look different from the first minutes on. **The bot never chooses**: the arena draws a plan from the match seed, and real matches draw one at random. So every plan has to be good.
+
+- List them in `CompetitorBot::plans` and store the one you get in `follow_plan`. Pattern: `neon_high/plans.rs`.
+- `"$WRAPPER" <bot_id> plans` plays all plans and prints the strength of each, what an opponent sees, and its closest lookalike. It costs budget: plans x opponents x games of the suite.
+- **Lookalikes count as one plan.** Two plans are different if an opponent would notice at least two of these: which buildings and when, army mix, time of the first attack, and where the army goes.
+- `bot:<bot_id>#<plan>` always plays that plan, in `trace`, `eval` and everywhere else.
+- Report the plan truthfully in `thoughts.rs` when it shows on the field, not before.
+
 ## 2b. Tunable Constants (`genes.rs`)
 After all bots are integrated, the coordinator runs `scripts/evolve-round.sh <N>`. It tunes each bot's declared constants over hundreds of games, at no token or eval cost to you. Details: [AI_GENOME_EVOLUTION.md](AI_GENOME_EVOLUTION.md).
 

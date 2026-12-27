@@ -11,6 +11,7 @@ use crate::observe::{BotObservation, ObservedUnit};
 use super::genes::Params;
 use super::geom::{axis_progress, dist, dist_sq, lerp_pt, step_toward, tank_centroid};
 use super::macro_plan::{choose_home_build_site, desired_building, CmdList};
+use super::plans::Playbook;
 use super::state::Memory;
 
 pub fn micro_engineers(
@@ -151,6 +152,7 @@ fn assist_and_build_structures(
         let cost = match bkind {
             BuildingKind::Barracks => 1200.0,
             BuildingKind::Factory => 2200.0,
+            BuildingKind::Helipad if mem.playbook == Playbook::Air => 1500.0,
             BuildingKind::Helipad => 1400.0,
             _ => 9999.0,
         };

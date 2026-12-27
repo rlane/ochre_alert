@@ -23,6 +23,7 @@
 #   scripts/arena-worker.sh <bot_id> build [--with bot1,bot2]
 #   scripts/arena-worker.sh <bot_id> trace [rts-arena trace args...]
 #   scripts/arena-worker.sh <bot_id> drill [--b <opp>] [--scenario all|opening_speed|tank_concave|urban_skirmish]  (FREE)
+#   scripts/arena-worker.sh <bot_id> plans [--opponents <s1,s2>] [--mode 1v1|2v2] [--suite screen|check|mini]
 #   scripts/arena-worker.sh <bot_id> ab [--ref <git-ref>] [--suite screen|check|mini] [--mode 1v1|2v2|both] [--opponents <s1,s2>]
 #   scripts/arena-worker.sh <bot_id> final-check [--ref <git-ref>]  (1 reserved free gate/round)
 #   scripts/arena-worker.sh <bot_id> check [--suite screen|check|mini]
@@ -44,7 +45,7 @@
 set -euo pipefail
 
 if [ "$#" -lt 2 ]; then
-  echo "Usage: $0 <bot_id> <test|build|trace|drill|ab|final-check|check|check2v2|eval|league> [args...]" >&2
+  echo "Usage: $0 <bot_id> <test|build|trace|drill|plans|ab|final-check|check|check2v2|eval|league> [args...]" >&2
   exit 1
 fi
 
@@ -120,7 +121,7 @@ if [ "$ACTION" = "test" ]; then
   scan_token_for_features "$TOP1"
 fi
 
-if [ "$ACTION" = "check" ] || [ "$ACTION" = "check2v2" ] || [ "$ACTION" = "ab" ] || [ "$ACTION" = "final-check" ]; then
+if [ "$ACTION" = "check" ] || [ "$ACTION" = "check2v2" ] || [ "$ACTION" = "plans" ] || [ "$ACTION" = "ab" ] || [ "$ACTION" = "final-check" ]; then
   scan_token_for_features "$CHECK_RIVAL"
   NEED_HOF=1
 fi
@@ -152,17 +153,17 @@ while [ "$#" -gt 0 ]; do
     shift 2
     continue
   fi
-  if [ "$ACTION" = "ab" ] && [ "$arg" = "--suite" ] && [ "$#" -ge 2 ]; then
+  if { [ "$ACTION" = "ab" ] || [ "$ACTION" = "plans" ]; } && [ "$arg" = "--suite" ] && [ "$#" -ge 2 ]; then
     AB_SUITE="$2"
     shift 2
     continue
   fi
-  if [ "$ACTION" = "ab" ] && [ "$arg" = "--mode" ] && [ "$#" -ge 2 ]; then
+  if { [ "$ACTION" = "ab" ] || [ "$ACTION" = "plans" ]; } && [ "$arg" = "--mode" ] && [ "$#" -ge 2 ]; then
     AB_MODE="$2"
     shift 2
     continue
   fi
-  if [ "$ACTION" = "ab" ] && [ "$arg" = "--opponents" ] && [ "$#" -ge 2 ]; then
+  if { [ "$ACTION" = "ab" ] || [ "$ACTION" = "plans" ]; } && [ "$arg" = "--opponents" ] && [ "$#" -ge 2 ]; then
     AB_OPPONENTS="$2"
     IFS=',' read -ra opps <<< "$2"
     for o in "${opps[@]}"; do
@@ -361,6 +362,18 @@ case "$ACTION" in
       "$PRIVATE_BIN" drill --a "bot:${BOT_ID}" "${EXTRA_ARGS[@]}"
     ) 9>"$COMPUTE_LOCK"
     ;;
+  plans)
+    # Each plan plays every opponent, so more plans and opponents use up more of the budget.
+    IFS=',' read -ra _opps <<< "$AB_OPPONENTS"
+    _plans="$( (grep -rhE '^ *Plan \{ *name:' "$COMP_DIR" --include='*.rs' || true) | wc -l)"
+    [ "$_plans" -gt 0 ] || { echo "Error: ${BOT_ID} has no plans (see docs/WORKER_PLAYBOOK.md)" >&2; exit 1; }
+    check_and_increment_budget $(( _plans * ${#_opps[@]} * $(suite_game_count "$AB_SUITE") ))
+    (
+      flock -x 9
+      build_private_bin_locked
+      "$PRIVATE_BIN" plans --a "bot:${BOT_ID}" --opponents "$AB_OPPONENTS" --mode "$AB_MODE" --suite "$AB_SUITE" "${EXTRA_ARGS[@]}"
+    ) 9>"$COMPUTE_LOCK"
+    ;;
   ab)
     IFS=',' read -ra _opps <<< "$AB_OPPONENTS"
     _modes=1
@@ -420,7 +433,7 @@ case "$ACTION" in
     ) 9>"$COMPUTE_LOCK"
     ;;
   *)
-    echo "Unknown action '$ACTION'. Expected: test, build, trace, drill, ab, final-check, check, check2v2, eval, or league" >&2
+    echo "Unknown action '$ACTION'. Expected: test, build, trace, drill, plans, ab, final-check, check, check2v2, eval, or league" >&2
     exit 1
     ;;
 esac

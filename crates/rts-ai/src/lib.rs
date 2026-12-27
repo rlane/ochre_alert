@@ -18,6 +18,7 @@ pub mod hof_prev2;
 pub mod exploiters;
 pub mod narrator;
 pub mod observe;
+pub mod plan;
 pub mod planner;
 pub mod thoughts;
 
@@ -28,6 +29,7 @@ pub use observe::{
     BotObservation, ObservedBuilding, ObservedEconomy, ObservedMapPing, ObservedNoise,
     ObservedScrap, ObservedUnit,
 };
+pub use plan::Plan;
 pub use thoughts::{BotThought, Thought, ThoughtFilter};
 
 use rts_sim::{PlayerCommand, World};
@@ -118,9 +120,10 @@ impl BotProfile {
         self.competitor_id().as_str()
     }
 
-    /// Ignores case and surrounding space, and knows some short names.
+    /// Ignores case, surrounding space and a plan after `#`, and knows some short names.
     pub fn from_id(s: &str) -> Option<Self> {
-        match s.trim().to_ascii_lowercase().as_str() {
+        let id = s.split('#').next().unwrap_or_default();
+        match id.trim().to_ascii_lowercase().as_str() {
             "default" => Some(Self::default()),
             "sonnet_high" | "sonnet" => Some(Self::SonnetHigh),
             "carbon_med" | "carbon" => Some(Self::CarbonMed),
@@ -210,6 +213,7 @@ pub struct ManagedBot {
     pub player_id: u8,
     pub team_id: u8,
     pub profile: BotProfile,
+    plan: usize,
     bot: Box<dyn CompetitorBot>,
     thought_filter: ThoughtFilter,
     thought: Option<BotThought>,
@@ -232,6 +236,7 @@ impl ManagedBot {
             player_id: bot.player_id(),
             team_id: bot.team_id(),
             profile,
+            plan: 0,
             bot,
             thought_filter: ThoughtFilter::default(),
             thought: None,
@@ -248,6 +253,31 @@ impl ManagedBot {
 
     pub fn profile(&self) -> BotProfile {
         self.profile
+    }
+
+    /// Gives the bot one of its plans at random. Without this, it follows its first one.
+    pub fn draw_plan(&mut self, random: u64) {
+        self.plan = plan::draw_plan(self.bot.plans(), random);
+        self.bot.follow_plan(self.plan);
+    }
+
+    /// The bot's ID, and which plan it follows, for [`Self::follow_spec`]. Not for the players!
+    pub fn spec(&self) -> String {
+        match self.bot.plans().get(self.plan) {
+            Some(plan) => format!("{}#{}", self.profile.id(), plan.name),
+            None => self.profile.id().to_string(),
+        }
+    }
+
+    /// Follows the plan named in a spec such as `neon_high#air`. Returns false if there is none.
+    pub fn follow_spec(&mut self, spec: &str) -> bool {
+        let name = spec.split_once('#').map(|(_, name)| name.trim());
+        let Some(plan) = name.and_then(|name| plan::find_plan(self.bot.plans(), name)) else {
+            return false;
+        };
+        self.plan = plan;
+        self.bot.follow_plan(plan);
+        true
     }
 
     /// Issues orders based only on what the bot's team can see.
@@ -684,6 +714,56 @@ mod tests {
             let make: BotMaker = Box::new(move || cid.create(0, 0, BotDifficulty::Hard));
             (cid, make)
         }));
+    }
+
+    #[test]
+    fn all_competitors_obey_strict_fow_and_120_apm_with_every_plan() {
+        audit_fow_and_apm(CompetitorId::ENABLED.iter().flat_map(|&cid| {
+            // The first plan is the default, which has its own test.
+            (1..cid.plans().len()).map(move |plan| {
+                let make: BotMaker = Box::new(move || {
+                    let mut bot = cid.create(0, 0, BotDifficulty::Hard);
+                    bot.follow_plan(plan);
+                    bot
+                });
+                (cid, make)
+            })
+        }));
+    }
+
+    #[test]
+    fn competitor_plans_are_valid() {
+        for &cid in CompetitorId::ENABLED {
+            let names: std::collections::BTreeSet<_> = cid.plans().iter().map(|p| p.name).collect();
+            assert_eq!(names.len(), cid.plans().len(), "{cid:?} has duplicate plan names");
+            for plan in cid.plans() {
+                let is_plain = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_';
+                assert!(!plan.name.is_empty() && plan.name.chars().all(is_plain), "{plan:?}");
+                assert!(!plan.summary.is_empty(), "{plan:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn plans_are_drawn_named_and_kept_from_the_players() {
+        let make = || BotProfile::NeonHigh.instantiate(1, 1, BotDifficulty::Normal);
+        let drawn: std::collections::BTreeSet<String> = (0..50)
+            .map(|random| {
+                let mut bot = make();
+                bot.draw_plan(random);
+                bot.spec()
+            })
+            .collect();
+        assert_eq!(drawn.len(), CompetitorId::NeonHigh.plans().len());
+        for spec in &drawn {
+            assert_eq!(BotProfile::from_id(spec), Some(BotProfile::NeonHigh));
+            let mut manager = BotManager { bots: vec![make()] };
+            assert!(manager.bots[0].follow_spec(spec));
+            assert_eq!(&manager.bots[0].spec(), spec);
+            assert!(!manager.active_profiles_json().contains('#'));
+        }
+        assert!(!make().follow_spec("neon_high#nonsense"));
+        assert!(!make().follow_spec("neon_high"));
     }
 
     #[test]

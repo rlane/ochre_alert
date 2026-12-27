@@ -22,6 +22,7 @@ use super::infantry_aa::{
     assign_base_aa_guards, micro_aa_bazookas, micro_opening_base_defense, opening_base_threat,
 };
 use super::macro_plan::CmdList;
+use super::rush::micro_rush;
 use super::state::{Memory, StrategyMode};
 
 pub fn micro_infantry(
@@ -40,6 +41,11 @@ pub fn micro_infantry(
         .iter()
         .filter(|u| u.kind == UnitKind::Infantry && !u.is_docked())
         .collect();
+    if all_inf.is_empty() {
+        return;
+    }
+    let rushers = micro_rush(obs, mem, cmds);
+    let all_inf: Vec<&ObservedUnit> = all_inf.into_iter().filter(|u| !rushers.contains(&u.id)).collect();
     if all_inf.is_empty() {
         return;
     }

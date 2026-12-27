@@ -35,6 +35,7 @@ use rts_sim::PlayerCommand;
 
 use crate::gene::{default_genome, Gene, GenomeFile};
 use crate::observe::{BotObservation, ObservedNoise};
+use crate::plan::Plan;
 use crate::thoughts::Thought;
 use crate::BotDifficulty;
 
@@ -50,6 +51,15 @@ pub trait CompetitorBot: Send {
     /// It has the same noises that human players are shown. While a unit keeps firing, its noise
     /// stays and `age_ticks` starts over with each shot.
     fn hear(&mut self, _noises: &[ObservedNoise]) {}
+
+    /// The different ways in which the bot can play a match. See [`crate::plan`].
+    fn plans(&self) -> &'static [Plan] {
+        &[]
+    }
+
+    /// Follow this entry of [`Self::plans`] for the whole match. Called at most once, before the
+    /// first [`Self::think_observation`]. If it is not called, the bot follows the first plan.
+    fn follow_plan(&mut self, _plan: usize) {}
 
     /// What the bot has on its mind, in plain words for human players, such as "Their base looks
     /// weak, sending 6 tanks". Asked after every [`Self::think_observation`]. Everybody sees it,
@@ -233,6 +243,11 @@ impl CompetitorId {
         genome: &[f32],
     ) -> Box<dyn CompetitorBot> {
         with_bot!(self, Bot => Box::new(Bot::from_genome(player_id, team_id, difficulty, genome)))
+    }
+
+    /// See [`CompetitorBot::plans`].
+    pub fn plans(self) -> &'static [Plan] {
+        self.create(0, 0, BotDifficulty::Hard).plans()
     }
 
     /// Tunable constants of the bot; empty if it has not adopted any.

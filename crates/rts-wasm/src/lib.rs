@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use wasm_bindgen::prelude::*;
 
-use rts_ai::{BotDifficulty, BotManager, BotProfile};
+use rts_ai::{BotDifficulty, BotManager, BotProfile, ManagedBot};
 use rts_proto::{
     BugReportBundle, BugReportCheat, BugReportInitialSetup, BugReportSelectionEvent,
     BugReportSimCommand,
@@ -52,10 +52,42 @@ pub struct SimBridge {
 }
 
 fn bot_profile_ids(bots: &BotManager) -> Vec<String> {
-    bots.bots
-        .iter()
-        .map(|b| b.profile.id().to_string())
-        .collect()
+    bots.bots.iter().map(ManagedBot::spec).collect()
+}
+
+#[cfg(target_arch = "wasm32")]
+#[wasm_bindgen]
+extern "C" {
+    #[wasm_bindgen(js_namespace = Math, js_name = random)]
+    fn js_random() -> f64;
+}
+
+/// Gives each bot of a new match a plan: the one that its entry in `specs` names, such as
+/// `neon_high#air`, or else a random one. The map seed must not decide it, or players could learn
+/// what the bots do on a map. Outside a browser, bots without a named plan follow their first one.
+fn assign_plans(bots: &mut BotManager, specs: &[String]) {
+    for (i, bot) in bots.bots.iter_mut().enumerate() {
+        let named = !specs.is_empty() && bot.follow_spec(&specs[i % specs.len()]);
+        #[cfg(target_arch = "wasm32")]
+        if !named {
+            bot.draw_plan(js_random().to_bits());
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        let _ = named;
+    }
+}
+
+/// Repeats the plans of a recorded match. Bots of old records followed their first plan.
+fn restore_plans(bots: &mut BotManager, specs: &[String]) {
+    if !specs.is_empty() {
+        for (i, bot) in bots.bots.iter_mut().enumerate() {
+            bot.follow_spec(&specs[i % specs.len()]);
+        }
+    }
+}
+
+fn parse_bot_specs(bot_profiles_json: &str) -> Vec<String> {
+    serde_json::from_str(bot_profiles_json).unwrap_or_default()
 }
 
 /// Auto-selects the local player's starting Engineer at tick 0 on skirmish start (#22).
@@ -111,16 +143,14 @@ fn build_bots_for_world_and_setup(world: &World, setup: &BugReportInitialSetup) 
             (p.player_id, p.team_id, is_ai, profile)
         })
         .collect();
-    BotManager::for_world_players_with_profiles(
-        &slots,
-        BotDifficulty::from_u8(setup.ai_difficulty),
-        false,
-    )
+    let difficulty = BotDifficulty::from_u8(setup.ai_difficulty);
+    let mut bots = BotManager::for_world_players_with_profiles(&slots, difficulty, false);
+    restore_plans(&mut bots, &setup.bot_profiles);
+    bots
 }
 
 fn parse_bot_profiles_json(bot_profiles_json: &str) -> Vec<BotProfile> {
-    serde_json::from_str::<Vec<String>>(bot_profiles_json)
-        .unwrap_or_default()
+    parse_bot_specs(bot_profiles_json)
         .into_iter()
         .map(|id| BotProfile::from_id(id.trim()).unwrap_or_default())
         .collect()
@@ -369,7 +399,8 @@ impl SimBridge {
     /// controlling all AI slots (`player_id > 0`).
     pub fn new_skirmish(seed: u32, player_count: u8, team_count: u8) -> Self {
         let config = MatchConfig::symmetric(seed as u64, player_count, team_count);
-        let bots = build_skirmish_bots(&config);
+        let mut bots = build_skirmish_bots(&config);
+        assign_plans(&mut bots, &[]);
         let profiles = bot_profile_ids(&bots);
         let mut world = World::new_match(config);
         auto_select_starting_engineer(&mut world);
@@ -474,11 +505,12 @@ impl SimBridge {
         config.map = parse_map_id(map_id);
         config.layout = decode_layout(layout, &config);
         let difficulty = BotDifficulty::from_u8(ai_difficulty);
-        let bots = build_skirmish_bots_with_profiles_and_difficulty(
+        let mut bots = build_skirmish_bots_with_profiles_and_difficulty(
             &config,
             bot_profiles_json,
             difficulty,
         );
+        assign_plans(&mut bots, &parse_bot_specs(bot_profiles_json));
         let profiles = bot_profile_ids(&bots);
         let mut world = World::new_match(config);
         auto_select_starting_engineer(&mut world);
@@ -593,11 +625,12 @@ impl SimBridge {
         );
         config.map = parse_map_id(map_id);
         config.layout = decode_layout(layout, &config);
-        let bots = build_skirmish_bots_with_profiles_and_difficulty(
+        let mut bots = build_skirmish_bots_with_profiles_and_difficulty(
             &config,
             bot_profiles_json,
             BotDifficulty::from_u8(ai_difficulty),
         );
+        assign_plans(&mut bots, &parse_bot_specs(bot_profiles_json));
         self.begin_skirmish(config, bots, player_count, team_count, ai_difficulty);
     }
 
@@ -859,11 +892,12 @@ impl SimBridge {
                         setup.ai_difficulty,
                     );
                     config.map = setup.map;
-                    let bots = build_skirmish_bots_with_profiles_and_difficulty(
+                    let mut bots = build_skirmish_bots_with_profiles_and_difficulty(
                         &config,
                         &serde_json::to_string(&setup.bot_profiles).unwrap_or_default(),
                         BotDifficulty::from_u8(setup.ai_difficulty),
                     );
+                    restore_plans(&mut bots, &setup.bot_profiles);
                     self.begin_skirmish(
                         config,
                         bots,
@@ -1148,11 +1182,12 @@ impl SimBridge {
                     if cmd.arg0 >= 64.0 && cmd.arg1 >= 64.0 {
                         let (w, h) = (cmd.arg0.round() as u16, cmd.arg1.round() as u16);
                         let config = skirmish_config(seed as u64, players, teams, w, h, 1);
-                        let bots = build_skirmish_bots_with_profiles_and_difficulty(
+                        let mut bots = build_skirmish_bots_with_profiles_and_difficulty(
                             &config,
                             "[]",
                             BotDifficulty::Normal,
                         );
+                        assign_plans(&mut bots, &[]);
                         self.begin_skirmish(config, bots, players, teams, 1);
                     } else {
                         self.begin_default_skirmish(seed, players, teams);
@@ -1384,7 +1419,8 @@ impl SimBridge {
 
     fn begin_default_skirmish(&mut self, seed: u32, player_count: u8, team_count: u8) {
         let config = MatchConfig::symmetric(seed as u64, player_count, team_count);
-        let bots = build_skirmish_bots(&config);
+        let mut bots = build_skirmish_bots(&config);
+        assign_plans(&mut bots, &[]);
         self.begin_skirmish(config, bots, player_count, team_count, 1);
     }
 
@@ -1799,7 +1835,13 @@ mod tests {
         let parsed: serde_json::Value =
             serde_json::from_str(&cat_free).expect("valid catalog JSON");
         let entries = parsed.as_array().expect("catalog is JSON array");
-        let expected_ids = ["sonnet_high", "carbon_med", "neon_high", "helium_high", "opus_med"];
+        let expected_ids = [
+            "sonnet_high",
+            "carbon_med",
+            "neon_high",
+            "helium_high",
+            "opus_med",
+        ];
         assert_eq!(entries.len(), expected_ids.len());
         for expected_id in expected_ids {
             assert!(
@@ -2399,7 +2441,12 @@ mod tests {
             serde_json::from_str(&bridge.map_buildings_json()).expect("valid map_buildings JSON");
         assert_eq!(
             map_buildings.len(),
-            alpine.map_metadata.as_ref().unwrap().civilian_buildings.len()
+            alpine
+                .map_metadata
+                .as_ref()
+                .unwrap()
+                .civilian_buildings
+                .len()
         );
         assert!(!map_buildings.is_empty());
 

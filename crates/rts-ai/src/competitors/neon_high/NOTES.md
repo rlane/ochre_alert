@@ -1,5 +1,6 @@
 ## Module Map
 - `mod.rs` — public `Competitor` entrypoint; `EvolvableBot`, `CompetitorBot::{hear, think_observation, take_thought}`; dispatches `helis::micro_helis`
+- `plans.rs` — the plans `ambush` (the original play), `rush` and `air`; `rush.rs` — infantry squad of the latter two; `air.rs` — helicopter pack of `air`
 - `genes.rs` — 12-gene `Params` table (`genes!` macro) with Round 22 defaults (`hold_line_frac=0.50`, `strike_advantage=1.38`, `retreat_ratio=1.24`)
 - `genome.json` — shipped evolved genome file (defaults override changed genes; never hand-edit)
 - `geom.rs` — deterministic geometry, river-safe `best_dry_staging_ground`, `crate::geo`-backed `best_tank_ground` & stealth cover, HoldFire-discounted `local_power`, footprint build-site search

@@ -8,6 +8,8 @@ use rts_sim::types::{BuildingKind, MapPingKind, ProjectileKind, UnitKind, SIM_TI
 use crate::observe::{BotObservation, ObservedNoise};
 
 use super::genes::Params;
+use super::plans::Playbook;
+use super::rush::Rush;
 use super::geom::{axis_progress, clamp_map, dist_sq, lerp_pt, local_power, tank_centroid, Pt};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -62,6 +64,9 @@ pub struct RaidMission {
 
 #[derive(Debug, Clone, Default)]
 pub struct Memory {
+    /// The plan for this match. It never changes during one.
+    pub playbook: Playbook,
+    pub rush: Rush,
     pub home: Option<Pt>,
     pub enemy_base_guess: Pt,
     pub is_team_mode: bool,

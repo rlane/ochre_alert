@@ -16,6 +16,7 @@ pub struct Mind {
     opened: bool,
     last_mode: StrategyMode,
     raiding: bool,
+    rush_waves: u32,
     ally_pushing: bool,
 }
 
@@ -31,6 +32,7 @@ impl Mind {
             opened: false,
             last_mode: StrategyMode::Opening,
             raiding: false,
+            rush_waves: 0,
             ally_pushing: false,
         }
     }
@@ -84,6 +86,13 @@ impl Mind {
             }
         }
 
+        if mem.rush.waves > self.rush_waves {
+            let tag = if self.rush_waves == 0 { "infantry_rush" } else { "next_wave" };
+            self.rush_waves = mem.rush.waves;
+            let storming = mem.rush.storming.len();
+            shifts.push(Draft::new(tag, format!("wave {}: {storming} Infantry", mem.rush.waves)));
+        }
+
         let is_raiding = mem.raid.is_some() && !mem.raid_tank_ids.is_empty();
         if edge(&mut self.raiding, is_raiding) && is_raiding {
             shifts.push(Draft::new(
@@ -105,7 +114,7 @@ impl Mind {
 
         shifts.extend(events.into_iter().map(|e: FieldEvent| e.draft(&report)));
 
-        let attacking = mem.mode == StrategyMode::PincerAssault;
+        let attacking = mem.mode == StrategyMode::PincerAssault || !mem.rush.storming.is_empty();
         self.stream
             .update(&report, shifts, || report.moods(attacking));
     }
@@ -125,6 +134,16 @@ const LINES: Script = &[
         "Spotters in the trees, tanks rolling to midfield! Textbook territory control!",
         "Look at that forward line creeping up, folks! Pure tactical cinema!",
         "We own the high ground now, ladies and gentlemen! Let them walk into the trap!",
+    ]),
+    ("infantry_rush", &[
+        "The whole squad is over the line! It's an INFANTRY RUSH, folks!",
+        "No tanks, no problem! The infantry goes straight for the front door!",
+        "They are not waiting for the Factory! Boots on the ground, GO GO GO!",
+    ]),
+    ("next_wave", &[
+        "Fresh legs coming off the bench! Another infantry wave heads out!",
+        "And here comes the next line! They just keep coming, folks!",
+        "Substitution! New squad on the field, same bad intentions!",
     ]),
     ("factory_up", &[
         "The Factory is OPEN, folks! Cue the engine noises!",

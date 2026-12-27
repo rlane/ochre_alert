@@ -5,6 +5,7 @@ mod ab;
 mod drill;
 mod elo;
 mod evolve;
+mod plans;
 mod policy;
 mod runner;
 mod telemetry;
@@ -28,7 +29,7 @@ use crate::runner::{
     evaluate_head_to_head, parse_map, run_trace_match, EvalSuite, MatchMode, RunOptions,
 };
 
-const SPECS_HELP: &str = "Specs:\n  hof:prev1 | hof:prev2 | hof:boss | exp:flanker | exp:ambush | exp:rush | exp:urban | exp:greed | bot:<neon_high|carbon_med|helium_high|hydrogen_high|opus_med|sonnet_high>[@defaults|@<genome.json>]";
+const SPECS_HELP: &str = "Specs:\n  hof:prev1 | hof:prev2 | hof:boss | exp:flanker | exp:ambush | exp:rush | exp:urban | exp:greed | bot:<neon_high|carbon_med|helium_high|hydrogen_high|opus_med|sonnet_high>[@defaults|@<genome.json>][#<plan>]\n  Without #<plan>, a bot gets a plan drawn from the match seed.";
 
 #[derive(Debug, Parser)]
 #[command(
@@ -147,6 +148,20 @@ enum ArenaCommand {
         /// Exit with non-zero status if candidate regresses past `-z_threshold`
         #[arg(long, default_value_t = false)]
         fail_on_regression: bool,
+    },
+
+    /// Strength of each plan of a bot, and whether its plans really look different
+    Plans {
+        /// Bot spec
+        #[arg(long, value_name = "SPEC")]
+        a: String,
+
+        /// Comma-separated opponent specs
+        #[arg(long, value_name = "SPEC1,SPEC2,...", value_delimiter = ',', required = true)]
+        opponents: Vec<String>,
+
+        #[command(flatten)]
+        run: CommonRunArgs,
     },
 
     /// Fast, free micro-scenario drills (3-min opening speed, 10v10 tank concave, urban skirmish)
@@ -470,6 +485,16 @@ fn main() {
                     t0.elapsed().as_secs_f32()
                 );
             }
+        }
+        ArenaCommand::Plans { a, opponents, run } => {
+            let bot = BotSpec::parse(&a).unwrap_or_else(|e| panic!("{e}"));
+            let opponents: Vec<BotSpec> = opponents
+                .iter()
+                .map(|s| BotSpec::parse(s.trim()).unwrap_or_else(|e| panic!("{e}")))
+                .collect();
+            let report = plans::run(&bot, &opponents, &run.to_run_options());
+            println!("{}", report.unwrap_or_else(|e| panic!("{e}")));
+            println!("Elapsed wall time: {:.2}s", t0.elapsed().as_secs_f32());
         }
         ArenaCommand::Drill { a, b, scenario } => {
             let spec_a = BotSpec::parse(&a).unwrap_or_else(|e| panic!("{e}"));
