@@ -1,0 +1,239 @@
+{
+  "bot": "helium_high",
+  "round": 27,
+  "fingerprint": 920421445750361907,
+  "search": {
+    "generation": 4,
+    "population": [
+      {
+        "genome": [
+          0.3243612,
+          0.5135135,
+          0.40410137,
+          0.756901,
+          0.7324775,
+          0.5265082,
+          0.7033305,
+          0.4859488
+        ],
+        "total": 28.717556,
+        "games": 108
+      },
+      {
+        "genome": [
+          0.3243612,
+          0.21382016,
+          0.62047994,
+          1.0,
+          0.8114814,
+          0.67454094,
+          0.36779603,
+          0.15739605
+        ],
+        "total": 9.578754,
+        "games": 36
+      },
+      {
+        "genome": [
+          0.3243612,
+          0.5135135,
+          0.4375,
+          0.7975226,
+          0.7324775,
+          0.69005775,
+          0.35714287,
+          0.22222222
+        ],
+        "total": 37.97847,
+        "games": 144
+      },
+      {
+        "genome": [
+          0.3243612,
+          0.21382016,
+          0.6045555,
+          0.9170178,
+          0.7324775,
+          0.5265082,
+          0.8131845,
+          0.38482672
+        ],
+        "total": 8.922989,
+        "games": 36
+      }
+    ],
+    "rng": 8587225365682975177
+  },
+  "finalists": [
+    {
+      "round": 27,
+      "epoch": 1,
+      "genes": {
+        "artillery_min_value": {
+          "default": 750.0,
+          "value": 1106.0309
+        },
+        "attack_power_ratio": {
+          "default": 1.25,
+          "value": 1.2233
+        },
+        "flank_share": {
+          "default": 0.3,
+          "value": 0.3662
+        },
+        "heli_tech_supply": {
+          "default": 24.0,
+          "value": 34.0
+        },
+        "inf_target_cap": {
+          "default": 7.0,
+          "value": 8.0
+        },
+        "min_attack_tanks": {
+          "default": 7.0,
+          "value": 10.0
+        },
+        "tank_dock_hp": {
+          "default": 0.44,
+          "value": 0.44
+        },
+        "tank_reverse_hp": {
+          "default": 0.66,
+          "value": 0.57
+        }
+      }
+    },
+    {
+      "round": 27,
+      "epoch": 1,
+      "genes": {
+        "artillery_min_value": {
+          "default": 750.0,
+          "value": 662.4847
+        },
+        "attack_power_ratio": {
+          "default": 1.25,
+          "value": 1.3964
+        },
+        "flank_share": {
+          "default": 0.3,
+          "value": 0.4057
+        },
+        "heli_tech_supply": {
+          "default": 24.0,
+          "value": 24.0
+        },
+        "inf_target_cap": {
+          "default": 7.0,
+          "value": 9.0
+        },
+        "min_attack_tanks": {
+          "default": 7.0,
+          "value": 12.0
+        },
+        "tank_dock_hp": {
+          "default": 0.44,
+          "value": 0.3291
+        },
+        "tank_reverse_hp": {
+          "default": 0.66,
+          "value": 0.57
+        }
+      }
+    },
+    {
+      "round": 27,
+      "epoch": 1,
+      "genes": {
+        "artillery_min_value": {
+          "default": 750.0,
+          "value": 750.0
+        },
+        "attack_power_ratio": {
+          "default": 1.25,
+          "value": 1.25
+        },
+        "flank_share": {
+          "default": 0.3,
+          "value": 0.3662
+        },
+        "heli_tech_supply": {
+          "default": 24.0,
+          "value": 24.0
+        },
+        "inf_target_cap": {
+          "default": 7.0,
+          "value": 10.0
+        },
+        "min_attack_tanks": {
+          "default": 7.0,
+          "value": 10.0
+        },
+        "tank_dock_hp": {
+          "default": 0.44,
+          "value": 0.44
+        },
+        "tank_reverse_hp": {
+          "default": 0.66,
+          "value": 0.57
+        }
+      }
+    },
+    {
+      "round": 27,
+      "epoch": 1,
+      "genes": {
+        "artillery_min_value": {
+          "default": 750.0,
+          "value": 969.5161
+        },
+        "attack_power_ratio": {
+          "default": 1.25,
+          "value": 1.3836
+        },
+        "flank_share": {
+          "default": 0.3,
+          "value": 0.3662
+        },
+        "heli_tech_supply": {
+          "default": 24.0,
+          "value": 37.0
+        },
+        "inf_target_cap": {
+          "default": 7.0,
+          "value": 8.0
+        },
+        "min_attack_tanks": {
+          "default": 7.0,
+          "value": 11.0
+        },
+        "tank_dock_hp": {
+          "default": 0.44,
+          "value": 0.3291
+        },
+        "tank_reverse_hp": {
+          "default": 0.66,
+          "value": 0.57
+        }
+      }
+    }
+  ],
+  "gate": {
+    "shipped": 0.23779766,
+    "candidate": 0.2661852,
+    "standard_error": 0.020617805,
+    "games": 288,
+    "mode_1v1": {
+      "shipped": 0.2126707,
+      "candidate": 0.2503295,
+      "standard_error": 0.029538244,
+      "games": 144
+    },
+    "mode_2v2": {
+      "shipped": 0.26292473,
+      "candidate": 0.28204092,
+      "standard_error": 0.028855057,
+      "games": 144
+    }
+  }
+}

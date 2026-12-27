@@ -1,0 +1,9 @@
+opus_med R27: ACCEPTED  45.0% -> 48.5% (+3.4 +/- 2.3, 288 gate games each)
+  Modes: 1v1 50.1% -> 53.3% (+3.2 +/- 3.7, 144g) | 2v2 40.0% -> 43.7% (+3.7 +/- 2.7, 144g)
+  give_up 0.55 (unchanged) | prior_margin 1.942 (unchanged)
+  team_power_scale 1.916 -> 1.469 | retreat_ratio 1.571 (unchanged)
+  picket_lead 30 -> 24.615 | storm_odds 0.6 (unchanged)
+  dock_hp 0.752 (unchanged) | press_margin 1.242 -> 2.302
+  team_parity_sec 761.556 -> 740.795 | hold_sec 1450 -> 1310.037
+  team_hold_sec 1150 (unchanged) | strike_edge 25 (unchanged)
+  At range limit: storm_odds

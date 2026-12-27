@@ -1,0 +1,7 @@
+helium_high R27: ACCEPTED  23.8% -> 26.6% (+2.8 +/- 2.1, 288 gate games each)
+  Modes: 1v1 21.3% -> 25.0% (+3.8 +/- 3.0, 144g) | 2v2 26.3% -> 28.2% (+1.9 +/- 2.9, 144g)
+  tank_reverse_hp 0.66 -> 0.57 | tank_dock_hp 0.44 (unchanged)
+  attack_power_ratio 1.25 -> 1.223 | min_attack_tanks 7 -> 10
+  flank_share 0.3 -> 0.366 | inf_target_cap 7 -> 8
+  heli_tech_supply 24 -> 34 | artillery_min_value 750 -> 1106.031
+  At range limit: none

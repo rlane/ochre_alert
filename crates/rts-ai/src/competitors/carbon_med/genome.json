@@ -1,45 +1,46 @@
 {
-  "round": 17,
+  "round": 27,
+  "epoch": 1,
   "genes": {
     "combat_dock_hp": {
-      "default": 0.46,
-      "value": 0.62
+      "default": 0.56,
+      "value": 0.5304
+    },
+    "field_engineer_cap": {
+      "default": 4.0,
+      "value": 4.0
     },
     "infantry_screen_cap": {
       "default": 8.0,
-      "value": 14.0
-    },
-    "max_field_engineers": {
-      "default": 4.0,
-      "value": 6.0
+      "value": 9.0
     },
     "midfield_hold_frac": {
-      "default": 0.19,
-      "value": 0.2144
+      "default": 0.18,
+      "value": 0.1459
     },
     "regroup_ticks": {
-      "default": 260.0,
-      "value": 205.0
+      "default": 240.0,
+      "value": 240.0
     },
     "retreat_power_ratio": {
-      "default": 1.04,
-      "value": 1.0872
+      "default": 1.02,
+      "value": 1.02
     },
     "wave_keep_frac": {
-      "default": 0.62,
-      "value": 0.5541
+      "default": 0.6,
+      "value": 0.6
     },
     "wave_min_tanks": {
-      "default": 6.0,
-      "value": 12.0
+      "default": 10.0,
+      "value": 7.0
     },
     "wave_power_lead": {
-      "default": 5.0,
-      "value": 0.0
+      "default": 9.0,
+      "value": 6.0
     },
     "wounded_kite_hp": {
-      "default": 0.48,
-      "value": 0.65
+      "default": 0.52,
+      "value": 0.529
     }
   }
 }

@@ -1,0 +1,315 @@
+{
+  "bot": "neon_high",
+  "round": 27,
+  "fingerprint": 6093000206192851700,
+  "search": {
+    "generation": 4,
+    "population": [
+      {
+        "genome": [
+          0.38888884,
+          0.5,
+          0.36923078,
+          0.091657355,
+          0.33049673,
+          0.49411768,
+          0.6333333,
+          0.9642167,
+          0.375,
+          0.90434885,
+          0.955345,
+          0.36295936
+        ],
+        "total": 75.42955,
+        "games": 108
+      },
+      {
+        "genome": [
+          0.60627407,
+          0.18917492,
+          0.36923078,
+          0.50606614,
+          0.32506728,
+          0.59343624,
+          0.6333333,
+          0.55,
+          0.18591525,
+          0.47500002,
+          0.29902405,
+          0.29166666
+        ],
+        "total": 74.18989,
+        "games": 108
+      },
+      {
+        "genome": [
+          0.60627407,
+          0.5,
+          0.23417768,
+          0.0,
+          0.33049673,
+          0.57030386,
+          0.8607479,
+          1.0,
+          0.375,
+          0.6948434,
+          0.955345,
+          0.29166666
+        ],
+        "total": 23.07401,
+        "games": 36
+      },
+      {
+        "genome": [
+          0.51359314,
+          0.22527015,
+          0.36923078,
+          0.4298572,
+          0.32506728,
+          0.59343624,
+          0.72272956,
+          0.55,
+          0.18591525,
+          0.47500002,
+          0.29902405,
+          0.29166666
+        ],
+        "total": 22.998413,
+        "games": 36
+      }
+    ],
+    "rng": 10032721111066296037
+  },
+  "finalists": [
+    {
+      "round": 27,
+      "genes": {
+        "arty_min_value": {
+          "default": 950.0,
+          "value": 1035.5513
+        },
+        "creep_step_pct": {
+          "default": 5.0,
+          "value": 5.0
+        },
+        "dock_hp_frac": {
+          "default": 0.44,
+          "value": 0.6117
+        },
+        "flank_angle": {
+          "default": 0.62,
+          "value": 0.62
+        },
+        "flank_share": {
+          "default": 0.36,
+          "value": 0.1818
+        },
+        "hold_line_frac": {
+          "default": 0.5,
+          "value": 0.5
+        },
+        "inf_screen_target": {
+          "default": 8.0,
+          "value": 8.0
+        },
+        "raid_min_tanks": {
+          "default": 7.0,
+          "value": 19.0
+        },
+        "retreat_ratio": {
+          "default": 1.24,
+          "value": 1.1233
+        },
+        "spotter_lead": {
+          "default": 25.0,
+          "value": 33.2843
+        },
+        "standoff_dist": {
+          "default": 39.5,
+          "value": 39.5
+        },
+        "strike_advantage": {
+          "default": 1.38,
+          "value": 1.38
+        }
+      }
+    },
+    {
+      "round": 27,
+      "genes": {
+        "arty_min_value": {
+          "default": 950.0,
+          "value": 950.0
+        },
+        "creep_step_pct": {
+          "default": 5.0,
+          "value": 2.0
+        },
+        "dock_hp_frac": {
+          "default": 0.44,
+          "value": 0.44
+        },
+        "flank_angle": {
+          "default": 0.62,
+          "value": 0.7044
+        },
+        "flank_share": {
+          "default": 0.36,
+          "value": 0.1788
+        },
+        "hold_line_frac": {
+          "default": 0.5,
+          "value": 0.5783
+        },
+        "inf_screen_target": {
+          "default": 8.0,
+          "value": 6.0
+        },
+        "raid_min_tanks": {
+          "default": 7.0,
+          "value": 9.0
+        },
+        "retreat_ratio": {
+          "default": 1.24,
+          "value": 1.4549
+        },
+        "spotter_lead": {
+          "default": 25.0,
+          "value": 25.0
+        },
+        "standoff_dist": {
+          "default": 39.5,
+          "value": 39.5
+        },
+        "strike_advantage": {
+          "default": 1.38,
+          "value": 1.38
+        }
+      }
+    },
+    {
+      "round": 27,
+      "genes": {
+        "arty_min_value": {
+          "default": 950.0,
+          "value": 950.0
+        },
+        "creep_step_pct": {
+          "default": 5.0,
+          "value": 5.0
+        },
+        "dock_hp_frac": {
+          "default": 0.44,
+          "value": 0.5279
+        },
+        "flank_angle": {
+          "default": 0.62,
+          "value": 0.6848
+        },
+        "flank_share": {
+          "default": 0.36,
+          "value": 0.1818
+        },
+        "hold_line_frac": {
+          "default": 0.5,
+          "value": 0.5783
+        },
+        "inf_screen_target": {
+          "default": 8.0,
+          "value": 8.0
+        },
+        "raid_min_tanks": {
+          "default": 7.0,
+          "value": 19.0
+        },
+        "retreat_ratio": {
+          "default": 1.24,
+          "value": 1.05
+        },
+        "spotter_lead": {
+          "default": 25.0,
+          "value": 34.0
+        },
+        "standoff_dist": {
+          "default": 39.5,
+          "value": 42.9112
+        },
+        "strike_advantage": {
+          "default": 1.38,
+          "value": 1.2044
+        }
+      }
+    },
+    {
+      "round": 27,
+      "genes": {
+        "arty_min_value": {
+          "default": 950.0,
+          "value": 950.0
+        },
+        "creep_step_pct": {
+          "default": 5.0,
+          "value": 2.0
+        },
+        "dock_hp_frac": {
+          "default": 0.44,
+          "value": 0.44
+        },
+        "flank_angle": {
+          "default": 0.62,
+          "value": 0.7044
+        },
+        "flank_share": {
+          "default": 0.36,
+          "value": 0.1788
+        },
+        "hold_line_frac": {
+          "default": 0.5,
+          "value": 0.5449
+        },
+        "inf_screen_target": {
+          "default": 8.0,
+          "value": 6.0
+        },
+        "raid_min_tanks": {
+          "default": 7.0,
+          "value": 9.0
+        },
+        "retreat_ratio": {
+          "default": 1.24,
+          "value": 1.3939
+        },
+        "spotter_lead": {
+          "default": 25.0,
+          "value": 25.0
+        },
+        "standoff_dist": {
+          "default": 39.5,
+          "value": 40.8409
+        },
+        "strike_advantage": {
+          "default": 1.38,
+          "value": 1.38
+        }
+      }
+    }
+  ],
+  "gate": {
+    "shipped": 0.6733437,
+    "candidate": 0.68317705,
+    "standard_error": 0.02615773,
+    "games": 288,
+    "mode_1v1": {
+      "shipped": 0.67424506,
+      "candidate": 0.64519286,
+      "standard_error": 0.04135219,
+      "games": 144
+    },
+    "mode_2v2": {
+      "shipped": 0.6724425,
+      "candidate": 0.7211609,
+      "standard_error": 0.031864263,
+      "games": 144
+    }
+  }
+}

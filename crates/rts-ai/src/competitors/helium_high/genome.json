@@ -1,5 +1,38 @@
 {
-  "round": 0,
+  "round": 27,
   "epoch": 1,
-  "genes": {}
+  "genes": {
+    "artillery_min_value": {
+      "default": 750.0,
+      "value": 1106.0309
+    },
+    "attack_power_ratio": {
+      "default": 1.25,
+      "value": 1.2233
+    },
+    "flank_share": {
+      "default": 0.3,
+      "value": 0.3662
+    },
+    "heli_tech_supply": {
+      "default": 24.0,
+      "value": 34.0
+    },
+    "inf_target_cap": {
+      "default": 7.0,
+      "value": 8.0
+    },
+    "min_attack_tanks": {
+      "default": 7.0,
+      "value": 10.0
+    },
+    "tank_dock_hp": {
+      "default": 0.44,
+      "value": 0.44
+    },
+    "tank_reverse_hp": {
+      "default": 0.66,
+      "value": 0.57
+    }
+  }
 }
