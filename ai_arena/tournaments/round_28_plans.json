@@ -1,0 +1,197 @@
+{
+ "round": 28,
+ "ranking": [
+  "opus_med",
+  "neon_high",
+  "carbon_med",
+  "sonnet_high",
+  "helium_high"
+ ],
+ "bots": {
+  "sonnet_high": {
+   "league": 45.0002555,
+   "strength": 55.755667,
+   "worst": "line",
+   "missing": 0,
+   "bot": "sonnet_high",
+   "plans": [
+    {
+     "name": "line",
+     "summary": "Factory, a patient tank line with hidden spotters, one late great strike",
+     "games": 288,
+     "score": 0.34244844,
+     "standard_error": 0.023998328,
+     "closest": "thicket",
+     "is_different": true
+    },
+    {
+     "name": "storm",
+     "summary": "A mob of rifles at your door within minutes; tanks and smoke if it drags on",
+     "games": 288,
+     "score": 0.5702584,
+     "standard_error": 0.036301892,
+     "closest": "thicket",
+     "is_different": true
+    },
+    {
+     "name": "thicket",
+     "summary": "Barracks upon barracks: ambushes at your derricks, then a flood of bazookas",
+     "games": 288,
+     "score": 0.5456437,
+     "standard_error": 0.03516296,
+     "closest": "storm",
+     "is_different": true
+    }
+   ],
+   "different": 3
+  },
+  "opus_med": {
+   "league": 51.6377515,
+   "strength": 58.786680000000004,
+   "worst": "gunline",
+   "missing": 0,
+   "bot": "opus_med",
+   "plans": [
+    {
+     "name": "gunline",
+     "summary": "Tanks wait behind hidden lookouts, then attack in one superior wave",
+     "games": 288,
+     "score": 0.44488823,
+     "standard_error": 0.027031194,
+     "closest": "airstrike",
+     "is_different": true
+    },
+    {
+     "name": "siege",
+     "summary": "Mass infantry digs trenches around the enemy base early, then storms it",
+     "games": 288,
+     "score": 0.8731027,
+     "standard_error": 0.01984661,
+     "closest": "airstrike",
+     "is_different": true
+    },
+    {
+     "name": "airstrike",
+     "summary": "Helipad first: helicopters hunt engineers from minute one, infantry follows",
+     "games": 288,
+     "score": 0.59390026,
+     "standard_error": 0.031830683,
+     "closest": "siege",
+     "is_different": true
+    }
+   ],
+   "different": 3
+  },
+  "carbon_med": {
+   "league": 46.095047750000006,
+   "strength": 52.9176415,
+   "worst": "skybaron",
+   "missing": 0,
+   "bot": "carbon_med",
+   "plans": [
+    {
+     "name": "ledger",
+     "summary": "Fast Factory, hidden spotters on a midfield line, and a massed combined-arms wave",
+     "games": 288,
+     "score": 0.4874401,
+     "standard_error": 0.031438593,
+     "closest": "foreclose",
+     "is_different": true
+    },
+    {
+     "name": "foreclose",
+     "summary": "Flank raiders and the very first tanks sweep wide to seize enemy derricks and engineers",
+     "games": 288,
+     "score": 0.5023964,
+     "standard_error": 0.030870663,
+     "closest": "ledger",
+     "is_different": true
+    },
+    {
+     "name": "skybaron",
+     "summary": "Helipad before Factory: gunship packs and airlifted crews claim the field from above",
+     "games": 288,
+     "score": 0.39272454,
+     "standard_error": 0.02802951,
+     "closest": "ledger",
+     "is_different": true
+    }
+   ],
+   "different": 3
+  },
+  "neon_high": {
+   "league": 50.65945000000001,
+   "strength": 50.89132,
+   "worst": "air",
+   "missing": 0,
+   "bot": "neon_high",
+   "plans": [
+    {
+     "name": "ambush",
+     "summary": "Fast Factory, then a creeping tank line and a late pincer attack",
+     "games": 288,
+     "score": 0.5822796,
+     "standard_error": 0.030300783,
+     "closest": "air",
+     "is_different": true
+    },
+    {
+     "name": "rush",
+     "summary": "Infantry storms the base before tanks are out; its own tanks follow late",
+     "games": 288,
+     "score": 0.78445405,
+     "standard_error": 0.027002098,
+     "closest": "air",
+     "is_different": true
+    },
+    {
+     "name": "air",
+     "summary": "Early Helipad: gunships raid enemy engineers and flanks, then tanks and air close",
+     "games": 288,
+     "score": 0.5042758,
+     "standard_error": 0.034142572,
+     "closest": "ambush",
+     "is_different": true
+    }
+   ],
+   "different": 3
+  },
+  "helium_high": {
+   "league": 13.57402395,
+   "strength": 23.675825500000002,
+   "worst": "air_cav",
+   "missing": 0,
+   "bot": "helium_high",
+   "plans": [
+    {
+     "name": "iron_line",
+     "summary": "Barracks into fast Factory, stealth spotters, and a combined-arms tank line",
+     "games": 288,
+     "score": 0.2659911,
+     "standard_error": 0.027485814,
+     "closest": "air_cav",
+     "is_different": true
+    },
+    {
+     "name": "air_cav",
+     "summary": "Helipad first for early engineer raids, airborne drops, and helicopter wolfpacks",
+     "games": 288,
+     "score": 0.034722224,
+     "standard_error": 0.012709762,
+     "closest": "oil_raids",
+     "is_different": true
+    },
+    {
+     "name": "oil_raids",
+     "summary": "Mass engineers and split flank packs raid oil derricks with no main front line",
+     "games": 288,
+     "score": 0.1857951,
+     "standard_error": 0.025779502,
+     "closest": "air_cav",
+     "is_different": true
+    }
+   ],
+   "different": 3
+  }
+ }
+}
