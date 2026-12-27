@@ -1,21 +1,47 @@
 # sonnet_high — Persistent Engineering Notes
 
 ## Module Map
-- `mod.rs` — entrypoint and think order; picks the 1v1 or team tuning on the first observation
+- `mod.rs` — entrypoint and think order by plan; picks the 1v1 or team tuning on the first observation
+- `plans.rs` — the three game plans `line`, `storm`, `thicket`; `Playbook`, `PLANS`
+- `storm.rs` — building plan and training of `storm` and `thicket`, and `storm`'s army; `wanted`, `attack_spend`, `run_storm`
+- `assault.rs` — their attack: wave launch, Bazooka micro, smoke, Derrick ambush; `assault`, `judge`, `rifles`, `run_thicket`
 - `genes.rs` — 12 tuned genes (the cap) plus fixed constants; `Params::solo` is the 1v1 set
-  (holding line `SOLO_FORWARD`; the `forward_hold` gene is now team-only)
 - `intel.rs` — FoW memory, rush alarm; `update`, `enemy_anchor`
 - `orders.rs` — APM-aware command queue and order memory; `stale`, `flush`, `dist`
 - `scout.rs` — frontier sweep and base observers; `run`, `observe`, `pick`
-- `economy.rs` — building plan and savings; `wanted_building`, `reserve`, `base_pressure`
+- `economy.rs` — `line` building plan and savings; `wanted_building`, `reserve`, `base_pressure`
 - `siting.rs` — build placement; `find_site`, `find_any_site`, `site_is_clear`
-- `production.rs` — training budget; `production`, `muster`, `train_tanks`, `train_at_barracks`
-- `engineers.rs` — Engineer jobs; `engineers`, `assign_job`, `drive_builder`, `derrick_targets`
+- `production.rs` — `line` training budget; `production`, `muster`, `train_tanks`, `train_at_barracks`
+- `engineers.rs` — Engineer jobs (all plans); `engineers`, `assign_job`, `derrick_targets`
 - `picket.rs` — `HoldFire` spotters ahead of the holding line; `pickets`, `post`, `cover_near`
-- `army.rs` — reserve post (`rally`), strike, retreat; `run`, `decide`, `objective`
-- `micro.rs` — per-unit combat (rifles dig in against Helis), waiting Tanks form a line facing the enemy; `control`, `tank`, `sidestep`
-- `support.rs` — Tank dock repair (reverses out of enemy reach first) and artillery; `docking`, `artillery`
-- `thoughts.rs` — what the bot says about its strategy (reads state only); `Mind::reflect`, `LINES`
+- `army.rs` — `line` reserve post, strike, retreat; `Army` state for every plan; `run`, `decide`, `objective`
+- `micro.rs` — per-unit combat; waiting Tanks form a line; `control`, `tank`, `sidestep`
+- `support.rs` — Tank dock repair and artillery (all plans); `docking`, `artillery`
+- `thoughts.rs` — spoken lines; `Mind::follow` gives the plan away, `reflect`, `LINES`
+
+## Round 28: three plans (`final-check`, 64 games each vs prev1 + neon_high, 1v1 + 2v2)
+`line` 33% (identical orders to before) · `storm` 81% · `thicket` 46%.
+- `storm`: 13 rifles (14 in 2v2) leave at once and burn production with Bazookas from 30 tiles;
+  Factory, Tanks and smoke only if the game lasts. Beats neon 90%+; weakest in 2v2 vs `opus_med` (2-14%).
+- `thicket`: 2-3 Barracks, no Factory before 2600 cr, a 5-rifle ambush by their Derrick, then 40
+  rifles that dig in under Tank fire. 1v1: opus 81%, carbon 25% (at a mob of 26).
+
+| Learned this round | |
+| :--- | :--- |
+| Early rifle mass is by far the strongest thing tried | mob 7 -> 13: opus 2% -> 50% |
+| Rifles must shoot buildings, not walk up to dug-in Infantry | carbon 50 -> 69% |
+| 2v2 `storm` needs the bigger mob and screen before the Factory | prev1 38 -> 88% |
+| `thicket` mob 26 is stronger (~66%) but a lookalike of `storm` | 40 -> 46%, distinct |
+| Helicopters lose to the Infantry every bot fields | 4 designs, all 3-53% |
+
+Air designs rejected: gunships only; line + 2-3 raiding gunships (27-29%, Factory 100 s late);
+Helipad-first pack of 12 (10/23/53% vs opus/carbon/prev1); two-Helicopter rifle drop behind their
+base (3/23/44%: squads of 6 die piecemeal). Tank push at 240 s behind smoke: 0 of 32.
+
+## Plan ideas not built
+- Siege: dug-in rifles and artillery creeping up to their houses.
+- Oil war: rifle squads on every Derrick, no front line, Tanks late.
+- Air drop again, only as a second stage of a rifle plan that has already drawn their army out.
 
 ## History (R17-R21, `mini` 64 games)
 - R17: waiting Tanks in a `FormationMove` line facing the enemy was the big win (1v1 16% -> 42%);
@@ -30,58 +56,17 @@ Shipped: attack only after 14 watched Tank kills (1v1 and team; hidden Tanks mad
 wrong), `genome_epoch` 1, engage range capped at 48. Rejected: 11-tile reverse when leaving a gun
 fight, 2 team Engineers, team `forward_hold` 0.28/0.38, `TEAM_SCREEN` 9, `strike_infantry` 10.
 
-## Round 23 (2v2; paired `ab`, `screen` = 16 games per cell, four opponents = 64)
-Trace (seed 101 vs boss): no attacks at all; the reserve holds midfield and bleeds from 10 Tanks
-to 4 under spotter fire (boss 36k spotter damage, ours 14k). 65% of hits land on flank or rear.
-| Tried | Result vs baseline |
-| :--- | :--- |
-| **Shipped:** both bots' Tanks count for going forward (floor `2 * HOLD_TANKS`) | +3.2 ±3.5; second suite +1.6 ±3.2 |
-| Same with floor 12 | -2.2 ±4.3 |
-| Fall back near both bases when losing Tanks or out-numbered (share 0.3) | -6.6 ±2.9 (0.18 also worse) |
-| 2 Engineers per bot, always / only before the Factory | -5.3 ±5.4 / -5.1 ±5.3 |
-| Team `engage_range` 48 | -1.5 ±4.2 |
+## Older line findings (R23-R27)
+- Shipped: both bots' Tanks count for going forward; screen grows per enemy Helicopter; Tanks due
+  for repair reverse first; under 55% hp they fall behind healthier ones; `FACTORY_SCREEN` 8.
+- Rejected: fall-back on losses, more team Engineers, Engineer death memory, early joint strike,
+  no pickets, Tanks always before the screen, other `TEAM_SCREEN` / `forward_hold` values.
+- Attack only after 14 watched Tank kills (hidden Tanks made "few left" wrong).
 
-The fall-back drives Tanks home with their backs turned and gives up forward territory.
-
-## Rounds 24-25 (paired `ab`; shipped)
-- Screen grows per enemy Helicopter met; team post moves in 10-tile steps so Tanks reverse.
-- Due for repair with an enemy Tank within 34: reverse instead of docking; Engineers auto-repair;
-  Tanks below 55% back behind healthier ones (2v2 13% -> 31%, 1v1 +8).
-- Rejected: fall-back on losses, early joint strike, `TEAM_SCREEN` 3/9, team `forward_hold`
-  0.38/0.52, pull-back below 70%, 2 team Engineers, ignoring lone enemy Engineers.
-
-## Round 26 (paired `ab --suite screen`, against `f28bd84`)
-Trace vs `hof:prev2`: ahead 15 Tanks to 6 at t=480, then gunships killed them all by t=800.
-| Shipped (both depend on having met a Helicopter) | Result |
-| :--- | :--- |
-| Screen +8 Infantry per Heli, max +32 (was 3 / 12); dig in against Helis at 34t | 1v1 prev2 23% -> 45% |
-| Rifles march with 1v1 strikes, all but a home guard of 6 | prev2 +3 (noise) |
-
-Together 1v1: prev2 23 -> 46, flanker 33 -> 41, ambush 36 -> 49. 2v2: prev2 30 -> 46, flanker -4,
-ambush +1. `neon_high` games are identical (no Helipad seen), so prev1 / boss are unaffected.
-Rejected (1v1 vs prev2): attack on 12+ Tanks at 2:1 without watched kills (-6); Infantry before
-Tanks (-7); attack when supply-capped with a bank (-6); late press on 22 Tanks + 20 rifles (-3);
-large army holds at 0.46 (0).
-
-## Round 27 (2v2; paired `ab` vs hof:prev1 + prev2, 32 games, baseline 44.8%)
-Shipped only a safety net: under a rush, at most `FACTORY_SCREEN` (8) own Infantry, then save for
-the Factory. The rush alarm never fired in 64 test games, so its effect is unmeasured (0.0).
-| Rejected | Delta |
-| :--- | :--- |
-| Engineer death memory (no Derrick run / salvage past 1-2 fresh deaths) | -7.6 / -4.8 ±5 |
-| Same plus always 3 Engineers per bot | -9.2 ±7 |
-| Early raid on enemy Engineers, 1 Infantry per bot | -7.1 ±6 |
-| One sweeper per bot, observers from one bot only | -15.6 ±7 |
-| No team pickets | -15.3 ±9 |
-| Tanks always before the screen | -9.8 ±5 |
-| `TEAM_SCREEN` 4 / 9 | -11 / -10 |
-| Second Factory at 1200 cr with 2 Tanks | +0.2 (almost never differs) |
-
-## Next (Round 28)
-- Engineers still walk one by one into unseen guns (seed 111 of `screen` vs prev1: ~40 deaths on
-  one path). The death memory halved that but lost games: perhaps it gives up Derricks too readily.
-- 2v2 Tanks block each other far more than the champion's (LOF 21% vs 11%): try line spacing.
-- 1v1 vs prev1 is 13% on `screen`: trace a loss.
+## Next (Round 29)
+- `line` is now the worst plan (2v2 20%), and the league score counts the worst plan: improve it.
+- `storm` / `thicket` in 2v2 vs `opus_med`; `thicket` vs `carbon_med`.
+- The attacking plans' numbers (`FIRST_MOB`, the `thicket` mob) are constants: gene candidates.
 
 ## Older findings (R6-R16)
 - Flank sweepers replaced without limit cost ~50 Infantry a game; now 3 losses with growing delay.

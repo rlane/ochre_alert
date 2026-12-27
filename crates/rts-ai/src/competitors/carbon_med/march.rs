@@ -8,6 +8,7 @@ use crate::observe::{BotObservation, ObservedUnit};
 use super::memory::TacticalMemory;
 use super::orders::PrioritizedCmd;
 use super::placement::team_role_info;
+use super::plans::Playbook;
 use super::recon::{clamp_map, dist_sq, has_teammate, opp_base, pick_ground_combat_target, step_clamped, unit_group_centroid, vanguard_tank_centroid};
 
 /// Splits a flanking detachment across an unguarded alternate bridge when the primary crossing is contested.
@@ -115,10 +116,11 @@ pub fn march_attack_tanks(obs: &BotObservation<'_>, mem: &TacticalMemory, tanks:
     let d_tank_obj = dist_sq(tcx, tcz, raw_tx, raw_tz).sqrt();
     let ally_lagging = ally_fwd.len() >= 4 && (ally_fwd.iter().map(|a| dist_sq(a.x, a.z, raw_tx, raw_tz).sqrt()).sum::<f32>() / ally_fwd.len() as f32) > d_tank_obj + 19.0;
     let column_split = reinforcing_ids.len() >= 2 && reinforcing_ids.len() * 4 >= vanguard_ids.len() + reinforcing_ids.len();
+    let skip_inf_leash = mem.playbook == Playbook::Foreclose && vis_fort < 4;
     let (tx, tz) = if !overwhelming_push && !enemy_in_engagement && d_tank_obj > 50.0 && (column_split || ally_lagging) {
         let (lx, lz) = step_clamped(obs, tcx, tcz, raw_tx - tcx, raw_tz - tcz, 1.0, 6.5, 5.0);
         obs.find_nearest_fair_passable(UnitKind::Tank, lx, lz, 8)
-    } else if !overwhelming_push && !enemy_in_engagement && d_tank_obj > 36.0 && lead_inf_d.is_some_and(|di| di > d_tank_obj + 1.5) {
+    } else if !skip_inf_leash && !overwhelming_push && !enemy_in_engagement && d_tank_obj > 36.0 && lead_inf_d.is_some_and(|di| di > d_tank_obj + 1.5) {
         let di = lead_inf_d.unwrap();
         let (lx, lz) = step_clamped(obs, tcx, tcz, raw_tx - tcx, raw_tz - tcz, 1.0, (d_tank_obj - (di - 4.5)).clamp(2.0, 8.5), 5.0);
         obs.find_nearest_fair_passable(UnitKind::Tank, lx, lz, 8)

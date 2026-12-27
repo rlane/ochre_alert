@@ -6,6 +6,8 @@ use rts_sim::vars::defaults;
 use super::geom::*;
 use super::memory::TacticalMemory;
 use super::orders::move_to;
+use super::plans::Playbook;
+use super::siege::GUARDED;
 use crate::observe::{BotObservation, ObservedUnit};
 
 /// Rockets reach 30 tiles.
@@ -14,29 +16,39 @@ const STRIKE_R: f32 = 27.0;
 const FLAK_R: f32 = 34.0;
 /// A soldier seen this many ticks ago still counts as a threat.
 const FLAK_MEMORY: u32 = 500;
+/// The same for the airstrike plan, which keeps coming back to the same guarded base.
+const RAID_MEMORY: u32 = 1200;
 /// The chin gun reaches 24.
 const GUN_R: f32 = 19.0;
 
 /// Remembered enemy Infantry in Bazooka reach of `p`.
 fn flak(obs: &BotObservation<'_>, mem: &TacticalMemory, p: (f32, f32)) -> usize {
+    let memory = if mem.playbook == Playbook::Airstrike { RAID_MEMORY } else { FLAK_MEMORY };
     let soldiers = mem.enemy_seen.values().filter(|s| s.kind == UnitKind::Infantry);
-    soldiers.filter(|s| obs.tick.saturating_sub(s.tick) <= FLAK_MEMORY && within(*s, p, FLAK_R)).count()
+    // Once a base is known to be full of soldiers, those out of sight count as well.
+    let foe = mirrored_home(obs, mem.home(obs));
+    let base = mem.remembered_enemy_buildings.first().copied().unwrap_or(foe);
+    let unseen = if mem.siege.guarded && within(p, base, FLAK_R) { GUARDED } else { 0 };
+    let seen = soldiers.filter(|s| obs.tick.saturating_sub(s.tick) <= memory && within(*s, p, FLAK_R)).count();
+    seen.max(unseen)
 }
 
 /// The safest spot from which to hit an Engineer, a Tank or production, if one is safe enough for
 /// `n` Helicopters. With nothing in view, a pair looks for the enemy base.
 fn pick_strike(obs: &BotObservation<'_>, mem: &TacticalMemory, from: (f32, f32), n: usize) -> Option<(f32, f32)> {
+    let raids = mem.playbook == Playbook::Airstrike;
     let units = obs.enemy_units.iter().filter_map(|e| match e.kind {
         UnitKind::Engineer => Some((e.pos(), GUN_R, 0.0)),
         UnitKind::Tank => Some((e.pos(), STRIKE_R, e.hp * 0.04)),
         UnitKind::Helicopter => Some((e.pos(), STRIKE_R, 0.0)),
-        _ => None,
+        UnitKind::Infantry => raids.then_some((e.pos(), GUN_R - 2.0, 20.0)),
     });
-    let buildings = production(&obs.enemy_buildings).map(|b| (b.pos(), STRIKE_R, 30.0 + hp_frac(b) * 30.0));
+    let buildings = production(&obs.enemy_buildings).map(|b| (b.pos(), STRIKE_R, if raids { 0.0 } else { 30.0 } + hp_frac(b) * 30.0));
     let foe = mirrored_home(obs, mem.home(obs));
     let base = mem.remembered_enemy_buildings.first().copied().unwrap_or(foe);
     let search = (n >= 2).then_some((base, STRIKE_R, 200.0));
-    let spots = units.chain(buildings).chain(search).flat_map(|(at, r, cost)| {
+    let patrol = raids.then(|| patrol_spot(obs, mem)).flatten().map(|p| (p, GUN_R, 150.0));
+    let spots = units.chain(buildings).chain(search).chain(patrol).flat_map(|(at, r, cost)| {
         (0..16).map(move |i| {
             let a = i as f32 * std::f32::consts::TAU / 16.0;
             let p = clamp_map(obs, (at.0 + a.cos() * r, at.1 + a.sin() * r), 4.0);
@@ -46,7 +58,24 @@ fn pick_strike(obs: &BotObservation<'_>, mem: &TacticalMemory, from: (f32, f32),
             (danger, dist(p, from) + danger as f32 * 25.0 + cost, p)
         })
     });
-    best(spots.filter(|s| s.0 <= if n >= 3 { n / 2 } else { 0 }), |s| s.1).map(|s| s.2)
+    // Early on there are few soldiers, and a gun kills a lone one before its second rocket.
+    let bold = if raids && !mem.siege.guarded { n } else if n >= 3 { n / 2 } else { 0 };
+    // Soldiers of ours who are already there keep theirs busy.
+    let crew = |p: (f32, f32)| obs.my_units.iter().filter(|u| mem.siege.crew.contains(&u.id) && within(*u, p, 45.0)).count();
+    best(spots.filter(|s| s.0 <= bold || (raids && s.0 <= bold + crew(s.2))), |s| s.1).map(|s| s.2)
+}
+
+/// Derricks on the enemy half, seen or mirrored from ours, one after the other: Engineers come there.
+fn patrol_spot(obs: &BotObservation<'_>, mem: &TacticalMemory) -> Option<(f32, f32)> {
+    let home = mem.home(obs);
+    let foe = mirrored_home(obs, home);
+    let (w, h) = (obs.map_width as f32, obs.map_height as f32);
+    let mut spots: Vec<(f32, f32)> = obs.oil_derricks.iter().flat_map(|d| [d.pos(), (w - d.x, h - d.z)]).collect();
+    spots.retain(|p| d2(*p, foe) < d2(*p, home));
+    spots.push(foe);
+    spots.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    spots.dedup_by(|a, b| within(*a, *b, 6.0));
+    (!spots.is_empty()).then(|| spots[(obs.tick / 300) as usize % spots.len()])
 }
 
 /// Sends empty or battered Helicopters to a Helipad and the others, as one group, at the enemy Tanks.
@@ -84,7 +113,8 @@ pub fn micro_helicopters(obs: &BotObservation<'_>, mem: &mut TacticalMemory, out
     }
     let Some(from) = centroid(ready.iter()) else { return };
     let army = centroid(of_kind(&obs.my_units, UnitKind::Tank).filter(|t| !t.is_docked()));
-    let post = army.unwrap_or(mem.home(obs));
+    let crew = centroid(obs.my_units.iter().filter(|u| mem.siege.crew.contains(&u.id)));
+    let post = crew.or(army).unwrap_or(mem.home(obs));
     let goal = pick_strike(obs, mem, from, ready.len()).unwrap_or(post);
     // In the air above the army they also see further than its Tanks. Small corrections only cost aim.
     ready.retain(|h| mem.since(obs, h.id) >= 24 && !within(h, goal, 6.0));

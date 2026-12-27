@@ -11,10 +11,13 @@ pub mod guns;
 pub mod helicopters;
 pub mod infantry;
 pub mod memory;
+pub mod openings;
 pub mod orders;
 pub mod pickets;
 pub mod planner;
+pub mod plans;
 pub mod scout;
+pub mod siege;
 pub mod spy;
 pub mod support;
 pub mod tanks;
@@ -30,6 +33,7 @@ use crate::apm::{ApmLimiter, CommandPriority};
 use crate::competitors::{shipped_genome, CompetitorBot, EvolvableBot};
 use crate::gene::Gene;
 use crate::observe::{BotObservation, ObservedNoise};
+use crate::plan::Plan;
 use crate::thoughts::Thought;
 use crate::BotDifficulty;
 use memory::TacticalMemory;
@@ -130,6 +134,14 @@ impl CompetitorBot for Competitor {
         self.team_id
     }
 
+    fn plans(&self) -> &'static [Plan] {
+        plans::PLANS
+    }
+
+    fn follow_plan(&mut self, plan: usize) {
+        self.memory.playbook = plans::Playbook::from_index(plan);
+    }
+
     fn think_observation(&mut self, obs: &BotObservation<'_>) -> Vec<PlayerCommand> {
         let tick = obs.tick;
         self.heard_tick = tick;
@@ -160,9 +172,12 @@ impl CompetitorBot for Competitor {
         planner::plan_production(obs, mem, credits, full_tech, &mut cmds);
         engineers::micro_engineers(obs, mem, credits, full_tech, &mut cmds);
         scout::scout_home_half(obs, mem, &mut cmds);
-        derricks::escort_raid(obs, mem, &mut cmds);
-        pickets::micro_pickets(obs, mem, &mut cmds);
-        spy::micro_spy(obs, mem, &mut cmds);
+        siege::micro_siege(obs, mem, &mut cmds);
+        if mem.playbook == plans::Playbook::Gunline {
+            derricks::escort_raid(obs, mem, &mut cmds);
+            pickets::micro_pickets(obs, mem, &mut cmds);
+            spy::micro_spy(obs, mem, &mut cmds);
+        }
         infantry::micro_infantry(obs, mem, &mut cmds);
         tanks::micro_tanks(obs, mem, &mut cmds);
         helicopters::micro_helicopters(obs, mem, &mut cmds);

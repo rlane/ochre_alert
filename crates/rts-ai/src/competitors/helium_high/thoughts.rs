@@ -11,9 +11,61 @@ use crate::observe::BotObservation;
 use crate::thoughts::Thought;
 
 use super::memory::{StrategicMode, TacticalMemory};
+use super::plans::Playbook;
 
 /// Spoken lines per tag (at least 2 lines each, <= 79 chars after placeholder fill).
 const SCRIPT: Script = &[
+    // Game plan announcements (emitted on the first tick of a match).
+    (
+        "plan_iron_line",
+        &[
+            "Flight plan Iron Line: fast factory, spotters forward, steel in formation.",
+            "Running Iron Line today—heavy armor backed by eyes in the treeline.",
+        ],
+    ),
+    (
+        "plan_air_cav",
+        &[
+            "Flight plan Air Cavalry: helipad first, rotors over rivers, rear drops.",
+            "Calling Air Cavalry—expect gunships hunting builders and backline wells.",
+        ],
+    ),
+    (
+        "plan_oil_raids",
+        &[
+            "Flight plan Oil Raids: no front line, just split packs on every derrick.",
+            "Launching Oil Raids—crews swarm the wells while flankers tear both sides.",
+        ],
+    ),
+    // Plan-specific key moments.
+    (
+        "air_drop_launch",
+        &[
+            "Boarding passengers on the pad. Dropping a team behind their line now.",
+            "Airborne lift away—aiming for an open rig or their back door.",
+        ],
+    ),
+    (
+        "air_wolfpack",
+        &[
+            "Rotors formed up in a wolfpack. Hunting armor and builders together.",
+            "Air wing green to strike—keeping clear of stacked bazooka screens.",
+        ],
+    ),
+    (
+        "raids_derrick_push",
+        &[
+            "Splitting crews left and right. Hit every well before they dig in.",
+            "No front line today—two raiding packs sweeping the outer oil fields.",
+        ],
+    ),
+    (
+        "raids_collapse",
+        &[
+            "Oil edge secured. Collapsing both raiding wings onto their yard now.",
+            "Converging both flanks—time to turn the derrick lead into a finish.",
+        ],
+    ),
     // Strategic mode shifts.
     (
         "mode_expand",
@@ -261,22 +313,45 @@ impl Mind {
         &mut self,
         obs: &BotObservation<'_>,
         mem: &TacticalMemory,
+        playbook: Playbook,
         issued: &[PlayerCommand],
     ) {
         let (report, events) = self.watch.update(obs, issued);
         let mut shifts = Vec::new();
 
+        if !self.started {
+            shifts.push(Draft::new(
+                playbook.thought_tag(),
+                format!("opening with {:?}, {}", playbook, report.summary()),
+            ));
+        }
+
         for ev in events {
             shifts.push(ev.draft(&report));
         }
+        if playbook == Playbook::AirCav
+            && issued
+                .iter()
+                .any(|c| matches!(c, PlayerCommand::LoadTransport { .. }))
+        {
+            shifts.push(Draft::new(
+                "air_drop_launch",
+                format!("airborne drop launched, {}", report.summary()),
+            ));
+        }
         if self.started && mem.mode != self.last_mode {
-            let tag = match mem.mode {
-                StrategicMode::Opening => None,
-                StrategicMode::Expand => Some("mode_expand"),
-                StrategicMode::Stage => Some("mode_stage"),
-                StrategicMode::Push => Some("mode_push"),
-                StrategicMode::AllIn => Some("mode_all_in"),
-                StrategicMode::Defend => Some("mode_defend"),
+            let tag = match (playbook, mem.mode) {
+                (_, StrategicMode::Opening) => None,
+                (Playbook::AirCav, StrategicMode::Push | StrategicMode::AllIn) => {
+                    Some("air_wolfpack")
+                }
+                (Playbook::OilRaids, StrategicMode::Push) => Some("raids_derrick_push"),
+                (Playbook::OilRaids, StrategicMode::AllIn) => Some("raids_collapse"),
+                (_, StrategicMode::Expand) => Some("mode_expand"),
+                (_, StrategicMode::Stage) => Some("mode_stage"),
+                (_, StrategicMode::Push) => Some("mode_push"),
+                (_, StrategicMode::AllIn) => Some("mode_all_in"),
+                (_, StrategicMode::Defend) => Some("mode_defend"),
             };
             if let Some(t) = tag {
                 shifts.push(Draft::new(

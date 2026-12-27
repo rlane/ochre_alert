@@ -313,6 +313,16 @@ impl Orders {
         self.push_units(CommandPriority::TacticalMicro, cmd, Vec::new(), Intent::Move(x, z));
     }
 
+    /// Off-map smoke; the cooldown and cost are checked by the caller.
+    pub fn smoke(&mut self, obs: &BotObservation<'_>, prio: CommandPriority, x: f32, z: f32) {
+        let cmd = PlayerCommand::SmokeCall {
+            player_id: obs.player_id,
+            x,
+            z,
+        };
+        self.push_units(prio, cmd, Vec::new(), Intent::Move(x, z));
+    }
+
     /// Tell the teammate where this bot is attacking.
     pub fn ping_attack(&mut self, obs: &BotObservation<'_>, x: f32, z: f32) {
         let cmd = PlayerCommand::MapPing {

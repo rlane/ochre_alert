@@ -123,6 +123,7 @@ pub struct Memory {
     /// Exact opening QueueUnit counters & live Engineer-in-queue tracker.
     pub opening_eng_queued: u8,
     pub opening_inf_queued: u8,
+    pub air_helis_queued: u8,
     pub queued_eng_ticks: Vec<u32>,
     pub prev_eng_count: usize,
     /// Pending build guard `(engineer_id, issued_tick)`.
@@ -157,6 +158,8 @@ impl Memory {
                     self.queued_eng_ticks.push(tick);
                 } else if *kind == UnitKind::Infantry {
                     self.opening_inf_queued = self.opening_inf_queued.saturating_add(1);
+                } else if *kind == UnitKind::Helicopter {
+                    self.air_helis_queued = self.air_helis_queued.saturating_add(1);
                 }
             }
         }
@@ -400,8 +403,18 @@ impl Memory {
 
         let my_tanks: Vec<_> = obs.my_units.iter().filter(|u| u.kind == UnitKind::Tank && !u.is_docked()).collect();
         let ally_tanks_n = obs.ally_units.iter().filter(|u| u.kind == UnitKind::Tank && !u.is_docked()).count();
-        let team_tanks = my_tanks.len() + ally_tanks_n;
-        let my_healthy_tanks = my_tanks.iter().filter(|u| u.hp >= u.max_hp * params.dock_hp_frac).count();
+        let air_bonus = if self.playbook == Playbook::Air && my_tanks.len() >= 4 {
+            obs.my_units.iter().filter(|u| u.kind == UnitKind::Helicopter && !u.is_docked() && u.hp >= u.max_hp * 0.50).count()
+        } else {
+            0
+        };
+        let ally_air_bonus = if self.playbook == Playbook::Air && my_tanks.len() >= 4 {
+            obs.ally_units.iter().filter(|u| u.kind == UnitKind::Helicopter && !u.is_docked() && u.hp >= u.max_hp * 0.50).count()
+        } else {
+            0
+        };
+        let team_tanks = my_tanks.len() + ally_tanks_n + air_bonus + ally_air_bonus;
+        let my_healthy_tanks = my_tanks.iter().filter(|u| u.hp >= u.max_hp * params.dock_hp_frac).count() + air_bonus;
 
         if self.base_threat.is_some() && !my_tanks.is_empty() {
             let near_threat_enemies = self.base_threat.map_or(0, |(tx, tz)| {
@@ -591,6 +604,7 @@ impl Memory {
         let strong_enough = team_tanks >= min_strike_tanks
             && my_healthy_tanks >= if self.is_team_mode { 9 } else { 10 };
         let ratio = team_tanks as f32 / self.est_enemy_tanks.max(6.0);
+        let eff_strike_adv = params.strike_advantage;
         let kill_thresh = if self.is_team_mode { 7.5 } else { 4.5 };
         let battle_won_push = self.enemy_tanks_killed_recent >= kill_thresh
             && self.enemy_tanks_killed_recent >= self.my_tanks_lost_recent + 2.5
@@ -612,7 +626,7 @@ impl Memory {
         // Never blindly pincer-charge into an unspotted ambush army unless near max mass!
         let blind_ok = seen_et > 0 || team_tanks >= if self.is_team_mode { 34 } else { 22 };
 
-        if (strong_enough && blind_ok && ratio >= params.strike_advantage)
+        if (strong_enough && blind_ok && ratio >= eff_strike_adv)
             || battle_won_push
             || ally_called
             || late_decisive

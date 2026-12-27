@@ -74,6 +74,14 @@ impl CmdQueue {
         });
     }
 
+    /// True if a `BuildOrder` for `eng_id` is already queued in this tick's buffer.
+    #[inline]
+    pub fn has_build_order_for(&self, eng_id: u32) -> bool {
+        self.items
+            .iter()
+            .any(|it| matches!(it.effect, CmdEffect::PendingBuild(_, id) if id == eng_id))
+    }
+
     /// Sorts by `(priority, sub_prio)`, admits up to the remaining APM budget, and
     /// applies side effects strictly for admitted commands.
     pub fn flush(

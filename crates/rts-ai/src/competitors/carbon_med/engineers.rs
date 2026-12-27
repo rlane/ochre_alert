@@ -8,6 +8,7 @@ use crate::observe::{BotObservation, ObservedBuilding, ObservedUnit};
 use super::memory::TacticalMemory;
 use super::orders::{PendingBuild, PrioritizedCmd, ORDER_WORK};
 use super::placement::{desired_next_building, find_build_site_with_fallback, team_role_info, TechFocus};
+use super::plans::Playbook;
 use super::recon::{clamp_map, dist_sq, has_complete_t2, opp_base, pick_own_half_fow_frontier, step_clamped, vanguard_tank_centroid};
 
 /// Checks whether a point is outside enemy rifle/bazooka threat and screened from enemy Tank cannons.
@@ -131,7 +132,9 @@ fn handle_survival_and_base_builds(obs: &BotObservation<'_>, mem: &TacticalMemor
     if has_incomplete_own && !(engineers.len() == 1 && obs.my_buildings.iter().any(|b| b.is_complete() && b.hp < b.max_hp * 0.28)) {
         if let Some(inc) = obs.my_buildings.iter().find(|b| !b.is_complete()) {
             let is_cap_d = |e: &ObservedUnit| e.is_working() && obs.oil_derricks.iter().any(|d| d.team != obs.team_id && dist_sq(e.x, e.z, d.x, d.z) <= 6.8 * 6.8);
-            let max_builders = if !has_complete_t2(obs) && inc.kind == rts_sim::types::BuildingKind::Factory { 3 } else { 1 };
+            let max_builders = if !has_complete_t2(obs) && inc.kind == rts_sim::types::BuildingKind::Factory { 3 }
+                else if !has_complete_t2(obs) && mem.playbook == Playbook::Skybaron && inc.kind == rts_sim::types::BuildingKind::Helipad { 2 }
+                else { 1 };
             let mut cands: Vec<&ObservedUnit> = engineers.iter().filter(|e| !assigned.contains(&e.id) && (!is_cap_d(e) || assigned.is_empty() && engineers.len() == 1) && dist_sq(e.x, e.z, inc.x, inc.z) <= 175.0 * 175.0).collect();
             cands.sort_by(|a, b| dist_sq(a.x, a.z, inc.x, inc.z).total_cmp(&dist_sq(b.x, b.z, inc.x, inc.z)));
             let mut assist_ids = Vec::new();
@@ -323,7 +326,9 @@ fn try_dispatch_raid_engineer(obs: &BotObservation<'_>, mem: &TacticalMemory, en
 
 /// Coordinates Engineer survival, building construction/repair, scrap/Derrick capture, and Tank field medic.
 pub fn micro_engineers(obs: &BotObservation<'_>, mem: &mut TacticalMemory, focus: TechFocus, allow_full_tech: bool, out_cmds: &mut Vec<PrioritizedCmd>) {
-    let engineers: Vec<ObservedUnit> = obs.my_units.iter().copied().filter(|u| u.kind == UnitKind::Engineer).collect();
+    let engineers: Vec<ObservedUnit> = obs.my_units.iter().copied()
+        .filter(|u| u.kind == UnitKind::Engineer && !u.is_docked() && !mem.airlift.locks_ground_unit(u.id, obs.tick))
+        .collect();
     if engineers.is_empty() { return; }
 
     let (home_x, home_z) = mem.home(obs);
@@ -345,7 +350,9 @@ pub fn micro_engineers(obs: &BotObservation<'_>, mem: &mut TacticalMemory, focus
     let min_eng_dist = engineers.iter().filter(|e| !is_cap_d(e)).map(|e| dist_sq(e.x, e.z, home_x, home_z).sqrt()).min_by(f32::total_cmp)
         .unwrap_or_else(|| engineers.iter().map(|e| dist_sq(e.x, e.z, home_x, home_z).sqrt()).fold(60.0_f32, f32::min));
     let inc_rate = obs.economy.passive_income_per_sec.max(10.0);
-    let builder_recall_cr = (2200.0 - ((min_eng_dist / 3.6) + 3.0) * inc_rate).clamp(1840.0, 2120.0);
+    let t2_target_cr = if mem.playbook == Playbook::Skybaron && !has_t2 { 1400.0 } else { 2200.0 };
+    let (rec_lo, rec_hi) = if mem.playbook == Playbook::Skybaron && !has_t2 { (1060.0, 1320.0) } else { (1840.0, 2120.0) };
+    let builder_recall_cr = (t2_target_cr - ((min_eng_dist / 3.6) + 3.0) * inc_rate).clamp(rec_lo, rec_hi);
     let need_home_guard = has_t2 || enemy_near_home || mem.enemy_rush_advancing || mem.pending_build.is_some() || obs.economy.credits + incoming_bounty >= builder_recall_cr;
     let home_guard_id = need_home_guard.then(|| engineers.iter().filter(|e| !assigned.contains(&e.id)).min_by(|a, b| (is_cap_d(a) as u8).cmp(&(is_cap_d(b) as u8)).then_with(|| dist_sq(a.x, a.z, home_x, home_z).total_cmp(&dist_sq(b.x, b.z, home_x, home_z)))).map(|e| e.id)).flatten();
 
@@ -361,6 +368,9 @@ pub fn micro_engineers(obs: &BotObservation<'_>, mem: &mut TacticalMemory, focus
             .min_by(|a, b| dist_sq(a.x, a.z, vanguard_tcx, vanguard_tcz).total_cmp(&dist_sq(b.x, b.z, vanguard_tcx, vanguard_tcz))).map(|e| e.id);
     }
 
+    if mem.playbook == Playbook::Foreclose {
+        super::foreclose::try_dispatch_foreclose_engineer(obs, mem, &engineers, home_guard_id, home_x, home_z, opp_x, opp_z, &mut assigned, &mut derrick_claims, out_cmds);
+    }
     try_dispatch_raid_engineer(obs, mem, &engineers, home_guard_id, has_t2, home_x, home_z, opp_x, opp_z, &mut assigned, &mut derrick_claims, out_cmds);
     let mut recalled_for_factory = engineers.iter().filter(|e| dist_sq(e.x, e.z, home_x, home_z) <= 18.0 * 18.0 || assigned.contains(&e.id)).count();
     let map_diag = ((obs.map_width as f32).powi(2) + (obs.map_height as f32).powi(2)).sqrt();
@@ -382,8 +392,8 @@ pub fn micro_engineers(obs: &BotObservation<'_>, mem: &mut TacticalMemory, focus
         let all_d_busy = !has_t2 && known_own_d >= exp_own_d && free_own_d == 0 && active_derrick.is_none();
         let near_free_d = !has_t2 && obs.oil_derricks.iter().any(|d| d.team != obs.team_id && (!d.is_capturing() || d.garrison_count != obs.team_id) && dist_sq(eng.x, eng.z, d.x, d.z) <= 28.0 * 28.0 && dist_sq(home_x, home_z, d.x, d.z) <= dist_sq(opp_x, opp_z, d.x, d.z) * 0.98);
         let eng_home_dist = dist_sq(eng.x, eng.z, home_x, home_z).sqrt();
-        let eng_recall_cr = if all_d_busy { 1550.0 } else { (2200.0 - ((eng_home_dist / 3.6) + 3.0) * inc_rate).clamp(1840.0, 2110.0) };
-        let want_recall = mem.enemy_rush_advancing || (Some(eng.id) == home_guard_id && recalled_for_factory < 1) || (all_d_busy && recalled_for_factory < 3) || (recalled_for_factory < 2 && active_derrick.is_none() && !near_free_d && obs.economy.credits + incoming_bounty >= 1980.0);
+        let eng_recall_cr = if all_d_busy { if mem.playbook == Playbook::Skybaron { 950.0 } else { 1550.0 } } else { (t2_target_cr - ((eng_home_dist / 3.6) + 3.0) * inc_rate).clamp(rec_lo, rec_hi - 10.0) };
+        let want_recall = mem.enemy_rush_advancing || (Some(eng.id) == home_guard_id && recalled_for_factory < 1) || (all_d_busy && recalled_for_factory < 3) || (recalled_for_factory < 2 && active_derrick.is_none() && !near_free_d && obs.economy.credits + incoming_bounty >= t2_target_cr - 220.0);
         if !has_t2 && want_recall && (obs.economy.credits + incoming_bounty >= eng_recall_cr || mem.enemy_rush_advancing) && (!derrick_worth_finishing || mem.enemy_rush_advancing) && eng_home_dist > 15.0 {
             let (rx, rz) = if Some(eng.id) == home_guard_id { (home_x, home_z) } else { (safe_x, safe_z) };
             mem.push_move(obs, out_cmds, CommandPriority::TacticalMicro, eng, rx, rz, 24, 3.0);

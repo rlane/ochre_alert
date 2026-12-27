@@ -7,6 +7,7 @@ use crate::observe::{BotObservation, ObservedUnit};
 use super::memory::TacticalMemory;
 use super::orders::PrioritizedCmd;
 use super::placement::team_role_info;
+use super::plans::Playbook;
 use super::recon::{clamp_map, dist_sq, has_complete_t2, has_teammate, pick_ground_combat_target, step_clamped, unit_group_centroid};
 
 /// Scores and calls off-map Artillery strikes on enemy production buildings or static unit clusters.
@@ -114,7 +115,8 @@ fn try_call_smoke(obs: &BotObservation<'_>, mem: &TacticalMemory, home_x: f32, h
     let crit_bldg = obs.my_buildings.iter().any(|b| b.kind.is_production() && b.is_complete() && b.hp < b.max_hp * 0.58);
     let vis_et: Vec<&ObservedUnit> = obs.enemy_units.iter().filter(|e| e.kind == UnitKind::Tank && obs.fow_at(e.x, e.z) == FowState::Visible).collect();
     let shroud_ambush = !mem.committed_attackers.is_empty() && fac_fed && my_tanks.len() >= 6 && mem.recent_shell_shooters.len() >= 2 && my_tanks.iter().any(|t| mem.last_hit_tick.get(&t.id).is_some_and(|&ht| obs.tick.saturating_sub(ht) <= 56));
-    let off_split = (!mem.committed_attackers.is_empty() && fac_fed && my_tanks.len() >= if has_teammate(obs) { 6 } else { 7 } && vis_et.len() >= if has_teammate(obs) { 4 } else { 3 }) || shroud_ambush;
+    let foreclose_smoke = mem.playbook == Playbook::Foreclose && !mem.committed_attackers.is_empty() && fac_fed && my_tanks.len() >= 2 && (vis_et.len() >= 2 || !mem.recent_shell_shooters.is_empty());
+    let off_split = (!mem.committed_attackers.is_empty() && fac_fed && my_tanks.len() >= if has_teammate(obs) { 6 } else { 7 } && vis_et.len() >= if has_teammate(obs) { 4 } else { 3 }) || shroud_ambush || foreclose_smoke;
     if !has_t2 || mem.pending_build.is_some() || obs.economy.smoke_cooldown_sec > 0.0 || avail_credits < smoke_cost
         || (!need_retreat_smoke && !crit_bldg && !off_split) || (banking_major_tech && !crit_bldg && avail_credits < 2250.0)
         || !mem.last_smoke_strike.is_none_or(|(_, _, t)| obs.tick.saturating_sub(t) > 100)

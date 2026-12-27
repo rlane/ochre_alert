@@ -5,6 +5,7 @@ use rts_sim::types::{BuildingKind, TerrainCell, UnitKind};
 use rts_sim::vars::DefaultStats;
 use crate::observe::BotObservation;
 use super::memory::TacticalMemory;
+use super::plans::Playbook;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TechFocus { ArmorFirst, AirFirst, Balanced }
@@ -64,6 +65,9 @@ pub fn desired_next_building(obs: &BotObservation<'_>, mem: &TacticalMemory, foc
     if bc.barracks == 0 { return cost_of(BuildingKind::Barracks); }
     if bc.complete_barracks == 0 { return None; }
     if !allow_full_tech { return if bc.factories == 0 { cost_of(BuildingKind::Factory) } else { None }; }
+    if mem.playbook == Playbook::Skybaron {
+        return super::skybaron::desired_building(obs, mem, &bc);
+    }
 
     let (my_tanks, enemy_air) = (obs.my_units.iter().filter(|u| u.kind == UnitKind::Tank).count(), mem.enemy_has_active_air(obs.tick));
     let pure_air_crisis = enemy_air && mem.recent_enemy_tanks == 0 && mem.peak_enemy_air_seen >= 3 && my_tanks >= 5;

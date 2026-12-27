@@ -7,6 +7,7 @@
 //!   spotters, `6.5t/8.0t/18.0t` anti-stealth sweeps, Helicopter gunships & fast drops,
 //!   tactical Smoke/Artillery calls, multi-axis flanking wings, and 2v2 `MapPing` comms.
 
+pub mod air_cav;
 pub mod air_support;
 pub mod armor;
 pub mod cmd;
@@ -17,6 +18,8 @@ pub mod genes;
 pub mod infantry;
 pub mod intel;
 pub mod memory;
+pub mod oil_raids;
+pub mod plans;
 pub mod thoughts;
 
 use rts_sim::PlayerCommand;
@@ -25,9 +28,11 @@ use crate::apm::ApmLimiter;
 use crate::competitors::{shipped_genome, CompetitorBot, EvolvableBot};
 use crate::gene::Gene;
 use crate::observe::{BotObservation, ObservedNoise};
+use crate::plan::Plan;
 use crate::thoughts::Thought;
 use crate::BotDifficulty;
 
+use air_cav::run_air_cav;
 use air_support::micro_air_and_support;
 use armor::micro_tanks;
 use cmd::CmdQueue;
@@ -36,6 +41,8 @@ use engineers::micro_engineers;
 use genes::Params;
 use infantry::micro_infantry;
 use memory::TacticalMemory;
+use oil_raids::run_oil_raids;
+use plans::Playbook;
 use thoughts::Mind;
 
 /// Clean-slate Gemini Helium High bot instance.
@@ -45,6 +52,7 @@ pub struct Competitor {
     pub team_id: u8,
     pub difficulty: BotDifficulty,
     pub params: Params,
+    pub playbook: Playbook,
     decision_interval_ticks: u32,
     last_decision_tick: u32,
     initialized: bool,
@@ -86,6 +94,7 @@ impl EvolvableBot for Competitor {
             team_id,
             difficulty,
             params,
+            playbook: Playbook::default(),
             decision_interval_ticks,
             last_decision_tick: 0,
             initialized: false,
@@ -112,6 +121,14 @@ impl CompetitorBot for Competitor {
 
     fn team_id(&self) -> u8 {
         self.team_id
+    }
+
+    fn plans(&self) -> &'static [Plan] {
+        plans::PLANS
+    }
+
+    fn follow_plan(&mut self, plan: usize) {
+        self.playbook = Playbook::from_index(plan);
     }
 
     fn hear(&mut self, noises: &[ObservedNoise]) {
@@ -143,15 +160,25 @@ impl CompetitorBot for Competitor {
         }
         let is_2v2 = self.memory.is_2v2;
         let field = field::InfluenceField::build(obs, &self.memory, is_2v2);
-        update_strategic_mode(obs, &mut self.memory, &field, &self.params, is_2v2);
-        let saving_for = plan_economy(obs, &mut self.memory, &field, &self.params, is_2v2, &mut queue);
-        micro_engineers(obs, &mut self.memory, &field, &mut queue);
-        micro_infantry(obs, &mut self.memory, &field, &mut queue);
-        micro_tanks(obs, &mut self.memory, &field, &self.params, &mut queue);
-        micro_air_and_support(obs, &mut self.memory, &field, &self.params, saving_for, &mut queue);
+        match self.playbook {
+            Playbook::IronLine => {
+                update_strategic_mode(obs, &mut self.memory, &field, &self.params, is_2v2);
+                let saving_for = plan_economy(obs, &mut self.memory, &field, &self.params, is_2v2, &mut queue);
+                micro_engineers(obs, &mut self.memory, &field, &mut queue);
+                micro_infantry(obs, &mut self.memory, &field, &mut queue);
+                micro_tanks(obs, &mut self.memory, &field, &self.params, &mut queue);
+                micro_air_and_support(obs, &mut self.memory, &field, &self.params, saving_for, &mut queue);
+            }
+            Playbook::AirCav => {
+                run_air_cav(obs, &mut self.memory, &field, &self.params, is_2v2, &mut queue);
+            }
+            Playbook::OilRaids => {
+                run_oil_raids(obs, &mut self.memory, &field, &self.params, is_2v2, &mut queue);
+            }
+        }
 
         let admitted = queue.flush(tick, &mut self.apm, &mut self.memory);
-        self.mind.reflect(obs, &self.memory, &admitted);
+        self.mind.reflect(obs, &self.memory, self.playbook, &admitted);
         admitted
     }
 

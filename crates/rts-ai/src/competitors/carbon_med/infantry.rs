@@ -9,6 +9,7 @@ use crate::observe::{BotObservation, ObservedUnit};
 use super::memory::TacticalMemory;
 use super::orders::PrioritizedCmd;
 use super::placement::team_role_info;
+use super::plans::Playbook;
 use super::recon::{clamp_map, dist_sq, find_nearby_forest_tile, has_complete_t2, has_teammate, opp_base, pick_ground_combat_target, pick_own_half_fow_frontier, siege_arc_point, step_clamped, unit_group_centroid, vanguard_tank_centroid};
 
 /// Selects the unfortified healthy infantry unit farthest from home that satisfies `keep`.
@@ -84,7 +85,8 @@ fn assign_infantry_scouts(obs: &BotObservation<'_>, mem: &mut TacticalMemory, in
     let opp_open = pick_own_half_fow_frontier(obs, (home_x, home_z), (home_x, home_z), opp_flank).is_some();
     let has_tm = team_role_info(obs).0 >= 1;
     let sw2_min = if has_tm { 2 } else if mem.sweeper_2_id.is_some() || opp_open { 2 } else { 4 };
-    let need_sw2 = !recall && ((!has_t2 && infantry.len() >= 2 && own_half_d < 5 && opp_open) || (has_t2 && infantry.len() >= sw2_min));
+    let foreclose_bailiffs = mem.playbook == Playbook::Foreclose && !has_t2 && infantry.len() >= 5;
+    let need_sw2 = !recall && !foreclose_bailiffs && ((!has_t2 && infantry.len() >= 2 && own_half_d < 5 && opp_open) || (has_t2 && infantry.len() >= sw2_min));
     if !need_sw2 { mem.sweeper_2_id = None; }
     else if mem.sweeper_2_id.is_none() { mem.sweeper_2_id = pick_farthest_healthy_scout(infantry, home_x, home_z, |u| Some(u.id) != mem.spotter_id && Some(u.id) != mem.picket_3_id && Some(u.id) != mem.observer_id && !mem.is_attacker(u.id)).map(|c| c.id); }
     let _ = attacking_tanks;
@@ -93,7 +95,7 @@ fn assign_infantry_scouts(obs: &BotObservation<'_>, mem: &mut TacticalMemory, in
     if !need_p3 { mem.picket_3_id = None; }
     else if mem.picket_3_id.is_none() { mem.picket_3_id = pick_farthest_healthy_scout(infantry, home_x, home_z, |u| Some(u.id) != mem.spotter_id && Some(u.id) != mem.sweeper_2_id && Some(u.id) != mem.observer_id && !mem.is_attacker(u.id)).map(|c| c.id); }
     let exp_d = if obs.map_width.max(obs.map_height) >= 300 { 4 } else { 3 };
-    if !has_t2 && obs.team_count == 2 && obs.tick < 2200 && !recall && !mem.enemy_rush_detected && mem.pre_t2_observer_attempts < 1 && mem.observer_id.is_none() && (own_half_d >= exp_d || !any_frontier) && infantry.len() >= 3 {
+    if !has_t2 && mem.playbook != Playbook::Foreclose && obs.team_count == 2 && obs.tick < 2200 && !recall && !mem.enemy_rush_detected && mem.pre_t2_observer_attempts < 1 && mem.observer_id.is_none() && (own_half_d >= exp_d || !any_frontier) && infantry.len() >= 3 {
         if let Some(c) = pick_farthest_healthy_scout(infantry, home_x, home_z, |u| Some(u.id) != mem.spotter_id && Some(u.id) != mem.sweeper_2_id && Some(u.id) != mem.picket_3_id) { mem.observer_id = Some(c.id); mem.pre_t2_observer_attempts += 1; }
     }
     if has_t2 && !mem.committed_attackers.is_empty() { mem.observer_id = None; }
@@ -462,7 +464,9 @@ pub fn micro_infantry(obs: &BotObservation<'_>, mem: &mut TacticalMemory, out_cm
         || obs.my_buildings.iter().any(|b| b.kind.is_production() && b.is_complete() && b.hp < b.max_hp * 0.94);
 
     ungarrison_civilian_buildings(obs, mem, home_x, home_z, has_t2, real_base_attack, out_cmds);
-    let infantry: Vec<ObservedUnit> = obs.my_units.iter().copied().filter(|u| u.kind == UnitKind::Infantry && !u.is_garrisoned()).collect();
+    let infantry: Vec<ObservedUnit> = obs.my_units.iter().copied()
+        .filter(|u| u.kind == UnitKind::Infantry && !u.is_garrisoned() && !u.is_docked() && !mem.airlift.locks_ground_unit(u.id, obs.tick))
+        .collect();
     if infantry.is_empty() { return; }
     let attacking_tanks: Vec<ObservedUnit> = obs.my_units.iter().copied().filter(|u| u.kind == UnitKind::Tank && mem.is_attacker(u.id)).collect();
     let opp_flank = assign_infantry_scouts(obs, mem, &infantry, &attacking_tanks, home_x, home_z, opp_x, opp_z, has_t2, real_base_attack);

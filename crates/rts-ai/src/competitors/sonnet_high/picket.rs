@@ -20,7 +20,7 @@ const CLOSE_SCREEN: usize = 3;
 const DISCOVERED: f32 = 17.0;
 
 /// Nearest forest or crop tile within a few tiles, else the point itself.
-fn cover_near(obs: &BotObservation<'_>, x: f32, z: f32) -> (f32, f32) {
+pub(super) fn cover_near(obs: &BotObservation<'_>, x: f32, z: f32) -> (f32, f32) {
     let covered = |x: f32, z: f32| {
         matches!(
             obs.terrain.cell_at_world(x, z),

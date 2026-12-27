@@ -12,16 +12,14 @@ use super::plans::Playbook;
 use super::rush::{FIRST_WAVE, SCOUTS};
 use super::state::Memory;
 
-/// Helicopters of the `air` plan before its Factory, and in all. More of them delay the Factory
-/// too much.
-const EARLY_HELIS: usize = 1;
-const MAX_HELIS: usize = 4;
-
 pub type CmdList = Vec<(CommandPriority, PlayerCommand)>;
 
 /// Computes the next production building we want to start, if any, and whether we should
 /// reserve credits for it.
 pub fn desired_building(obs: &BotObservation<'_>, mem: &Memory) -> Option<BuildingKind> {
+    if mem.playbook == Playbook::Air && !(mem.is_team_mode && mem.teammate_rank % 2 == 1) {
+        return super::air::desired_air_building(obs, mem);
+    }
     let barracks_n = obs.my_buildings.iter().filter(|b| b.kind == BuildingKind::Barracks).count();
     let factories_n = obs.my_buildings.iter().filter(|b| b.kind == BuildingKind::Factory).count();
     let helipads_n = obs.my_buildings.iter().filter(|b| b.kind == BuildingKind::Helipad).count();
@@ -32,9 +30,6 @@ pub fn desired_building(obs: &BotObservation<'_>, mem: &Memory) -> Option<Buildi
     }
     if has_unbuilt {
         return None;
-    }
-    if mem.playbook == Playbook::Air && helipads_n == 0 && factories_n == 0 {
-        return Some(BuildingKind::Helipad);
     }
     if factories_n == 0 {
         return Some(BuildingKind::Factory);
@@ -73,16 +68,13 @@ fn opening_rush_raiders(obs: &BotObservation<'_>, mem: &Memory) -> usize {
 
 /// Computes credits to keep reserved for the next critical building so we never stall Factory!
 pub fn building_credit_reserve(obs: &BotObservation<'_>, mem: &Memory) -> f32 {
+    if mem.playbook == Playbook::Air && !(mem.is_team_mode && mem.teammate_rank % 2 == 1) {
+        return super::air::air_credit_reserve(obs, mem);
+    }
     let barracks_n = obs.my_buildings.iter().filter(|b| b.kind == BuildingKind::Barracks).count();
     let factories_n = obs.my_buildings.iter().filter(|b| b.kind == BuildingKind::Factory).count();
     if barracks_n == 0 {
         return 1200.0;
-    }
-    if factories_n == 0 && mem.playbook == Playbook::Air {
-        let helipads_n = obs.my_buildings.iter().filter(|b| b.kind == BuildingKind::Helipad).count();
-        if helipads_n == 0 && mem.opening_eng_queued >= 1 && mem.opening_inf_queued >= 2 {
-            return 1500.0;
-        }
     }
     if factories_n == 0 {
         let want_extra_eng: u8 = if mem.is_team_mode { 1 } else { 2 };
@@ -104,6 +96,10 @@ pub fn plan_production(
     params: &Params,
     cmds: &mut CmdList,
 ) {
+    if mem.playbook == Playbook::Air && !(mem.is_team_mode && mem.teammate_rank % 2 == 1) {
+        super::air::plan_air_production(obs, mem, params, cmds);
+        return;
+    }
     let pid = obs.player_id;
     let rem_supply = obs.remaining_supply();
     if rem_supply == 0 { return; }
@@ -136,15 +132,6 @@ pub fn plan_production(
     let mut tank_budget_rem = rem_supply;
     let live_helis = obs.my_units.iter().filter(|u| u.kind == UnitKind::Helicopter).count();
     let mut total_helis = live_helis + helipads.iter().map(|h| h.queue_len).sum::<usize>();
-    if mem.playbook == Playbook::Air && !helipads.is_empty() {
-        let limit = if has_any_factory { MAX_HELIS.min(my_tanks_n / 2 + EARLY_HELIS) } else { EARLY_HELIS };
-        if let Some(pad) = helipads.iter().min_by_key(|h| h.queue_len) {
-            if total_helis < limit && pad.queue_len < 1 && credits >= 550.0 && tank_budget_rem >= 3 {
-                cmds.push((CommandPriority::MacroProduction, PlayerCommand::QueueUnit { player_id: pid, building_id: pad.id, kind: UnitKind::Helicopter }));
-                credits -= 550.0; tank_budget_rem = tank_budget_rem.saturating_sub(3); total_helis += 1;
-            }
-        }
-    }
     let want_helis = if helipads.is_empty() || my_tanks_n < 3 { 0 } else if air_active { 3 } else { 1 };
     let mut saving_for_heli = false;
     if air_active && total_helis < 2.min(want_helis) {

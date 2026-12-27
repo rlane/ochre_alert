@@ -48,18 +48,26 @@ pub struct Army {
     /// Infantry on picket duty, in post order.
     pub(super) picket: Vec<u32>,
     pub(super) strike: BTreeSet<u32>,
-    regroup_until: u32,
+    pub(super) regroup_until: u32,
     /// Every Tank sent on the current strike, the dead included.
-    committed: BTreeSet<u32>,
+    pub(super) committed: BTreeSet<u32>,
     /// Tanks sent to a Factory for repair.
     pub(super) healing: BTreeSet<u32>,
     pub(super) last_strike_call: u32,
-    last_ping: u32,
+    pub(super) last_ping: u32,
     /// Numbers behind the latest attack or fall-back decision (for `thoughts.rs` only).
     pub wave_call: WaveCall,
+    /// Attacking plans: waves broken so far and when smoke was last laid.
+    pub(super) lost_waves: usize,
+    pub(super) last_smoke: u32,
+    /// Attacking plans: rifles of the first wave, and the squad lying in wait at a Derrick.
+    pub(super) mob: usize,
+    /// Their rifles stop and dig in under Tank fire (`thicket`); a `storm` never stops.
+    pub(super) patient: bool,
+    pub(super) raiders: BTreeSet<u32>,
 }
 
-fn centroid(units: &[&ObservedUnit]) -> (f32, f32) {
+pub(super) fn centroid(units: &[&ObservedUnit]) -> (f32, f32) {
     let n = units.len().max(1) as f32;
     (
         units.iter().map(|u| u.x).sum::<f32>() / n,
@@ -68,7 +76,7 @@ fn centroid(units: &[&ObservedUnit]) -> (f32, f32) {
 }
 
 /// The densest cluster of a force; stragglers and fresh reinforcements are excluded.
-fn core<'a>(units: &[&'a ObservedUnit]) -> Vec<&'a ObservedUnit> {
+pub(super) fn core<'a>(units: &[&'a ObservedUnit]) -> Vec<&'a ObservedUnit> {
     let around = |c: &ObservedUnit| {
         units
             .iter()
@@ -83,12 +91,12 @@ fn core<'a>(units: &[&'a ObservedUnit]) -> Vec<&'a ObservedUnit> {
         .unwrap_or_default()
 }
 
-fn power(units: &[&ObservedUnit]) -> f32 {
+pub(super) fn power(units: &[&ObservedUnit]) -> f32 {
     units.iter().map(|u| strength(u)).sum()
 }
 
 /// The teammate's newest attack call and who made it.
-fn ally_call(obs: &BotObservation<'_>) -> Option<(u8, f32, f32)> {
+pub(super) fn ally_call(obs: &BotObservation<'_>) -> Option<(u8, f32, f32)> {
     obs.team_pings
         .iter()
         .filter(|p| p.player_id != obs.player_id && p.kind == MapPingKind::Attack)
@@ -127,6 +135,11 @@ impl Army {
             last_strike_call: 0,
             last_ping: 0,
             wave_call: WaveCall::default(),
+            lost_waves: 0,
+            last_smoke: 0,
+            mob: 13,
+            patient: false,
+            raiders: BTreeSet::new(),
         }
     }
 
@@ -454,7 +467,7 @@ impl Army {
     }
 
     /// Where the strike force is heading: visible buildings, remembered bases, then the mirror.
-    fn objective(
+    pub(super) fn objective(
         &self,
         obs: &BotObservation<'_>,
         intel: &Intel,

@@ -10,6 +10,8 @@ use crate::observe::BotObservation;
 use crate::thoughts::Thought;
 
 use super::memory::TacticalMemory;
+use super::plans::Playbook;
+use super::skybaron::AirliftPhase;
 
 #[derive(Debug, Clone)]
 pub struct Mind {
@@ -22,6 +24,10 @@ pub struct Mind {
     recalling: bool,
     raiding_derrick: bool,
     pulling_back: bool,
+    bailiffs_out: bool,
+    airlifting: bool,
+    gunships_ready: bool,
+    last_flank: i8,
 }
 
 /// Stores `now` and reports whether it differs from before.
@@ -41,6 +47,10 @@ impl Mind {
             recalling: false,
             raiding_derrick: false,
             pulling_back: false,
+            bailiffs_out: false,
+            airlifting: false,
+            gunships_ready: false,
+            last_flank: 0,
         }
     }
 
@@ -57,10 +67,10 @@ impl Mind {
         if !self.opened {
             self.opened = true;
             let why = format!(
-                "tech focus {focus:?}, map {}x{}",
-                obs.map_width, obs.map_height
+                "plan {:?}, tech focus {focus:?}, map {}x{}",
+                mem.playbook, obs.map_width, obs.map_height
             );
-            shifts.push(Draft::new("opening", why));
+            shifts.push(Draft::new(mem.playbook.thought_tag(), why));
         }
 
         if edge(&mut self.rushed, mem.enemy_rush_detected) {
@@ -105,6 +115,38 @@ impl Mind {
                 format!("staging tanks {} vs enemy est {}, pulling hold back", mem.staging_prev_tanks, mem.recent_enemy_tanks),
             ));
         }
+        let pre_t2_bailiffs = mem.playbook == Playbook::Foreclose
+            && !super::recon::has_complete_t2(obs)
+            && mem.committed_attackers.len() >= 4;
+        if edge(&mut self.bailiffs_out, pre_t2_bailiffs) && self.bailiffs_out {
+            shifts.push(Draft::new(
+                "bailiff_march",
+                format!("{} flank bailiffs marching on flank {:+}", mem.committed_attackers.len(), mem.foreclose_flank),
+            ));
+        }
+        if mem.playbook == Playbook::Foreclose && mem.foreclose_flank != 0 {
+            if self.last_flank != 0 && self.last_flank != mem.foreclose_flank {
+                shifts.push(Draft::new(
+                    "flank_pivot",
+                    format!("pivoting wolfpack flank {:+} -> {:+}", self.last_flank, mem.foreclose_flank),
+                ));
+            }
+            self.last_flank = mem.foreclose_flank;
+        }
+        let boarding_airlift = mem.playbook == Playbook::Skybaron && mem.airlift.phase == AirliftPhase::Boarding;
+        if edge(&mut self.airlifting, boarding_airlift) && self.airlifting {
+            shifts.push(Draft::new(
+                "airlift_drop",
+                format!("boarding {} crew onto helicopter {:?} for derrick {:?}", mem.airlift.crew_ids.len(), mem.airlift.heli_id, mem.airlift.derrick_id),
+            ));
+        }
+        let wing_ready = mem.playbook == Playbook::Skybaron && mem.skybaron_helis_minted.len() >= 2;
+        if edge(&mut self.gunships_ready, wing_ready) && self.gunships_ready {
+            shifts.push(Draft::new(
+                "gunship_wing",
+                format!("{} gunships minted, locking factory reserve", mem.skybaron_helis_minted.len()),
+            ));
+        }
         if let Some(change) = self.wave.update(
             obs,
             |id| mem.committed_attackers.contains(&id),
@@ -125,10 +167,40 @@ impl Mind {
 }
 
 const LINES: Script = &[
-    ("opening", &[
-            "The market is open. Let us acquire some land.",
-            "New fiscal year, new hostile takeover.",
-            "I have reviewed your assets. I would like them.",
+    ("plan_ledger", &[
+            "Balanced books today: hold our ground, build armor, and crush them on margin.",
+            "Standard corporate ledger: hold midfield and march when the tanks add up.",
+            "We open with a disciplined balance sheet. Heavy armor will close the deal.",
+    ]),
+    ("plan_foreclose", &[
+            "Foreclosure protocol: raiders and early tanks seize their flank wells now.",
+            "Immediate repossession! Flank bailiffs and early tanks go straight for oil.",
+            "No waiting on the market. Our first tanks leave at once for their wells.",
+    ]),
+    ("plan_skybaron", &[
+            "Airborne acquisition: helipad before factory. Gunships will rule the sky.",
+            "Executive air power comes first today. Expect helicopters over your wells.",
+            "Fast aviation charter today: gunships and airlifted crews before heavy armor.",
+    ]),
+    ("bailiff_march", &[
+            "Dispatching the bailiffs down the outer flank. Unsecured wells are forfeit.",
+            "Field auditors moving down the side lane to repossess their derricks.",
+            "Early flank notice served. Please vacate any outer oil wells.",
+    ]),
+    ("flank_pivot", &[
+            "That lane is overcrowded. Pivoting our repo team to the opposite flank.",
+            "Rotating capital to the other side of the map. Arbitrage never stands still.",
+            "Switching flanks. Defend one well and we foreclose on the other.",
+    ]),
+    ("airlift_drop", &[
+            "Boarding an airborne survey crew. That distant derrick needs management.",
+            "Executive airlift departing with engineers. Roads are for the competition.",
+            "Flying a takeover crew straight to an unguarded well.",
+    ]),
+    ("gunship_wing", &[
+            "Gunship wing airborne. Locking funds for heavy ground armor next.",
+            "Air wing financed. Now we budget for the Factory behind it.",
+            "The gunships hold the sky; accounting is ordering tanks to close.",
     ]),
     ("factory_up", &[
             "Factory operational. We are now a heavy industry.",

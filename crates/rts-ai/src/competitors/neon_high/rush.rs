@@ -26,12 +26,14 @@ pub struct Rush {
     pub gathering: BTreeSet<u32>,
     pub storming: BTreeSet<u32>,
     pub waves: u32,
+    /// Latched true once Tanks take over so late-game Tank losses never pull AA/screen back into rush waves.
+    pub finished: bool,
 }
 
 impl Memory {
     /// Whether production should still feed the rush.
     pub fn is_rushing(&self, tanks: usize) -> bool {
-        self.playbook.opens_with_rush() && tanks < TANKS_TAKE_OVER
+        self.playbook.opens_with_rush() && !self.rush.finished && tanks < TANKS_TAKE_OVER
     }
 }
 
@@ -41,6 +43,9 @@ pub fn micro_rush(obs: &BotObservation<'_>, mem: &mut Memory, cmds: &mut CmdList
         return BTreeSet::new();
     }
     let tanks = obs.my_units.iter().filter(|u| u.kind == UnitKind::Tank).count();
+    if tanks >= TANKS_TAKE_OVER || obs.tick >= 7200 {
+        mem.rush.finished = true;
+    }
     let mut infantry: Vec<&ObservedUnit> = obs
         .my_units
         .iter()

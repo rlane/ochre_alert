@@ -7,6 +7,7 @@ use crate::observe::{BotObservation, ObservedBuilding, ObservedUnit};
 use super::memory::TacticalMemory;
 use super::orders::RememberedBuilding;
 use super::placement::team_role_info;
+use super::plans::Playbook;
 
 #[inline] pub fn dist_sq(ax: f32, az: f32, bx: f32, bz: f32) -> f32 { let (dx, dz) = (ax - bx, az - bz); dx * dx + dz * dz }
 #[inline] pub fn has_complete_t2(obs: &BotObservation<'_>) -> bool { obs.my_buildings.iter().any(|b| matches!(b.kind, BuildingKind::Factory | BuildingKind::Helipad) && b.is_complete()) }
@@ -326,6 +327,9 @@ pub fn pick_ground_combat_target(obs: &BotObservation<'_>, mem: &TacticalMemory,
 
     if !is_attacker {
         return pick_defensive_or_staging_target(obs, mem, home_x, home_z, prefer_buildings);
+    }
+    if mem.playbook == Playbook::Foreclose {
+        return super::foreclose::pick_foreclose_target(obs, mem, prefer_buildings);
     }
 
     let (ox, oz) = opp_base(obs, home_x, home_z);

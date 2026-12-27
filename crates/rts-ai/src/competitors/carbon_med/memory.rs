@@ -7,6 +7,7 @@ use crate::apm::CommandPriority;
 use crate::observe::{BotObservation, ObservedNoise, ObservedUnit};
 
 use super::genes::Params;
+use super::plans::Playbook;
 use crate::narrator::WaveCall;
 use super::orders::{CommitAction, IssuedOrder, PendingBuild, PrioritizedCmd, RememberedBuilding, ORDER_ATTACK, ORDER_DOCK, ORDER_FORTIFY, ORDER_MOVE, ORDER_RELOAD, ORDER_WORK};
 use super::placement::{find_build_site_with_fallback, is_valid_build_site_relaxed, team_role_info};
@@ -15,6 +16,10 @@ use super::wave::refresh_wave_controller;
 
 #[derive(Debug, Clone, Default)]
 pub struct TacticalMemory {
+    pub playbook: Playbook,
+    pub foreclose_flank: i8,
+    pub skybaron_helis_minted: BTreeSet<u32>,
+    pub airlift: super::skybaron::AirliftState,
     pub home_pos: Option<(f32, f32)>, pub pending_build: Option<PendingBuild>, pub build_retry_count: u32, pub failed_build_sites: Vec<(f32, f32)>,
     pub rallied_buildings: BTreeSet<u32>, pub reloading_helis: BTreeSet<u32>, pub remembered_enemy_buildings: Vec<RememberedBuilding>, pub contested_civ_buildings: BTreeMap<u32, u32>,
     pub committed_sector: Option<(f32, f32, u32)>, pub committed_attackers: BTreeSet<u32>, pub wave_state_tick: u32, pub regroup_until_tick: u32,
@@ -68,6 +73,9 @@ impl TacticalMemory {
     }
     /// Computes an own-side midfield hold point inside the 0.25x full-value timeout zone once armor is online.
     pub fn midfield_hold_point(&self, obs: &BotObservation<'_>, for_tank: bool) -> (f32, f32) {
+        if self.playbook == Playbook::Foreclose {
+            return super::foreclose::staging_flank_outpost(obs, self, for_tank);
+        }
         let ((own_hx, own_hz), (hx, hz)) = (self.home(obs), self.team_home(obs));
         let (cx, cz) = (obs.map_width as f32 * 0.5, obs.map_height as f32 * 0.5);
         let (tm_n, team_slot) = { let (da, sl) = team_role_info(obs); (if da >= 1 { 2 } else { 1 }, sl) };
@@ -331,10 +339,15 @@ impl TacticalMemory {
         (self.recent_enemy_inf, self.recent_enemy_tanks, self.recent_enemy_helis) = (self.recent_enemy_inf.max(vis_inf + unseen_mid_inf).max(distinct_inf), self.recent_enemy_tanks.max(vis_tanks_eff), self.recent_enemy_helis.max(vis_helis));
 
         let has_t2 = has_complete_t2(obs);
-        if !has_t2 { self.peak_pre_t2_enemy_inf = self.peak_pre_t2_enemy_inf.max(vis_inf + unseen_mid_inf).max(distinct_inf); }
+        let rush_t2_done = if self.playbook == Playbook::Skybaron {
+            obs.my_buildings.iter().any(|b| b.kind == BuildingKind::Factory && b.is_complete()) || obs.tick >= 4600
+        } else {
+            has_t2
+        };
+        if !rush_t2_done { self.peak_pre_t2_enemy_inf = self.peak_pre_t2_enemy_inf.max(vis_inf + unseen_mid_inf).max(distinct_inf); }
         if self.seen_enemy_t2_bldg {
             (self.blunted_enemy_rush, self.enemy_rush_detected, self.enemy_rush_advancing) = (false, false, false);
-        } else if !has_t2 {
+        } else if !rush_t2_done {
             let tm = if has_teammate(obs) { 2 } else { 1 };
             let _ = unseen_mid_inf;
             let real_mass = distinct_inf >= 6 * tm || vis_inf >= 5 * tm || close_rushers >= 4 * tm;
@@ -358,8 +371,14 @@ impl TacticalMemory {
     pub fn refresh(&mut self, obs: &BotObservation<'_>, params: &Params) {
         self.midfield_hold_frac = params.midfield_hold_frac;
         let alive_ids = self.refresh_own_state(obs);
+        for u in &obs.my_units {
+            if u.kind == UnitKind::Helicopter { self.skybaron_helis_minted.insert(u.id); }
+        }
         let (hx, hz) = self.home(obs);
         let (ox, oz, vis_tanks, has_t2) = self.refresh_enemy_intel(obs, hx, hz);
+        if self.playbook == Playbook::Foreclose {
+            super::foreclose::refresh_flank_side(obs, self, hx, hz, ox, oz);
+        }
         self.refresh_second_factory_and_bunkers(obs, params, hx, hz);
         self.refresh_base_defense_recall(obs, hx, hz, ox, oz);
 
@@ -378,6 +397,15 @@ impl TacticalMemory {
         }
         refresh_wave_controller(self, obs, params, &alive_ids, hx, hz, ox, oz, vis_tanks, has_t2);
         for &rid in &self.recalling_tank_ids { self.committed_attackers.remove(&rid); }
+        if self.playbook == Playbook::Foreclose && !has_t2 {
+            let home_threat = self.enemy_rush_advancing
+                || obs.tick < self.base_attack_until
+                || obs.enemy_units.iter().filter(|e| e.kind != UnitKind::Engineer && dist_sq(e.x, e.z, hx, hz) < 66.0 * 66.0).count() >= 3
+                || obs.my_buildings.iter().any(|b| b.kind.is_production() && b.is_complete() && b.hp < b.max_hp * 0.92);
+            if home_threat {
+                self.committed_attackers.clear();
+            }
+        }
         self.refresh_staging_pullback(obs, has_t2);
         self.refresh_derrick_raid(obs, &alive_ids, hx, hz, ox, oz, has_t2);
         self.pending_noises.clear();
@@ -459,7 +487,7 @@ impl TacticalMemory {
         } else {
             (keep_active || team_tanks_now >= est_front_et + 2, keep_active || (!air_threat && team_tanks_now >= est_front_et + 3 && (self.committed_attackers.is_empty() || own_tanks.len() >= 9)) || (!self.committed_attackers.is_empty() && own_tanks.len() >= 10) || own_tanks.len() >= 10, if air_threat { 10 } else { 7 }, 720, 32.0_f32)
         };
-        let allow_raid = has_t2 && self.recent_enemy_helis <= 2 && (!air_threat || own_tanks.len() >= min_raid_tanks) && wave_allows && (da == 0 || team_tanks_now >= 9)
+        let allow_raid = self.playbook != Playbook::Foreclose && has_t2 && self.recent_enemy_helis <= 2 && (!air_threat || own_tanks.len() >= min_raid_tanks) && wave_allows && (da == 0 || team_tanks_now >= 9)
             && calm_front && obs.tick >= self.regroup_until_tick && obs.tick >= self.staging_pullback_until && obs.tick >= self.base_attack_until
             && own_tanks.len() >= min_raid_tanks && own_engs >= 2 && (da == 0 || slot == 1 || !obs.ally_units.iter().any(|a| a.kind == UnitKind::Engineer));
         if !allow_raid { self.raid_derrick_id = None; self.raid_tank_ids.clear(); return; }
@@ -584,7 +612,9 @@ impl TacticalMemory {
         } else {
             (owned_d >= 4 && obs.economy.credits >= 850.0) || (owned_d >= 3 && my_tanks >= 7 && fac_double_q && obs.economy.credits >= 850.0)
         });
-        let surplus = high_supply_bank || derrick_boom || (fac_busy && obs.economy.credits >= 1950.0) || (fac_double_q && obs.economy.credits >= 1550.0) || obs.economy.credits >= 2350.0;
+        let foreclose_latch = self.playbook == Playbook::Foreclose && my_tanks >= 4
+            && ((fac_busy && owned_d >= 3 && obs.economy.credits >= 880.0) || (self.saving_second_factory && obs.economy.credits >= 480.0) || obs.economy.credits >= 1480.0);
+        let surplus = high_supply_bank || derrick_boom || (fac_busy && obs.economy.credits >= 1950.0) || (fac_double_q && obs.economy.credits >= 1550.0) || obs.economy.credits >= 2350.0 || foreclose_latch;
         self.saving_second_factory = own_facs == 1 && own_complete_facs == 1 && !base_sieged && !air_unanswered && my_tanks >= 4 && surplus && {
             let eng_pos = obs.my_units.iter().find(|u| u.kind == UnitKind::Engineer).map(|u| (u.x, u.z));
             find_build_site_with_fallback(obs, BuildingKind::Factory, hx, hz, eng_pos, obs.player_id, self.build_retry_count, &self.failed_build_sites).is_some()

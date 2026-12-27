@@ -4,6 +4,7 @@ use rts_sim::types::{BuildingKind, MapPingKind, PlayerCommand, UnitKind};
 
 use super::geom::*;
 use super::memory::TacticalMemory;
+use super::plans::Playbook;
 use super::targets::pick_ground_combat_target;
 use crate::narrator::WaveCall;
 use crate::observe::{BotObservation, ObservedUnit};
@@ -73,7 +74,7 @@ impl TacticalMemory {
     /// Sorts our fighting units into wave and reserve.
     fn muster<'a>(&self, obs: &'a BotObservation<'_>) -> Forces<'a> {
         // Teams launch together: sightings cover both rivals, so weigh them against both armies.
-        let ally_power = power_sum(obs.ally_units.iter().filter(|u| !u.is_garrisoned()));
+        let ally_power = power_sum(obs.ally_units.iter().filter(|u| !u.is_garrisoned())) + self.siege.crew.len() as f32;
         let mut f = Forces { ally_power, ..Forces::default() };
         for u in obs.my_units.iter().filter(|u| !u.is_garrisoned() && !self.is_detached(u.id)) {
             let p = match u.kind {
@@ -167,6 +168,10 @@ impl TacticalMemory {
     /// Whether the army still waits for the rival's wave to break on our spotted gun line. A teammate
     /// who has left is not left alone.
     pub fn lies_in_wait(&self, obs: &BotObservation<'_>) -> bool {
+        // The other plans are already at the enemy's door.
+        if self.playbook != Playbook::Gunline {
+            return false;
+        }
         let hold = if has_team(obs) { self.params.team_hold_sec } else { self.params.hold_sec };
         let lead = self.enemy_killed_value - self.my_lost_value - self.ally_lost_value;
         (obs.tick as f32) < hold * 20.0 && lead < self.params.strike_edge && !ally_attacks(obs, 240)
@@ -214,7 +219,7 @@ impl TacticalMemory {
 /// Tells teammates where our wave is going (and that it is going at all).
 pub fn ping_wave(obs: &BotObservation<'_>, mem: &TacticalMemory, out: &mut Vec<PlayerCommand>) {
     let fresh = obs.team_pings.iter().any(|p| p.player_id == obs.player_id && p.age_ticks < 200);
-    if !has_team(obs) || mem.committed_attackers.len() < 3 || fresh {
+    if !has_team(obs) || (mem.committed_attackers.len() < 3 && mem.siege.crew.len() < 6) || fresh {
         return;
     }
     let (x, z) = pick_ground_combat_target(obs, mem, true, true);

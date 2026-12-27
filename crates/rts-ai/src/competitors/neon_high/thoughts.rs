@@ -17,6 +17,7 @@ pub struct Mind {
     opened: bool,
     last_mode: StrategyMode,
     raiding: bool,
+    air_announced: bool,
     rush_waves: u32,
     ally_pushing: bool,
 }
@@ -33,6 +34,7 @@ impl Mind {
             opened: false,
             last_mode: StrategyMode::Opening,
             raiding: false,
+            air_announced: false,
             rush_waves: 0,
             ally_pushing: false,
         }
@@ -99,6 +101,16 @@ impl Mind {
             shifts.push(Draft::new(tag, format!("wave {}: {storming} Infantry", mem.rush.waves)));
         }
 
+        let air_live = mem.playbook == Playbook::Air
+            && obs.my_units.iter().filter(|u| u.kind == rts_sim::types::UnitKind::Helicopter && !u.is_docked()).count() >= 2;
+        if air_live && !self.air_announced {
+            self.air_announced = true;
+            shifts.push(Draft::new(
+                "air_raid",
+                format!("gunship wing airborne on flank, {}", report.mine),
+            ));
+        }
+
         let is_raiding = mem.raid.is_some() && !mem.raid_tank_ids.is_empty();
         if edge(&mut self.raiding, is_raiding) && is_raiding {
             shifts.push(Draft::new(
@@ -143,9 +155,13 @@ const LINES: Script = &[
         "The playbook says RUSH! Infantry first, questions later!",
     ]),
     ("plan_air", &[
-        "Tonight's game plan, folks: infantry kicks the door in, then HELICOPTERS!",
-        "Welcome to the show! Squad up front, choppers to follow! Watch the skies!",
-        "The playbook says AIR SHOW! Boots go in first, then the birds take over!",
+        "Tonight's plan: AIR CAVALRY! Early Helipad, gunships on the flanks, then tanks!",
+        "Welcome to the AIR SHOW! Fast choppers hunting engineers, spotters, and oil!",
+        "Playbook says AIR WING! Early Helipad, flank gunships, and armor to finish!",
+    ]),
+    ("air_raid", &[
+        "Gunship wolfpack airborne on the flank! Tanks can't shoot up, folks!",
+        "Choppers sweeping the wings and hunting spotters! Pure aerial dominance!",
     ]),
     ("creep_advance", &[
         "Spotters in the trees, tanks rolling to midfield! Textbook territory control!",

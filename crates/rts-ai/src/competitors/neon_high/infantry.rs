@@ -121,7 +121,12 @@ pub fn micro_infantry(
         }
     }
 
-    let tank_anchor = tank_centroid(&my_tanks).unwrap_or_else(|| lerp_pt(home, enemy, mem.hold_frac));
+    let hold_anchor_frac = if mem.playbook == super::plans::Playbook::Air && !mem.is_team_mode && my_tanks.len() < 3 {
+        0.32
+    } else {
+        mem.hold_frac
+    };
+    let tank_anchor = tank_centroid(&my_tanks).unwrap_or_else(|| lerp_pt(home, enemy, hold_anchor_frac));
     let front_target = mem.pincer_target.unwrap_or(enemy);
     let dx = front_target.0 - tank_anchor.0;
     let dz = front_target.1 - tank_anchor.1;
