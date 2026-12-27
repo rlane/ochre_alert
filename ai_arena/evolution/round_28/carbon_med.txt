@@ -1,0 +1,8 @@
+carbon_med R28: REJECTED  46.2% -> 45.7% (-0.6 +/- 2.0, 288 gate games each)
+  Modes: 1v1 39.1% -> 35.5% (-3.6 +/- 3.1, 144g) | 2v2 53.4% -> 55.8% (+2.4 +/- 2.6, 144g)
+  wave_min_tanks 7 -> 15 | wave_power_lead 6 -> 2
+  retreat_power_ratio 1.02 -> 1.35 | wave_keep_frac 0.6 -> 0.466
+  regroup_ticks 240 -> 284 | midfield_hold_frac 0.146 -> 0.04
+  combat_dock_hp 0.53 -> 0.375 | infantry_screen_cap 9 (unchanged)
+  wounded_kite_hp 0.529 -> 0.35 | field_engineer_cap 4 -> 5
+  At range limit: wave_min_tanks, wave_power_lead, retreat_power_ratio, midfield_hold_frac, wounded_kite_hp, field_engineer_cap

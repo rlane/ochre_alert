@@ -1,0 +1,9 @@
+sonnet_high R28: REJECTED  33.7% -> 34.4% (+0.7 +/- 2.2, 288 gate games each)
+  Modes: 1v1 37.9% -> 40.3% (+2.3 +/- 2.9, 144g) | 2v2 29.4% -> 28.5% (-0.9 +/- 3.2, 144g)
+  strike_min_tanks 20 -> 17 | strike_power_ratio 1.2 -> 1.004
+  retreat_ratio 1.1 -> 1.8 | screen_infantry 6 -> 12
+  strike_infantry 4 -> 16 | team_screen_scale 1.5 -> 1
+  engage_range 40 -> 48 | hedge_infantry 4 -> 3
+  reinforce_power 9 -> 7.294 | abort_loss 0.3 -> 0.8
+  press_tanks 12 -> 9 | forward_hold 0.47 -> 0.523
+  At range limit: retreat_ratio, screen_infantry, strike_infantry, team_screen_scale, engage_range, abort_loss
