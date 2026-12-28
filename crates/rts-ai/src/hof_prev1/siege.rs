@@ -4,10 +4,11 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use rts_sim::types::{FowState, PlayerCommand, UnitKind, NEUTRAL_ID};
+use rts_sim::types::{BuildingKind, FowState, PlayerCommand, UnitKind, NEUTRAL_ID};
 use rts_sim::vars::DefaultStats;
 
 use super::geom::*;
+use super::helicopters::grounded;
 use super::memory::TacticalMemory;
 use super::openings::flies;
 use super::orders::{attack, formation, fortify, group_move, move_to};
@@ -22,6 +23,9 @@ pub const CREW: usize = 22;
 const FIRST_MARCH: usize = 13;
 /// The same behind the Helicopters of the airstrike plan.
 const LANDING_MARCH: usize = 9;
+/// The same against a fleet, and until when one is an opening rather than a late addition.
+const FLOOD_MARCH: usize = 18;
+const FLOOD_UNTIL: u32 = 6000;
 /// The same for reinforcements.
 const NEXT_MARCH: usize = 7;
 /// With fewer soldiers left at the front, the attack has failed.
@@ -50,8 +54,17 @@ pub struct Siege {
     pub storm: bool,
     /// The last march was beaten: no more of them, the Tanks have to do it.
     pub repelled: bool,
+    /// A lone flyer met a fleet: everybody marches with Bazookas, and nobody flies.
+    pub flood: bool,
     /// Many soldiers were seen at the enemy base.
     pub guarded: bool,
+}
+
+impl Siege {
+    /// Whether soldiers on foot carry the attack, rather than Tanks.
+    pub fn on_foot(&self, playbook: Playbook) -> bool {
+        (playbook == Playbook::Siege || self.flood) && !self.repelled
+    }
 }
 
 /// Commands all Infantry of the plan except scouts. While the base is raided, those who have not left
@@ -73,10 +86,18 @@ pub fn micro_siege(obs: &BotObservation<'_>, mem: &mut TacticalMemory, out: &mut
     mem.siege.repelled |= mem.siege.marches > 0 && front < BEATEN;
     // The airstrike lands behind its Helicopters, and never while a crowd is on its way to us.
     let covered = has_team(obs) || !mem.helis_built.is_empty();
+    // Their early money went into Helicopters, so few soldiers and no Tanks guard their base.
+    if !mem.siege.flood && grounded(obs, mem) && !has_complete(obs, BuildingKind::Factory) && obs.tick < FLOOD_UNTIL {
+        mem.siege.flood = true;
+        mem.siege.repelled = false;
+        mem.siege.marches = 0;
+    }
     let lands = mem.playbook == Playbook::Siege
+        || mem.siege.flood
         || (covered && !mem.rush.active(obs.tick) && (has_team(obs) || !mem.siege.guarded));
     if !base_raided(obs) && !mem.siege.repelled && lands {
         let full = match mem.siege.marches {
+            0 if mem.siege.flood => FLOOD_MARCH,
             0 if mem.playbook == Playbook::Siege || !flies(obs) => FIRST_MARCH,
             0 => LANDING_MARCH,
             _ => NEXT_MARCH,

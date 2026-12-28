@@ -45,6 +45,7 @@ pub struct Mind {
     airborne: bool,
     /// The marches have ended.
     repelled: bool,
+    flooding: bool,
     /// The alarm about a rush, and its end, have been announced.
     alarmed: bool,
     relieved: bool,
@@ -69,6 +70,7 @@ impl Mind {
             stormed: 0,
             airborne: false,
             repelled: false,
+            flooding: false,
             alarmed: false,
             relieved: false,
         }
@@ -141,6 +143,13 @@ impl Mind {
         }
         if mem.siege.storm {
             self.stormed = obs.tick;
+        }
+        if mem.siege.flood && !self.flooding {
+            self.flooding = true;
+            // The march starts over, now with everybody.
+            self.marches = mem.siege.marches;
+            let theirs = mem.enemy_count_est(obs.tick, UnitKind::Helicopter);
+            shifts.push(Draft::new("bazooka_march", format!("{theirs} enemy helicopters seen, no more of ours")));
         }
         if mem.siege.repelled && !self.repelled {
             self.repelled = true;
@@ -244,6 +253,11 @@ const LINES: Script = &[
             "Few defenders remain. Out of the trenches. I cannot believe I said that.",
             "Enough digging. Forward! Before I think of a reason not to.",
             "The siege has concluded. The storm is its final paragraph.",
+    ]),
+    ("bazooka_march", &[
+        "They own the sky. Then I shall send everyone with a bazooka to their airfield.",
+        "I concede the air on principle, and walk to their base out of spite.",
+        "More helicopters would be a rebuttal. Infantry with rockets is a conclusion.",
     ]),
     ("repelled", &[
             "They held. Very well: the same argument again, but with tanks.",

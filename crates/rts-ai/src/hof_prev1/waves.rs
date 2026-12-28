@@ -223,8 +223,9 @@ impl TacticalMemory {
                 && obs.tick > 14400
                 && tanks + 1 >= launch_tanks
                 && total >= need * 0.85)
-            // Clearly ahead on trades: press before the rival rebuilds.
-            || (tanks >= 3
+            // Clearly ahead on trades: press before the rival rebuilds. (The lone flyer kills Engineers and
+            // soldiers early, which says little about their Tanks.)
+            || (tanks >= if self.playbook == Playbook::Airstrike && !has_team(obs) { 6 } else { 3 }
                 && self.enemy_killed_value > self.my_lost_value + self.ally_lost_value + 6.0
                 && total >= 15.0
                 && total >= self.seen_need(obs).max(self.enemy_army_prior(obs) * press_margin))
