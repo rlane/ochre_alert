@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::policy::BotSpec;
 use crate::runner::{run_single_match, EvalSuite, MatchMode, RunOptions};
+use crate::telemetry::league_points;
 
 /// Match mode selector for paired A/B runs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -63,9 +64,25 @@ pub struct AbSnapshot {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AbCaseScore {
     pub key: AbCaseKey,
-    pub score: f32,
+    /// Who was ahead, timeouts included. Only a diagnostic.
+    #[serde(alias = "score")]
+    pub edge: f32,
     pub won: Option<bool>,
     pub duration_sec: f32,
+}
+
+impl AbCaseScore {
+    /// What the league counts (see [`league_points`]).
+    pub fn points(&self) -> f32 {
+        league_points(self.won, self.edge)
+    }
+}
+
+/// How many games ran out of time, and the mean edge in %.
+fn timeouts_and_edge(games: &[&AbCaseScore]) -> (usize, f32) {
+    let edge = games.iter().map(|g| g.edge).sum::<f32>() / games.len().max(1) as f32;
+    let timeouts = games.iter().filter(|g| g.won.is_none()).count();
+    (timeouts, edge * 100.0)
 }
 
 /// Paired statistics over aligned `(baseline, candidate)` scores on identical cases.
@@ -161,7 +178,7 @@ pub fn run_snapshot(
                     map_size,
                     swapped,
                 },
-                score: rep.score_a,
+                edge: rep.edge_a,
                 won: rep.side_a_won,
                 duration_sec: rep.duration_sec,
             }
@@ -211,6 +228,8 @@ pub fn compare_and_print(base: &AbSnapshot, cand: &AbSnapshot, z_threshold: f32)
         );
     }
 
+    let mut games_b = Vec::new();
+    let mut games_c = Vec::new();
     let mut all_b = Vec::new();
     let mut all_c = Vec::new();
     let mut wb_all = 0i32;
@@ -234,22 +253,24 @@ pub fn compare_and_print(base: &AbSnapshot, cand: &AbSnapshot, z_threshold: f32)
         };
         let bw = i32::from(b.won == Some(true));
         let cw = i32::from(c.won == Some(true));
-        all_b.push(b.score);
-        all_c.push(c.score);
+        games_b.push(*b);
+        games_c.push(c);
+        all_b.push(b.points());
+        all_c.push(c.points());
         wb_all += bw;
         wc_all += cw;
 
         let me = by_mode.entry(k.mode.clone()).or_default();
-        me.0.push(b.score);
-        me.1.push(c.score);
+        me.0.push(b.points());
+        me.1.push(c.points());
         me.2 += bw;
         me.3 += cw;
 
         let oe = by_opp
             .entry((k.mode.clone(), k.opponent.clone()))
             .or_default();
-        oe.0.push(b.score);
-        oe.1.push(c.score);
+        oe.0.push(b.points());
+        oe.1.push(c.points());
         oe.2 += bw;
         oe.3 += cw;
     }
@@ -270,6 +291,11 @@ pub fn compare_and_print(base: &AbSnapshot, cand: &AbSnapshot, z_threshold: f32)
         overall.z_score,
         overall.wins_delta,
         overall.verdict(z_threshold)
+    );
+    let (timeouts_b, edge_b) = timeouts_and_edge(&games_b);
+    let (timeouts_c, edge_c) = timeouts_and_edge(&games_c);
+    println!(
+        "  A timeout scores up to 25% for the side ahead, 0 for the other. Timeouts: {timeouts_b} -> {timeouts_c} | Who was ahead (does not count): {edge_b:.1}% -> {edge_c:.1}%"
     );
     if by_mode.len() > 1 {
         for (mode, (vb, vc, wb, wc)) in &by_mode {
@@ -326,5 +352,21 @@ mod tests {
 
         let flat = PairedStats::from_pairs(&[0.0, 1.0, 0.0, 1.0], &[1.0, 0.0, 0.0, 1.0], 2, 2);
         assert_eq!(flat.verdict(1.25), "INCONCLUSIVE");
+    }
+
+    #[test]
+    fn old_snapshots_score_like_new_ones() {
+        let game = |score: f32, won: &str| -> AbCaseScore {
+            let key = r#"{"mode":"1v1","opponent":"o","seed":1,"map":"m","map_size":128,"swapped":false}"#;
+            serde_json::from_str(&format!(
+                r#"{{"key":{key},"score":{score},"won":{won},"duration_sec":1500.0}}"#
+            ))
+            .unwrap()
+        };
+        assert!((game(0.9, "null").points() - 0.25).abs() < 1e-5);
+        assert_eq!(game(0.4, "null").points(), 0.0);
+        assert_eq!(game(0.9, "null").edge, 0.9);
+        assert_eq!(game(1.0, "true").points(), 1.0);
+        assert_eq!(game(0.0, "false").points(), 0.0);
     }
 }

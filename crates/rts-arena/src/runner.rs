@@ -664,11 +664,11 @@ pub fn run_single_match(
     let team_b = build_team_metrics(team_b_id);
 
     let side_a_won = world.winner_team().map(|w| w == team_a_id);
-    let score_a = match side_a_won {
+    let edge_a = match side_a_won {
         Some(true) => 1.0,
         Some(false) => 0.0,
         None => {
-            // Smooth tie-break score in [0.10, 0.90]:
+            // Who was ahead, in [0.10, 0.90]. It earns no points (see `MatchReport::points_a`):
             // 50% material (buildings HP + army value + scrap)
             // + 25% derrick hold time
             // + 25% time-integrated forward territory presence (sampled every 10s).
@@ -706,7 +706,7 @@ pub fn run_single_match(
         mode: opts.mode.label().to_string(),
         swapped,
         side_a_won,
-        score_a,
+        edge_a,
         ticks: world.tick,
         duration_sec: world.tick as f32 * SIM_TICK_DT,
         team_a,

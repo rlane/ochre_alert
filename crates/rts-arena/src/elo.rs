@@ -20,7 +20,11 @@ pub struct PairwiseRecord {
     pub wins_a: usize,
     pub wins_b: usize,
     pub timeouts: usize,
-    pub mean_score_a: f32,
+    /// Mean of `league_points` for each side.
+    pub mean_points_a: f32,
+    pub mean_points_b: f32,
+    /// Who was ahead, timeouts included. Only a diagnostic.
+    pub mean_edge_a: f32,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -31,7 +35,11 @@ pub struct EntrantSummary {
     pub wins: usize,
     pub losses: usize,
     pub timeouts: usize,
+    /// Mean of `league_points`: wins, plus a little for timeouts in which it was ahead.
     pub avg_score: f32,
+    /// Who was ahead, timeouts included. Only a diagnostic.
+    #[serde(default)]
+    pub avg_edge: f32,
     pub mean_apm: f32,
     pub peak_apm: f32,
     pub arena_drops: u64,
@@ -41,6 +49,10 @@ pub struct EntrantSummary {
     pub avg_derricks_captured: f32,
     #[serde(default)]
     pub avg_derrick_bonus_cr: f32,
+    #[serde(default)]
+    pub avg_derrick_held_secs: f32,
+    #[serde(default)]
+    pub avg_territory_presence: f32,
     pub avg_units_lost: f32,
 }
 
@@ -51,6 +63,36 @@ pub struct LeagueResult {
     pub ratings: BTreeMap<String, f32>,
     pub standings: Vec<EntrantSummary>,
     pub pairwise: Vec<PairwiseRecord>,
+}
+
+/// Bradley-Terry / Elo fit to the decided games, centered on 1000. Timeouts say nothing about who
+/// is better, so a pair weighs as much as its share of decided games.
+fn fit_elo(names: &[String], pairwise: &[PairwiseRecord]) -> Vec<f64> {
+    let index = |name: &str| names.iter().position(|x| x == name).unwrap();
+    // (a, b, share of the decided games that a won, weight). Half a win for each side keeps the
+    // ratings of undefeated bots finite.
+    let pairs: Vec<(usize, usize, f64, f64)> = pairwise
+        .iter()
+        .map(|rec| {
+            let decided = (rec.wins_a + rec.wins_b) as f64;
+            (
+                index(&rec.a),
+                index(&rec.b),
+                (rec.wins_a as f64 + 0.5) / (decided + 1.0),
+                decided / rec.games.max(1) as f64,
+            )
+        })
+        .collect();
+    let mut ratings = vec![1000.0_f64; names.len()];
+    for _iter in 0..2000 {
+        for &(a, b, actual_a, weight) in &pairs {
+            let expected_a = 1.0 / (1.0 + 10.0_f64.powf((ratings[b] - ratings[a]) / 400.0));
+            let delta = 12.0 * weight * (actual_a - expected_a);
+            ratings[a] += delta;
+            ratings[b] -= delta;
+        }
+    }
+    ratings
 }
 
 /// Picks the entrant that fixes the Elo scale, as `(index, elo)`.
@@ -93,13 +135,16 @@ pub fn run_league(
     let mut ent_apm_sum = vec![0.0_f32; n];
     let mut ent_peak_apm = vec![0.0_f32; n];
     let mut ent_drops = vec![0u64; n];
+    let mut ent_edge_sum = vec![0.0_f32; n];
     let mut ent_fac_sum = vec![0.0_f32; n];
     let mut ent_fac_cnt = vec![0usize; n];
     let mut ent_scrap_sum = vec![0.0_f32; n];
     let mut ent_dcap_sum = vec![0.0_f32; n];
     let mut ent_dcr_sum = vec![0.0_f32; n];
+    let mut ent_held_sum = vec![0.0_f32; n];
+    let mut ent_terr_sum = vec![0.0_f32; n];
     let mut ent_lost_sum = vec![0.0_f32; n];
-    // (score_for_this_entrant, opponent_name, report, this_was_side_a)
+    // (edge_of_this_entrant, opponent_name, report, this_was_side_a)
     let mut ent_losses_log: Vec<Vec<(f32, String, MatchReport, bool)>> = vec![Vec::new(); n];
 
     for i in 0..n {
@@ -110,18 +155,19 @@ pub fn run_league(
             };
             let summary = evaluate_head_to_head(&entrants[i], &entrants[j], &opts);
             println!(
-                "  [League] {:16} vs {:16} => Score A={:5.1}% (W={} L={} TO={} | Elo {:+.1})",
+                "  [League] {:16} vs {:16} => A={:5.1}% B={:5.1}% (W={} L={} TO={} | Elo {:+.1})",
                 names[i],
                 names[j],
-                summary.mean_score_a * 100.0,
+                summary.mean_points_a * 100.0,
+                summary.mean_points_b * 100.0,
                 summary.wins_a,
                 summary.wins_b,
                 summary.timeouts,
                 summary.elo_delta_a
             );
 
-            matrix[i][j] = summary.mean_score_a;
-            matrix[j][i] = 1.0 - summary.mean_score_a;
+            matrix[i][j] = summary.mean_points_a;
+            matrix[j][i] = summary.mean_points_b;
 
             for r in &summary.reports {
                 // Record for i (Side A)
@@ -131,7 +177,8 @@ pub fn run_league(
                     Some(false) => ent_losses[i] += 1,
                     None => ent_tos[i] += 1,
                 }
-                ent_score_sum[i] += r.score_a;
+                ent_score_sum[i] += r.points_a();
+                ent_edge_sum[i] += r.edge_a;
                 ent_apm_sum[i] += r.team_a.mean_apm;
                 ent_peak_apm[i] = ent_peak_apm[i].max(r.team_a.peak_apm);
                 ent_drops[i] += r.team_a.arena_apm_dropped;
@@ -142,20 +189,23 @@ pub fn run_league(
                 ent_scrap_sum[i] += r.team_a.scrap_collected as f32;
                 ent_dcap_sum[i] += r.team_a.derricks_captured as f32;
                 ent_dcr_sum[i] += r.team_a.derrick_bonus_credits;
+                ent_held_sum[i] += r.team_a.derrick_held_secs;
+                ent_terr_sum[i] += r.team_a.avg_territory_presence;
                 ent_lost_sum[i] += r.team_a.total_units_lost as f32;
-                if r.score_a < 0.5 {
-                    ent_losses_log[i].push((r.score_a, names[j].clone(), r.clone(), true));
+                if r.edge_a < 0.5 {
+                    ent_losses_log[i].push((r.edge_a, names[j].clone(), r.clone(), true));
                 }
 
                 // Record for j (Side B)
-                let score_b = 1.0 - r.score_a;
+                let edge_b = 1.0 - r.edge_a;
                 ent_games[j] += 1;
                 match r.side_a_won {
                     Some(false) => ent_wins[j] += 1,
                     Some(true) => ent_losses[j] += 1,
                     None => ent_tos[j] += 1,
                 }
-                ent_score_sum[j] += score_b;
+                ent_score_sum[j] += r.points_b();
+                ent_edge_sum[j] += edge_b;
                 ent_apm_sum[j] += r.team_b.mean_apm;
                 ent_peak_apm[j] = ent_peak_apm[j].max(r.team_b.peak_apm);
                 ent_drops[j] += r.team_b.arena_apm_dropped;
@@ -166,9 +216,11 @@ pub fn run_league(
                 ent_scrap_sum[j] += r.team_b.scrap_collected as f32;
                 ent_dcap_sum[j] += r.team_b.derricks_captured as f32;
                 ent_dcr_sum[j] += r.team_b.derrick_bonus_credits;
+                ent_held_sum[j] += r.team_b.derrick_held_secs;
+                ent_terr_sum[j] += r.team_b.avg_territory_presence;
                 ent_lost_sum[j] += r.team_b.total_units_lost as f32;
-                if score_b < 0.5 {
-                    ent_losses_log[j].push((score_b, names[i].clone(), r.clone(), false));
+                if edge_b < 0.5 {
+                    ent_losses_log[j].push((edge_b, names[i].clone(), r.clone(), false));
                 }
             }
 
@@ -179,28 +231,14 @@ pub fn run_league(
                 wins_a: summary.wins_a,
                 wins_b: summary.wins_b,
                 timeouts: summary.timeouts,
-                mean_score_a: summary.mean_score_a,
+                mean_points_a: summary.mean_points_a,
+                mean_points_b: summary.mean_points_b,
+                mean_edge_a: summary.mean_edge_a,
             });
         }
     }
 
-    // Iterative Bradley-Terry / Elo fit (clamped per-pair scores slightly inside (0.01, 0.99)
-    // so undefeated bots don't diverge to infinity)
-    let mut ratings_vec = vec![1000.0_f64; n];
-    for _iter in 0..400 {
-        for rec in &pairwise {
-            let ia = names.iter().position(|x| x == &rec.a).unwrap();
-            let ib = names.iter().position(|x| x == &rec.b).unwrap();
-            let ra = ratings_vec[ia];
-            let rb = ratings_vec[ib];
-            let expected_a = 1.0 / (1.0 + 10.0_f64.powf((rb - ra) / 400.0));
-            let actual_a = (rec.mean_score_a as f64).clamp(0.015, 0.985);
-            let k = 12.0;
-            let delta = k * (actual_a - expected_a);
-            ratings_vec[ia] += delta;
-            ratings_vec[ib] -= delta;
-        }
-    }
+    let mut ratings_vec = fit_elo(&names, &pairwise);
 
     let (anchor_desc, shift) = match elo_anchor(&names) {
         Some((idx, elo)) => (
@@ -229,6 +267,7 @@ pub fn run_league(
             losses: ent_losses[i],
             timeouts: ent_tos[i],
             avg_score: ent_score_sum[i] / g,
+            avg_edge: ent_edge_sum[i] / g,
             mean_apm: ent_apm_sum[i] / g,
             peak_apm: ent_peak_apm[i],
             arena_drops: ent_drops[i],
@@ -240,6 +279,8 @@ pub fn run_league(
             avg_scrap_collected: ent_scrap_sum[i] / g,
             avg_derricks_captured: ent_dcap_sum[i] / g,
             avg_derrick_bonus_cr: ent_dcr_sum[i] / g,
+            avg_derrick_held_secs: ent_held_sum[i] / g,
+            avg_territory_presence: ent_terr_sum[i] / g,
             avg_units_lost: ent_lost_sum[i] / g,
         });
     }
@@ -285,7 +326,7 @@ pub fn run_league(
         );
     }
     println!("--------------------------------------------------------------------------------");
-    println!("HEAD-TO-HEAD CROSS-TABLE (Row Win% vs Col):");
+    println!("HEAD-TO-HEAD CROSS-TABLE (Row Score% vs Col):");
     print!("{:<15}", "");
     for &c in &rank_order {
         print!(" {:>8}", &names[c][..names[c].len().min(8)]);
@@ -317,20 +358,25 @@ pub fn run_league(
         let _ = writeln!(md, "## Standings (Anchored at {anchor_desc})\n");
         let _ = writeln!(
             md,
-            "| Rank | Competitor | Elo | Score% | W-L-TO | Mean/Peak APM | Drops | Avg Factory | Avg Scrap | Derricks (Cap/Bonus) | Avg Lost |"
+            "A win scores 100%. A timeout scores up to 25% for the side ahead and 0 for the other. Elo counts decided games only. Ahead% shows who was ahead, timeouts included, and does not count.\n"
         );
-        let _ = writeln!(md, "| :---: | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |");
+        let _ = writeln!(
+            md,
+            "| Rank | Competitor | Elo | Score% | Ahead% | W-L-TO | Mean/Peak APM | Drops | Avg Factory | Avg Scrap | Derricks (Cap/Bonus) | Avg Lost |"
+        );
+        let _ = writeln!(md, "| :---: | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |");
         for (rank, s) in standings.iter().enumerate() {
             let fac = s
                 .avg_factory_sec
                 .map_or("n/a".to_string(), |v| format!("{:.1}s", v));
             let _ = writeln!(
                 md,
-                "| **#{}** | `{}` | **{:.1}** | {:.1}% | {}-{}-{} | {:.1} / {:.1} | {} | {} | {:.0} cr | {:.1} / {:.0} cr | {:.1} |",
+                "| **#{}** | `{}` | **{:.1}** | {:.1}% | {:.1}% | {}-{}-{} | {:.1} / {:.1} | {} | {} | {:.0} cr | {:.1} / {:.0} cr | {:.1} |",
                 rank + 1,
                 s.name,
                 s.elo,
                 s.avg_score * 100.0,
+                s.avg_edge * 100.0,
                 s.wins,
                 s.losses,
                 s.timeouts,
@@ -345,7 +391,7 @@ pub fn run_league(
             );
         }
 
-        let _ = writeln!(md, "\n## Head-to-Head Cross-Table (Row Score% vs Column)\n");
+        let _ = writeln!(md, "\n## Head-to-Head Cross-Table (Row Score% vs Column)\n\nTimeouts score little, so two bots may add up to less than 100%.\n");
         let _ = write!(md, "| Competitor |");
         for &c in &rank_order {
             let _ = write!(md, " `{}` |", names[c]);
@@ -388,7 +434,7 @@ pub fn run_league(
                 };
                 let _ = writeln!(
                     md,
-                    "- **vs `{}`** (seed={}, map={}, size={}x{}, swapped={}, dur={:.0}s, my_score={:.1}%, my_bldg_hp={:.0} vs opp={:.0}, my_fac={:?}, opp_fac={:?}, my_scrap={} vs opp={}, my_derr={}/{:.0}cr vs opp={}/{:.0}cr)",
+                    "- **vs `{}`** (seed={}, map={}, size={}x{}, swapped={}, dur={:.0}s, ahead={:.1}%, my_bldg_hp={:.0} vs opp={:.0}, my_fac={:?}, opp_fac={:?}, my_scrap={} vs opp={}, my_derr={}/{:.0}cr vs opp={}/{:.0}cr)",
                     opp,
                     rep.seed,
                     rep.map,
@@ -439,7 +485,7 @@ pub fn run_league(
 
 #[cfg(test)]
 mod tests {
-    use super::elo_anchor;
+    use super::{elo_anchor, fit_elo, PairwiseRecord};
 
     fn anchor(names: &[&str]) -> Option<(usize, f64)> {
         elo_anchor(&names.iter().map(|n| n.to_string()).collect::<Vec<_>>())
@@ -458,5 +504,40 @@ mod tests {
         );
         assert_eq!(anchor(&["neon_high", "hof_prev1"]), Some((1, 1900.0)));
         assert_eq!(anchor(&["neon_high", "carbon_med"]), None);
+    }
+
+    fn pair(a: &str, b: &str, wins_a: usize, wins_b: usize, timeouts: usize) -> PairwiseRecord {
+        let games = wins_a + wins_b + timeouts;
+        PairwiseRecord {
+            a: a.into(),
+            b: b.into(),
+            games,
+            wins_a,
+            wins_b,
+            timeouts,
+            mean_points_a: wins_a as f32 / games as f32,
+            mean_points_b: wins_b as f32 / games as f32,
+            mean_edge_a: 0.5,
+        }
+    }
+
+    #[test]
+    fn elo_counts_decided_games_only() {
+        let names = ["x", "y", "z"].map(String::from);
+        let gap = |pairs: &[PairwiseRecord]| {
+            let r = fit_elo(&names, pairs);
+            r[0] - r[1]
+        };
+        let expected = 400.0 * (12.5_f64 / 4.5).log10();
+        assert!((gap(&[pair("x", "y", 12, 4, 0)]) - expected).abs() < 1.0);
+        assert!((gap(&[pair("x", "y", 12, 4, 16)]) - expected).abs() < 1.0);
+        assert_eq!(gap(&[pair("x", "y", 0, 0, 16)]), 0.0, "nothing decided");
+
+        // One lucky win in a pair full of timeouts hardly changes what the other games say.
+        let level = [pair("x", "z", 8, 8, 0), pair("y", "z", 8, 8, 0)];
+        let lucky = gap(&[&level[..], &[pair("x", "y", 1, 0, 15)]].concat());
+        assert!(lucky > 0.0 && lucky < 40.0, "{lucky}");
+        let undefeated = gap(&[pair("x", "y", 16, 0, 0)]);
+        assert!(undefeated.is_finite() && undefeated > 400.0);
     }
 }
