@@ -52,7 +52,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo run --release -p rts-soak -- --quick
 ```
 
-CI runs these on every pull request, except Clippy and the timing budgets.
+CI runs these on every pull request, except the timing budgets.
 
 To check formatting and Clippy before every commit that changes Rust code, install the pre-commit hook once per clone:
 
