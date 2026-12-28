@@ -61,6 +61,7 @@ pub fn align_build_center(kind: BuildingKind, x: f32, z: f32) -> (f32, f32) {
 
 /// Searches outward from `(anchor_x, anchor_z)` for the closest valid footprint-aligned site for
 /// `kind`, with a slight directional preference toward `(toward_x, toward_z)`.
+#[allow(clippy::too_many_arguments)]
 pub fn find_build_site(
     obs: &BotObservation<'_>,
     kind: BuildingKind,
@@ -79,7 +80,7 @@ pub fn find_build_site(
     // Spread teammates on crowded maps so multiple bots do not race for identical sites.
     let crowded = obs.ally_units.len() >= 6;
     let retry_spin = if crowded { (obs.tick / 200) as f32 * 0.85 } else { 0.0 };
-    let pid_ang = if crowded { (obs.player_id as f32) * 1.618_034 + retry_spin } else { 0.0 };
+    let pid_ang = if crowded { (obs.player_id as f32) * std::f32::consts::GOLDEN_RATIO + retry_spin } else { 0.0 };
     let (pref_x, pref_z) = if crowded {
         (pid_ang.cos(), pid_ang.sin())
     } else {
@@ -173,15 +174,11 @@ pub fn find_nearest_stealth_cover(
             let d_sq = (fx - x).powi(2) + (fz - z).powi(2);
             if d_sq <= r_sq {
                 match obs.terrain.cell_at(ix as u32, iz as u32) {
-                    TerrainCell::Forest => {
-                        if best_forest.is_none_or(|b| d_sq < b.0) {
-                            best_forest = Some((d_sq, fx, fz));
-                        }
+                    TerrainCell::Forest if best_forest.is_none_or(|b| d_sq < b.0) => {
+                        best_forest = Some((d_sq, fx, fz));
                     }
-                    TerrainCell::Crops => {
-                        if best_crops.is_none_or(|b| d_sq < b.0) {
-                            best_crops = Some((d_sq, fx, fz));
-                        }
+                    TerrainCell::Crops if best_crops.is_none_or(|b| d_sq < b.0) => {
+                        best_crops = Some((d_sq, fx, fz));
                     }
                     _ => {}
                 }
@@ -354,6 +351,7 @@ pub fn nearest_bridge_between(
 
 /// Computes a Tank-passable lateral flanking waypoint at `radius` from `(target_x, target_z)`
 /// rotated `±angle_rad` off the `(target -> from)` axis (`side >= 0.0` = left/CCW, `< 0.0` = right/CW).
+#[allow(clippy::too_many_arguments)]
 pub fn flank_waypoint(
     obs: &BotObservation<'_>,
     from_x: f32,

@@ -67,15 +67,11 @@ impl Cholesky {
 /// Dot product over the shorter length, in four lanes so that it compiles to vector code.
 fn dot(a: &[f64], b: &[f64]) -> f64 {
     let n = a.len().min(b.len());
-    let (a, b) = (a[..n].chunks_exact(4), b[..n].chunks_exact(4));
-    let rest: f64 = a
-        .remainder()
-        .iter()
-        .zip(b.remainder())
-        .map(|(a, b)| a * b)
-        .sum();
+    let (a, rest_a) = a[..n].as_chunks::<4>();
+    let (b, rest_b) = b[..n].as_chunks::<4>();
+    let rest: f64 = rest_a.iter().zip(rest_b).map(|(a, b)| a * b).sum();
     let mut lanes = [0.0; 4];
-    for (a, b) in a.zip(b) {
+    for (a, b) in a.iter().zip(b) {
         for (lane, (a, b)) in lanes.iter_mut().zip(a.iter().zip(b)) {
             *lane += a * b;
         }

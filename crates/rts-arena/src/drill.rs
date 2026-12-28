@@ -72,6 +72,7 @@ struct CombatDrillResult {
     rejected_a: u64,
 }
 
+#[allow(clippy::type_complexity)]
 fn run_loop(
     world: &mut World,
     spec_a: &BotSpec,

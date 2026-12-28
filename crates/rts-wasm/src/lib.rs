@@ -1892,7 +1892,7 @@ mod tests {
     #[test]
     fn exported_recordings_repeat_the_match() {
         let start = || {
-            let mut bridge = SimBridge::new_skirmish_with_bots_configured(
+            let bridge = SimBridge::new_skirmish_with_bots_configured(
                 5,
                 3,
                 2,

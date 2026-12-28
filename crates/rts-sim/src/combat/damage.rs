@@ -89,6 +89,7 @@ pub fn apply_unit_damage(vars: &GameVars, units: &mut UnitStore, ui: usize, raw_
 /// - Base fortify & cover multipliers (`apply_unit_damage` semantics)
 /// - Extra `0.28x` anti-fortified resistance when `ProjectileKind::TankShell` hits fortified Infantry (~`0.10x` raw!)
 /// - Directional Tank armor (`0.65x` front <= 45°, `1.15x` side, `1.65x` rear > 135°) for TankShell, Bazooka, and HeliRocket.
+///
 /// Returns the final damage actually applied (`0.0` if the unit is already dead).
 #[inline]
 pub fn apply_ordnance_unit_damage(

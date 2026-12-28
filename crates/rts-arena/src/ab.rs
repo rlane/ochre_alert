@@ -236,6 +236,7 @@ pub fn compare_and_print(base: &AbSnapshot, cand: &AbSnapshot, z_threshold: f32)
     let mut wc_all = 0i32;
 
     let mut by_mode: BTreeMap<String, (Vec<f32>, Vec<f32>, i32, i32)> = BTreeMap::new();
+    #[allow(clippy::type_complexity)]
     let mut by_opp: BTreeMap<(String, String), (Vec<f32>, Vec<f32>, i32, i32)> = BTreeMap::new();
 
     for c in &cand.results {

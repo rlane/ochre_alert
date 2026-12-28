@@ -814,14 +814,14 @@ fn print_ascii_minimap(world: &World, team_a_id: u8, team_b_id: u8) {
     let mut prio = [[0u8; N]; N];
     let mut combat_teams = [[0u8; N]; N];
 
-    for cz in 0..N {
-        for cx in 0..N {
+    for (cz, row) in grid.iter_mut().enumerate() {
+        for (cx, out) in row.iter_mut().enumerate() {
             let tx = (cx * w + w / 2) / N;
             let tz = (cz * h + h / 2) / N;
             let cell = world
                 .terrain
                 .cell_at(tx.min(w - 1) as u32, tz.min(h - 1) as u32);
-            grid[cz][cx] = match cell {
+            *out = match cell {
                 rts_sim::types::TerrainCell::Water => '~',
                 rts_sim::types::TerrainCell::Forest => '^',
                 rts_sim::types::TerrainCell::Crops => ',',

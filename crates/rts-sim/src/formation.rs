@@ -117,6 +117,7 @@ pub fn compute_formation_assignments(
     let default_ground_depth = default_formation_depth(max_ground_group, ground_groups.len());
 
     let spacing_mult = player_spec.map_or(1.0, |s| s.spacing_mult);
+    #[allow(clippy::type_complexity)]
     let mut raw_ground_groups: Vec<(UnitKind, Vec<FormationUnitInput>, Vec<(f32, f32)>)> =
         Vec::with_capacity(ground_groups.len());
     let mut depth_cursor = 0.0_f32;
