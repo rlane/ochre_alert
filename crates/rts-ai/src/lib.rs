@@ -402,14 +402,22 @@ impl BotManager {
             .collect()
     }
 
+    /// What each managed bot orders now, with its player ID. None sees what the others order.
+    pub fn think(&mut self, world: &World) -> Vec<(u8, PlayerCommand)> {
+        let mut orders = Vec::new();
+        for bot in &mut self.bots {
+            let player_id = bot.player_id;
+            let commands = bot.think_player_commands(world);
+            orders.extend(commands.into_iter().map(|c| (player_id, c)));
+        }
+        orders
+    }
+
     /// Steps all managed bots and applies their validated `PlayerCommand`s to `world`.
     pub fn step_world(&mut self, world: &mut World) -> usize {
-        let mut all_cmds = Vec::new();
-        for bot in &mut self.bots {
-            all_cmds.extend(bot.think_player_commands(world));
-        }
+        let all_cmds = self.think(world);
         let count = all_cmds.len();
-        for cmd in all_cmds {
+        for (_, cmd) in all_cmds {
             world.apply_player_command(cmd);
         }
         count

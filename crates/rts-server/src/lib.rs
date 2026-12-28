@@ -18,12 +18,14 @@ mod running_match;
 mod server;
 mod session;
 pub mod sim_adapter;
+pub mod skirmish_check;
+mod skirmish_uploads;
 mod tls;
 
 pub use config::{
-    MatchSettings, ReplayStorage, ServerConfig, TlsConfig, DEFAULT_EMPTY_MATCH_GRACE_SECS,
-    DEFAULT_MAX_MATCHES, DEFAULT_MAX_REPLAYS_TOTAL_BYTES, DEFAULT_MAX_REPLAY_BYTES,
-    DEFAULT_MIN_FREE_DISK_BYTES,
+    MatchSettings, ReplayStorage, ServerConfig, SkirmishUploads, TlsConfig,
+    DEFAULT_EMPTY_MATCH_GRACE_SECS, DEFAULT_MAX_MATCHES, DEFAULT_MAX_REPLAYS_TOTAL_BYTES,
+    DEFAULT_MAX_REPLAY_BYTES, DEFAULT_MIN_FREE_DISK_BYTES,
 };
 pub use handle::{MatchWorld, ServerHandle, ServerShutdownReport};
 pub use metrics::ServerMetrics;
@@ -33,6 +35,7 @@ pub use replay::{
     REPLAY_MAGIC,
 };
 pub use server::GameServer;
+pub use skirmish_uploads::INVALID_RECORDING_STATUS;
 pub use tls::load_tls_acceptor;
 
 /// Commit this build was made from, ending in `-dirty` if there were uncommitted changes, or

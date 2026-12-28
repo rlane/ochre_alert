@@ -141,6 +141,53 @@ impl World {
         Ok(out)
     }
 
+    /// A hash of everything in the match that matters, to tell whether two simulations of it agree.
+    /// It is the same on all platforms.
+    pub fn state_hash(&self) -> u64 {
+        // FNV-1a on whole words.
+        let mut hash = 0xCBF2_9CE4_8422_2325_u64;
+        let mut add = |v: u32| hash = (hash ^ u64::from(v)).wrapping_mul(0x0000_0100_0000_01B3);
+        add(self.tick);
+        add(self.next_entity_id_raw());
+        add(match self.match_status {
+            MatchStatus::InProgress => 0,
+            MatchStatus::Draw => 1,
+            MatchStatus::Victory { winning_team } => 2 + u32::from(winning_team),
+        });
+        for p in &self.players {
+            add(p.credits.to_bits());
+            add(p.passive_income_per_sec.to_bits());
+            add(p.units_lost);
+            add(p.buildings_destroyed);
+        }
+        let u = &self.units;
+        add(u.len() as u32);
+        for i in 0..u.len() {
+            add(u.ids[i]);
+            add(u32::from_le_bytes([
+                u.kind[i],
+                u.team[i],
+                u.owner[i],
+                u.rocket_count[i],
+            ]));
+            add(u.pos_x[i].to_bits());
+            add(u.pos_y[i].to_bits());
+            add(u.pos_z[i].to_bits());
+            add(u.hull_heading[i].to_bits());
+            add(u.hp[i].to_bits());
+        }
+        let b = &self.buildings;
+        add(b.len() as u32);
+        for i in 0..b.len() {
+            add(b.ids[i]);
+            add(u32::from_le_bytes([b.kind[i], b.team[i], b.owner[i], 0]));
+            add(b.pos_x[i].to_bits());
+            add(b.pos_z[i].to_bits());
+            add(b.hp[i].to_bits());
+        }
+        hash
+    }
+
     /// Restores a live forkable [`World`] from `.oastate` bytes (supports `zstd`, `deflate`, `raw`).
     pub fn from_checkpoint_bytes(bytes: &[u8]) -> Result<Self, String> {
         if bytes.len() < 12 {

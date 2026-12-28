@@ -21,6 +21,7 @@ use crate::replay::ReplayRecorder;
 use crate::replay_store::ReplayStore;
 use crate::running_match::RunningMatch;
 use crate::session::Viewer;
+use crate::skirmish_uploads::{CheckedUpload, UploadQueue};
 
 pub(crate) enum Match {
     Lobby(Box<Lobby>),
@@ -58,9 +59,11 @@ pub(crate) struct ServerCore {
     next_match_id: u32,
     last_finished_replay: Option<ReplayRecorder>,
     pub(crate) replay_store: Option<ReplayStore>,
+    pub(crate) uploads: Option<UploadQueue>,
+    checked_rx: mpsc::UnboundedReceiver<CheckedUpload>,
     /// No new matches, because a newer version of the server takes over.
     pub(crate) is_draining: bool,
-    /// Since when a draining server has been without matches.
+    /// Since when a draining server has been without work.
     drained_since: Option<Instant>,
 }
 
@@ -76,6 +79,13 @@ impl ServerCore {
         if replay_store.is_none() {
             config.replay_storage = None;
         }
+        let (checked_tx, checked_rx) = mpsc::unbounded_channel();
+        let uploads = config.skirmish_uploads.clone().and_then(|uploads| {
+            let dir = uploads.storage.dir.display().to_string();
+            UploadQueue::new(uploads, checked_tx)
+                .inspect_err(|err| eprintln!("Not saving skirmish replays in {dir}: {err}"))
+                .ok()
+        });
         let (layout_tx, layout_rx) = mpsc::unbounded_channel();
         Self {
             config,
@@ -87,6 +97,8 @@ impl ServerCore {
             next_match_id: 1,
             last_finished_replay: None,
             replay_store,
+            uploads,
+            checked_rx,
             is_draining: false,
             drained_since: None,
         }
@@ -129,6 +141,8 @@ impl ServerCore {
                 }
 
                 Some(done) = self.layout_rx.recv() => self.finish_layout(done),
+
+                Some(checked) = self.checked_rx.recv() => self.finish_skirmish_upload(checked),
 
                 _ = ticker.tick() => {
                     while let Ok(more) = inbound_rx.try_recv() {
@@ -260,6 +274,9 @@ impl ServerCore {
             ClientMessage::SnapshotAck { .. } | ClientMessage::Pong { .. } => {}
             ClientMessage::SetSpectatorView { team_id } => {
                 self.handle_set_spectator_view(conn_id, team_id);
+            }
+            ClientMessage::SkirmishReplay { recording } => {
+                self.handle_skirmish_upload(conn_id, recording);
             }
         }
     }
@@ -399,7 +416,8 @@ impl ServerCore {
     }
 
     fn check_drained(&mut self) {
-        if !self.is_draining || !self.matches.is_empty() {
+        let is_checking = self.uploads.as_ref().is_some_and(|u| !u.is_idle());
+        if !self.is_draining || !self.matches.is_empty() || is_checking {
             self.drained_since = None;
             return;
         }

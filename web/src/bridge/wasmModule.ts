@@ -48,6 +48,8 @@ export interface WasmSim {
   load_scenario(name: string): void;
   load_checkpoint(bytes: Uint8Array): void;
   save_checkpoint(): Uint8Array;
+  /** Empty if the match is not a skirmish without cheats, or is too short. */
+  export_recording(): Uint8Array;
   load_bug_report_state(json: string): void;
   export_bug_report_with_details_json(
     description: string,

@@ -17,6 +17,9 @@ pub const DEFAULT_TICK_HZ: u16 = rts_sim::SIM_TICK_HZ as u16;
 /// Maximum supported player slots per lobby.
 pub const MAX_PLAYERS: u8 = 32;
 
+/// Largest recording in a `SkirmishReplay` message. A busy player makes about 10 KB per minute.
+pub const MAX_SKIRMISH_RECORDING_BYTES: usize = 4 << 20;
+
 /// Sentinel team ID for omniscient spectators.
 pub const OMNISCIENT_TEAM: u8 = 255;
 
@@ -56,6 +59,7 @@ pub const OP_C_PING: u8 = 0x08;
 pub const OP_C_PONG: u8 = 0x09;
 pub const OP_C_SET_SPECTATOR_VIEW: u8 = 0x0A;
 pub const OP_C_LOBBY_JSON: u8 = 0x0B;
+pub const OP_C_SKIRMISH_REPLAY: u8 = 0x0C;
 
 pub const OP_S_MATCH_START: u8 = 0x82;
 pub const OP_S_FULL_BASELINE: u8 = 0x83;
@@ -1681,6 +1685,10 @@ pub enum ClientMessage {
     LobbyJson {
         json: String,
     },
+    /// A skirmish that the client played on its own, encoded by `rts-skirmish`.
+    SkirmishReplay {
+        recording: Vec<u8>,
+    },
 }
 
 impl ClientMessage {
@@ -1779,6 +1787,10 @@ impl ClientMessage {
                 w.write_u8(OP_C_LOBBY_JSON);
                 w.write_blob(json.as_bytes());
             }
+            Self::SkirmishReplay { recording } => {
+                w.write_u8(OP_C_SKIRMISH_REPLAY);
+                w.write_blob(recording);
+            }
         }
         w.into_bytes()
     }
@@ -1833,6 +1845,9 @@ impl ClientMessage {
                 let json = String::from_utf8(bytes).map_err(|_| ProtoError::InvalidUtf8)?;
                 Self::LobbyJson { json }
             }
+            OP_C_SKIRMISH_REPLAY => Self::SkirmishReplay {
+                recording: r.read_blob(MAX_SKIRMISH_RECORDING_BYTES)?,
+            },
             other => return Err(ProtoError::InvalidOpcode(other)),
         };
         r.ensure_eof()?;

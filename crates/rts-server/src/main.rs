@@ -16,17 +16,20 @@
 //! - Quick headless simulation benchmark:
 //!   `rts-server benchmark --ticks 40 --units 2000`
 
+use std::io::Read;
 use std::net::{IpAddr, SocketAddr};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use clap::{Args, Parser, Subcommand};
 use rts_ai::{BotDifficulty, BotProfile};
 use rts_proto::{BugReportBundle, PROTOCOL_VERSION};
+use rts_server::skirmish_check::{check_skirmish, limit_this_process, CheckError};
 use rts_server::{
-    verify_bug_report_bundle, GameServer, ReplayReader, ReplayStorage, ServerConfig, TlsConfig,
-    DEFAULT_EMPTY_MATCH_GRACE_SECS, DEFAULT_MAX_MATCHES, DEFAULT_MAX_REPLAYS_TOTAL_BYTES,
-    DEFAULT_MAX_REPLAY_BYTES, DEFAULT_MIN_FREE_DISK_BYTES, GIT_COMMIT,
+    verify_bug_report_bundle, GameServer, ReplayReader, ReplayStorage, ServerConfig,
+    SkirmishUploads, TlsConfig, DEFAULT_EMPTY_MATCH_GRACE_SECS, DEFAULT_MAX_MATCHES,
+    DEFAULT_MAX_REPLAYS_TOTAL_BYTES, DEFAULT_MAX_REPLAY_BYTES, DEFAULT_MIN_FREE_DISK_BYTES,
+    GIT_COMMIT, INVALID_RECORDING_STATUS,
 };
 use rts_sim::{World, DEFAULT_BATTLE_UNITS, SIM_TICK_HZ};
 
@@ -106,7 +109,8 @@ struct ServeArgs {
 
     /// Save the replay of every match in this directory. When its replays exceed 1 GB, the oldest
     /// `.oareplay` files are deleted. Matches that start with less than 1 GB of free disk space
-    /// are not recorded
+    /// are not recorded. Its subdirectory `skirmish` gets the skirmishes that clients upload, with
+    /// the same limits
     #[arg(long, value_name = "DIR", env = "OCHRE_REPLAY_DIR")]
     replay_dir: Option<PathBuf>,
 
@@ -143,6 +147,16 @@ enum ReplayAction {
     Thoughts {
         /// Path to the `.oareplay` file
         file: PathBuf,
+    },
+    /// Simulate a skirmish that a client uploaded and make a replay of it. Reads the recording from
+    /// the standard input. The server runs this for every upload
+    CheckSkirmish {
+        /// Destination `.oareplay` file path
+        #[arg(long, value_name = "PATH")]
+        out: PathBuf,
+        /// Maximum size of the replay
+        #[arg(long, value_name = "N", default_value_t = DEFAULT_MAX_REPLAY_BYTES)]
+        max_bytes: u64,
     },
     /// Extract a forkable `WorldCheckpoint` (`.oastate`) from a `.oareplay` at a specific tick
     ExtractCheckpoint {
@@ -271,6 +285,12 @@ async fn run_serve(args: ServeArgs) {
         }
     };
 
+    let storage_in = |dir| ReplayStorage {
+        dir,
+        max_file_bytes: args.max_replay_mb << 20,
+        max_total_bytes: DEFAULT_MAX_REPLAYS_TOTAL_BYTES,
+        min_free_bytes: DEFAULT_MIN_FREE_DISK_BYTES,
+    };
     let cfg = ServerConfig {
         bind_addr,
         unix_socket: args.listen_unix.clone(),
@@ -279,11 +299,10 @@ async fn run_serve(args: ServeArgs) {
         empty_match_grace: Duration::from_secs(args.empty_match_grace_secs),
         allow_any_version: args.allow_any_version,
         record_replay: false,
-        replay_storage: args.replay_dir.clone().map(|dir| ReplayStorage {
-            dir,
-            max_file_bytes: args.max_replay_mb << 20,
-            max_total_bytes: DEFAULT_MAX_REPLAYS_TOTAL_BYTES,
-            min_free_bytes: DEFAULT_MIN_FREE_DISK_BYTES,
+        replay_storage: args.replay_dir.clone().map(storage_in),
+        skirmish_uploads: args.replay_dir.as_ref().map(|dir| SkirmishUploads {
+            program: this_program(),
+            storage: storage_in(dir.join("skirmish")),
         }),
         ..ServerConfig::default()
     };
@@ -399,8 +418,42 @@ impl DrainSignals {
     }
 }
 
+/// Where to start another process of this program.
+fn this_program() -> PathBuf {
+    // This also works after an update has deleted the file.
+    let link = PathBuf::from("/proc/self/exe");
+    if link.exists() {
+        link
+    } else {
+        std::env::current_exe().unwrap_or_else(|_| "rts-server".into())
+    }
+}
+
+fn run_check_skirmish(out: &Path, max_bytes: u64) -> Result<(), CheckError> {
+    limit_this_process()?;
+    let mut recording = Vec::new();
+    std::io::stdin().read_to_end(&mut recording)?;
+    let file = std::fs::File::create(out)?;
+    check_skirmish(&recording, file, max_bytes)
+}
+
 fn run_replay(action: ReplayAction) {
     match action {
+        ReplayAction::CheckSkirmish { out, max_bytes } => {
+            // The server's signals to drain also reach this process, and would end it.
+            let _signals = DrainSignals::new();
+            match run_check_skirmish(&out, max_bytes) {
+                Ok(()) => println!("The skirmish is real: {}", out.display()),
+                Err(CheckError::Invalid(reason)) => {
+                    println!("{reason}");
+                    std::process::exit(INVALID_RECORDING_STATUS);
+                }
+                Err(CheckError::Io(err)) => {
+                    eprintln!("Cannot check the skirmish: {err}");
+                    std::process::exit(1);
+                }
+            }
+        }
         ReplayAction::Verify { file } => run_replay_verify(&file, None),
         ReplayAction::Scrub { file, tick } => run_replay_verify(&file, Some(tick)),
         ReplayAction::Thoughts { file } => {

@@ -18,7 +18,7 @@ export const NO_PLAYER = 255;
 
 export const NET_CMD_FLAG_SHIFT_QUEUE = 0x01;
 
-// Client -> Server Opcodes (0x03..0x0B)
+// Client -> Server Opcodes (0x03..0x0C)
 export const enum ClientOpcode {
   PlayerCommand = 0x03,
   TeamPing = 0x04,
@@ -29,6 +29,7 @@ export const enum ClientOpcode {
   Pong = 0x09,
   SetSpectatorView = 0x0a,
   LobbyJson = 0x0b,
+  SkirmishReplay = 0x0c,
 }
 
 // NetCommand Sub-Opcodes inside 0x03 PlayerCommand (0x01..0x1a)
@@ -233,7 +234,16 @@ export type ServerLobbyJsonMessage =
   | LobbyDetailMessage
   | LobbyLeftMessage
   | LobbyErrorMessage
-  | MatchSessionMessage;
+  | MatchSessionMessage
+  | SkirmishReplayResultMessage;
+
+/** Answers `SkirmishReplay`. */
+export interface SkirmishReplayResultMessage {
+  type: 'skirmish_replay_result';
+  accepted: boolean;
+  /** Why not, or empty. */
+  reason: string;
+}
 
 /** The first message on every connection. */
 export interface ServerInfoMessage {
@@ -435,6 +445,13 @@ export function encodeClientLobbyJson(msg: ClientLobbyJsonMessage): Uint8Array {
   const w = new BinaryWriter(5 + payload.byteLength);
   w.writeU8(ClientOpcode.LobbyJson);
   w.writeByteBlob(payload);
+  return w.finish();
+}
+
+export function encodeSkirmishReplay(recording: Uint8Array): Uint8Array {
+  const w = new BinaryWriter(5 + recording.byteLength);
+  w.writeU8(ClientOpcode.SkirmishReplay);
+  w.writeByteBlob(recording);
   return w.finish();
 }
 

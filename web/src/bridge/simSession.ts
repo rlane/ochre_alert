@@ -21,6 +21,8 @@ export interface SimRequests {
   load_checkpoint: { args: { bytes: Uint8Array }; result: void };
   load_bug_report: { args: { json: string }; result: void };
   save_checkpoint: { args: Record<string, never>; result: Uint8Array };
+  /** The skirmish so far, for the server. Empty if there is none worth sending. */
+  export_recording: { args: Record<string, never>; result: Uint8Array };
   export_bug_report: {
     args: { clientMetaJson: string; description: string; screenshotPngB64: string };
     result: string;
@@ -101,6 +103,7 @@ const HANDLERS: Handlers = {
   load_checkpoint: ({ sim }, { bytes }) => sim.load_checkpoint(bytes),
   load_bug_report: ({ sim }, { json }) => sim.load_bug_report_state(json),
   save_checkpoint: ({ sim }) => sim.save_checkpoint(),
+  export_recording: ({ sim }) => sim.export_recording(),
   export_bug_report: ({ sim }, { clientMetaJson, description, screenshotPngB64 }) =>
     sim.export_bug_report_with_details_json(description, screenshotPngB64, clientMetaJson),
   set_paused: (session, { paused }) => {

@@ -13,7 +13,7 @@ use rts_proto::{
     BugReportSimCommand,
 };
 use rts_sim::abi::{
-    CommandRingBuffer, CommandType, DoubleBufferedSnapshots, SimCommand, ABI_VERSION,
+    CommandRingBuffer, CommandType, DoubleBufferedSnapshots, ABI_VERSION,
     DEFAULT_COMMAND_RING_CAPACITY,
 };
 use rts_sim::map_layout::{self, MapLayout};
@@ -21,6 +21,10 @@ use rts_sim::vars::defaults;
 use rts_sim::{
     BuildingKind, MapId, MatchConfig, World, DEFAULT_BATTLE_UNITS, NEUTRAL_ID, PARALLEL_ENABLED,
     SIM_TICK_DT,
+};
+use rts_skirmish::{
+    follow_plans, make_bots, select_starting_engineer, skirmish_config, InputQueue, Inputs,
+    SkirmishRecording,
 };
 
 #[cfg(all(target_arch = "wasm32", feature = "parallel"))]
@@ -33,9 +37,7 @@ struct RecordingState {
     map_seed: u64,
     initial_setup: BugReportInitialSetup,
     initial_state_bytes: Option<Vec<u8>>,
-    sim_commands: Vec<BugReportSimCommand>,
-    cheats: Vec<BugReportCheat>,
-    selections: Vec<BugReportSelectionEvent>,
+    inputs: Inputs,
 }
 
 /// Zero-copy WASM bridge owning the simulation [`World`], embedded offline skirmish
@@ -77,31 +79,8 @@ fn assign_plans(bots: &mut BotManager, specs: &[String]) {
     }
 }
 
-/// Repeats the plans of a recorded match. Bots of old records followed their first plan.
-fn restore_plans(bots: &mut BotManager, specs: &[String]) {
-    if !specs.is_empty() {
-        for (i, bot) in bots.bots.iter_mut().enumerate() {
-            bot.follow_spec(&specs[i % specs.len()]);
-        }
-    }
-}
-
 fn parse_bot_specs(bot_profiles_json: &str) -> Vec<String> {
     serde_json::from_str(bot_profiles_json).unwrap_or_default()
-}
-
-/// Auto-selects the local player's starting Engineer at tick 0 on skirmish start (#22).
-fn auto_select_starting_engineer(world: &mut World) {
-    let local_pid = world.local_player_id;
-    let eng_id = (0..world.units.len())
-        .find(|&i| {
-            world.units.owner[i] == local_pid
-                && world.units.kind[i] == rts_sim::UnitKind::Engineer as u8
-        })
-        .map(|i| world.units.ids[i]);
-    if let Some(id) = eng_id {
-        world.select_entity_ids(local_pid, &[id]);
-    }
 }
 
 fn new_benchmark(seed: u64, unit_count: usize) -> World {
@@ -145,34 +124,8 @@ fn build_bots_for_world_and_setup(world: &World, setup: &BugReportInitialSetup) 
         .collect();
     let difficulty = BotDifficulty::from_u8(setup.ai_difficulty);
     let mut bots = BotManager::for_world_players_with_profiles(&slots, difficulty, false);
-    restore_plans(&mut bots, &setup.bot_profiles);
+    follow_plans(&mut bots, &setup.bot_profiles);
     bots
-}
-
-fn parse_bot_profiles_json(bot_profiles_json: &str) -> Vec<BotProfile> {
-    parse_bot_specs(bot_profiles_json)
-        .into_iter()
-        .map(|id| BotProfile::from_id(id.trim()).unwrap_or_default())
-        .collect()
-}
-
-fn skirmish_config(
-    seed: u64,
-    player_count: u8,
-    team_count: u8,
-    map_width: u16,
-    map_height: u16,
-    ai_difficulty: u8,
-) -> MatchConfig {
-    let mut config = MatchConfig::symmetric_sized(
-        seed,
-        player_count,
-        team_count,
-        map_width as u32,
-        map_height as u32,
-    );
-    config.ai_income_multiplier = rts_sim::ai_income_multiplier_for_difficulty(ai_difficulty);
-    config
 }
 
 /// Parses the optional map ID JavaScript passes; missing or unknown IDs mean the default map.
@@ -214,43 +167,6 @@ fn world_map(world: &World) -> MapId {
         .map_metadata
         .as_ref()
         .map_or_else(MapId::default, |m| m.map)
-}
-
-fn build_skirmish_bots(config: &MatchConfig) -> BotManager {
-    let slots: Vec<(u8, u8, bool)> = config
-        .players
-        .iter()
-        .map(|p| (p.player_id, p.team_id, p.is_ai))
-        .collect();
-    BotManager::for_world_players(&slots, BotDifficulty::Normal, false)
-}
-
-fn build_skirmish_bots_with_profiles_and_difficulty(
-    config: &MatchConfig,
-    bot_profiles_json: &str,
-    difficulty: BotDifficulty,
-) -> BotManager {
-    let parsed = parse_bot_profiles_json(bot_profiles_json);
-    let mut ai_idx = 0usize;
-    let slots: Vec<(u8, u8, bool, BotProfile)> = config
-        .players
-        .iter()
-        .map(|p| {
-            let profile = if p.is_ai {
-                let prof = if parsed.is_empty() {
-                    BotProfile::default()
-                } else {
-                    parsed[ai_idx % parsed.len()]
-                };
-                ai_idx += 1;
-                prof
-            } else {
-                BotProfile::default()
-            };
-            (p.player_id, p.team_id, p.is_ai, profile)
-        })
-        .collect();
-    BotManager::for_world_players_with_profiles(&slots, difficulty, false)
 }
 
 /// Returns the JSON catalog of all available AI bot profiles (`id`, `display_name`, `tagline`, `elo`).
@@ -305,9 +221,7 @@ impl SimBridge {
                     ..BugReportInitialSetup::default()
                 },
                 initial_state_bytes,
-                sim_commands: Vec::new(),
-                cheats: Vec::new(),
-                selections: Vec::new(),
+                inputs: Inputs::default(),
             },
         }
     }
@@ -388,9 +302,7 @@ impl SimBridge {
                 ..BugReportInitialSetup::default()
             },
             initial_state_bytes: None,
-            sim_commands: Vec::new(),
-            cheats: Vec::new(),
-            selections: Vec::new(),
+            inputs: Inputs::default(),
         };
         self.snapshots.publish(&self.world, 0.0);
     }
@@ -399,11 +311,11 @@ impl SimBridge {
     /// controlling all AI slots (`player_id > 0`).
     pub fn new_skirmish(seed: u32, player_count: u8, team_count: u8) -> Self {
         let config = MatchConfig::symmetric(seed as u64, player_count, team_count);
-        let mut bots = build_skirmish_bots(&config);
+        let mut bots = make_bots(&config, &[], 1);
         assign_plans(&mut bots, &[]);
         let profiles = bot_profile_ids(&bots);
         let mut world = World::new_match(config);
-        auto_select_starting_engineer(&mut world);
+        select_starting_engineer(&mut world);
         let mut snapshots = DoubleBufferedSnapshots::with_default_capacities(DEFAULT_BATTLE_UNITS);
         snapshots.publish(&world, 0.0);
 
@@ -427,9 +339,7 @@ impl SimBridge {
                     ..BugReportInitialSetup::default()
                 },
                 initial_state_bytes: None,
-                sim_commands: Vec::new(),
-                cheats: Vec::new(),
-                selections: Vec::new(),
+                inputs: Inputs::default(),
             },
         }
     }
@@ -504,16 +414,12 @@ impl SimBridge {
         );
         config.map = parse_map_id(map_id);
         config.layout = decode_layout(layout, &config);
-        let difficulty = BotDifficulty::from_u8(ai_difficulty);
-        let mut bots = build_skirmish_bots_with_profiles_and_difficulty(
-            &config,
-            bot_profiles_json,
-            difficulty,
-        );
-        assign_plans(&mut bots, &parse_bot_specs(bot_profiles_json));
+        let specs = parse_bot_specs(bot_profiles_json);
+        let mut bots = make_bots(&config, &specs, ai_difficulty);
+        assign_plans(&mut bots, &specs);
         let profiles = bot_profile_ids(&bots);
         let mut world = World::new_match(config);
-        auto_select_starting_engineer(&mut world);
+        select_starting_engineer(&mut world);
         let mut snapshots = DoubleBufferedSnapshots::with_default_capacities(DEFAULT_BATTLE_UNITS);
         snapshots.publish(&world, 0.0);
 
@@ -538,9 +444,7 @@ impl SimBridge {
                     allow_cheats: false,
                 },
                 initial_state_bytes: None,
-                sim_commands: Vec::new(),
-                cheats: Vec::new(),
-                selections: Vec::new(),
+                inputs: Inputs::default(),
             },
         }
     }
@@ -625,12 +529,9 @@ impl SimBridge {
         );
         config.map = parse_map_id(map_id);
         config.layout = decode_layout(layout, &config);
-        let mut bots = build_skirmish_bots_with_profiles_and_difficulty(
-            &config,
-            bot_profiles_json,
-            BotDifficulty::from_u8(ai_difficulty),
-        );
-        assign_plans(&mut bots, &parse_bot_specs(bot_profiles_json));
+        let specs = parse_bot_specs(bot_profiles_json);
+        let mut bots = make_bots(&config, &specs, ai_difficulty);
+        assign_plans(&mut bots, &specs);
         self.begin_skirmish(config, bots, player_count, team_count, ai_difficulty);
     }
 
@@ -696,9 +597,7 @@ impl SimBridge {
                 ..BugReportInitialSetup::default()
             },
             initial_state_bytes: None,
-            sim_commands: Vec::new(),
-            cheats: Vec::new(),
-            selections: Vec::new(),
+            inputs: Inputs::default(),
         };
         self.snapshots.publish(&self.world, 0.0);
         Ok(())
@@ -748,9 +647,7 @@ impl SimBridge {
                 ..BugReportInitialSetup::default()
             },
             initial_state_bytes: Some(bytes.to_vec()),
-            sim_commands: Vec::new(),
-            cheats: Vec::new(),
-            selections: Vec::new(),
+            inputs: Inputs::default(),
         };
         self.snapshots.publish(&self.world, 0.0);
         Ok(())
@@ -761,6 +658,32 @@ impl SimBridge {
         self.world
             .to_checkpoint_bytes()
             .map_err(|e| JsValue::from_str(&e))
+    }
+
+    /// The match so far for upload to a server, which can check it ([`SkirmishRecording`]). Empty if
+    /// it is not a skirmish without cheats, or is too short.
+    pub fn export_recording(&self) -> Vec<u8> {
+        let setup = &self.recording.initial_setup;
+        // Matches that go on from a checkpoint keep the kind of the original one.
+        let is_whole = self.recording.mode == "skirmish"
+            && setup.kind == "skirmish"
+            && self.recording.initial_state_bytes.is_none();
+        if !is_whole || self.world.cheats_allowed {
+            return Vec::new();
+        }
+        let recording = SkirmishRecording {
+            seed: self.recording.map_seed,
+            map: setup.map,
+            map_size: self.world.terrain.width as u16,
+            player_count: setup.player_count,
+            team_count: setup.team_count,
+            ai_difficulty: setup.ai_difficulty,
+            bots: setup.bot_profiles.clone(),
+            final_tick: self.world.tick,
+            final_hash: self.world.state_hash(),
+            inputs: self.recording.inputs.clone(),
+        };
+        recording.encode().unwrap_or_default()
     }
 
     /// Exports a self-contained `.oabug.json` v1 bug report bundle containing the initial setup,
@@ -816,9 +739,9 @@ impl SimBridge {
             client_meta,
         )
         .with_details(description.trim(), screenshot_opt, git_commit);
-        bundle.replay_sim_commands = self.recording.sim_commands.clone();
-        bundle.selection_events = self.recording.selections.clone();
-        bundle.cheats = self.recording.cheats.clone();
+        bundle.replay_sim_commands = self.recording.inputs.commands.clone();
+        bundle.selection_events = self.recording.inputs.selections.clone();
+        bundle.cheats = self.recording.inputs.cheats.clone();
         bundle.to_json_pretty().map_err(|e| JsValue::from_str(&e))
     }
 
@@ -839,9 +762,7 @@ impl SimBridge {
             map_seed: bundle.map_seed,
             initial_setup: bundle.initial_setup,
             initial_state_bytes: Some(state_bytes),
-            sim_commands: Vec::new(),
-            cheats: Vec::new(),
-            selections: Vec::new(),
+            inputs: Inputs::default(),
         };
         self.snapshots.publish(&self.world, 0.0);
         Ok(())
@@ -892,12 +813,8 @@ impl SimBridge {
                         setup.ai_difficulty,
                     );
                     config.map = setup.map;
-                    let mut bots = build_skirmish_bots_with_profiles_and_difficulty(
-                        &config,
-                        &serde_json::to_string(&setup.bot_profiles).unwrap_or_default(),
-                        BotDifficulty::from_u8(setup.ai_difficulty),
-                    );
-                    restore_plans(&mut bots, &setup.bot_profiles);
+                    let mut bots = make_bots(&config, &setup.bot_profiles, setup.ai_difficulty);
+                    follow_plans(&mut bots, &setup.bot_profiles);
                     self.begin_skirmish(
                         config,
                         bots,
@@ -922,52 +839,17 @@ impl SimBridge {
             self.world.cheats_allowed = true;
         }
         self.world.paused = false;
-        let mut cheats = bundle.cheats.iter().peekable();
-        let mut sel_idx = 0usize;
-        let mut cmd_idx = 0usize;
+        let inputs = Inputs {
+            commands: bundle.replay_sim_commands,
+            selections: bundle.selection_events,
+            cheats: bundle.cheats,
+        };
+        let mut queue = InputQueue::new(&inputs);
         while self.world.tick < bundle.tick {
             let t = self.world.tick;
-            while let Some(cheat) = cheats.next_if(|c| c.tick <= t) {
-                self.world
-                    .run_console_command(&cheat.input)
-                    .map_err(|e| JsValue::from_str(&e))?;
-            }
-            while sel_idx < bundle.selection_events.len()
-                && bundle.selection_events[sel_idx].tick <= t
-            {
-                let ev = &bundle.selection_events[sel_idx];
-                if ev.is_building {
-                    self.world
-                        .select_building_ids(self.world.local_player_id, &ev.ids);
-                } else {
-                    self.world
-                        .select_entity_ids(self.world.local_player_id, &ev.ids);
-                }
-                sel_idx += 1;
-            }
-            while cmd_idx < bundle.replay_sim_commands.len()
-                && bundle.replay_sim_commands[cmd_idx].tick <= t
-            {
-                let rc = &bundle.replay_sim_commands[cmd_idx];
-                let cmd_type = CommandType::from_u32(rc.cmd_type);
-                if cmd_type != CommandType::SetSimPaused {
-                    let cmd = SimCommand {
-                        cmd_type,
-                        player_id: rc.player_id,
-                        team_id: rc.team_id,
-                        flags: rc.flags,
-                        target_entity_id: rc.target_entity_id,
-                        param0: rc.param0,
-                        arg0: rc.args[0],
-                        arg1: rc.args[1],
-                        arg2: rc.args[2],
-                        arg3: rc.args[3],
-                    };
-                    self.world.apply_command(cmd);
-                }
-                cmd_idx += 1;
-            }
-
+            queue
+                .apply_due(&mut self.world, |_, _| {})
+                .map_err(|e| JsValue::from_str(&e))?;
             if !self.world.paused {
                 self.bots.step_world(&mut self.world);
             }
@@ -976,28 +858,10 @@ impl SimBridge {
                 break;
             }
         }
-
         self.bots.take_thoughts(); // They are old news.
-
-        // Apply any trailing cheats and selection events captured at bundle.tick
-        for cheat in cheats {
-            self.world
-                .run_console_command(&cheat.input)
-                .map_err(|e| JsValue::from_str(&e))?;
-        }
-        while sel_idx < bundle.selection_events.len()
-            && bundle.selection_events[sel_idx].tick <= bundle.tick
-        {
-            let ev = &bundle.selection_events[sel_idx];
-            if ev.is_building {
-                self.world
-                    .select_building_ids(self.world.local_player_id, &ev.ids);
-            } else {
-                self.world
-                    .select_entity_ids(self.world.local_player_id, &ev.ids);
-            }
-            sel_idx += 1;
-        }
+        queue
+            .apply_due_between_steps(&mut self.world)
+            .map_err(|e| JsValue::from_str(&e))?;
 
         self.accum_ms = 0.0;
         self.recording = RecordingState {
@@ -1005,9 +869,7 @@ impl SimBridge {
             map_seed: bundle.map_seed,
             initial_setup: bundle.initial_setup,
             initial_state_bytes: init_state,
-            sim_commands: bundle.replay_sim_commands,
-            cheats: bundle.cheats,
-            selections: bundle.selection_events,
+            inputs,
         };
         self.snapshots.publish(&self.world, 0.0);
         Ok(self.world.tick)
@@ -1030,7 +892,7 @@ impl SimBridge {
             .run_console_command(input)
             .map_err(|e| JsValue::from_str(&e))?;
         if reply.is_cheat {
-            self.recording.cheats.push(BugReportCheat {
+            self.recording.inputs.cheats.push(BugReportCheat {
                 tick: self.world.tick,
                 input: input.to_string(),
             });
@@ -1142,11 +1004,14 @@ impl SimBridge {
     /// Atomically replaces the local player's unit selection with the exact surviving live owned
     /// `entity_ids` (used for rock-solid control group recall `1..9`) and publishes immediately.
     pub fn select_entity_ids(&mut self, entity_ids: &[u32]) -> u32 {
-        self.recording.selections.push(BugReportSelectionEvent {
-            tick: self.world.tick,
-            is_building: false,
-            ids: entity_ids.to_vec(),
-        });
+        self.recording
+            .inputs
+            .selections
+            .push(BugReportSelectionEvent {
+                tick: self.world.tick,
+                is_building: false,
+                ids: entity_ids.to_vec(),
+            });
         let count = self
             .world
             .select_entity_ids(self.world.local_player_id, entity_ids);
@@ -1157,11 +1022,14 @@ impl SimBridge {
     /// Atomically replaces the local player's building selection with the exact surviving alive
     /// owned (or civilian) `building_ids` (multi-building selection & control groups) and publishes immediately.
     pub fn select_building_ids(&mut self, building_ids: &[u32]) -> u32 {
-        self.recording.selections.push(BugReportSelectionEvent {
-            tick: self.world.tick,
-            is_building: true,
-            ids: building_ids.to_vec(),
-        });
+        self.recording
+            .inputs
+            .selections
+            .push(BugReportSelectionEvent {
+                tick: self.world.tick,
+                is_building: true,
+                ids: building_ids.to_vec(),
+            });
         let count = self
             .world
             .select_building_ids(self.world.local_player_id, building_ids);
@@ -1182,11 +1050,7 @@ impl SimBridge {
                     if cmd.arg0 >= 64.0 && cmd.arg1 >= 64.0 {
                         let (w, h) = (cmd.arg0.round() as u16, cmd.arg1.round() as u16);
                         let config = skirmish_config(seed as u64, players, teams, w, h, 1);
-                        let mut bots = build_skirmish_bots_with_profiles_and_difficulty(
-                            &config,
-                            "[]",
-                            BotDifficulty::Normal,
-                        );
+                        let mut bots = make_bots(&config, &[], 1);
                         assign_plans(&mut bots, &[]);
                         self.begin_skirmish(config, bots, players, teams, 1);
                     } else {
@@ -1197,7 +1061,7 @@ impl SimBridge {
                     if cmd.cmd_type != CommandType::Noop
                         && cmd.cmd_type != CommandType::SetCameraBounds
                     {
-                        self.recording.sim_commands.push(BugReportSimCommand {
+                        self.recording.inputs.commands.push(BugReportSimCommand {
                             tick: self.world.tick,
                             cmd_type: cmd.cmd_type as u32,
                             player_id: cmd.player_id,
@@ -1419,7 +1283,7 @@ impl SimBridge {
 
     fn begin_default_skirmish(&mut self, seed: u32, player_count: u8, team_count: u8) {
         let config = MatchConfig::symmetric(seed as u64, player_count, team_count);
-        let mut bots = build_skirmish_bots(&config);
+        let mut bots = make_bots(&config, &[], 1);
         assign_plans(&mut bots, &[]);
         self.begin_skirmish(config, bots, player_count, team_count, 1);
     }
@@ -1446,13 +1310,11 @@ impl SimBridge {
                 allow_cheats: false,
             },
             initial_state_bytes: None,
-            sim_commands: Vec::new(),
-            cheats: Vec::new(),
-            selections: Vec::new(),
+            inputs: Inputs::default(),
         };
         self.bots = bots;
         self.world = World::new_match(config);
-        auto_select_starting_engineer(&mut self.world);
+        select_starting_engineer(&mut self.world);
         self.accum_ms = 0.0;
         self.snapshots.publish(&self.world, 0.0);
     }
@@ -2025,6 +1887,59 @@ mod tests {
         );
         assert!((replayed.world.player_state(0).unwrap().credits - orig_p0_cred).abs() < 1e-3);
         assert!((replayed.world.player_state(1).unwrap().credits - orig_p1_cred).abs() < 1e-3);
+    }
+
+    #[test]
+    fn exported_recordings_repeat_the_match() {
+        let start = || {
+            let mut bridge = SimBridge::new_skirmish_with_bots_configured(
+                5,
+                3,
+                2,
+                192,
+                192,
+                r#"["neon_high#air","opus_med"]"#,
+                2,
+                Some("farmland".into()),
+                None,
+            );
+            let (x, z) = (90f32.to_bits(), 100f32.to_bits());
+            let order = SimCommand::decode_words([CommandType::Move as u32, 0, 0, 0, x, z, 0, 0]);
+            assert!(bridge.command_ring.push(&order));
+            bridge
+        };
+        let mut bridge = start();
+        bridge.step_ticks(700);
+        assert!(bridge.export_recording().is_empty(), "too short");
+        bridge.select_entity_ids(&[]);
+        bridge.step_ticks(700);
+
+        let recording = SkirmishRecording::decode(&bridge.export_recording()).unwrap();
+        assert_eq!(recording.bots[0], "neon_high#air");
+        assert_eq!(
+            (recording.map, recording.final_tick),
+            (MapId::Farmland, 1400)
+        );
+        assert_eq!(recording.inputs.commands.len(), 1);
+        let (_, mut world, mut bots) = recording.start().unwrap();
+        let mut inputs = InputQueue::new(&recording.inputs);
+        while world.tick < recording.final_tick {
+            inputs.apply_due(&mut world, |_, _| {}).unwrap();
+            bots.step_world(&mut world);
+            world.step();
+        }
+        assert_eq!(world.state_hash(), recording.final_hash);
+
+        let checkpoint = bridge.save_checkpoint().unwrap();
+        bridge.load_checkpoint(&checkpoint).unwrap();
+        assert!(bridge.export_recording().is_empty(), "from a checkpoint");
+        bridge.load_scenario("opening_build").unwrap();
+        bridge.step_ticks(1400);
+        assert!(bridge.export_recording().is_empty(), "a scenario");
+        let mut cheater = start();
+        cheater.allow_cheats();
+        cheater.step_ticks(1400);
+        assert!(cheater.export_recording().is_empty(), "with cheats");
     }
 
     #[test]
@@ -2926,7 +2841,7 @@ mod tests {
         bridge.run_console_command("list").unwrap();
         bridge.step_ticks(80);
         bridge.run_console_command("credits 7").unwrap();
-        assert_eq!(bridge.recording.cheats.len(), 5);
+        assert_eq!(bridge.recording.inputs.cheats.len(), 5);
 
         let json = bridge.export_bug_report_json("{}").unwrap();
         let mut replayed = SimBridge::new(1, 16);

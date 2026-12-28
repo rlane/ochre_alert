@@ -6,6 +6,7 @@ members = [
     "crates/rts-ai",
     "crates/rts-arena",
     "crates/rts-server",
+    "crates/rts-skirmish",
     "crates/rts-soak",
     "crates/rts-testkit",
     "crates/rts-wasm",

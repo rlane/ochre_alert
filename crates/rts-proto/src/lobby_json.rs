@@ -311,6 +311,12 @@ pub enum ServerLobbyMsg {
         code: String,
         message: String,
     },
+    /// Answers `0x0C SkirmishReplay`, seconds or minutes later.
+    SkirmishReplayResult {
+        accepted: bool,
+        /// Why not, or empty.
+        reason: String,
+    },
 }
 
 impl ClientLobbyMsg {

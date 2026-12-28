@@ -58,7 +58,7 @@ export function pushRingCommand(
 
 /**
  * What to push for a command. The simulation adds its selected units: see
- * `World::to_player_command` in `crates/rts-sim/src/sim/commands/ring.rs`.
+ * `World::resolve_command` in `crates/rts-sim/src/sim/commands/ring.rs`.
  */
 export function toRingCommand(c: GameCommand): RingCommand {
   const flags = 'shiftQueue' in c && c.shiftQueue ? CommandFlags.ShiftQueue : CommandFlags.None;

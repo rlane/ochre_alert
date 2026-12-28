@@ -27,11 +27,11 @@ function canConnect(port) {
 }
 
 /** Starts rts-server on a free local port without TLS. */
-export async function startRtsServer() {
+export async function startRtsServer(extraArgs = []) {
   const port = await findFreePort();
   const logs = [];
   // The web build and this binary may come from different commits.
-  const args = ['serve', '--bind', '127.0.0.1', '--port', String(port), '--no-tls', '--allow-any-version'];
+  const args = ['serve', '--bind', '127.0.0.1', '--port', String(port), '--no-tls', '--allow-any-version', ...extraArgs];
   const proc = spawn(findServerBinary(), args, {
     cwd: REPO_ROOT,
     stdio: ['ignore', 'pipe', 'pipe'],

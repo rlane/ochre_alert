@@ -74,7 +74,7 @@ Total: **7 bytes per changed run**.
 
 ---
 
-## 4. Client → Server Messages (`0x03 ..= 0x0B`)
+## 4. Client → Server Messages (`0x03 ..= 0x0C`)
 
 Opcodes `0x01`, `0x02` and `0x81` belonged to an older binary lobby and are not used. Lobbies use `LobbyJson` (`0x0B` / `0x8A`).
 
@@ -178,6 +178,21 @@ Supported `"type"` values:
 - `"spectate"`: `{}` — moves caller out of their slot (setting old slot to `"unoccupied"`) into `spectators`.
 - `"start_match"`: `{}` — host-only; spawns authoritative `World` using only non-`"unoccupied"` slots (preserving exact `team_id`, per-slot `BotProfile`, and `ai_difficulty` base-income multiplier for AI slots while keeping human slots at `10.0 cr/s`), sends `0x8A match_session` + binary `0x82 MatchStart` + `0x83 FullBaselineSnapshot` to all players and spectators in that lobby, and ticks the match concurrently.
 - `"rejoin_match"`: `{ "match_id", "reconnect_token" (base-10 u64 string), "commander_name"? }` — validates that `match_id` is an active, non-ended match and `reconnect_token` matches a human player or spectator slot. Cleanly supersedes any lingering half-open socket for that token, cancels any active empty-match grace timer, re-sends `0x8A match_session` + `0x82 MatchStart` + FoW-accurate `0x83 FullBaselineSnapshot`, and resumes `0x84 DeltaSnapshot` streaming. Responds with `lobby_error` (`"rejoin_failed"`) if invalid, expired, or ended.
+
+### `0x0C SkirmishReplay`
+A skirmish that the player finished or left. The client sends it on a connection of its own, right after `server_info`, unless "Share replays" is off.
+| Field | Type | Description |
+| :--- | :---: | :--- |
+| `recording` | `ByteBlob` | `SkirmishRecording` (`crates/rts-skirmish/src/recording.rs`), at most 4 MiB |
+
+A recording holds the settings of the match, the player's commands and selections with their ticks, and `World::state_hash` at the end, but no other game state. So the server doesn't have to believe anything: it simulates the match again and saves what it sees. It refuses recordings
+
+- that are malformed, shorter than 1 minute or longer than 2 hours, or without commands;
+- with settings, bots or plans that don't exist, or commands that players can't give in a skirmish;
+- whose match ends in another state when it is simulated again;
+- that it got before (it remembers the last 1024), while another one from the same connection is waiting, or while 8 are waiting.
+
+It answers with `skirmish_replay_result` (`0x8A`). This proves that the match can be played, not that a human played it.
 
 ---
 
@@ -299,6 +314,7 @@ Supported `"type"` values:
 - `"lobby_detail"`: `{ "match_id", "match_name", "host_client_id", "your_client_id", "map_seed", "team_count", "map_type", "map_size", "map_width", "map_height", "max_players", "ai_difficulty", "slots": [{ "slot_index", "team_id", "occupant" }], "spectators": [{ "client_id", "name" }], "connected_humans": [{ "client_id", "name" }] }`.
 - `"lobby_left"`: `{ "match_id", "reason" }` — confirms the client left or the lobby closed.
 - `"match_session"`: `{ "match_id", "match_name", "player_id", "team_id", "is_spectator", "map_seed", "map_type", "map_size", "map_width", "map_height", "reconnect_token" }` — sent immediately before binary `0x82 MatchStart` on both initial match start and successful `rejoin_match`. `reconnect_token` is encoded as a decimal string to avoid JavaScript `2^53` integer precision loss.
+- `"skirmish_replay_result"`: `{ "accepted", "reason" }` — answers `0x0C SkirmishReplay` once the server has checked it. `reason` is empty if the replay was saved.
 - `"lobby_error"`: `{ "code", "message" }` — structured lobby error (`"server_full"`, `"not_found"`, `"already_started"`, `"not_host"`, `"slot_taken"`, `"invalid_slot"`, `"invalid_request"`, `"cannot_start"`, `"rejoin_failed"`).
 
 ### `0x8B BotThought`

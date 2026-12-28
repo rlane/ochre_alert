@@ -38,6 +38,16 @@ pub struct ReplayStorage {
     pub min_free_bytes: u64,
 }
 
+/// Where and how to save the skirmishes that clients upload, after checking them.
+#[derive(Debug, Clone)]
+pub struct SkirmishUploads {
+    /// The `rts-server` program, which checks them in processes of its own.
+    pub program: PathBuf,
+    /// Best a different directory than that of the matches on this server, because strangers can
+    /// fill it, and then the oldest replays in it are deleted.
+    pub storage: ReplayStorage,
+}
+
 /// TLS certificate chain and private key configuration for serving `wss://`.
 #[derive(Debug, Clone)]
 pub struct TlsConfig {
@@ -75,6 +85,8 @@ pub struct ServerConfig {
     pub record_replay: bool,
     /// Saves the replay of every match to disk. `record_replay` then has no effect.
     pub replay_storage: Option<ReplayStorage>,
+    /// Takes replays of skirmishes from clients. `None` refuses them.
+    pub skirmish_uploads: Option<SkirmishUploads>,
     /// Keyframe cadence in ticks for Zstd replay recording (default: 100 ticks = 5 s at 20 Hz).
     pub replay_keyframe_interval: u32,
     /// Optional cadence in ticks for embedding forkable `WorldCheckpoint` (`.oastate`) frames
@@ -99,6 +111,7 @@ impl Default for ServerConfig {
             max_spectators: 16,
             record_replay: true,
             replay_storage: None,
+            skirmish_uploads: None,
             replay_keyframe_interval: 100,
             replay_checkpoint_interval: None,
             tick_limit: None,
