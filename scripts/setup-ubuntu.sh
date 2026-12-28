@@ -19,6 +19,7 @@ MIN_NODE_MAJOR=20
 WASM_TARGET="wasm32-unknown-unknown"
 # The exact version that the repository uses.
 RUST_VERSION="$(sed -n 's/^channel = "\(.*\)"/\1/p' "${ROOT_DIR}/rust-toolchain.toml")"
+NIGHTLY="$(cat "${ROOT_DIR}/scripts/nightly-version")"
 
 MODE="install"
 RUN_NPM_INSTALL=1
@@ -43,7 +44,7 @@ Dependencies managed:
                   pkg-config (or pkgconf), gnupg
   - Rust (rustup):
       * the Rust version in rust-toolchain.toml + rustfmt, clippy, wasm32-unknown-unknown
-      * nightly toolchain + rust-src, wasm32-unknown-unknown (SharedArrayBuffer WASM atomics)
+      * the nightly Rust in scripts/nightly-version + rust-src, wasm32-unknown-unknown (SharedArrayBuffer WASM atomics)
   - WASM packager: wasm-pack
   - Frontend: Node.js (>= 20 LTS), npm, and web/node_modules
 EOF
@@ -237,22 +238,22 @@ check_all() {
     report_missing "${RUST_VERSION} target: ${WASM_TARGET}" "required for single-thread WASM"
   fi
 
-  if rustup_has_toolchain "nightly"; then
-    report_ok "rustup toolchain: nightly" "$(rustup run nightly rustc --version 2>/dev/null || echo "installed")"
+  if rustup_has_toolchain "${NIGHTLY}"; then
+    report_ok "rustup toolchain: ${NIGHTLY}" "$(rustup run "${NIGHTLY}" rustc --version 2>/dev/null || echo "installed")"
   else
-    report_missing "rustup toolchain: nightly" "required for SharedArrayBuffer WASM atomics"
+    report_missing "rustup toolchain: ${NIGHTLY}" "required for SharedArrayBuffer WASM atomics"
   fi
 
-  if rustup_has_component "nightly" "rust-src"; then
-    report_ok "nightly component: rust-src" "installed"
+  if rustup_has_component "${NIGHTLY}" "rust-src"; then
+    report_ok "${NIGHTLY} component: rust-src" "installed"
   else
-    report_missing "nightly component: rust-src" "required for -Z build-std=panic_abort,std"
+    report_missing "${NIGHTLY} component: rust-src" "required for -Z build-std=panic_abort,std"
   fi
 
-  if rustup_has_target "nightly" "${WASM_TARGET}"; then
-    report_ok "nightly target: ${WASM_TARGET}" "installed"
+  if rustup_has_target "${NIGHTLY}" "${WASM_TARGET}"; then
+    report_ok "${NIGHTLY} target: ${WASM_TARGET}" "installed"
   else
-    report_missing "nightly target: ${WASM_TARGET}" "required for multi-threaded WASM build"
+    report_missing "${NIGHTLY} target: ${WASM_TARGET}" "required for multi-threaded WASM build"
   fi
 
   # 3. wasm-pack
@@ -357,15 +358,15 @@ install_rust_toolchains() {
     fi
   fi
 
-  if ! rustup_has_toolchain "nightly"; then
-    echo "[setup-ubuntu] Installing Rust nightly toolchain (+ rust-src, ${WASM_TARGET})..."
-    rustup toolchain install nightly --profile minimal --component rust-src --target "${WASM_TARGET}"
+  if ! rustup_has_toolchain "${NIGHTLY}"; then
+    echo "[setup-ubuntu] Installing Rust ${NIGHTLY} (+ rust-src, ${WASM_TARGET})..."
+    rustup toolchain install "${NIGHTLY}" --profile minimal --component rust-src --target "${WASM_TARGET}"
   else
-    if ! rustup_has_component "nightly" "rust-src"; then
-      rustup component add rust-src --toolchain nightly
+    if ! rustup_has_component "${NIGHTLY}" "rust-src"; then
+      rustup component add rust-src --toolchain "${NIGHTLY}"
     fi
-    if ! rustup_has_target "nightly" "${WASM_TARGET}"; then
-      rustup target add "${WASM_TARGET}" --toolchain nightly
+    if ! rustup_has_target "${NIGHTLY}" "${WASM_TARGET}"; then
+      rustup target add "${WASM_TARGET}" --toolchain "${NIGHTLY}"
     fi
   fi
 }

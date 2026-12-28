@@ -6,6 +6,9 @@
 #   ./scripts/build-wasm.sh --threads [--out-dir <path>] # Multi-threaded WASM (SharedArrayBuffer + rayon, nightly)
 #   ./scripts/build-wasm.sh --single  [--out-dir <path>] # Single-threaded WASM (stable Rust fallback)
 #   ./scripts/build-wasm.sh --both                       # Hybrid: --threads -> web/public/wasm/ AND --single -> web/public/wasm-single/
+#
+# The multi-threaded build uses the nightly Rust named in scripts/nightly-version, and installs it if
+# it is missing. To update it: change that file, then run tools/playtest with the new build.
 set -euo pipefail
 
 export PATH="${HOME}/.cargo/bin:${PATH}"
@@ -13,6 +16,8 @@ export PATH="${HOME}/.cargo/bin:${PATH}"
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 DEFAULT_THREADS_DIR="${ROOT_DIR}/web/public/wasm"
 DEFAULT_SINGLE_DIR="${ROOT_DIR}/web/public/wasm-single"
+
+NIGHTLY="$(cat "${ROOT_DIR}/scripts/nightly-version")"
 
 MODE="--threads"
 CUSTOM_OUT_DIR=""
@@ -56,9 +61,13 @@ echo "[build-wasm] OA_GIT_COMMIT=${OA_GIT_COMMIT}"
 
 build_threads() {
   local out_dir="$1"
+  if ! rustup component list --toolchain "${NIGHTLY}" --installed 2>/dev/null | grep -Fx rust-src >/dev/null; then
+    echo "[build-wasm] Installing Rust ${NIGHTLY}"
+    rustup toolchain install "${NIGHTLY}" --profile minimal --component rust-src --target wasm32-unknown-unknown
+  fi
   rm -rf "${out_dir}"
   echo "[build-wasm] Building multi-threaded rts-wasm (SharedArrayBuffer + rayon) -> ${out_dir}"
-  RUSTUP_TOOLCHAIN=nightly \
+  RUSTUP_TOOLCHAIN="${NIGHTLY}" \
   RUSTFLAGS="-C target-feature=+atomics,+bulk-memory,+mutable-globals \
     -C link-arg=--shared-memory \
     -C link-arg=--max-memory=1073741824 \

@@ -13,7 +13,7 @@ On Ubuntu (22.04 / 24.04+), install all required system, Rust, WASM, and Node.js
 ```
 
 Or install manually:
-- **Rust** through `rustup` (it installs the version in `rust-toolchain.toml` by itself; add `nightly` with `rust-src` and the `wasm32-unknown-unknown` target)
+- **Rust** through `rustup` (it installs the version in `rust-toolchain.toml` by itself, and `scripts/build-wasm.sh` installs the nightly version in `scripts/nightly-version`)
 - **`wasm-pack`** (`cargo install wasm-pack`)
 - **Node.js 20+** and `npm`
 
