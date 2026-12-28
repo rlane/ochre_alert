@@ -1,6 +1,6 @@
 //! Gather -> strike -> retreat controller: what the army as a whole does.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use rts_sim::types::{MapPingKind, UnitKind};
 
@@ -8,6 +8,7 @@ use crate::apm::CommandPriority;
 use crate::narrator::WaveCall;
 use crate::observe::{BotObservation, ObservedUnit};
 
+use super::assault::rifles;
 use super::genes::{Params, JOIN_DISCOUNT, TEAM_PRESS, TEAM_PRESS_OWN};
 use super::intel::{strength, Intel};
 use super::micro::{nearest, step};
@@ -32,7 +33,7 @@ const GREAT_STRIKE_TICK: u32 = 18_000;
 const GREAT_STRIKE_TANKS: usize = 18;
 /// Enemy Tanks we must have watched die before attacking on our own initiative (both modes).
 const PRESS_KILLS: usize = 14;
-/// 1v1 against Helicopters: Infantry that stay at home when a strike marches.
+/// Against gunships: Infantry that stay at home when a strike marches.
 const HOME_GUARD: usize = 6;
 /// `WaveCall` reason for calling a strike off to save the base.
 pub const BASE_RECALL: &str = "base cannot hold alone";
@@ -45,6 +46,9 @@ pub struct Army {
     wave: (usize, u32),
     /// The trench line is manned (for `thoughts.rs` only).
     pub entrenched: bool,
+    /// Health of the rifles last think, and until when the line stands aside after shelling.
+    pub(super) foot_hp: BTreeMap<u32, f32>,
+    pub(super) shelled_until: u32,
     pub(super) strike: BTreeSet<u32>,
     pub(super) regroup_until: u32,
     /// Every Tank sent on the current strike, the dead included.
@@ -109,6 +113,8 @@ impl Army {
             solo: false,
             wave: (0, 0),
             entrenched: false,
+            foot_hp: BTreeMap::new(),
+            shelled_until: 0,
             strike: BTreeSet::new(),
             regroup_until: 0,
             committed: BTreeSet::new(),
@@ -224,9 +230,41 @@ impl Army {
             } else {
                 (tx, tz)
             };
-            self.control(obs, intel, orders, &strikers, goal, true, false);
+            self.march_out(obs, intel, orders, &strikers, goal);
         }
         self.artillery(obs, orders);
+    }
+
+    /// The strike on the move: rifles with their Bazookas, the Tanks not running ahead of them.
+    fn march_out(
+        &self,
+        obs: &BotObservation<'_>,
+        intel: &Intel,
+        orders: &mut Orders,
+        strikers: &[&ObservedUnit],
+        (gx, gz): (f32, f32),
+    ) {
+        let (tanks, foot): (Vec<&ObservedUnit>, Vec<&ObservedUnit>) =
+            strikers.iter().copied().partition(|u| u.kind == UnitKind::Tank);
+        let mut tank_goal = (gx, gz);
+        if foot.len() >= 6 && !tanks.is_empty() {
+            let (fx, fz) = centroid(&foot);
+            let (tx, tz) = centroid(&tanks);
+            let ahead = dist(fx, fz, gx, gz) - dist(tx, tz, gx, gz);
+            if ahead > 18.0 && nearest(obs, tx, tz, 34.0, |_| true).is_none() {
+                let (x, z) = step(fx, fz, gx, gz, 12.0);
+                tank_goal = obs.find_nearest_fair_passable(UnitKind::Tank, x, z, 10);
+            }
+        }
+        self.control(obs, intel, orders, &tanks, tank_goal, true, false);
+        let mut rest = Vec::new();
+        for &u in &foot {
+            match nearest(obs, u.x, u.z, 31.0, |e| e.kind == UnitKind::Helicopter) {
+                Some((h, _)) => orders.attack(obs, &[u], h.id),
+                None => rest.push(u),
+            }
+        }
+        rifles(obs, orders, &rest, (gx, gz), false);
     }
 
     /// Adds the reserve's Tanks to the strike, with `march` Infantry to spot for them.
@@ -311,9 +349,9 @@ impl Army {
         }
 
         let press = self.spent_wave(obs, intel, &reserve);
+        let tanks = reserve.iter().filter(|u| u.kind == UnitKind::Tank).count();
         if strikers.is_empty() {
             self.committed.clear();
-            let tanks = reserve.iter().filter(|u| u.kind == UnitKind::Tank).count();
             let ready = power(&reserve);
             let needed = (intel.enemy_strength() * self.params.strike_power_ratio).clamp(15.0, 30.0);
             // Without enemy armor two Tanks are already decisive.
@@ -342,9 +380,9 @@ impl Army {
                             || tanks >= self.params.strike_min_tanks + 2
                             || (near_cap && ready >= 8.0))))
             {
-                // Against gunships the rifles go too, all but a small home guard.
+                // Against gunships the Bazookas march too, all but a small home guard.
                 let foot = reserve.iter().filter(|u| u.kind == UnitKind::Infantry).count();
-                let march = if self.solo && intel.air > 0 {
+                let march = if intel.gunships {
                     foot.saturating_sub(HOME_GUARD).max(self.params.strike_infantry)
                 } else {
                     self.params.strike_infantry
@@ -382,7 +420,10 @@ impl Army {
             .iter()
             .filter(|id| !obs.my_units.iter().any(|u| u.id == **id))
             .count();
-        let bled = lost as f32 > self.committed.len() as f32 * self.params.abort_loss;
+        // Losses with nothing much in view are no reason to turn around until half are gone.
+        let share = lost as f32 / self.committed.len().max(1) as f32;
+        let bled = share > 0.55
+            || (share > self.params.abort_loss && local_enemy > local_own * 0.35);
         if (outgunned || bled) && dist(cx, cz, hx, hz) > 60.0 {
             self.strike.clear();
             self.regroup_until = obs.tick + REGROUP_TICKS;

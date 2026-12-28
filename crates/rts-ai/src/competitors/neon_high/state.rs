@@ -133,13 +133,16 @@ pub struct Memory {
     /// Short-lived reserve latches for high-value Artillery / defensive Smoke calls!
     pub saving_for_arty_until: u32,
     pub saving_for_smoke_until: u32,
-    /// Air-threat memory: last tick an enemy Helicopter or Helipad was spotted.
+    /// Air-threat memory: last tick & peak simultaneous enemy Helicopters observed.
     pub enemy_air_seen_tick: u32,
+    pub enemy_air_peak: usize,
     pub enemy_helipad_seen: bool,
     /// Last tick we observed heavy enemy Infantry/Bazooka mass or an early infantry rush.
     pub enemy_inf_heavy_tick: u32,
     pub enemy_rush_seen_tick: u32,
     pub enemy_rush_inf_peak: usize,
+    /// One-way latch once a genuine early infantry rush is detected.
+    pub rush_occurred: bool,
 }
 
 impl Memory {
@@ -155,8 +158,8 @@ impl Memory {
     }
     /// Returns true while defending against an early/mid mass-infantry rush until Tanks break it.
     pub fn rush_defense_active(&self, obs: &BotObservation<'_>) -> bool {
-        let big = self.enemy_rush_inf_peak >= if self.is_team_mode { 11 } else { 6 };
-        let latch = if big { 1500 } else { 400 };
+        let big = self.enemy_rush_inf_peak >= if self.is_team_mode { 10 } else { 5 };
+        let latch = if big { if self.playbook == Playbook::Air { 720 } else { 1500 } } else { 400 };
         if self.enemy_rush_seen_tick == 0 || obs.tick.saturating_sub(self.enemy_rush_seen_tick) > latch {
             return false;
         }
@@ -281,20 +284,43 @@ impl Memory {
                 || (tick.saturating_sub(tr.last_seen_tick) <= 240
                     && obs.fow_at(tr.x, tr.z) != rts_sim::types::FowState::Visible)
         });
+        let live_helis = obs.enemy_units.iter().filter(|e| e.kind == UnitKind::Helicopter).count();
+        if live_helis > 0 {
+            self.enemy_air_peak = self.enemy_air_peak.max(live_helis);
+        } else if tick.saturating_sub(self.enemy_air_seen_tick) > 2400 && tick % 240 < 6 {
+            self.enemy_air_peak = self.enemy_air_peak.saturating_sub(1);
+        }
         let tracked_inf = self.enemy_units.values().filter(|e| e.kind == UnitKind::Infantry).count();
         if tracked_inf >= if self.is_team_mode { 6 } else { 5 } {
             self.enemy_inf_heavy_tick = tick;
         }
-        let home = self.home_pt(obs);
+        let (home, enemy) = (self.home_pt(obs), self.enemy_base_guess);
+        let base_dist = super::geom::dist(home.0, home.1, enemy.0, enemy.1).max(80.0);
+        let home_r = (base_dist * 0.42).clamp(42.0, 60.0);
+        let base_r = (base_dist * 0.30).clamp(34.0, 46.0);
         let seen_et = self.enemy_units.values().filter(|e| e.kind == UnitKind::Tank).count();
         let team_tanks = obs.my_units.iter().chain(obs.ally_units.iter())
             .filter(|u| u.kind == UnitKind::Tank && !u.is_docked()).count();
+        // Count enemy Infantry crossing midfield OR marching toward home (never stationary base guards!).
+        let fwd_inf = self.enemy_units.values()
+            .filter(|e| e.kind == UnitKind::Infantry && axis_progress((e.x, e.z), home, enemy) <= 0.62).count();
+        let (hx, hz) = (home.0 - enemy.0, home.1 - enemy.1);
+        let hlen = hx.hypot(hz).max(1.0);
+        let to_home = (hx / hlen, hz / hlen);
+        let advancing_inf = self.enemy_units.values().filter(|e| {
+            e.kind == UnitKind::Infantry && axis_progress((e.x, e.z), home, enemy) <= 0.85
+                && (e.vx * to_home.0 + e.vz * to_home.1) > 1.2
+        }).count();
         let home_inf = obs.enemy_units.iter()
-            .filter(|e| e.kind == UnitKind::Infantry && dist_sq(e.x, e.z, home.0, home.1) <= 62.0 * 62.0).count();
+            .filter(|e| e.kind == UnitKind::Infantry && dist_sq(e.x, e.z, home.0, home.1) <= home_r * home_r).count();
         let base_inf = obs.enemy_units.iter()
-            .filter(|e| e.kind == UnitKind::Infantry && dist_sq(e.x, e.z, home.0, home.1) <= 46.0 * 46.0).count();
+            .filter(|e| e.kind == UnitKind::Infantry && dist_sq(e.x, e.z, home.0, home.1) <= base_r * base_r).count();
         let bldg_hurt = obs.my_buildings.iter().any(|b| b.kind.is_production() && b.hp < b.max_hp * 0.90);
-        let early_wave = tick < 3000 && seen_et == 0 && tracked_inf >= if self.is_team_mode { 11 } else { 6 };
+        let mass_early_inf = tick < 2800 && seen_et == 0 && tracked_inf >= if self.is_team_mode { 16 } else { 10 };
+        let early_wave = tick < 3000 && seen_et == 0
+            && (fwd_inf >= if self.is_team_mode { 10 } else { 5 }
+                || advancing_inf >= if self.is_team_mode { 8 } else { 5 }
+                || mass_early_inf);
         let home_wave = tick < 4800 && team_tanks < if self.is_team_mode { 5 } else { 3 }
             && home_inf >= if self.is_team_mode { 6 } else { 4 };
         let base_wave = tick < 4800 && team_tanks < if self.is_team_mode { 4 } else { 3 }
@@ -302,7 +328,9 @@ impl Memory {
         if early_wave || home_wave || base_wave {
             self.enemy_rush_seen_tick = tick;
             self.enemy_inf_heavy_tick = tick;
-            self.enemy_rush_inf_peak = self.enemy_rush_inf_peak.max(tracked_inf.max(home_inf));
+            let wave_n = fwd_inf.max(advancing_inf).max(home_inf).max(if mass_early_inf { tracked_inf } else { 0 });
+            self.enemy_rush_inf_peak = self.enemy_rush_inf_peak.max(wave_n);
+            if self.enemy_rush_inf_peak >= if self.is_team_mode { 10 } else { 5 } { self.rush_occurred = true; }
         } else if tick.saturating_sub(self.enemy_rush_seen_tick) > 600 && tick % 240 < 6 {
             self.enemy_rush_inf_peak = self.enemy_rush_inf_peak.saturating_sub(1);
         }
@@ -608,69 +636,37 @@ impl Memory {
     /// Advances the holding line methodically and decides when to launch `PincerAssault`.
     #[allow(clippy::too_many_arguments)]
     fn update_creep_and_launch(
-        &mut self,
-        obs: &BotObservation<'_>,
-        params: &Params,
-        my_tanks: &[&crate::observe::ObservedUnit],
-        team_tanks: usize,
-        my_healthy_tanks: usize,
-        friendly_local: f32,
-        enemy_local: f32,
+        &mut self, obs: &BotObservation<'_>, params: &Params, my_tanks: &[&crate::observe::ObservedUnit],
+        team_tanks: usize, my_healthy_tanks: usize, friendly_local: f32, enemy_local: f32,
     ) {
-        let tick = obs.tick;
-        let home = self.home_pt(obs);
-        let enemy = self.enemy_base_guess;
-        let front_tanks = my_tanks
-            .iter()
-            .filter(|t| axis_progress((t.x, t.z), home, enemy) >= self.hold_frac - 0.14)
-            .count();
-        let creep_min_tanks = if self.is_team_mode { 14 } else { 8 };
-        if tick.saturating_sub(self.last_creep_tick) >= 640
-            && team_tanks >= creep_min_tanks
-            && front_tanks >= 4
-            && enemy_local <= friendly_local * 0.80
+        let (tick, home, enemy) = (obs.tick, self.home_pt(obs), self.enemy_base_guess);
+        let front_tanks = my_tanks.iter().filter(|t| axis_progress((t.x, t.z), home, enemy) >= self.hold_frac - 0.14).count();
+        if tick.saturating_sub(self.last_creep_tick) >= 640 && team_tanks >= if self.is_team_mode { 14 } else { 8 }
+            && front_tanks >= 4 && enemy_local <= friendly_local * 0.80
         {
-            let max_creep = if obs.map_width <= 192 {
-                if team_tanks >= 14 { 0.56 } else { 0.50 }
-            } else if team_tanks >= 14 {
-                0.62
-            } else {
-                0.54
-            };
+            let max_creep = if obs.map_width <= 192 { if team_tanks >= 14 { 0.56 } else { 0.50 } }
+                else if team_tanks >= 14 { 0.62 } else { 0.54 };
             self.hold_frac = (self.hold_frac + params.creep_step_pct as f32 * 0.01).min(max_creep);
             self.last_creep_tick = tick;
         }
-        let min_strike_tanks = if self.is_team_mode { 20 } else { 11 };
-        let strong_enough = team_tanks >= min_strike_tanks
+        let strong_enough = team_tanks >= if self.is_team_mode { 20 } else { 11 }
             && my_healthy_tanks >= if self.is_team_mode { 9 } else { 10 };
         let ratio = team_tanks as f32 / self.est_enemy_tanks.max(6.0);
-        let eff_strike_adv = params.strike_advantage;
-        let kill_thresh = if self.is_team_mode { 7.5 } else { 4.5 };
-        let battle_won_push = self.enemy_tanks_killed_recent >= kill_thresh
+        let battle_won_push = self.enemy_tanks_killed_recent >= if self.is_team_mode { 7.5 } else { 4.5 }
             && self.enemy_tanks_killed_recent >= self.my_tanks_lost_recent + 2.5
             && team_tanks >= if self.is_team_mode { 16 } else { 10 }
             && my_healthy_tanks >= if self.is_team_mode { 7 } else { 10 }
-            && ratio >= 1.14
-            && enemy_local <= friendly_local * 0.72;
-        let ally_called = self.is_team_mode
-            && team_tanks >= 15
-            && my_healthy_tanks >= 6
+            && ratio >= 1.14 && enemy_local <= friendly_local * 0.72;
+        let ally_called = self.is_team_mode && team_tanks >= 15 && my_healthy_tanks >= 6
             && self.ally_attack_ping.is_some_and(|(_, t)| tick.saturating_sub(t) <= 240);
-        let late_decisive = tick >= 14_400
-            && team_tanks >= if self.is_team_mode { 24 } else { 14 }
-            && ratio >= 1.12;
+        let late_decisive = tick >= 14_400 && team_tanks >= if self.is_team_mode { 24 } else { 14 } && ratio >= 1.12;
         let seen_et = self.enemy_units.values().filter(|e| e.kind == UnitKind::Tank).count();
-        let max_army_push = ((if self.is_team_mode { team_tanks >= 36 } else { my_healthy_tanks >= 20 })
-            && ratio >= 1.05)
+        let max_army_push = ((if self.is_team_mode { team_tanks >= 36 } else { my_healthy_tanks >= 20 }) && ratio >= 1.05)
             || (team_tanks >= if self.is_team_mode { 44 } else { 24 } && seen_et <= 4);
-        // Never blindly pincer-charge into an unspotted ambush army unless near max mass!
         let blind_ok = seen_et > 0 || team_tanks >= if self.is_team_mode { 34 } else { 22 };
 
-        if (strong_enough && blind_ok && ratio >= eff_strike_adv)
-            || battle_won_push
-            || ally_called
-            || late_decisive
-            || max_army_push
+        if (strong_enough && blind_ok && ratio >= params.strike_advantage)
+            || battle_won_push || ally_called || late_decisive || max_army_push
         {
             self.mode = StrategyMode::PincerAssault;
             self.mode_since_tick = tick;

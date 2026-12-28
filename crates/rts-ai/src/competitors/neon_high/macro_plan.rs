@@ -265,16 +265,21 @@ pub fn plan_post_factory_barracks(
     let air_active = mem.enemy_air_active(obs.tick);
     let inf_heavy = mem.enemy_inf_heavy(obs.tick);
     let live_air_n = obs.enemy_units.iter().filter(|e| e.kind == UnitKind::Helicopter).count();
+    let mass_air_thresh = if mem.playbook == Playbook::Air { 3 } else { 4 };
+    let mass_air = mem.enemy_air_peak >= mass_air_thresh || live_air_n >= mass_air_thresh;
     let base_max_inf = if mem.is_team_mode && !air_active && !inf_heavy {
         params.inf_screen_target.saturating_sub(1).max(6)
     } else { params.inf_screen_target };
-    let max_inf = if air_active { (base_max_inf + 4).min(12) }
+    let max_inf = if mass_air { if mem.is_team_mode { 13 } else { 15 } }
+        else if air_active { (base_max_inf + 4).min(12) }
         else if inf_heavy { (base_max_inf + 2).min(11) }
         else { base_max_inf }.max(want_def);
     let emergency_floor = if want_def > 0 {
         want_def.min(if my_tanks_n >= 2 { 8 } else { 11 })
     } else if complete_factories == 0 {
         0
+    } else if mass_air {
+        if live_air_n >= 4 { 9 } else { 7 }
     } else if air_active {
         if live_air_n >= 2 { 6 } else { 5 }
     } else if inf_heavy && my_tanks_n >= 3 { 4 } else if my_tanks_n >= 3 { 2 } else { 1 };
@@ -282,6 +287,8 @@ pub fn plan_post_factory_barracks(
         want_def
     } else if complete_factories == 0 {
         0
+    } else if mass_air {
+        max_inf.min(12)
     } else if air_active {
         max_inf.min(9)
     } else if my_tanks_n >= 5 { max_inf.min(7) } else { 4 };

@@ -17,23 +17,33 @@
 - `siting.rs` — build placement; `engineers.rs` — Engineer jobs (all plans)
 - `thoughts.rs` — spoken lines; `Mind::follow` gives the plan away
 
-## Round 29: `line` became a fortress
-16 rifles dig in 22 tiles ahead of home and STAY; Tanks wait behind them (14 tiles) and shoot over
-them; Factory once 9 rifles stand (or 130 s), one Barracks until then. 1v1 screen, old -> new:
-`neon_high#rush` 30 -> 45%, `opus_med#siege` 15 -> 33%; 2v2 26 -> 36% (prev1 + opus).
-A late strike (18 Tanks, tick 18000) was added after `final-check`; measured 1v1 only.
+## Round 30: `line` against gunships and unseen guns; `storm` is now the worst
+`line`: early Helicopter pair (`intel.gunships`) -> 3 Barracks, 44 rifles in three ranks, Bazookas
+march with the strike; line steps back when shelled; strike keeps going on losses to unseen guns
+until half are gone. A/B 1v1 `line` (16 games each): siege 33 -> 30, rush 52 -> 51, gunship 8 -> 10,
+all within noise. **No real gain.** Strike still starts at 900 s (or 14 watched Tank kills).
 
-| Learned this round | |
+**Open, urgent:** `final-check` FAILED: `storm` 9.5% vs prev1 + opus_med (`line` 31.6, `thicket`
+56.2), needs 21.6. `storm` code is unchanged this round: the new champion beats it. Untested idea:
+mob 13 -> 20 (`Army::new`), or a 2nd Barracks before the Factory.
+
+| Tried and rejected this round | |
+| :--- | :--- |
+| Early strike (14 Tanks at 420 s, or 24 at 600 s, or when their rifles die off) | rush 51 -> 33% every time |
+| `line` turns into `thicket` once gunships show (160 s) | gunship 8 -> 8%, airstrike 42 -> 28% |
+| Idle-money Factory at 2300 cr, `storm` 2v2 | 11.9 -> 12.7%, no effect |
+
+The R29 retreat rule (`abort_loss` alone) cost ~14 points vs rush when tried beside the new march.
+
+## Round 29: `line` became a fortress
+16 rifles dig in 22 tiles ahead of home and STAY; Tanks wait behind them and shoot over them;
+Factory once 9 rifles stand (or 130 s). A late strike (18 Tanks, tick 18000) ends long games.
+
+| Learned in R29 | |
 | :--- | :--- |
 | Rifles died to shells because they kept packing up to follow the Tank post | fixed post |
 | Tanks forward of the screen lose 3:1; behind dug-in rifles about 1:1 | rush 30 -> 49% |
 | A Factory delayed by a 2nd Barracks or a 24-rifle screen loses to the rusher's Tanks | |
-| Unconditional strike at 22 Tanks lost winning games twice in traces | removed |
-
-Open: `exp:gunship` got WORSE (24 -> 8%, not in the official field): its artillery shells the fixed
-trenches and its guns kill 30-50 Engineers. Ideas: spread or move the trenches after a shell
-warning; stop retraining Engineers that keep dying; rifles near the Engineers.
-Worse vs `bot:carbon_med` in 16 games (62 -> 48%, within noise).
 
 ## Round 28: three plans (`final-check`, 64 games each vs prev1 + neon_high, 1v1 + 2v2)
 `line` 33% (identical orders to before) · `storm` 81% · `thicket` 46%.
@@ -57,10 +67,6 @@ base (3/23/44%: squads of 6 die piecemeal). Tank push at 240 s behind smoke: 0 o
 ## Plan ideas not built
 - Oil war: rifle squads on every Derrick, no front line, Tanks late.
 - Air drop again, only as a second stage of a rifle plan that has already drawn their army out.
-
-## Old `line` (R17-R27, replaced in R29)
-- Forward holding line with `HoldFire` pickets; 34% in Round 28, 9% vs siege, 7% vs rush.
-- Attack only after 14 watched Tank kills (hidden Tanks made "few left" wrong).
 
 ## Older findings (R6-R16)
 - Flank sweepers replaced without limit cost ~50 Infantry a game; now 3 losses with growing delay.

@@ -117,8 +117,10 @@ pub fn micro_infantry(
             busy_def = micro_opening_base_defense(obs, mem, &def_pool, threat, full_recall, cmds);
             if full_recall && my_tanks.is_empty() { return; }
         }
-        if my_tanks.is_empty() && tick < 2800 {
-            let recon: Vec<&ObservedUnit> = all_inf.iter().copied().filter(|u| !busy_def.contains(&u.id)).collect();
+        let recon_cutoff = if mem.playbook == super::plans::Playbook::Air && !mem.is_team_mode { 3600 } else { 2800 };
+        if my_tanks.is_empty() && tick < recon_cutoff {
+            let mut recon: Vec<&ObservedUnit> = all_inf.iter().copied().filter(|u| !busy_def.contains(&u.id)).collect();
+            recon.sort_by_key(|u| u.id);
             if !recon.is_empty() { micro_opening_recon(obs, mem, &recon, cmds); }
             return;
         }
@@ -191,12 +193,22 @@ fn micro_opening_recon(
     all_inf: &[&ObservedUnit],
     cmds: &mut CmdList,
 ) {
-    let tick = obs.tick;
-    let pid = obs.player_id;
-    let home = mem.home_pt(obs);
-    let enemy = mem.enemy_base_guess;
-    let mut hold_fire_batch = Vec::new();
+    let (tick, pid, home, enemy) = (obs.tick, obs.player_id, mem.home_pt(obs), mem.enemy_base_guess);
+    let air_home_guard = mem.playbook == super::plans::Playbook::Air && !mem.is_team_mode;
+    let (mut hold_fire_batch, mut hf_off, mut guard_move, mut guard_fort) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    let guard_pt = obs.find_nearest_fair_passable(UnitKind::Infantry, step_toward(home, enemy, 13.0).0, step_toward(home, enemy, 13.0).1, 6);
     for (idx, inf) in all_inf.iter().enumerate() {
+        if air_home_guard && idx >= 2 {
+            if inf.is_hold_fire() && mem.can_order(inf.id, tick, 30) { hf_off.push(inf.id); }
+            if inf.is_garrisoned() { continue; }
+            let is_dug = inf.is_fortified() || inf.is_fortifying();
+            if dist_sq(inf.x, inf.z, guard_pt.0, guard_pt.1) > 13.0 * 13.0 {
+                if !inf.is_moving() && mem.can_order(inf.id, tick, 36) { guard_move.push(inf.id); }
+            } else if !is_dug && !inf.is_moving() && mem.can_order(inf.id, tick, 30) {
+                guard_fort.push(inf.id);
+            }
+            continue;
+        }
         if !inf.is_hold_fire() && mem.can_order(inf.id, tick, 40) {
             hold_fire_batch.push(inf.id);
         }
@@ -239,10 +251,24 @@ fn micro_opening_recon(
     }
     if !hold_fire_batch.is_empty() {
         mem.mark_ordered(&hold_fire_batch, tick);
-        cmds.push((
-            CommandPriority::TacticalMicro,
-            PlayerCommand::HoldFire { player_id: pid, unit_ids: hold_fire_batch, enable: Some(true) },
-        ));
+        cmds.push((CommandPriority::TacticalMicro, PlayerCommand::HoldFire { player_id: pid, unit_ids: hold_fire_batch, enable: Some(true) }));
+    }
+    if !hf_off.is_empty() {
+        mem.mark_ordered(&hf_off, tick);
+        cmds.push((CommandPriority::CriticalSurvival, PlayerCommand::HoldFire { player_id: pid, unit_ids: hf_off, enable: Some(false) }));
+    }
+    if !guard_move.is_empty() {
+        mem.mark_ordered(&guard_move, tick);
+        let facing = (enemy.1 - guard_pt.1).atan2(enemy.0 - guard_pt.0);
+        cmds.push((CommandPriority::ArmyMovement, PlayerCommand::FormationMove {
+            player_id: pid, unit_ids: guard_move, center_x: guard_pt.0, center_z: guard_pt.1, facing_rad: facing, spacing: 3.2, shift_queue: false,
+        }));
+    }
+    if !guard_fort.is_empty() {
+        mem.mark_ordered(&guard_fort, tick);
+        cmds.push((CommandPriority::CriticalSurvival, PlayerCommand::Fortify {
+            player_id: pid, unit_ids: guard_fort, enable: Some(true), shift_queue: false,
+        }));
     }
 }
 
@@ -565,21 +591,34 @@ fn micro_combat_screen(
             }
         }
 
-        let mut need_move = Vec::new();
-        for inf in &combat_inf_refs {
+        // Against mass gunships (4+ Helis, or 2+ Helis in `air`), anchor rear AA Bazookas right behind Tanks!
+        let air_umbrella = mem.enemy_air_active(tick) && mem.base_threat.is_none()
+            && (mem.enemy_air_peak >= 4 || (mem.playbook == super::plans::Playbook::Air && mem.enemy_air_peak >= 2));
+        let rear_aa_pt = clamp_map(obs, tank_anchor.0 - fwd.0 * 5.0, tank_anchor.1 - fwd.1 * 5.0, 8.0);
+        let rear_aa_safe = obs.find_nearest_fair_passable(UnitKind::Infantry, rear_aa_pt.0, rear_aa_pt.1, 6);
+        let rear_aa_quota = if air_umbrella { ((combat_inf_refs.len() + 1) / 2).min(5) } else { 0 };
+        let (mut need_move, mut rear_move) = (Vec::new(), Vec::new());
+        for (idx, inf) in combat_inf_refs.iter().enumerate() {
             if garrisoning_ids.contains(&inf.id) { continue; }
-            let d2 = dist_sq(inf.x, inf.z, screen_pos.0, screen_pos.1);
-            if enemy_tank_close && d2 <= 24.0 * 24.0 {
-                if !inf.is_fortified() && !inf.is_fortifying() && mem.can_order(inf.id, tick, 30) {
-                    fortify_batch.push(inf.id);
-                }
-            } else if d2 > 16.0 * 16.0 {
+            let is_rear = idx < rear_aa_quota;
+            let anchor_pt = if is_rear { rear_aa_safe } else { screen_pos };
+            let d2 = dist_sq(inf.x, inf.z, anchor_pt.0, anchor_pt.1);
+            if enemy_tank_close && !is_rear && d2 <= 24.0 * 24.0 {
+                if !inf.is_fortified() && !inf.is_fortifying() && mem.can_order(inf.id, tick, 30) { fortify_batch.push(inf.id); }
+            } else if d2 > 15.0 * 15.0 {
                 if !inf.is_moving() && mem.can_order(inf.id, tick, 45) {
-                    need_move.push(inf.id);
+                    if is_rear { rear_move.push(inf.id); } else { need_move.push(inf.id); }
                 }
-            } else if !inf.is_fortified() && !inf.is_fortifying() && !inf.is_moving() && enemy_scout.is_none() && mem.can_order(inf.id, tick, 40) {
+            } else if !inf.is_fortified() && !inf.is_fortifying() && !inf.is_moving() && (is_rear || enemy_scout.is_none()) && mem.can_order(inf.id, tick, 40) {
                 fortify_batch.push(inf.id);
             }
+        }
+        if !rear_move.is_empty() {
+            mem.mark_ordered(&rear_move, tick);
+            let facing = (front_target.1 - rear_aa_safe.1).atan2(front_target.0 - rear_aa_safe.0);
+            cmds.push((CommandPriority::ArmyMovement, PlayerCommand::FormationMove {
+                player_id: pid, unit_ids: rear_move, center_x: rear_aa_safe.0, center_z: rear_aa_safe.1, facing_rad: facing, spacing: 3.6, shift_queue: false,
+            }));
         }
         if !need_move.is_empty() {
             mem.mark_ordered(&need_move, tick);

@@ -27,6 +27,7 @@ pub struct Mind {
     bailiffs_out: bool,
     airlifting: bool,
     gunships_ready: bool,
+    closing_books: bool,
     last_flank: i8,
 }
 
@@ -50,6 +51,7 @@ impl Mind {
             bailiffs_out: false,
             airlifting: false,
             gunships_ready: false,
+            closing_books: false,
             last_flank: 0,
         }
     }
@@ -149,6 +151,12 @@ impl Mind {
                 format!("{} gunships minted, locking factory reserve", mem.skybaron_helis_minted.len()),
             ));
         }
+        if edge(&mut self.closing_books, mem.closeout_push && !mem.committed_attackers.is_empty()) && self.closing_books {
+            shifts.push(Draft::new(
+                "closeout_push",
+                format!("final liquidation push ({}): {}", mem.wave_call.reason, report.summary()),
+            ));
+        }
         if let Some(change) = self.wave.update(
             obs,
             |id| mem.committed_attackers.contains(&id),
@@ -203,6 +211,11 @@ const LINES: Script = &[
             "Gunship wing airborne. Locking funds for heavy ground armor next.",
             "Air wing financed. Now we budget for the Factory behind it.",
             "The gunships hold the sky; accounting is ordering tanks to close.",
+    ]),
+    ("closeout_push", &[
+            "Their line is insolvent. Liquidating their factories directly.",
+            "Final audit in progress. Go straight for their plants and close the books.",
+            "The margin is decisive. March on their buildings and settle the account.",
     ]),
     ("factory_up", &[
             "Factory operational. We are now a heavy industry.",

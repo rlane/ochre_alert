@@ -110,6 +110,14 @@ fn has_open_flank_derrick(obs: &BotObservation<'_>, mem: &TacticalMemory) -> boo
         return Some("first tanks hunting derricks");
     }
 
+    let base_clear = !obs.enemy_units.iter().any(|e| e.kind != UnitKind::Engineer && dist_sq(e.x, e.z, hx, hz) < 66.0 * 66.0);
+    if mem.blunted_enemy_rush && base_clear && mem.recent_enemy_tanks <= tm_n && obs.tick < 6400 && total_tanks >= 3 && team_tanks >= 3 * tm_n {
+        return Some("foreclosure counter-push");
+    }
+    if team_tanks >= 8 * tm_n && team_tanks >= vis_tanks * 2 + 3 * tm_n && team_tanks >= est_team_tanks + 2 * tm_n {
+        return Some("foreclosure liquidation");
+    }
+
     if obs.tick < 5400 && mem.retreat_enemy_tanks <= 3 * tm_n && total_tanks >= 3 && team_tanks >= eff_enemy_heavy && team_pwr >= team_enemy_pwr && has_open_flank_derrick(obs, mem) {
         return Some("flank derrick foreclosure");
     }
@@ -131,16 +139,16 @@ pub fn staging_flank_outpost(obs: &BotObservation<'_>, mem: &TacticalMemory, for
         obs.oil_derricks.iter()
             .filter(|d| d.team == obs.team_id
                 && lateral_offset(thx, thz, ox, oz, d.x, d.z) * sgn > 8.0
-                && dist_sq(d.x, d.z, thx, thz) > 28.0 * 28.0
-                && dist_sq(d.x, d.z, thx, thz) <= dist_sq(d.x, d.z, ox, oz) * 1.05)
+                && dist_sq(d.x, d.z, thx, thz) > 26.0 * 26.0
+                && dist_sq(d.x, d.z, thx, thz) <= dist_sq(d.x, d.z, ox, oz) * 0.72)
             .max_by(|a, b| dist_sq(a.x, a.z, thx, thz).total_cmp(&dist_sq(b.x, b.z, thx, thz)))
     }).flatten();
 
     let (mut sx, mut sz) = if let Some(d) = flank_derrick {
-        step_clamped(obs, d.x, d.z, ox - d.x, oz - d.z, 1.0, if for_tank { 14.5 } else { 8.5 }, 7.0)
+        step_clamped(obs, d.x, d.z, ox - d.x, oz - d.z, 1.0, if for_tank { 8.5 } else { 5.5 }, 7.0)
     } else {
-        let r_frac = if pullback { 0.62 } else { 0.52 };
-        flank_waypoint(obs, thx, thz, ox, oz, sgn, 1.02, (ho_d * r_frac).clamp(48.0, 144.0))
+        let r_frac = if pullback { 0.34 } else { 0.40 };
+        flank_waypoint(obs, thx, thz, ox, oz, sgn, 0.96, (ho_d * r_frac).clamp(38.0, 108.0))
     };
 
     for (ex, ez) in obs.enemy_units.iter().filter(|e| e.kind == UnitKind::Tank).map(|e| (e.x, e.z))

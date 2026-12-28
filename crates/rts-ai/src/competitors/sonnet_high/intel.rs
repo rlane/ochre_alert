@@ -40,10 +40,14 @@ pub struct Intel {
     pub factory_seen: bool,
     /// Most enemy Helicopters ever in view at once.
     pub air: usize,
+    /// Helicopters came early and in a pair or more: theirs is a gunship game.
+    pub gunships: bool,
     /// Enemy Tanks we watched die: nearly dead when last seen, then gone from ground in view.
     pub tank_kills: usize,
 }
 
+/// Helicopters first massed after this tick are a late addition, not their whole game.
+const GUNSHIPS_BY: u32 = 7200;
 /// Sighting strength of a Tank below 40% health.
 const DYING: f32 = 4.5 * 0.4;
 
@@ -107,6 +111,7 @@ impl Intel {
         self.detect_rush(obs);
         let air = obs.enemy_units.iter().filter(|e| e.kind == UnitKind::Helicopter).count();
         self.air = self.air.max(air);
+        self.gunships |= self.air >= 2 && obs.tick < GUNSHIPS_BY;
 
         for b in &obs.enemy_buildings {
             if b.kind.is_production() {

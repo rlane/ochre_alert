@@ -25,9 +25,12 @@ const BASTION_BY: u32 = 2600;
 /// `line`: rifles wanted in the trenches, and how many of them come before any savings.
 const GARRISON: usize = 16;
 const GARRISON_FIRST: usize = 12;
+/// `line` under gunships: rifles (Bazookas against them) and the Barracks that train them.
+const FLAK_FOOT: usize = 44;
+const FLAK_BARRACKS: usize = 3;
 const OPENING_GARRISON: usize = 24;
 /// The next building.
-fn wanted(obs: &BotObservation<'_>, mob: usize, plan: Playbook) -> Option<BuildingKind> {
+fn wanted(obs: &BotObservation<'_>, mob: usize, plan: Playbook, gunships: bool) -> Option<BuildingKind> {
     let thicket = plan == Playbook::Thicket;
     let barracks = count(obs, BuildingKind::Barracks);
     if barracks == 0 {
@@ -53,6 +56,9 @@ fn wanted(obs: &BotObservation<'_>, mob: usize, plan: Playbook) -> Option<Buildi
         // One Barracks fills the trenches, then the money turns to armor at once.
         if factories == 0 {
             return (mob >= BASTION || obs.tick >= BASTION_BY).then_some(BuildingKind::Factory);
+        }
+        if gunships && barracks < FLAK_BARRACKS && credits >= 900.0 {
+            return Some(BuildingKind::Barracks);
         }
         if barracks < 2 && credits >= 1500.0 {
             return Some(BuildingKind::Barracks);
@@ -136,7 +142,8 @@ impl Economy {
         let (base, flood) = if line { (dug as f32, 0.0) } else { (base, flood) };
         // Gunships are only stopped by Bazookas in numbers.
         let anti_air = if line { (intel.air * 8).min(32) } else { (intel.air * 4).min(16) };
-        let screen = ((base + flood) * team) as usize + anti_air;
+        let flak = line && intel.gunships;
+        let screen = if flak { FLAK_FOOT } else { ((base + flood) * team) as usize + anti_air };
         for b in done(BuildingKind::Barracks) {
             if b.queue_len >= if credits > 600.0 { 2 } else { 1 } {
                 continue;
@@ -149,6 +156,7 @@ impl Economy {
             }
             let cost = f32::from(UnitKind::Infantry.credit_cost());
             let keep = match (thicket, obs.ally_units.is_empty()) {
+                _ if flak => FLAK_FOOT / 2,
                 _ if line => GARRISON_FIRST,
                 (true, _) => 20,
                 (false, true) => 12,
@@ -172,7 +180,7 @@ impl Economy {
         let mob = units(obs, UnitKind::Infantry) + orders.training_count(UnitKind::Infantry);
         // Two teammates' mobs take longer to pay for: the Factory waits for more of them.
         let later = if obs.ally_units.is_empty() { 0 } else { 4 };
-        let next = wanted(obs, mob.saturating_sub(later), plan);
+        let next = wanted(obs, mob.saturating_sub(later), plan, intel.gunships);
         // Engineers only walk to a building that is not yet placed.
         let job = next.filter(|_| obs.my_buildings.iter().all(|b| b.is_complete()));
         self.engineers(obs, intel, orders, job);

@@ -6,6 +6,7 @@ use rts_sim::vars::DefaultStats;
 use super::barrage::war_chest;
 use super::derricks::open_derricks;
 use super::geom::*;
+use super::helicopters::grounded;
 use super::memory::TacticalMemory;
 use super::openings::{next_building, queue_opening};
 use super::plans::Playbook;
@@ -209,7 +210,9 @@ pub fn plan_production(
 
     // Behind a basic screen, Infantry leave the money for an idle heavy line.
     let screen = match c.tanks {
-        _ if mem.playbook == Playbook::Siege && !mem.siege.repelled => SIEGE_SCREEN,
+        _ if mem.siege.on_foot(mem.playbook) => SIEGE_SCREEN,
+        // Whoever flies meets those who fly: its Bazookas have to outnumber their Helicopters.
+        _ if c.enemy_helis > 0 && mem.playbook == Playbook::Airstrike => (8 + c.enemy_helis * 2).min(18),
         _ if c.enemy_helis > 0 => (6 + c.enemy_helis).min(11),
         0 => 3,
         1..=2 => 4,
@@ -264,7 +267,7 @@ fn queue_helicopters(
     let (cost, supply) = (kind.credit_cost() as f32, kind.supply_cost() as usize);
     let helis = of_kind(&obs.my_units, kind).count();
     let pads = obs.my_buildings.iter().filter(|b| b.kind == BuildingKind::Helipad && b.is_complete());
-    for b in pads.filter(|b| b.queue_len == 0) {
+    for b in pads.filter(|b| b.queue_len == 0 && !grounded(obs, mem)) {
         let share = mem.helis_built.is_empty() || c.tanks > helis || (mem.playbook == Playbook::Airstrike && helis < 3);
         if share && helis < HELI_CAP && c.supply_left >= supply && purse.budget >= cost {
             out.push(PlayerCommand::QueueUnit { player_id: obs.player_id, building_id: b.id, kind });
@@ -354,7 +357,7 @@ fn max_infantry(
     // With a Factory up, Infantry past the screen only soak up Tank money (Bazooka crews against
     // air excepted); a real float may still be spent on them.
     if c.has_factory && !c.serious_attack && credits < 900.0 {
-        max_inf.min(if mem.playbook == Playbook::Siege && !mem.siege.repelled { 2 * SIEGE_SCREEN } else if has_team(obs) { TEAM_SCREEN } else { INF_SCREEN } + c.enemy_helis * 2)
+        max_inf.min(if mem.siege.on_foot(mem.playbook) { 2 * SIEGE_SCREEN } else if has_team(obs) { TEAM_SCREEN } else { INF_SCREEN } + c.enemy_helis * 2)
     } else {
         max_inf
     }

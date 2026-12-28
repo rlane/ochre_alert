@@ -33,7 +33,7 @@ pub fn micro_engineers(
     let mut assigned: BTreeSet<u32> = mem.pending_build.iter().map(|pb| pb.engineer_id).collect();
     construct(obs, mem, credits, full_tech, &engineers, &mut assigned, out);
     for eng in &engineers {
-        if flee(obs, mem, eng, out) {
+        if flee(obs, mem, eng, out) || flee_air(obs, mem, eng, out) {
             assigned.insert(eng.id);
         }
     }
@@ -253,6 +253,23 @@ fn flee(
         let p = clamp_map(obs, (eng.x + dx * 16.0, eng.z + dz * 16.0), 6.0);
         let p = passable(obs, UnitKind::Engineer, p, 8);
         mem.issue(obs, out, move_to(obs, vec![eng.id], p));
+    }
+    true
+}
+
+/// Runs to our Bazookas from Helicopters, whose guns reach 21 tiles. Returns whether there are any.
+fn flee_air(
+    obs: &BotObservation<'_>, mem: &mut TacticalMemory, eng: &ObservedUnit, out: &mut Vec<PlayerCommand>,
+) -> bool {
+    let near = of_kind(&obs.enemy_units, UnitKind::Helicopter).filter(|e| within(*e, eng, 32.0)).count();
+    let guards = |p: (f32, f32)| of_kind(&obs.my_units, UnitKind::Infantry).filter(|u| within(*u, p, 14.0)).count();
+    if near == 0 || guards(eng.pos()) >= 3 {
+        return false;
+    }
+    if mem.since(obs, eng.id) >= 30 {
+        let foot = of_kind(&obs.my_units, UnitKind::Infantry).filter(|u| guards(u.pos()) >= 3);
+        let to = nearest(foot, eng).map_or(mem.home(obs), |u| u.pos());
+        mem.issue(obs, out, move_to(obs, vec![eng.id], passable(obs, UnitKind::Engineer, to, 8)));
     }
     true
 }

@@ -351,7 +351,9 @@ pub fn pick_ground_combat_target(obs: &BotObservation<'_>, mem: &TacticalMemory,
     let team_att_tanks = my_att_t
         + obs.ally_units.iter().filter(|a| a.kind == UnitKind::Tank && !a.is_docked() && dist_sq(a.x, a.z, home_x, home_z) > 55.0 * 55.0).count();
     let vis_et = obs.enemy_units.iter().filter(|e| e.kind == UnitKind::Tank && front_relevant(e.x, e.z)).count();
-    let closeout_bldg_focus = prefer_buildings && team_att_tanks >= 7 && team_att_tanks >= vis_et * 2 + 2 && mem.recent_shell_shooters.len() <= 2;
+    let closeout_bldg_focus = prefer_buildings
+        && ((team_att_tanks >= 6 && team_att_tanks >= vis_et * 2 + 2 && mem.recent_shell_shooters.len() <= 2)
+            || (team_att_tanks >= 3 && vis_et == 0 && mem.recent_shell_shooters.is_empty()));
     let sort_pt = if has_teammate(obs) { (home_x, home_z) } else { (ref_x, ref_z) };
     if prefer_buildings && !closeout_bldg_focus {
         if let Some(et) = obs.enemy_units.iter().filter(|e| e.kind == UnitKind::Tank && front_relevant(e.x, e.z)).min_by(|a, b| dist_sq(a.x, a.z, sort_pt.0, sort_pt.1).total_cmp(&dist_sq(b.x, b.z, sort_pt.0, sort_pt.1))) {
@@ -362,7 +364,11 @@ pub fn pick_ground_combat_target(obs: &BotObservation<'_>, mem: &TacticalMemory,
         }
     }
     if prefer_buildings {
-        if let Some(eb) = obs.enemy_buildings.iter().filter(|b| b.kind.is_production()).min_by(|a, b| (dist_sq(a.x, a.z, sort_pt.0, sort_pt.1).sqrt() + (a.hp / a.max_hp.max(1.0)) * 45.0).total_cmp(&(dist_sq(b.x, b.z, sort_pt.0, sort_pt.1).sqrt() + (b.hp / b.max_hp.max(1.0)) * 45.0))) {
+        if let Some(eb) = obs.enemy_buildings.iter().filter(|b| b.kind.is_production()).min_by(|a, b| {
+            let prio = |k: BuildingKind| match k { BuildingKind::Factory => 0.0, BuildingKind::Helipad => 8.0, _ => 16.0 };
+            (dist_sq(a.x, a.z, sort_pt.0, sort_pt.1).sqrt() * 0.45 + (a.hp / a.max_hp.max(1.0)) * 75.0 + prio(a.kind))
+                .total_cmp(&(dist_sq(b.x, b.z, sort_pt.0, sort_pt.1).sqrt() * 0.45 + (b.hp / b.max_hp.max(1.0)) * 75.0 + prio(b.kind)))
+        }) {
             return siege_arc_point(obs, eb.x, eb.z, home_x, home_z, optimal_tank_siege_standoff(obs, eb), false);
         }
     }

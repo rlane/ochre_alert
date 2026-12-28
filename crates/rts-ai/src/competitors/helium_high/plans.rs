@@ -26,7 +26,7 @@ pub const PLANS: &[Plan] = &[
     },
     Plan {
         name: "oil_raids",
-        summary: "Mass engineers and split flank packs raid oil derricks with no main front line",
+        summary: "Infantry core guards base while split flank packs raid oil derricks, then collapse",
     },
 ];
 

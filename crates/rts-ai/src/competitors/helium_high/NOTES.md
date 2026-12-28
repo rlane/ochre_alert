@@ -1,47 +1,44 @@
 ## Module Map
 - `mod.rs` — `Competitor`, `EvolvableBot` (`genome_epoch() = 1`), `CompetitorBot` plan dispatch (`plans`, `follow_plan`), decision cadence.
-- `plans.rs` — `Playbook` (`IronLine`, `Bastion`, `OilRaids`), `PLANS`, shared plan helpers (`pick_builder`, `try_place_building`, `try_reverse_tank`, `queue_units`, `plan_basic_rallies`, `micro_plan_engineers`).
-- `defense.rs` — Shared FoW-safe rush & air-fleet detector (`update_defense_memory`, `assess_defense`), `defense_anchor`, `threatened_building_enemy`, `select_home_guards`, `micro_defense_unit`, `visible_artillery_target`.
-- `bastion.rs` — `bastion` plan (replaces `air_cav`): continuous Infantry flood -> forward Civilian garrisons + fortified Bazooka trenches -> `Visible`-only early Artillery & Smoke -> late Factory finishing Tanks.
-- `oil_raids.rs` — `oil_raids` plan: early split Left/Right Infantry & Tank hunter packs raiding outer Derricks, rush-safe Engineer cap, `Visible`-only Artillery, no main front line until oil/armor collapse.
+- `plans.rs` — `Playbook` (`IronLine`, `Bastion`, `OilRaids`), `PLANS`, shared helpers (`count_b`, `count_u`, `pick_builder`, `try_place_building`, `try_reverse_tank`, `queue_units`, `plan_basic_rallies`, `micro_plan_engineers`).
+- `defense.rs` — Shared FoW-safe rush & air-fleet detector (`update_defense_memory`, `assess_defense`), `defense_anchor`, `threatened_building_enemy`, `select_home_guards`, `pick_defense_target`, `micro_defense_unit`, `pick_production_target`, `visible_artillery_target`.
+- `bastion.rs` — `bastion` plan: mass Barracks, Civilian garrisons, fortified Bazooka trenches, early `Visible`-only Artillery & Smoke, Factory deadlock fix + production-targeting Tank finish.
+- `oil_raids.rs` — `oil_raids` plan: Infantry home core guarding production + split outer-Derrick raiding packs, sticky `Defend`, Factory #1/#2/#3 ramp, `AllIn` collapse onto enemy production.
 - `genes.rs` — 8 tunable thresholds for `iron_line` (`tank_reverse_hp`, `tank_dock_hp`, `attack_power_ratio`, `min_attack_tanks`, `flank_share`, `inf_target_cap`, `heli_tech_supply`, `artillery_min_value`).
 - `genome.json` — Clean epoch-1 genome file (never hand-tuned).
 - `cmd.rs` — Priority-sorted `CmdQueue` (`has_build_order_for`) applying deferred `CmdEffect`s only to APM-admitted commands.
 - `field.rs` — `16x16` FoW-safe `InfluenceField`, Bayesian unseen-enemy power prior, asymmetric Lanchester math, `nok_nc` focus fire.
 - `memory.rs` — `TacticalMemory`, unit roles, `PendingBuild`, gunfire noise log, `danger_zones`, Tank facing inference, `rush_alert_until`, `enemy_heli_count_seen`, `enemy_inf_peak`, mode hysteresis.
 - `intel.rs` — FoW-safe `assess_forces`, `is_safe_for_engineer`, armor-first `pick_focus_target`, Artillery clustering, Derrick/scout pickers.
-- `economy.rs` — `iron_line` strategic mode machine, Factory-first build order with real-rush defer (`enemy_inf_near >= 3` or early building damage), AA Bazooka scaling, distance-guarded `find_build_site`.
+- `economy.rs` — `iron_line` strategic mode machine (earlier `AllIn` finish), Factory-first build order with tighter real-rush defer, AA Bazooka scaling, distance-guarded `find_build_site`.
 - `engineers.rs` — `iron_line` Engineer micro (50t retreat, pre-Factory recall, build assist, repair, scrap-first salvage, Derricks, auto-mode).
-- `infantry.rs` — `iron_line` Infantry micro (lateral scouts, forward garrisons, `HoldFire` spotters, `defense.rs` hook for real rush/local Heli, anti-stealth sweeps).
+- `infantry.rs` — `iron_line` Infantry micro (lateral scouts, forward garrisons, `HoldFire` spotters, `defense.rs` hook, anti-stealth sweeps).
 - `armor.rs` — `iron_line` Tank micro (`<= 10.8t` reverse cone, Factory dock, `nok_nc` focus fire, forward staging, oil-raid wing).
-- `air_support.rs` — `iron_line` Helicopter wolfpack helpers (holds back vs larger enemy air fleets), Smoke, Artillery, 2v2 `MapPing`.
-- `thoughts.rs` — Aerospace/recon commander persona (`Mind`) emitting `plan_<name>` at t=0 plus `bastion_trench`, `bastion_advance`, `rush_alert`, and `raids_*` tags.
+- `air_support.rs` — `iron_line` Helicopter wolfpack helpers, Smoke, Artillery, 2v2 `MapPing`.
+- `thoughts.rs` — Aerospace/recon commander persona (`Mind`) emitting `plan_<name>` plus `bastion_*`, `rush_alert`, and `raids_*` tags.
 - `META_STRATEGY.md` — Timeless meta-learning loop, verified sim mechanics, and guardrails.
 
-## Round 29 Meta Answer (`512/512` eval games, `test` 8/8 `0` warnings)
-- Replaced **`air_cav`** (`3.5%` R28, `0%/0%/0%` vs `siege`/`rush`/`gunship`) with **`bastion`** and added shared **`defense.rs`** across all 3 plans.
-- **`iron_line`** (default):
-  - Enemy sees: Barracks -> Factory (`3:20` vs `hof_r28_neon`, `4:44` vs rushers), `40-61%` Inf by 5:00, `0%` Heli, first attack `7:34-7:43`, off-center `23-24%`.
-  - Wins: combined-arms Tank line with stealth spotters, `HoldFire`, reverse gear, flanking wings, and Artillery.
-  - Beaten by: heavy `siege` trench waves before Factory completes.
-  - Scores: `15.7% ± 4.9%` vs meta 1v1 (`siege` `5.3%`, `rush` `12.5%`, `gunship` `29.3%`); `13.7% ± 5.4%` in `final-check 1/2` (1v1+2v2 vs `hof_r28_neon`/`neon_high`). After final Factory-defer + `micro_defense_unit` tightening: `37.5% -> 31.2% (-6.2% ± 6.2%, z=-1.00)` 1v1 vs `hof:prev1`.
-- **`bastion`** (replaces `air_cav`, `plan_bastion`, `bastion_trench`, `bastion_advance`):
-  - Enemy sees: continuous Barracks #1 -> `100%` Inf by 5:00 (`93-99%` by 7:30), 2nd Barracks surplus, Factory late (`7:28-7:47`), first attack `2:20-3:13`, pure center (`2-3%` off-center).
-  - Wins: holds early rushes with continuous Infantry + `Visible`-only early Artillery (instant-kills fortified trenches), shreds Helicopters with dug-in/garrisoned Bazookas (`26` Heli kills in `gunship` trace!), then adds Smoke + late Tanks to close.
-  - Beaten by: fast Tank transitions (`neon_high#rush` at 5:00+ when Factory lands late) and early 1-Barracks base snipes.
-  - Scores: **`31.1% ± 7.4%`** vs meta 1v1 (`siege` **`20.7%`**, `rush` **`12.5%`**, `gunship` **`60.1%`**); **`19.9% ± 6.2%`** in `final-check 1/2` (1v1+2v2 vs `hof_r28_neon`/`neon_high`).
-- **`oil_raids`** (`plan_oil_raids`, `raids_derrick_push`, `raids_collapse`):
-  - Enemy sees: Barracks #1 -> rapid split packs (`84-90%` Inf by 5:00), Factory `5:44-6:56`, first attack **`1:20-1:23`**, far forward `53-55%`, off-center `19%`, base attack `19%`.
-  - Wins: steals outer Derricks and collapses dual flanking packs onto production; now caps Engineers at 2 under rush/air alert, delays Eng #3/#4 until 6 Inf are out, and fires `Visible`-only Artillery before Factory.
-  - Beaten by: direct `siege`/`rush` base walks killing the lone Barracks while raiding packs are out (`Inf 0` lost, `b=0`).
-  - Scores: paired `ab` vs `a3e1bd7` **`2.1% -> 6.2% (+4.2% ± 2.9%, z=+1.43)`** 1v1 vs meta (`siege` `0.0%`, `rush` `6.2%`, `gunship` `12.5%`); **`21.9% ± 7.1%`** in `final-check 1/2` (1v1+2v2 vs `hof_r28_neon`/`neon_high`, strongest plan vs champion!).
-- **Distinctness (`final-check 1/2`):** **`3 different plan(s) of 3`** (`iron_line`/`bastion`: bldgs `8.7`, army `4.5`, first atk `7.0`, where `1.9`; `bastion`/`oil_raids`: bldgs `3.6`, army `1.2`, first atk `1.3`, where `1.5`).
-
-## Key Findings & Verification Notes
-- Never pause Barracks #1 to save `$1200` for Barracks #2 during rushes: tested freezing Barracks #1 and both `bastion` (`27.2% -> 15.6%`) and `oil_raids` (`3.3% -> 1.2%`, LOOKALIKE) collapsed.
-- `final-check` (reserved 1/1) passed part 1 (`3/3` different, all `>= 13.7%` vs `hof_r28_neon`/`neon_high`) and flagged `-5.0% (z=-1.99)` on `iron_line` part 2. Follow-up `economy.rs` + `infantry.rs` tightening narrowed `iron_line` 1v1 vs `hof:prev1` to `z=-1.00` (inside `1.25 SE`), verified with `test` (8/8, 0 warnings).
+## Round 30 Results (`384/512` eval games, `test` 8/8 `0` warnings, commit `8440345`)
+- **Shared `defense.rs`:** stopped `rush_alert` from firing on Helicopter damage with `peak inf 0` (verified vs `opus_med#gunline` — silent until `t=341s`!), added `pick_production_target` (prefers `Helipad` under air alert, else `Factory`/`Barracks`) so all plans focus-fire one production building to beat 40% combat repair.
+- **`bastion` (major gunship finisher win + Factory deadlock fix):**
+  - Fixed infinite `rush_alert` 0-reserve deadlock that caused `0` Factories in a 17-min `neon_high#rush` trace (`183` Inf lost to TankShells), fixed `guard_move` resetting `last_inf_group_tick` (which starved `mobile`), kept Infantry fortified vs Tanks/Helis (restored AA wall), added sticky `Defend` (`180t`) and Tank `AttackEntity` onto enemy production (`Helipad` first vs gunships).
+  - Enemy sees (`final-check 1/2`): Factory `7:42`, 2nd Barracks `3:25`, Inf `100% -> 96%`, first attack `3:30` (`3%` off center, `25%` base).
+  - Wins: fortified Bazookas + `Visible`-only Artillery break waves/Helis (`21` Arty kills in `siege` trace), then Factory Tanks & Infantry collapse onto production.
+  - Final attack trigger: `late_all_in` (`t>=11m` with `4T`/`18I`), `strong_lead` (`t>=220s`), or `broken_wave_push` exiting `Defend`.
+  - Scores: 1v1 `screen` `ab` vs `siege`/`rush`/`gunship`: `30.3% -> 31.4% (+1.2% ± 4.7%, wins +5)` — **`exp:gunship` `60.1% -> 72.8% (+12.7%, wins +6!)`**, `siege` `15.3%`, `rush` `6.2%`. `final-check 1/2` (1v1+2v2 vs `hof_r29_opus`/`opus_med`): **`30.5% ± 6.3%`** (up from `19.9%` R29).
+- **`oil_raids` (rebuilt with home Infantry core + sticky `Defend` + `AllIn` collapse):**
+  - Fixed 5s `Push <-> Defend` thrash, retained dedicated Infantry home core guarding production (separate `UnitOrders` cooldown), capped Engineers at 2 early/alerted (4 -> 1 Eng lost vs `siege`), rebuilt `AllIn` so BOTH Infantry & Tanks collapse onto `pick_production_target`, removed `$2987 cr` Factory float.
+  - Enemy sees (`final-check 1/2`): Factory `6:02`, 2nd Barracks `4:15`, 2nd Factory `7:31`, Inf `78% -> 72%`, first attack `2:24` (`18%` off center).
+  - Wins: home core holds while split packs steal outer Derricks, then collapses onto enemy production on oil edge (`my_d >= en_d + 1` & `4T`), mass (`6T`), or `t>=10m`.
+  - Beaten by: `opus_med#siege` (`b=0` before Factory) and `gunline` (`6:02` Factory too late vs `2:39` Tank timing).
+  - Scores: 1v1 `screen` `ab` vs `siege`/`rush`/`gunship`: **`6.2% -> 10.4% (+4.2% ± 2.9%, z=+1.43, wins +2)`** (`gunship` `18.8%`, `rush` `6.2%`, `siege` `6.2%`). `final-check 1/2`: **`12.5% ± 5.9%`** (FAILED gate vs `37.5%` `iron_line`: needs `27.5%`).
+- **`iron_line` (tighter rush defer + earlier `AllIn` finish):**
+  - Tightened `real_rush` to require `enemy_inf_near >= 1` on building damage, bumped early wave Inf floor (`3 -> 4/5/6`), lowered `late_all_in` (`19m -> 12m`, `6` armor/air).
+  - Enemy sees (`final-check 1/2`): Factory `4:25`, Helipad `7:58`, 2nd Barracks `4:15`, 2nd Factory `7:02`, Inf `61% -> 48%`, first attack `7:29` (`28%` off center).
+  - Scores: 1v1 `screen` `ab` vs `siege`/`rush`/`gunship`: `15.7% -> 14.1% (-1.6% ± 2.5%, z=-0.64)` (`gunship` `24.8%`, `rush` `12.5%`, `siege` `5.0%`). `final-check 1/2`: **`37.5% ± 5.4%`** (strongest plan vs `hof_r29_opus`/`opus_med`, up from `13.7%` R29!).
+- **Distinctness (`final-check 1/2`):** **`3 different plan(s) of 3`** (`iron_line`/`oil_raids`: bldgs `2.7`, army `1.4`, first atk `6.3`; `bastion`/`oil_raids`: bldgs `2.8`, army `1.3`, where `1.4`).
 
 ## Next-Round Priorities
-1. **Fix `oil_raids` vs `siege`/`rush` (`0%`/`6%`):** keep a lightweight `2-3` Inf rally/intercept reflex strictly when `threatened_building_enemy(obs)` triggers (without freezing Barracks #1 or slowing the `1:20` raid!).
-2. **Speed up `bastion` Factory #1 from `7:28` to `~5:00`:** reserve `$2200` once `live_inf >= 18` or `t >= 210s` (with `bar_budget` actually honoring `COST_FACTORY` only after `18+` Inf) so `bastion` crushes `neon_high#rush` and converts `exp:gunship` timeouts into wins.
-3. **Lift `iron_line` 2v2 (`0%` vs `hof_r28_neon`/`neon_high`):** trace crowded-team 2v2 site placement and early Infantry count.
+1. **Replace or radically accelerate `oil_raids` (`12.5%` vs `opus_med`, `10.4%` vs threats):** `6:02` Factory + `2:24` unfortified raids lose to both `siege` and `gunline`; either push Factory to `~3:15` (fast-raiding Tank packs with `HoldFire` core) or pivot to an early `Helipad` / `Civilian` garrison ambush plan so all 3 plans exceed `30%`.
+2. **Keep `bastion` `rush` win (`18.8%`) AND `gunship` win (`72.8%`):** once `mem.seen_enemy_tank` is true, lower `target_inf` (`28 -> 20`) and pull Factory forward to `t=200s` (without changing Tank-free `gunship` AA behavior!).
+3. **Prune/split >120-line functions:** `bastion.rs::micro_bastion_infantry`, `economy.rs::plan_production`, `plans.rs::micro_plan_engineers`.

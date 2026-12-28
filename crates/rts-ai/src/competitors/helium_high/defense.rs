@@ -58,10 +58,13 @@ pub fn assess_defense(obs: &BotObservation<'_>, mem: &TacticalMemory, is_2v2: bo
         .filter(|u| u.kind == UnitKind::Infantry)
         .count();
     let dominated_wave = my_inf >= enemy_inf_total + 4 && enemy_inf_near < 3;
+    let damaged_by_inf = early
+        && obs.my_buildings.iter().any(|b| b.is_damaged())
+        && enemy_inf_near >= 1;
     let raw_rush = !dominated_wave
-        && ((early && (enemy_inf_total >= 4 || enemy_inf_near >= 2))
+        && ((early && (enemy_inf_total >= 5 || enemy_inf_near >= 2))
             || (my_tanks < 2 && enemy_inf_near >= 3)
-            || (early && obs.my_buildings.iter().any(|b| b.is_damaged())));
+            || damaged_by_inf);
     let rush_alert = raw_rush
         || (mem.rush_alert_until > obs.tick && my_tanks < 2 && !dominated_wave && obs.tick < 300 * 20);
 
@@ -125,19 +128,18 @@ pub fn update_defense_memory(obs: &BotObservation<'_>, mem: &mut TacticalMemory)
     }
 
     let early = tick < 220 * 20;
-    let combat_near_home = obs
+    let inf_near_home = obs
         .enemy_units
         .iter()
-        .any(|e| e.kind != UnitKind::Engineer && (e.x - hx).hypot(e.z - hz) < 62.0)
-        || threatened_building_enemy(obs).is_some();
+        .any(|e| e.kind == UnitKind::Infantry && (e.x - hx).hypot(e.z - hz) < 62.0);
     let noise_near_home = mem.noises.iter().any(|n| {
         tick.saturating_sub(n.heard_tick) <= 100
             && matches!(n.kind, ProjectileKind::RifleTracer | ProjectileKind::Bazooka)
             && (n.x - hx).hypot(n.z - hz) < 56.0
     });
-    let bldg_hit_early = early && obs.my_buildings.iter().any(|b| b.is_damaged());
+    let bldg_hit_by_inf = early && en_inf_near >= 1 && obs.my_buildings.iter().any(|b| b.is_damaged());
 
-    if (early && (en_inf_all >= 4 || en_inf_near >= 2 || combat_near_home || noise_near_home || bldg_hit_early))
+    if (early && (en_inf_all >= 5 || en_inf_near >= 2 || (inf_near_home && noise_near_home) || bldg_hit_by_inf))
         || en_inf_near >= 3
     {
         // Hold alert for 40s after the last rush sighting so we don't drop our guard between waves.
@@ -356,6 +358,45 @@ pub fn micro_defense_unit(
         }
     }
     false
+}
+
+/// Picks the highest-priority enemy production building (`Helipad` if `prefer_helipad`, else `Factory`/`Barracks`).
+/// Returns `(building_id, x, z)` when currently visible, or `(0, x, z)` from memory.
+pub fn pick_production_target(
+    obs: &BotObservation<'_>,
+    mem: &TacticalMemory,
+    ref_pos: (f32, f32),
+    prefer_helipad: bool,
+) -> Option<(u32, f32, f32)> {
+    use rts_sim::types::BuildingKind;
+    let prio = |k: BuildingKind| match (prefer_helipad, k) {
+        (true, BuildingKind::Helipad) => 0,
+        (true, BuildingKind::Factory) => 1,
+        (false, BuildingKind::Factory) => 0,
+        (_, BuildingKind::Barracks) => 2,
+        _ => 3,
+    };
+    if let Some(b) = obs
+        .enemy_buildings
+        .iter()
+        .filter(|b| b.kind.is_production())
+        .min_by(|a, b| {
+            let sa = (prio(a.kind) as f32) * 35.0 + (a.x - ref_pos.0).hypot(a.z - ref_pos.1);
+            let sb = (prio(b.kind) as f32) * 35.0 + (b.x - ref_pos.0).hypot(b.z - ref_pos.1);
+            sa.total_cmp(&sb)
+        })
+    {
+        return Some((b.id, b.x, b.z));
+    }
+    mem.remembered_enemy_buildings
+        .iter()
+        .filter(|b| b.kind.is_production())
+        .min_by(|a, b| {
+            let sa = (prio(a.kind) as f32) * 35.0 + (a.x - ref_pos.0).hypot(a.z - ref_pos.1);
+            let sb = (prio(b.kind) as f32) * 35.0 + (b.x - ref_pos.0).hypot(b.z - ref_pos.1);
+            sa.total_cmp(&sb)
+        })
+        .map(|b| (0, b.x, b.z))
 }
 
 /// Finds the highest-value **currently `Visible`** cluster for Artillery (8.5t scatter, zero FF!).

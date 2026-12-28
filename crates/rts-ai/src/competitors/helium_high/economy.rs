@@ -59,11 +59,11 @@ pub fn update_strategic_mode(
         && armor_air_mass >= params.min_attack_tanks.saturating_sub(usize::from(is_2v2))
         && eval_pow >= eff_enemy_pow * params.attack_power_ratio;
     let huge_lead = has_fac
-        && armor_air_mass >= params.min_attack_tanks + 3
-        && my_pow >= 48.0
-        && eval_pow >= eff_enemy_pow * 1.45
-        && enemy_tanks + 3 <= armor_air_mass;
-    let late_all_in = tick > 19 * 60 * 20 && armor_air_mass >= 8;
+        && armor_air_mass >= params.min_attack_tanks + 1
+        && my_pow >= 36.0
+        && eval_pow >= eff_enemy_pow * 1.25
+        && enemy_tanks + 2 <= armor_air_mass;
+    let late_all_in = tick > 12 * 60 * 20 && armor_air_mass >= 6;
 
     let desired = if enemy_near_base {
         StrategicMode::Defend
@@ -203,12 +203,12 @@ fn plan_buildings(
             || *budget >= 2100.0);
 
     let real_rush = posture.enemy_inf_near >= 3
-        || (obs.tick < 220 * 20 && obs.my_buildings.iter().any(|b| b.is_damaged()));
+        || (obs.tick < 220 * 20 && posture.enemy_inf_near >= 1 && obs.my_buildings.iter().any(|b| b.is_damaged()));
     let want = if eff_bar == 0 {
         Some((BuildingKind::Barracks, COST_BARRACKS, true))
     } else if eff_fac == 0 {
         // Defer Factory ONLY on a real rush at home (not distant scouts) so we keep fast Tank timing vs ambush/air.
-        if real_rush && !mem.seen_enemy_tank && obs.tick < 210 * 20 && count_live(obs, UnitKind::Infantry) < posture.desired_inf.min(10) && *budget < 2900.0 {
+        if real_rush && !mem.seen_enemy_tank && obs.tick < 210 * 20 && count_live(obs, UnitKind::Infantry) < posture.desired_inf.min(10) && *budget < 2700.0 {
             return 0.0;
         }
         // Factory-first in both 1v1 and 2v2 so armor is online by ~160-170s.
@@ -406,16 +406,19 @@ fn plan_production(
         (live_tanks / 2 + 4).clamp(4, params.inf_target_cap)
     };
     let real_rush = posture.enemy_inf_near >= 3
-        || (obs.tick < 220 * 20 && obs.my_buildings.iter().any(|b| b.is_damaged()));
+        || (obs.tick < 220 * 20 && posture.enemy_inf_near >= 1 && obs.my_buildings.iter().any(|b| b.is_damaged()));
+    let early_inf_wave = obs.tick < 220 * 20 && obs.enemy_units.iter().filter(|e| e.kind == UnitKind::Infantry).count() >= 5;
     let target_inf = if real_rush || (posture.air_alert && fac_complete) || posture.heavy_air {
         base_target_inf.max(posture.desired_inf)
+    } else if early_inf_wave && !fac_complete {
+        base_target_inf.max(6)
     } else {
         base_target_inf
     };
     let est_inf_q = bar_queued.saturating_sub(target_eng.saturating_sub(live_eng));
     let mut need_inf = target_inf.saturating_sub(live_inf + est_inf_q);
 
-    let pre_fac_ok = !fac_complete && (live_inf < if real_rush { target_inf.max(3) } else { 3 } || live_eng < target_eng.min(2) || (live_eng < target_eng && *budget < 1400.0));
+    let pre_fac_ok = !fac_complete && (live_inf < if real_rush || early_inf_wave { target_inf.max(5) } else { 4 } || live_eng < target_eng.min(2) || (live_eng < target_eng && *budget < 1400.0));
     let zero_eng_rescue = live_eng < 1 && bar_queued == 0;
     let mut bar_budget = if pre_fac_ok || zero_eng_rescue {
         (*budget - pending_cost - repair_buf).max(0.0)

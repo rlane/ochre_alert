@@ -62,14 +62,14 @@ pub fn desired_building(obs: &BotObservation<'_>, mem: &TacticalMemory, bc: &Bui
     let my_tanks = obs.my_units.iter().filter(|u| u.kind == UnitKind::Tank).count();
 
     if bc.factories == 0 {
-        let core_ready = minted_helis >= 1 && (my_inf >= 5 || mem.enemy_rush_detected || mem.peak_enemy_air_seen >= 2);
-        return (core_ready || minted_helis >= 2 || obs.tick >= 3200 || obs.economy.credits >= 1650.0 || mem.recent_enemy_inf >= 8)
+        let core_ready = (minted_helis >= 1 && (my_inf >= 6 || mem.enemy_rush_detected || mem.peak_enemy_air_seen >= 2))
+            || (mem.enemy_rush_detected && my_inf >= 10);
+        return (core_ready || minted_helis >= 2 || obs.tick >= 3400 || obs.economy.credits >= 1650.0)
             .then(|| (BuildingKind::Factory, BuildingKind::Factory.credit_cost() as f32));
     }
     if bc.complete_factories == 0 { return None; }
 
-    let want_fac2_first = mem.saving_second_factory || obs.economy.credits >= 2200.0 || mem.recent_enemy_tanks >= 2 || mem.peak_enemy_air_seen >= 3 || my_tanks < 7;
-    if bc.factories < 2 && want_fac2_first && (mem.saving_second_factory || obs.economy.credits >= 2200.0) {
+    if bc.factories < 2 && (mem.saving_second_factory || obs.economy.credits >= 2150.0 || my_tanks >= 4) {
         return cost_of(BuildingKind::Factory);
     }
     if bc.helipads < 2 && mem.peak_enemy_air_seen < 3 && (obs.economy.credits >= 1850.0 || (bc.factories >= 2 && my_tanks >= 6 && obs.economy.credits >= 1350.0)) {
@@ -111,9 +111,18 @@ pub fn should_launch_wave(
         return Some("reinforcing air-ground strike");
     }
 
-    let min_tanks = if tm_n == 2 { 7 } else { 4 };
+    let (hx, hz) = mem.home(obs);
+    let base_clear = !obs.enemy_units.iter().any(|e| e.kind != UnitKind::Engineer && dist_sq(e.x, e.z, hx, hz) < 66.0 * 66.0);
+    if mem.blunted_enemy_rush && base_clear && mem.recent_enemy_tanks <= tm_n && obs.tick < 6800 && total_tanks >= 3 && team_tanks >= 3 * tm_n {
+        return Some("post-siege counter-strike");
+    }
+    if team_tanks >= (if tm_n == 2 { 16 } else { 13 }) && team_tanks >= vis_tanks * 2 + 3 * tm_n && team_tanks >= est_team_tanks + 3 * tm_n {
+        return Some("overwhelming armor closeout");
+    }
+
+    let min_tanks = if tm_n == 2 { 10 } else { 4 };
     let combined_heavy = team_tanks + (team_helis * 3) / 4;
-    let ready = total_tanks >= (if tm_n == 2 { 3 } else { 4 })
+    let ready = total_tanks >= (if tm_n == 2 { 4 } else { 4 })
         && team_tanks >= min_tanks
         && (team_helis >= tm_n || team_tanks >= min_tanks + 3)
         && combined_heavy >= eff_et + 2 * tm_n

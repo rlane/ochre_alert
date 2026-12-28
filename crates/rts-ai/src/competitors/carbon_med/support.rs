@@ -14,10 +14,10 @@ use super::recon::{clamp_map, dist_sq, has_complete_t2, has_teammate, pick_groun
 #[allow(clippy::too_many_arguments)]
 fn try_call_artillery(obs: &BotObservation<'_>, mem: &TacticalMemory, home_x: f32, home_z: f32, has_t2: bool, my_active_tanks: usize, banking_major_tech: bool, distinct_allies: usize, team_slot: usize, avail_credits: &mut f32, out_cmds: &mut Vec<PrioritizedCmd>) -> Option<(f32, f32)> {
     let arty_cost = defaults().artillery.cost;
-    let block_for_tech = banking_major_tech && !(mem.saving_second_factory && my_active_tanks >= 8 && *avail_credits < 1850.0) && *avail_credits < 2800.0;
-    let _ = (distinct_allies, team_slot);
     let enemy_trench_mass = obs.enemy_units.iter().filter(|e| e.kind == UnitKind::Infantry && e.is_fortified()).count() >= 5;
-    if !has_t2 || (my_active_tanks < 3 && !enemy_trench_mass && *avail_credits < 2200.0) || block_for_tech
+    let block_for_tech = banking_major_tech && !enemy_trench_mass && !(mem.saving_second_factory && my_active_tanks >= 7 && *avail_credits >= arty_cost) && *avail_credits < 2250.0;
+    let _ = (distinct_allies, team_slot);
+    if !has_t2 || (my_active_tanks < 2 && !enemy_trench_mass && *avail_credits < 2000.0) || block_for_tech
         || mem.pending_build.is_some() || obs.economy.artillery_cooldown_sec > 0.0
         || *avail_credits < arty_cost || !mem.last_artillery_strike.is_none_or(|(_, _, t)| obs.tick.saturating_sub(t) > 100)
     { return None; }
@@ -182,13 +182,17 @@ pub fn micro_support_abilities(obs: &BotObservation<'_>, mem: &mut TacticalMemor
     let (has_t2, my_active_tanks) = (has_complete_t2(obs), obs.my_units.iter().filter(|u| u.kind == UnitKind::Tank && !u.is_docked()).count());
     let (distinct_allies_sup, team_slot_sup) = team_role_info(obs);
     let banking_major_tech = mem.saving_second_factory || (mem.recent_enemy_helis >= 3 && mem.recent_enemy_tanks == 0 && !obs.my_buildings.iter().chain(obs.ally_buildings.iter()).any(|b| b.kind == BuildingKind::Helipad));
+    let enemy_trench_mass = obs.enemy_units.iter().filter(|e| e.kind == UnitKind::Infantry && e.is_fortified()).count() >= 5;
+    if (enemy_trench_mass && obs.economy.credits >= 850.0) || obs.economy.credits >= 1550.0 {
+        avail_credits = avail_credits.max(obs.economy.credits - if mem.pending_build.is_some() { 1400.0 } else { 0.0 });
+    }
 
     let just_fired_arty = try_call_artillery(obs, mem, home_x, home_z, has_t2, my_active_tanks, banking_major_tech, distinct_allies_sup, team_slot_sup, &mut avail_credits, out_cmds);
     try_call_smoke(obs, mem, home_x, home_z, has_t2, banking_major_tech, avail_credits, out_cmds);
 
     let ping_pending_for_wave = mem.wave_state_tick > 0 && !mem.last_ping_tick.is_some_and(|t| t >= mem.wave_state_tick);
-    let in_any_retreat = obs.tick < mem.regroup_until_tick || (mem.committed_attackers.is_empty() && obs.tick < mem.staging_pullback_until);
-    let just_retreated = in_any_retreat && obs.tick.saturating_sub(mem.wave_state_tick) <= 68 && ping_pending_for_wave;
+    let real_retreat = obs.tick < mem.regroup_until_tick && mem.wave_call.against.unwrap_or(0.0) > mem.wave_call.ours * 1.05 && mem.wave_call.against.unwrap_or(0.0) >= 10.0;
+    let just_retreated = real_retreat && obs.tick.saturating_sub(mem.wave_state_tick) <= 68 && ping_pending_for_wave;
     let just_launched = !mem.committed_attackers.is_empty() && obs.tick.saturating_sub(mem.wave_state_tick) <= 68 && ping_pending_for_wave;
     let ping_cd = if just_fired_arty.is_some() || just_retreated || just_launched { 40 } else { 420 };
     if has_teammate(obs) && mem.last_ping_tick.is_none_or(|t| obs.tick.saturating_sub(t) >= ping_cd) {

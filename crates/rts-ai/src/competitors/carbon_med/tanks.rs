@@ -197,8 +197,16 @@ fn try_tank_fire_or_siege(ctx: &TankCtx<'_>, mem: &TacticalMemory, tank: &Observ
     let obs = ctx.obs;
     let my_cr = cannon_range_at(obs, tank.x, tank.z) - 0.4;
     let enemy_tank_near = obs.enemy_units.iter().any(|e| e.kind == UnitKind::Tank && dist_sq(tank.x, tank.z, e.x, e.z) < (my_cr + 0.2).powi(2));
-    if ctx.team_tanks.len() >= 8 && ctx.team_tanks.len() >= ctx.vis_enemy_tanks_all * 2 + 3 && tank.id.is_multiple_of(2) {
-        if let Some(fb) = obs.enemy_buildings.iter().filter(|b| b.kind.is_production() && b.hp < b.max_hp * 0.65 && obs.fow_at(b.x, b.z) == FowState::Visible && dist_sq(tank.x, tank.z, b.x, b.z) <= (my_cr - 0.5).powi(2)).min_by(|a, b| a.hp.total_cmp(&b.hp)) {
+    if mem.recent_shell_shooters.is_empty()
+        && ((ctx.team_tanks.len() >= 7 && ctx.team_tanks.len() >= ctx.vis_enemy_tanks_all * 2 + 2)
+            || (ctx.team_tanks.len() >= 4 && ctx.vis_enemy_tanks_all == 0 && !enemy_tank_near))
+    {
+        if let Some(fb) = obs.enemy_buildings.iter().filter(|b| b.kind.is_production() && obs.fow_at(b.x, b.z) == FowState::Visible && dist_sq(tank.x, tank.z, b.x, b.z) <= (my_cr - 0.4).powi(2))
+            .min_by(|a, b| {
+                let kw = |k: BuildingKind| match k { BuildingKind::Factory => 0.0, BuildingKind::Helipad => 5.0, _ => 12.0 };
+                ((a.hp / a.max_hp.max(1.0)) * 80.0 + kw(a.kind)).total_cmp(&((b.hp / b.max_hp.max(1.0)) * 80.0 + kw(b.kind)))
+            })
+        {
             if mem.needs_attack_order(tank, fb.id, obs.tick, 32) { tank_attack_batches.entry(fb.id).or_default().push(tank.id); }
             return true;
         }

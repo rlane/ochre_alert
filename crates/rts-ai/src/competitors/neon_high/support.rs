@@ -35,12 +35,16 @@ pub fn micro_support(
 
     let has_factory = obs.my_buildings.iter().any(|b| b.kind == BuildingKind::Factory && b.is_complete());
     let my_tanks_n = obs.my_units.iter().filter(|u| u.kind == UnitKind::Tank).count();
-    // Never spend 850 cr on Artillery before our Factory is built (except rich 2v2 Air-Lead!).
+    let rush_def = mem.rush_defense_active(obs);
+    let my_inf_n = obs.my_units.iter().filter(|u| u.kind == UnitKind::Infantry).count();
+    // Pre-Factory counter-trench Artillery ONLY in `air` once 8+ Infantry hold home (never steal `ambush`/`rush` Factory cash!).
     let trench_arty_ok = obs.economy.artillery_cooldown_sec <= 0.05
         && obs.economy.credits >= 900.0
-        && (has_factory || (mem.is_team_mode && obs.economy.credits >= 2800.0));
+        && (has_factory
+            || (mem.playbook == super::plans::Playbook::Air && rush_def && my_inf_n >= 8)
+            || (mem.is_team_mode && obs.economy.credits >= 2800.0));
     if trench_arty_ok {
-        if let Some((x, z)) = find_trench_artillery_target(obs, mem) {
+        if let Some((x, z)) = find_trench_artillery_target(obs, mem, rush_def) {
             mem.saving_for_arty_until = 0;
             cmds.push((CommandPriority::TacticalMicro, PlayerCommand::ArtilleryCall { player_id: pid, x, z }));
             return;
@@ -86,20 +90,21 @@ pub fn micro_support(
 }
 
 /// Targets entrenched/stationary enemy Infantry lines (>= 7 dug-in/stationary) with Artillery (0.75x vs trenches!).
-fn find_trench_artillery_target(obs: &BotObservation<'_>, mem: &Memory) -> Option<Pt> {
+fn find_trench_artillery_target(obs: &BotObservation<'_>, mem: &Memory, rush_def: bool) -> Option<Pt> {
     let dug: Vec<_> = obs.enemy_units.iter().filter(|e| {
         e.kind == UnitKind::Infantry
             && (e.is_fortified() || e.is_fortifying()
-                || mem.enemy_units.get(&e.id).is_some_and(|tr| tr.stationary_ticks >= 30))
+                || mem.enemy_units.get(&e.id).is_some_and(|tr| tr.stationary_ticks >= 24))
     }).collect();
     if dug.len() < 7 { return None; }
+    let bldg_clr = if rush_def { 11.5 } else { 15.5 };
     let mut best: Option<(usize, Pt)> = None;
     for c in &dug {
         if !is_visible(obs, c.x, c.z) { continue; }
         let safe = !obs.my_buildings.iter().chain(obs.ally_buildings.iter())
-            .any(|b| b.kind.is_production() && dist_sq(b.x, b.z, c.x, c.z) < 16.0 * 16.0)
+            .any(|b| b.kind.is_production() && dist_sq(b.x, b.z, c.x, c.z) < bldg_clr * bldg_clr)
             && !obs.my_units.iter().chain(obs.ally_units.iter())
-                .any(|u| u.kind == UnitKind::Tank && !u.is_docked() && dist_sq(u.x, u.z, c.x, c.z) < 16.0 * 16.0);
+                .any(|u| u.kind == UnitKind::Tank && !u.is_docked() && dist_sq(u.x, u.z, c.x, c.z) < 15.0 * 15.0);
         if !safe { continue; }
         let (mut cnt, mut sx, mut sz) = (0usize, 0.0_f32, 0.0_f32);
         for e in &dug {
