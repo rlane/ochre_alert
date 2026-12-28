@@ -6,6 +6,7 @@ use rts_sim::types::{BuildingKind, FowState, PlayerCommand, UnitKind};
 
 use super::geom::*;
 use super::orders::command_unit_ids;
+use super::plans::Playbook;
 use super::targets::pick_exploration_target;
 use super::waves::{base_raided, closing};
 use crate::narrator::WaveCall;
@@ -54,6 +55,11 @@ pub struct SeenEnemy {
 pub struct TacticalMemory {
     /// Tunable constants (see `genes.rs`).
     pub params: super::genes::Params,
+    /// The game plan of this match.
+    pub playbook: Playbook,
+    pub siege: super::siege::Siege,
+    /// An early crowd of enemy Infantry, and what became of it.
+    pub rush: super::rush::Rush,
     pub home_pos: Option<(f32, f32)>,
     pub pending_build: Option<PendingBuild>,
     pub build_retry_count: u32,
@@ -156,6 +162,7 @@ impl TacticalMemory {
     pub fn is_detached(&self, unit_id: u32) -> bool {
         self.scouts.contains(&Some(unit_id))
             || self.escorts.contains(&unit_id)
+            || self.siege.crew.contains(&unit_id)
             || self.spy.unit == Some(unit_id) || self.pickets.iter().any(|p| p.unit == Some(unit_id))
     }
 
@@ -309,6 +316,7 @@ impl TacticalMemory {
         }
 
         self.track_enemies(obs);
+        self.watch_rush(obs);
         self.track_guns(obs);
         self.track_buildings(obs);
         self.track_sector(obs);

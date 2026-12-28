@@ -4,12 +4,16 @@ use rts_sim::types::{BuildingKind, MapPingKind, PlayerCommand, UnitKind};
 
 use super::geom::*;
 use super::memory::TacticalMemory;
+use super::plans::Playbook;
 use super::targets::pick_ground_combat_target;
 use crate::narrator::WaveCall;
 use crate::observe::{BotObservation, ObservedUnit};
 
 /// Combat power floor for a wave (Infantry = 1, Tank = 4.2).
 const LAUNCH_POWER: f32 = 16.0;
+
+/// A broken rush is a reason to strike until this tick; later the rival has an army again.
+const STRIKE_BACK: u32 = 9600;
 
 /// Enemy fighters stand next to our production.
 pub fn base_raided(obs: &BotObservation<'_>) -> bool {
@@ -73,7 +77,7 @@ impl TacticalMemory {
     /// Sorts our fighting units into wave and reserve.
     fn muster<'a>(&self, obs: &'a BotObservation<'_>) -> Forces<'a> {
         // Teams launch together: sightings cover both rivals, so weigh them against both armies.
-        let ally_power = power_sum(obs.ally_units.iter().filter(|u| !u.is_garrisoned()));
+        let ally_power = power_sum(obs.ally_units.iter().filter(|u| !u.is_garrisoned())) + self.siege.crew.len() as f32;
         let mut f = Forces { ally_power, ..Forces::default() };
         for u in obs.my_units.iter().filter(|u| !u.is_garrisoned() && !self.is_detached(u.id)) {
             let p = match u.kind {
@@ -167,9 +171,14 @@ impl TacticalMemory {
     /// Whether the army still waits for the rival's wave to break on our spotted gun line. A teammate
     /// who has left is not left alone.
     pub fn lies_in_wait(&self, obs: &BotObservation<'_>) -> bool {
+        // The other plans are already at the enemy's door.
+        if self.playbook != Playbook::Gunline {
+            return false;
+        }
         let hold = if has_team(obs) { self.params.team_hold_sec } else { self.params.hold_sec };
         let lead = self.enemy_killed_value - self.my_lost_value - self.ally_lost_value;
-        (obs.tick as f32) < hold * 20.0 && lead < self.params.strike_edge && !ally_attacks(obs, 240)
+        // A broken rush leaves the rival with little: that is the moment to strike.
+        !self.rush.broken && (obs.tick as f32) < hold * 20.0 && lead < self.params.strike_edge && !ally_attacks(obs, 240)
     }
 
     /// Whether the reserve leaves now, as a new wave or to reinforce the active one.
@@ -178,6 +187,17 @@ impl TacticalMemory {
         if f.wave_power > 0.0 {
             // Reinforce an active wave only in meaningful packets (no lone-unit trickle).
             return total >= need * 0.8 && f.reserve_power >= 9.0;
+        }
+        // Their rush died at our door: go with the first Tanks, before they have rebuilt. (On foot alone
+        // we were thrown back.) A straggler or two must not hold us up.
+        let sides = if has_team(obs) { 2.0 } else { 1.0 };
+        let strikes = self.playbook == Playbook::Gunline && self.rush.broken && obs.tick < STRIKE_BACK;
+        if strikes
+            && of_kind(&obs.my_units, UnitKind::Tank).count() >= 2
+            && self.enemy_power_near(obs.tick, self.home(obs), 60.0) <= 2.0 * sides
+            && total >= self.seen_need(obs).max(self.enemy_army_prior(obs) * 1.2).max(12.0 * sides)
+        {
+            return true;
         }
         // Never launch a new wave while our own base is still being raided: defend first.
         if base_raided(obs) || !has_complete(obs, BuildingKind::Factory) {
@@ -214,7 +234,7 @@ impl TacticalMemory {
 /// Tells teammates where our wave is going (and that it is going at all).
 pub fn ping_wave(obs: &BotObservation<'_>, mem: &TacticalMemory, out: &mut Vec<PlayerCommand>) {
     let fresh = obs.team_pings.iter().any(|p| p.player_id == obs.player_id && p.age_ticks < 200);
-    if !has_team(obs) || mem.committed_attackers.len() < 3 || fresh {
+    if !has_team(obs) || (mem.committed_attackers.len() < 3 && mem.siege.crew.len() < 6) || fresh {
         return;
     }
     let (x, z) = pick_ground_combat_target(obs, mem, true, true);

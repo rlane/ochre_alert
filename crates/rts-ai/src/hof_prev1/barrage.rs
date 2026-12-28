@@ -51,7 +51,7 @@ pub fn call_barrage(obs: &BotObservation<'_>, mem: &mut TacticalMemory, out: &mu
     };
     let clear = |at: (f32, f32)| {
         obs.fow_at(at.0, at.1) == FowState::Visible
-            && !friends(obs).any(|u| u.kind == UnitKind::Tank && within(u, at, DANGER))
+            && !friends(obs).any(|u| (u.kind == UnitKind::Tank || mem.siege.crew.contains(&u.id)) && within(u, at, DANGER))
     };
     let Some(at) = best(marks.iter().map(|m| m.0).filter(|p| clear(*p)), |p| -worth(*p)).filter(|p| worth(*p) >= WORTH) else {
         return shell_camp(obs, mem, out);

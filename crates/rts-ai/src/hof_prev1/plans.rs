@@ -1,32 +1,29 @@
-//! The game plans of `neon_high`. The arena or the match picks one; see `crate::plan`.
-//! `Ambush` is how the bot played before it had plans, and must stay exactly that.
+//! The game plans of `opus_med`. The arena or the match picks one; see `crate::plan`.
+//! `Gunline` is how the bot played before it had plans, and must stay exactly that.
 
 use crate::plan::Plan;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Playbook {
-    /// Fast Factory, hidden spotters, and a pincer attack with many Tanks.
+    /// Factory first, a waiting Tank line with hidden lookouts, one late superior wave.
     #[default]
-    Ambush,
-    /// A dozen Infantry march on the enemy base before the first Tanks.
-    Rush,
-    /// Helipad first (0:23): early gunships raid enemy engineers and oil before Tanks close.
-    Air,
+    Gunline,
+    /// A crowd of Infantry digs in around the enemy base before many Tanks are out.
+    Siege,
+    /// Helipad long before a Factory (in teams before anything else); Helicopters hunt Engineers and the
+    /// first Barracks, and a landing force on foot follows them.
+    Airstrike,
 }
 
 pub const PLANS: &[Plan] = &[
-    Plan { name: "ambush", summary: "Fast Factory, then a creeping tank line and a late pincer attack" },
-    Plan { name: "rush", summary: "Infantry storms the base before tanks are out; its own tanks follow late" },
-    Plan { name: "air", summary: "Early Helipad: gunships raid enemy engineers and flanks, then tanks and air close" },
+    Plan { name: "gunline", summary: "Tanks wait behind hidden lookouts, then attack in one superior wave" },
+    Plan { name: "siege", summary: "Mass infantry digs trenches around the enemy base early, then storms it" },
+    Plan { name: "airstrike", summary: "Early Helipad: helicopters hunt engineers and tanks, infantry lands behind them" },
 ];
 
 impl Playbook {
     /// In the order of [`PLANS`].
     pub fn from_index(plan: usize) -> Self {
-        [Self::Ambush, Self::Rush, Self::Air].get(plan).copied().unwrap_or_default()
-    }
-
-    pub fn opens_with_rush(self) -> bool {
-        matches!(self, Self::Rush)
+        [Self::Gunline, Self::Siege, Self::Airstrike].get(plan).copied().unwrap_or_default()
     }
 }

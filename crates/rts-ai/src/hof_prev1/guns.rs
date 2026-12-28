@@ -13,6 +13,9 @@ const FRESH_TICKS: u32 = 80;
 /// Tanks see 30 tiles: from this close they spot the whole gun line.
 const CLOSE_IN: f32 = 22.0;
 
+/// A waiting duelist charges only with this many times the Tanks that the rival's army is worth.
+const CHARGE_EDGE: f32 = 1.2;
+
 /// An enemy cannon that was heard but not seen.
 #[derive(Debug, Clone, Copy)]
 pub struct Gun {
@@ -62,7 +65,10 @@ pub fn storm_guns(
         s.kind == UnitKind::Tank && obs.tick.saturating_sub(s.tick) <= 1200 && within(*s, line, 45.0)
     });
     let guns = (unseen + seen).max(lately.count());
-    let outgunned = ours * mem.params.storm_odds * lured < guns as f32;
+    // In a duel the whole rival army stands there: charging it at even strength loses ours.
+    let army = mem.enemy_army_prior(obs) / unit_power(UnitKind::Tank);
+    let even = !has_team(obs) && mem.committed_attackers.is_empty() && ours < army * CHARGE_EDGE;
+    let outgunned = even || ours * mem.params.storm_odds * lured < guns as f32;
     if unseen < 2 || unseen < seen || outgunned {
         return Vec::new();
     }

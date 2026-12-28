@@ -7,6 +7,8 @@ use super::barrage::war_chest;
 use super::derricks::open_derricks;
 use super::geom::*;
 use super::memory::TacticalMemory;
+use super::openings::{next_building, queue_opening};
+use super::plans::Playbook;
 use super::targets::pick_exploration_target;
 use crate::observe::{BotObservation, ObservedBuilding, ObservedUnit};
 use crate::planner::is_valid_build_site;
@@ -17,10 +19,12 @@ const INF_CAP_RATIO: f32 = 0.42;
 const INF_SCREEN: usize = 10;
 /// The same in teams, whose outposts alone hold the forward ground.
 const TEAM_SCREEN: usize = 14;
+/// The same for the siege plan, whose Infantry do the fighting.
+const SIEGE_SCREEN: usize = 16;
 /// Most Tanks we build; the money beyond that goes into Infantry.
 const TANK_CAP: usize = 32;
-/// Helicopters a lone player builds before it saves for a Factory.
-const AIR_FIRST: usize = 1;
+/// Tanks a lone player has before it adds a Helipad: the first Tank battle comes before that.
+const SOLO_PAD_TANKS: usize = 7;
 /// Most Helicopters per player.
 const HELI_CAP: usize = 8;
 /// Tanks a team's flyer has before it adds a Helipad.
@@ -37,10 +41,15 @@ fn flies_first(obs: &BotObservation<'_>) -> bool {
 }
 
 /// The next production building we want, if any.
-pub fn desired_next_building(obs: &BotObservation<'_>, credits: f32, full_tech: bool, helis_built: usize) -> Option<BuildingKind> {
+pub fn desired_next_building(
+    obs: &BotObservation<'_>, mem: &TacticalMemory, credits: f32, full_tech: bool,
+) -> Option<BuildingKind> {
     use BuildingKind::{Barracks, Factory, Helipad};
     let count = |kind| obs.my_buildings.iter().filter(|b| b.kind == kind).count();
     let (barracks, factories) = (count(Barracks), count(Factory));
+    if mem.playbook != Playbook::Gunline && factories == 0 {
+        return next_building(obs, mem);
+    }
     if barracks == 0 {
         return Some(Barracks);
     }
@@ -49,12 +58,10 @@ pub fn desired_next_building(obs: &BotObservation<'_>, credits: f32, full_tech: 
     }
     // A second Factory only once credits pile up: income hardly feeds one that never stops.
     let tanks = of_kind(&obs.my_units, UnitKind::Tank).count();
-    let flies = full_tech && flies_first(obs) && (!has_team(obs) || (factories > 0 && tanks >= PAD_TANKS));
+    let pad_tanks = if has_team(obs) { PAD_TANKS } else { SOLO_PAD_TANKS };
+    let flies = full_tech && flies_first(obs) && factories > 0 && tanks >= pad_tanks;
     if flies && count(Helipad) == 0 {
         return Some(Helipad);
-    }
-    if flies && factories == 0 && helis_built < AIR_FIRST {
-        return None;
     }
     let expand = full_tech && factories < 2 && tanks >= 4 && credits >= 1600.0;
     if factories == 0 || expand {
@@ -171,8 +178,18 @@ pub fn plan_production(
     if used >= unit_cap {
         return;
     }
+    if mem.playbook != Playbook::Gunline && !has_complete(obs, BuildingKind::Factory) {
+        // Queued Engineers are invisible: leave time for the last one to appear.
+        let last = mem.last_eng_queue_tick;
+        let eng_due = last == 0 || obs.tick.saturating_sub(last) >= if mem.engs_ordered < 3 { 150 } else { 600 };
+        if queue_opening(obs, mem, credits, eng_due, out) {
+            mem.last_eng_queue_tick = obs.tick;
+            mem.engs_ordered += 1;
+        }
+        return;
+    }
     let mut c = Census::take(obs, mem, unit_cap - used);
-    let saving = tech_savings(obs, mem.helis_built.len(), &c, credits, full_tech);
+    let saving = tech_savings(obs, mem, &c, credits, full_tech);
     let avail = if c.serious_attack { credits } else { (credits - saving).max(0.0) };
     let chest = war_chest(obs, mem, c.tanks);
     let mut purse = Purse { budget: (credits - chest).max(0.0), avail: (avail - chest).max(0.0) };
@@ -181,10 +198,18 @@ pub fn plan_production(
         purse.budget = (purse.budget - saving).max(0.0);
     }
     queue_helicopters(obs, mem, &mut c, &mut purse, out);
+    // Until the line in front of the base is manned, the next soldiers are paid before the next Tank.
+    let guards = mem.guards_wanted(obs);
+    let pay = if c.infs < guards && c.has_factory { purse.budget.min(160.0) } else { 0.0 };
+    purse.budget -= pay;
+    purse.avail = (purse.avail - pay).max(0.0);
     let reserve = queue_heavy(obs, &mut c, &mut purse, saving, full_tech, out);
+    purse.budget += pay;
+    purse.avail += pay;
 
     // Behind a basic screen, Infantry leave the money for an idle heavy line.
     let screen = match c.tanks {
+        _ if mem.playbook == Playbook::Siege && !mem.siege.repelled => SIEGE_SCREEN,
         _ if c.enemy_helis > 0 => (6 + c.enemy_helis).min(11),
         0 => 3,
         1..=2 => 4,
@@ -192,12 +217,13 @@ pub fn plan_production(
         3..=4 if !has_team(obs) => 6,
         _ if !has_team(obs) => 8,
         _ => 5,
-    };
+    }
+    .max(guards);
     if full_tech && c.infs >= screen {
         purse.avail = (purse.avail - reserve).max(0.0);
     }
     let desired_engs = desired_engineers(obs, mem, &c, full_tech);
-    let max_inf = max_infantry(obs, mem, &c, credits - chest, full_tech);
+    let max_inf = max_infantry(obs, mem, &c, credits - chest, full_tech).max(if full_tech { guards } else { 0 });
     queue_barracks(obs, mem, &mut c, &mut purse, (desired_engs, max_inf, full_tech), out);
 }
 
@@ -217,11 +243,12 @@ fn set_rally_points(obs: &BotObservation<'_>, mem: &mut TacticalMemory, out: &mu
 
 /// Credits to bank for the next building behind a minimal screen. Once 650 are banked, losing a
 /// scout no longer makes the Barracks spend them.
-fn tech_savings(obs: &BotObservation<'_>, helis_built: usize, c: &Census, credits: f32, full_tech: bool) -> f32 {
-    match desired_next_building(obs, credits, full_tech, helis_built) {
+fn tech_savings(obs: &BotObservation<'_>, mem: &TacticalMemory, c: &Census, credits: f32, full_tech: bool) -> f32 {
+    match desired_next_building(obs, mem, credits, full_tech) {
         Some(next) if next != BuildingKind::Barracks && !c.under_attack && !c.behind => {
-            let screened = c.infs + c.queued >= 3 && c.engs >= 2;
-            let locked_in = credits >= 650.0 && c.engs >= 1 && c.infs >= 2;
+            let wanted = mem.guards_wanted(obs);
+            let screened = c.infs + c.queued >= wanted.max(3) && c.engs >= 2;
+            let locked_in = wanted <= 3 && credits >= 650.0 && c.engs >= 1 && c.infs >= 2;
             if screened || locked_in { next.credit_cost() as f32 } else { 0.0 }
         }
         _ => 0.0,
@@ -238,7 +265,7 @@ fn queue_helicopters(
     let helis = of_kind(&obs.my_units, kind).count();
     let pads = obs.my_buildings.iter().filter(|b| b.kind == BuildingKind::Helipad && b.is_complete());
     for b in pads.filter(|b| b.queue_len == 0) {
-        let share = mem.helis_built.len() < AIR_FIRST || c.tanks > helis;
+        let share = mem.helis_built.is_empty() || c.tanks > helis || (mem.playbook == Playbook::Airstrike && helis < 3);
         if share && helis < HELI_CAP && c.supply_left >= supply && purse.budget >= cost {
             out.push(PlayerCommand::QueueUnit { player_id: obs.player_id, building_id: b.id, kind });
             purse.avail = (purse.avail - cost).max(0.0);
@@ -278,7 +305,8 @@ fn queue_heavy(
             purse.budget -= cost;
             c.tanks += 1;
             c.supply_left -= supply;
-        } else if b.queue_len == 0 && saving <= 0.0 {
+        } else if saving <= 0.0 {
+            // Also behind a Tank in training: Infantry bought meanwhile would delay the next one.
             waiting |= c.tanks < (c.infs / 2).max(6).min(target);
         }
     }
@@ -326,7 +354,7 @@ fn max_infantry(
     // With a Factory up, Infantry past the screen only soak up Tank money (Bazooka crews against
     // air excepted); a real float may still be spent on them.
     if c.has_factory && !c.serious_attack && credits < 900.0 {
-        max_inf.min(if has_team(obs) { TEAM_SCREEN } else { INF_SCREEN } + c.enemy_helis * 2)
+        max_inf.min(if mem.playbook == Playbook::Siege && !mem.siege.repelled { 2 * SIEGE_SCREEN } else if has_team(obs) { TEAM_SCREEN } else { INF_SCREEN } + c.enemy_helis * 2)
     } else {
         max_inf
     }
