@@ -1,4 +1,6 @@
 [toolchain]
-channel = "stable"
+# An exact version, so that CI and every computer find the same formatting and Clippy problems.
+# To update: change it, then run cargo fmt, cargo clippy and the tests.
+channel = "1.101.0"
 components = ["rustfmt", "clippy"]
 targets = ["wasm32-unknown-unknown"]

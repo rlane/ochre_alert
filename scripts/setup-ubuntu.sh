@@ -17,6 +17,8 @@ WEB_DIR="${ROOT_DIR}/web"
 
 MIN_NODE_MAJOR=20
 WASM_TARGET="wasm32-unknown-unknown"
+# The exact version that the repository uses.
+RUST_VERSION="$(sed -n 's/^channel = "\(.*\)"/\1/p' "${ROOT_DIR}/rust-toolchain.toml")"
 
 MODE="install"
 RUN_NPM_INSTALL=1
@@ -40,7 +42,7 @@ Dependencies managed:
   - System (APT): curl, git, ca-certificates, build-essential, libssl-dev,
                   pkg-config (or pkgconf), gnupg
   - Rust (rustup):
-      * stable toolchain + rustfmt, clippy, wasm32-unknown-unknown (rust-toolchain.toml)
+      * the Rust version in rust-toolchain.toml + rustfmt, clippy, wasm32-unknown-unknown
       * nightly toolchain + rust-src, wasm32-unknown-unknown (SharedArrayBuffer WASM atomics)
   - WASM packager: wasm-pack
   - Frontend: Node.js (>= 20 LTS), npm, and web/node_modules
@@ -211,28 +213,28 @@ check_all() {
     report_missing "rustup" "install via https://rustup.rs"
   fi
 
-  if rustup_has_toolchain "stable"; then
-    report_ok "rustup toolchain: stable" "$(rustup run stable rustc --version 2>/dev/null || echo "installed")"
+  if rustup_has_toolchain "${RUST_VERSION}"; then
+    report_ok "rustup toolchain: ${RUST_VERSION}" "$(rustup run "${RUST_VERSION}" rustc --version 2>/dev/null || echo "installed")"
   else
-    report_missing "rustup toolchain: stable" "required by rust-toolchain.toml"
+    report_missing "rustup toolchain: ${RUST_VERSION}" "required by rust-toolchain.toml"
   fi
 
-  if rustup_has_component "stable" "rustfmt"; then
-    report_ok "stable component: rustfmt" "$(rustup run stable rustfmt --version 2>/dev/null | head -n1 || echo "installed")"
+  if rustup_has_component "${RUST_VERSION}" "rustfmt"; then
+    report_ok "${RUST_VERSION} component: rustfmt" "$(rustup run "${RUST_VERSION}" rustfmt --version 2>/dev/null | head -n1 || echo "installed")"
   else
-    report_missing "stable component: rustfmt" "required by rust-toolchain.toml"
+    report_missing "${RUST_VERSION} component: rustfmt" "required by rust-toolchain.toml"
   fi
 
-  if rustup_has_component "stable" "clippy"; then
-    report_ok "stable component: clippy" "$(rustup run stable cargo clippy --version 2>/dev/null | head -n1 || echo "installed")"
+  if rustup_has_component "${RUST_VERSION}" "clippy"; then
+    report_ok "${RUST_VERSION} component: clippy" "$(rustup run "${RUST_VERSION}" cargo clippy --version 2>/dev/null | head -n1 || echo "installed")"
   else
-    report_missing "stable component: clippy" "required by rust-toolchain.toml"
+    report_missing "${RUST_VERSION} component: clippy" "required by rust-toolchain.toml"
   fi
 
-  if rustup_has_target "stable" "${WASM_TARGET}"; then
-    report_ok "stable target: ${WASM_TARGET}" "installed"
+  if rustup_has_target "${RUST_VERSION}" "${WASM_TARGET}"; then
+    report_ok "${RUST_VERSION} target: ${WASM_TARGET}" "installed"
   else
-    report_missing "stable target: ${WASM_TARGET}" "required for single-thread WASM"
+    report_missing "${RUST_VERSION} target: ${WASM_TARGET}" "required for single-thread WASM"
   fi
 
   if rustup_has_toolchain "nightly"; then
@@ -334,24 +336,24 @@ install_apt_deps() {
 
 install_rust_toolchains() {
   if ! command -v rustup >/dev/null 2>&1; then
-    echo "[setup-ubuntu] Installing rustup + stable toolchain..."
+    echo "[setup-ubuntu] Installing rustup + Rust ${RUST_VERSION}..."
     curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
-      | sh -s -- -y --default-toolchain stable --component rustfmt,clippy --target "${WASM_TARGET}"
+      | sh -s -- -y --default-toolchain "${RUST_VERSION}" --component rustfmt,clippy --target "${WASM_TARGET}"
     export PATH="${HOME}/.cargo/bin:${PATH}"
   fi
 
-  if ! rustup_has_toolchain "stable"; then
-    echo "[setup-ubuntu] Installing Rust stable toolchain..."
-    rustup toolchain install stable --component rustfmt,clippy --target "${WASM_TARGET}"
+  if ! rustup_has_toolchain "${RUST_VERSION}"; then
+    echo "[setup-ubuntu] Installing Rust ${RUST_VERSION}..."
+    rustup toolchain install "${RUST_VERSION}" --component rustfmt,clippy --target "${WASM_TARGET}"
   else
-    if ! rustup_has_component "stable" "rustfmt"; then
-      rustup component add rustfmt --toolchain stable
+    if ! rustup_has_component "${RUST_VERSION}" "rustfmt"; then
+      rustup component add rustfmt --toolchain "${RUST_VERSION}"
     fi
-    if ! rustup_has_component "stable" "clippy"; then
-      rustup component add clippy --toolchain stable
+    if ! rustup_has_component "${RUST_VERSION}" "clippy"; then
+      rustup component add clippy --toolchain "${RUST_VERSION}"
     fi
-    if ! rustup_has_target "stable" "${WASM_TARGET}"; then
-      rustup target add "${WASM_TARGET}" --toolchain stable
+    if ! rustup_has_target "${RUST_VERSION}" "${WASM_TARGET}"; then
+      rustup target add "${WASM_TARGET}" --toolchain "${RUST_VERSION}"
     fi
   fi
 
