@@ -166,18 +166,19 @@ phase_collect() {
   for bot in "${BOTS[@]}"; do
     wt="${WT[$bot]}"; folder="crates/rts-ai/src/competitors/$bot"
     [ -d "$wt" ] || { echo "WARN: no worktree for $bot; keeping old code"; continue; }
-    if [ -n "$(git -C "$wt" status --porcelain -- "$folder")" ]; then
-      echo "AUTOCOMMIT: stray edits for $bot inside $folder"
-      git -C "$wt" add "$folder" && git -C "$wt" commit -qm "rts-ai(${bot}): round ${ROUND} submission (coordinator auto-commit)"
-    fi
+    # First let the worker finish by itself: edits that were cut off may be untested
     if [ "$(git -C "$wt" rev-parse HEAD)" = "$PREP_HEAD" ]; then
       echo "NUDGE: $bot has no commit; resuming once"
       STUB_WORKTREE="$wt" ARENA_ROUND="$ROUND" ARENA_PREP_HEAD="$PREP_HEAD" timeout 20m scripts/${LAUNCHER[$bot]} resume "$bot" \
-        "You have not committed yet. Run test (0 warnings), then git commit your work inside your worktree and reply with the commit hash. Do not start new experiments." \
+        "You have not committed yet, and your time is up. Do not start new experiments. Within 15 minutes: run test (0 warnings) and your free final-check if you still have it, revert whatever made the bot worse, update NOTES.md, then git commit your work inside your worktree and reply with the commit hash." \
         > "$RDIR/${bot}.nudge.log" 2>&1 < /dev/null &
       nudge_pid=$!; echo "$nudge_pid" > "$RDIR/${bot}.nudge.pid"
       watch_workers "$bot=$RDIR/${bot}.nudge.pid"
       wait "$nudge_pid" || echo "WARN: nudge for $bot failed"
+    fi
+    if [ -n "$(git -C "$wt" status --porcelain -- "$folder")" ]; then
+      echo "AUTOCOMMIT: stray edits for $bot inside $folder"
+      git -C "$wt" add "$folder" && git -C "$wt" commit -qm "rts-ai(${bot}): round ${ROUND} submission (coordinator auto-commit)"
     fi
     rev="$(git -C "$wt" rev-parse HEAD)"
     [ "$rev" != "$PREP_HEAD" ] || echo "WARN: $bot submitted nothing; it keeps its previous code"
@@ -231,6 +232,7 @@ echo "=== [audit] Checking out 5 competitor folders ==="
 for pair in "carbon_med:$C_REV" "neon_high:$N_REV" "helium_high:$H_REV" "opus_med:$O_REV" "sonnet_high:$S_REV"; do
   bot="${pair%%:*}"
   rev="${pair##*:}"
+  git rm -rqf -- "crates/rts-ai/src/competitors/${bot}"   # checkout alone would keep files that the bot deleted
   git checkout "$rev" -- "crates/rts-ai/src/competitors/${bot}"
 done
 
