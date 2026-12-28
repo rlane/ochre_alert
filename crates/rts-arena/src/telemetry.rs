@@ -409,8 +409,10 @@ pub struct MatchReport {
     pub swapped: bool,
     /// `Some(true)` = Side A won, `Some(false)` = Side B won, `None` = timeout/draw.
     pub side_a_won: Option<bool>,
-    /// Continuous score in `[0.0, 1.0]` (`1.0` = A win, `0.0` = B win, `0.05..0.95` = timeout tie-break).
-    pub score_a: f32,
+    /// How far Side A was ahead, in `[0.0, 1.0]` (`1.0` = A won, `0.0` = B won, `0.1..0.9` = timeout).
+    /// Only a diagnostic: the league counts [`MatchReport::points_a`].
+    #[serde(alias = "score_a")]
+    pub edge_a: f32,
     pub ticks: u32,
     pub duration_sec: f32,
     pub team_a: TeamMetrics,
@@ -422,6 +424,32 @@ pub struct MatchReport {
     pub scrap_collected_count: u64,
     pub scrap_destroyed: u64,
     pub fortifies_completed: u64,
+}
+
+/// What a side can get at most for being ahead when the time runs out.
+pub const MAX_TIMEOUT_POINTS: f32 = 0.25;
+
+/// What the league counts for a side that `won` (`None` = timeout) with this `edge`
+/// (see [`MatchReport::edge_a`]): 1 for a win and 0 for a loss. When the time runs out, the side
+/// that is ahead gets a little, in proportion to its lead, so that map control pays. The other
+/// side gets nothing, and neither does anyone in an even deadlock.
+pub fn league_points(won: Option<bool>, edge: f32) -> f32 {
+    // The edge of a timeout is at most 0.9
+    const MAX_LEAD: f32 = 0.4;
+    match won {
+        Some(won) => f32::from(won),
+        None => MAX_TIMEOUT_POINTS * ((edge - 0.5) / MAX_LEAD).clamp(0.0, 1.0),
+    }
+}
+
+impl MatchReport {
+    pub fn points_a(&self) -> f32 {
+        league_points(self.side_a_won, self.edge_a)
+    }
+
+    pub fn points_b(&self) -> f32 {
+        league_points(self.side_a_won.map(|won| !won), 1.0 - self.edge_a)
+    }
 }
 
 /// Aggregated head-to-head evaluation summary across a tournament suite.
@@ -439,9 +467,12 @@ pub struct EvalSummary {
     pub timeout_edge_b: usize,
     /// Strict decisive win rate (`wins_a / (wins_a + wins_b)` if any decisive, else 0.5).
     pub decisive_winrate_a: f32,
-    /// Overall match score in `[0.0, 1.0]` (1.0 win, 0.0 loss, tie-broken continuous score on timeouts).
-    pub mean_score_a: f32,
-    /// Estimated Elo delta of A over B (`400 * log10(p / (1 - p))`, clamped).
+    /// Mean of [`league_points`]. A timeout gives little, so A and B may add up to less than 1.
+    pub mean_points_a: f32,
+    pub mean_points_b: f32,
+    /// Mean of [`MatchReport::edge_a`]: who was ahead, timeouts included. Only a diagnostic.
+    pub mean_edge_a: f32,
+    /// Estimated Elo delta of A over B from the decided games (`400 * log10(p / (1 - p))`, clamped).
     pub elo_delta_a: f32,
     pub avg_duration_sec: f32,
     pub max_peak_apm_a: f32,
@@ -467,7 +498,9 @@ impl EvalSummary {
         let mut timeouts = 0usize;
         let mut timeout_edge_a = 0usize;
         let mut timeout_edge_b = 0usize;
-        let mut sum_score_a = 0.0_f32;
+        let mut sum_edge_a = 0.0_f32;
+        let mut sum_points_a = 0.0_f32;
+        let mut sum_points_b = 0.0_f32;
         let mut sum_dur = 0.0_f32;
         let mut max_peak_apm_a = 0.0_f32;
         let mut max_peak_apm_b = 0.0_f32;
@@ -482,14 +515,16 @@ impl EvalSummary {
                 Some(false) => wins_b += 1,
                 None => {
                     timeouts += 1;
-                    if r.score_a > 0.52 {
+                    if r.edge_a > 0.52 {
                         timeout_edge_a += 1;
-                    } else if r.score_a < 0.48 {
+                    } else if r.edge_a < 0.48 {
                         timeout_edge_b += 1;
                     }
                 }
             }
-            sum_score_a += r.score_a;
+            sum_edge_a += r.edge_a;
+            sum_points_a += r.points_a();
+            sum_points_b += r.points_b();
             sum_dur += r.duration_sec;
             max_peak_apm_a = max_peak_apm_a.max(r.team_a.peak_apm);
             max_peak_apm_b = max_peak_apm_b.max(r.team_b.peak_apm);
@@ -499,14 +534,13 @@ impl EvalSummary {
             dropped_b += r.team_b.arena_apm_dropped;
         }
 
-        let mean_score_a = sum_score_a / (games as f32);
         let decisive = wins_a + wins_b;
         let decisive_winrate_a = if decisive > 0 {
             wins_a as f32 / decisive as f32
         } else {
             0.5
         };
-        let p = mean_score_a.clamp(0.01, 0.99);
+        let p = decisive_winrate_a.clamp(0.01, 0.99);
         let elo_delta_a = 400.0 * (p / (1.0 - p)).log10();
 
         Self {
@@ -521,7 +555,9 @@ impl EvalSummary {
             timeout_edge_a,
             timeout_edge_b,
             decisive_winrate_a,
-            mean_score_a,
+            mean_points_a: sum_points_a / games as f32,
+            mean_points_b: sum_points_b / games as f32,
+            mean_edge_a: sum_edge_a / games as f32,
             elo_delta_a,
             avg_duration_sec: sum_dur / (games as f32),
             max_peak_apm_a,
@@ -551,11 +587,16 @@ impl EvalSummary {
             self.wins_a, self.wins_b, self.timeouts, self.timeout_edge_a, self.timeout_edge_b
         );
         println!(
-            "SCORE : Mean Score A = {:5.1}% | Decisive WR A = {:5.1}% | Est Elo Delta = {:+.1} | Avg Len = {:.1}s",
-            self.mean_score_a * 100.0,
+            "SCORE : A = {:5.1}% | B = {:5.1}% (timeout: up to 25% for the side ahead, 0 for the other) | Decisive WR A = {:5.1}% | Est Elo Delta = {:+.1} | Avg Len = {:.1}s",
+            self.mean_points_a * 100.0,
+            self.mean_points_b * 100.0,
             self.decisive_winrate_a * 100.0,
             self.elo_delta_a,
             self.avg_duration_sec
+        );
+        println!(
+            "AHEAD : A = {:5.1}% (who was ahead, timeouts included; does not count)",
+            self.mean_edge_a * 100.0
         );
         println!(
             "APM   : A mean={:5.1} peak={:5.1} (drop={}) | B mean={:5.1} peak={:5.1} (drop={})",
@@ -790,7 +831,7 @@ impl EvalSummary {
             let wa = sub.iter().filter(|r| r.side_a_won == Some(true)).count();
             let wb = sub.iter().filter(|r| r.side_a_won == Some(false)).count();
             let to = sub.iter().filter(|r| r.side_a_won.is_none()).count();
-            let sc = sub.iter().map(|r| r.score_a).sum::<f32>() / sub.len() as f32;
+            let sc = sub.iter().map(|r| r.points_a()).sum::<f32>() / sub.len() as f32;
             println!(
                 "  Map {:16} | A_W={} B_W={} TO={} | Score A = {:5.1}%",
                 map,
@@ -805,11 +846,11 @@ impl EvalSummary {
         let mut losses: Vec<&MatchReport> = self
             .reports
             .iter()
-            .filter(|r| r.side_a_won == Some(false) || (r.side_a_won.is_none() && r.score_a < 0.5))
+            .filter(|r| r.side_a_won == Some(false) || (r.side_a_won.is_none() && r.edge_a < 0.5))
             .collect();
         losses.sort_by(|a, b| {
-            a.score_a
-                .total_cmp(&b.score_a)
+            a.edge_a
+                .total_cmp(&b.edge_a)
                 .then_with(|| a.duration_sec.total_cmp(&b.duration_sec))
         });
         if !losses.is_empty() {
@@ -832,14 +873,14 @@ impl EvalSummary {
                 let rp = rear_pct(r.team_a.tank_dmg_taken_fsr);
                 let lp = lof_pct(r.team_a.tank_lof_blocked_secs, r.team_a.tank_engaged_secs);
                 println!(
-                    "  seed={:<7} {:14} {}x{} swp={:<5} dur={:4.0}s sc={:.2} | fac1={:<5} peak_cr={:4.0} eng_lost={:<2} rear={:4.1}% lof={:4.1}% rej={}",
+                    "  seed={:<7} {:14} {}x{} swp={:<5} dur={:4.0}s edge={:.2} | fac1={:<5} peak_cr={:4.0} eng_lost={:<2} rear={:4.1}% lof={:4.1}% rej={}",
                     r.seed,
                     r.map,
                     r.map_size,
                     r.map_size,
                     r.swapped,
                     r.duration_sec,
-                    r.score_a,
+                    r.edge_a,
                     fac,
                     r.team_a.peak_credit_float,
                     eng_lost,
@@ -852,8 +893,8 @@ impl EvalSummary {
                 println!("WORST LOSS TIMELINES FOR SIDE A (up to {}):", dump_losses);
                 for r in losses.into_iter().take(dump_losses) {
                     println!(
-                        "  Match seed={} map={} size={}x{} swapped={} dur={:.0}s score_a={:.2} (A bldg_hp={:.0} arm={:.0} vs B bldg_hp={:.0} arm={:.0})",
-                        r.seed, r.map, r.map_size, r.map_size, r.swapped, r.duration_sec, r.score_a,
+                        "  Match seed={} map={} size={}x{} swapped={} dur={:.0}s edge_a={:.2} (A bldg_hp={:.0} arm={:.0} vs B bldg_hp={:.0} arm={:.0})",
+                        r.seed, r.map, r.map_size, r.map_size, r.swapped, r.duration_sec, r.edge_a,
                         r.team_a.final_bldg_hp, r.team_a.final_army_value,
                         r.team_b.final_bldg_hp, r.team_b.final_army_value
                     );
@@ -874,5 +915,38 @@ impl EvalSummary {
         println!(
             "================================================================================"
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_timeout_scores_little_and_only_for_the_side_ahead() {
+        let game = |side_a_won, edge_a| MatchReport {
+            side_a_won,
+            edge_a,
+            ..MatchReport::default()
+        };
+        let points = |edge| (game(None, edge).points_a(), game(None, edge).points_b());
+        assert_eq!(points(0.5), (0.0, 0.0), "an even deadlock");
+        let (a, b) = points(0.7);
+        assert!((a - 0.125).abs() < 1e-5 && b == 0.0);
+        let (a, b) = points(0.1);
+        assert!(a == 0.0 && (b - 0.25).abs() < 1e-5);
+        let reports = vec![
+            game(Some(true), 1.0),
+            game(Some(false), 0.0),
+            game(None, 0.9),
+            game(None, 0.7),
+        ];
+        let name = String::new;
+        let s = EvalSummary::from_reports(name(), name(), name(), name(), reports);
+        assert!((s.mean_points_a - (1.0 + 0.25 + 0.125) / 4.0).abs() < 1e-5);
+        assert_eq!(s.mean_points_b, 0.25);
+        assert_eq!((s.timeouts, s.timeout_edge_a), (2, 2));
+        assert!((s.mean_edge_a - 0.65).abs() < 1e-5);
+        assert_eq!(s.elo_delta_a, 0.0, "one win each in the decided games");
     }
 }

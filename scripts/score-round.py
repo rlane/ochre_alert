@@ -43,7 +43,8 @@ out = [
     f"# League standings of Round {n}",
     "",
     "League score = (tournament score + score of the worst plan) / 2, minus "
-    f"{MISSING_PLAN_COST:.0f} for each plan short of {WANTED_PLANS} different ones.",
+    f"{MISSING_PLAN_COST:.0f} for each plan short of {WANTED_PLANS} different ones. "
+    "A timeout scores at most 25 for the side ahead and 0 for the other.",
     "",
     "| Rank | Competitor | League score | Tournament score | Worst plan | Different plans |",
     "| :---: | :--- | :---: | :---: | :--- | :---: |",
@@ -53,12 +54,13 @@ for i, bot in enumerate(ranking, 1):
     worst = 100 * min(p["score"] for p in b["plans"])
     out.append(f"| #{i} | `{bot}` | **{b['league']:.1f}** | {b['strength']:.1f} | `{b['worst']}` {worst:.1f} "
                f"| {b['different']} of {WANTED_PLANS} |")
-out += ["", "## Plans", "", "| Plan | Score | Closest to | An opponent can tell them apart | What it does |",
-        "| :--- | :---: | :--- | :---: | :--- |"]
+out += ["", "## Plans", "", "| Plan | Score | Timeouts | Closest to | An opponent can tell them apart | What it does |",
+        "| :--- | :---: | :---: | :--- | :---: | :--- |"]
 for bot in ranking:
     for p in bots[bot]["plans"]:
         apart = "-" if p["closest"] is None else "yes" if p["is_different"] else "**no**"
         out.append(f"| `{bot}#{p['name']}` | {100 * p['score']:.1f} ± {100 * p['standard_error']:.1f} "
+                   f"| {100 * p['timeouts'] / p['games']:.0f}% "
                    f"| {p['closest'] or '-'} | {apart} | {p['summary']} |")
 with open(f"{base}_plans.md", "w") as f:
     f.write("\n".join(out) + "\n")

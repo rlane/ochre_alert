@@ -62,10 +62,12 @@ Players soon learn a bot that always plays the same way, so a bot should have se
 
 **League score** = (tournament score + score of your *worst* plan) / 2, minus 10 points for each plan short of three different ones. The tournament draws a plan for every match, and afterwards each plan plays all opponents (`round_<N>_plans.md`). Improving the weakest plan pays most. What players write in `ai_arena/playtest_notes.md` counts more than any win rate: rework or replace a plan that they find boring, annoying or predictable.
 
+**Finish your matches.** A win scores 1. A match that reaches the 25-minute limit gives the side that is ahead at most 0.25, in proportion to its lead, and the other side 0; an even deadlock gives both 0. Being ahead means 50% material, 25% Derrick hold time and 25% forward territory. The arena tools print it (`AHEAD`, `ahead`, `edge`: 50% is even), which helps you to see progress against a strong opponent, but only the points count. Map control pays, but turning it into a win pays far more.
+
 - List them in `CompetitorBot::plans` and store the one you get in `follow_plan`. Write each name out (`Plan { name: "rush", ... }`), because scripts read them. The first plan is the default. Pattern: `neon_high/plans.rs`.
 - `"$WRAPPER" <bot_id> plans` plays all plans and prints the strength of each, what an opponent sees, and its closest lookalike. It costs budget: plans x opponents x games of the suite, twice that with `--mode both`.
 - `"$WRAPPER" <bot_id> ab --plan <plan>` compares one plan with its version at the start of the round.
-- `final-check` fails with fewer than three different plans, or if one scores more than 10 points below your first plan (40% is always enough). If you added or renamed plans, only the first one must be as strong as before.
+- `final-check` fails with fewer than three different plans, or if one scores more than 10 points below your first plan (30% is always enough). If you added or renamed plans, only the first one must be as strong as before.
 - **Lookalikes count as one plan.** Two plans are different if an opponent would notice at least two of these: which buildings and when, army mix, time of the first attack, and where the army goes.
 - `bot:<bot_id>#<plan>` always plays that plan, in `trace`, `eval` and everywhere else.
 - Give the plan away in the bot's first thought, with the tag `plan_<name>`, so that players can prepare for it. A test checks this.

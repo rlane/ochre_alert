@@ -495,7 +495,7 @@ fn main() {
                     std::process::exit(2);
                 }
             } else {
-                let mean = cand_snap.results.iter().map(|r| r.score).sum::<f32>()
+                let mean = cand_snap.results.iter().map(|r| r.points()).sum::<f32>()
                     / cand_snap.results.len().max(1) as f32;
                 println!(
                     "Snapshot {}: {} games, mean score = {:.1}% ({:.2}s)",

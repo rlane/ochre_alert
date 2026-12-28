@@ -329,6 +329,28 @@ for name in s1:
 rows.sort(key=lambda x: (-x[0], -x[1]))
 
 active_rows = [r for r in rows if not r[2].startswith(("hof_", "exp_"))]
+
+def map_control(n):
+    """Averages of the league bots per mode, so that a loss of map control shows up."""
+    out = []
+    for mode in ("1v1", "2v2"):
+        try:
+            with open(f"ai_arena/tournaments/round_{n}_{mode}.json") as f:
+                bots = [x for x in json.load(f)["standings"] if not x["name"].startswith(("hof_", "exp_"))]
+        except FileNotFoundError:
+            continue
+        def mean(key, fmt):
+            have = [x[key] for x in bots if key in x]
+            return format(sum(have) / len(have), fmt) if have else "n/a"
+        timeouts = 100 * sum(x["timeouts"] for x in bots) / sum(x["games"] for x in bots)
+        out.append(
+            f"| {n} | {mode} | {timeouts:.0f}% | {mean('avg_derricks_captured', '.1f')} "
+            f"| {mean('avg_derrick_bonus_cr', '.0f')} cr | {mean('avg_derrick_held_secs', '.0f')} s "
+            f"| {mean('avg_territory_presence', '.0f')} cr |"
+        )
+    return out
+
+
 # The league score also counts how good and how different the plans of a bot are.
 league = json.load(open(f"ai_arena/tournaments/round_{round_n}_plans.json"))
 by_name = {r[2]: r for r in active_rows}
@@ -378,6 +400,8 @@ lines = [
     "",
     "## Combined 1v1 + 2v2 Standings (Sorted by Mean Score%)",
     "",
+    "A win scores 100%. A timeout scores up to 25% for the side ahead and 0 for the other. Elo counts decided games only.",
+    "",
     "| Overall | Competitor | Mean Score% | Mean Elo | 1v1 Rank / Elo / Score% | 2v2 Rank / Elo / Score% | 1v1 W-L-TO | 2v2 W-L-TO | Peak APM | Drops |",
     "| :---: | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |",
 ]
@@ -409,6 +433,13 @@ next_prev2 = f"`{hof_prev2}` *(kept for distinct bot lines)*" if winner_short ==
 lines += [
     "",
     f"> **Round {round_n} Overall Champion:** **`{winner[2]}`** (League score `{league['bots'][winner[2]]['league']:.1f}`, `{winner[0]*100:.1f}%` Mean Score, `{winner[1]:.1f}` Mean Elo). For Round {round_n + 1}, the dual Hall-of-Fame rotates to **`hof:prev1` = R{round_n} `{winner[2]}` (`1900.0` Elo anchor)** and **`hof:prev2` = {next_prev2}**.",
+    "",
+    "## Map Control and Timeouts (League Bots, per Team and Match)",
+    "",
+    "| Round | Mode | Timeouts | Derrick captures | Derrick income | Derrick hold time | Army forward of home |",
+    "| :---: | :---: | :---: | :---: | :---: | :---: | :---: |",
+    *map_control(round_n - 1),
+    *map_control(round_n),
     "",
 ]
 

@@ -26,7 +26,7 @@ pub const WANTED_PLANS: usize = 3;
 /// How far a plan may score below the bot's first one, up to [`GOOD_ENOUGH`].
 const MAX_GAP: f32 = 0.10;
 /// A plan with this score is never too weak.
-const GOOD_ENOUGH: f32 = 0.40;
+const GOOD_ENOUGH: f32 = 0.30;
 /// The gate only fails a plan if it is too weak by this many standard errors, as in `ab`.
 const GATE_STANDARD_ERRORS: f32 = 1.25;
 
@@ -206,8 +206,12 @@ pub struct PlanResult {
     pub name: String,
     pub summary: String,
     pub games: usize,
+    /// Mean of `league_points`: wins, plus a little for timeouts in which it was ahead.
     pub score: f32,
     pub standard_error: f32,
+    pub timeouts: usize,
+    /// Who was ahead, timeouts included. Only a diagnostic.
+    pub edge: f32,
     /// `None` if the bot has only one plan.
     pub closest: Option<String>,
     /// Whether an opponent could tell it from the closest one.
@@ -316,7 +320,7 @@ pub fn run(bot: &BotSpec, opponents: &[BotSpec], mode: AbMode, opts: &RunOptions
         .zip(&games)
         .enumerate()
         .map(|(i, (plan, games))| {
-            let scores: Vec<f32> = games.iter().map(|g| g.score_a).collect();
+            let scores: Vec<f32> = games.iter().map(MatchReport::points_a).collect();
             let (score, standard_error) = mean_of_pairs(&scores);
             let closest = closest_lookalike(&table, i);
             PlanResult {
@@ -325,6 +329,8 @@ pub fn run(bot: &BotSpec, opponents: &[BotSpec], mode: AbMode, opts: &RunOptions
                 games: games.len(),
                 score,
                 standard_error,
+                timeouts: count_timeouts(games),
+                edge: mean_edge(games),
                 closest: closest.map(|c| plans[c].name.to_string()),
                 is_different: closest.is_none_or(|c| table[i][c].is_different()),
             }
@@ -359,6 +365,14 @@ fn closest_lookalike(table: &[Vec<Difference>], a: usize) -> Option<usize> {
         .min_by(|&x, &y| key(x).partial_cmp(&key(y)).expect("finite"))
 }
 
+fn count_timeouts(games: &[MatchReport]) -> usize {
+    games.iter().filter(|g| g.side_a_won.is_none()).count()
+}
+
+fn mean_edge(games: &[MatchReport]) -> f32 {
+    games.iter().map(|g| g.edge_a).sum::<f32>() / games.len().max(1) as f32
+}
+
 fn write_strength(
     out: &mut String,
     plans: &[Plan],
@@ -368,17 +382,23 @@ fn write_strength(
 ) {
     let _ = write!(
         out,
-        "\nSTRENGTH (score in %)\n  {:<10} {:>13}",
-        "plan", "all"
+        "\nSTRENGTH (score in %; a timeout gives up to 25 to the side ahead and 0 to the other. 'ahead' = who was ahead, does not count)\n  {:<10} {:>13} {:>8} {:>6}",
+        "plan", "all", "timeouts", "ahead"
     );
     for o in opponents {
         let _ = write!(out, " {:>14}", o.label());
     }
     out.push('\n');
     for (plan, games) in plans.iter().zip(games) {
-        let scores: Vec<f32> = games.iter().map(|g| g.score_a * 100.0).collect();
+        let scores: Vec<f32> = games.iter().map(|g| g.points_a() * 100.0).collect();
         let (mean, error) = mean_of_pairs(&scores);
-        let _ = write!(out, "  {:<10} {mean:>6.1} ± {error:<4.1}", plan.name);
+        let _ = write!(
+            out,
+            "  {:<10} {mean:>6.1} ± {error:<4.1} {:>8} {:>6.1}",
+            plan.name,
+            count_timeouts(games),
+            mean_edge(games) * 100.0
+        );
         for scores in scores.chunks(per_opponent.max(1)) {
             let _ = write!(out, " {:>14.1}", mean_of_pairs(scores).0);
         }
@@ -522,6 +542,8 @@ mod tests {
                     games: 64,
                     score,
                     standard_error: 0.01,
+                    timeouts: 0,
+                    edge: score,
                     closest: None,
                     is_different: true,
                 })
@@ -532,9 +554,9 @@ mod tests {
         assert!(report(&[0.25, 0.16, 0.30], 3).problems().is_empty());
         assert_eq!(report(&[0.25, 0.10, 0.30], 3).problems().len(), 1);
         assert!(
-            report(&[0.80, 0.41, 0.70], 3).problems().is_empty(),
+            report(&[0.80, 0.31, 0.70], 3).problems().is_empty(),
             "good enough"
         );
-        assert_eq!(report(&[0.80, 0.30, 0.70], 2).problems().len(), 2);
+        assert_eq!(report(&[0.80, 0.25, 0.70], 2).problems().len(), 2);
     }
 }

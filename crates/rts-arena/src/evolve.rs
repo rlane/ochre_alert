@@ -524,7 +524,7 @@ fn play_game(id: EvolvableTarget, opponents: &[BotSpec], genome: &[f32], case: C
     };
     let game = || {
         let opponent = &opponents[case.opponent];
-        run_single_match(&bot, opponent, case.seed, map, size, case.swapped, &opts).score_a
+        run_single_match(&bot, opponent, case.seed, map, size, case.swapped, &opts).points_a()
     };
     // A genome that crashes the bot loses; the panic message is already on stderr.
     catch_unwind(AssertUnwindSafe(game)).unwrap_or(0.0)
