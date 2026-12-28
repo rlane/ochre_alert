@@ -114,7 +114,7 @@ fn or_never(sec: Option<f32>) -> f32 {
 }
 
 fn ratio(part: f64, whole: f64) -> Option<f32> {
-    (whole > 0.0).then(|| (part / whole) as f32)
+    (whole > 0.0).then_some((part / whole) as f32)
 }
 
 /// Share of the money for combat units that went into `kind` up to `sec`.

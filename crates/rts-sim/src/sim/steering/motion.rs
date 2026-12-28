@@ -163,6 +163,6 @@ impl Steering<'_> {
         let (bx, bz, _) = building_aabb_clearance_vector(cx.buildings, cx.spatial, x, z, radius);
         let (nx, nz) = (tx + bx, tz + bz);
         let len = nx.hypot(nz);
-        (len > 1e-4).then(|| (nx / len, nz / len))
+        (len > 1e-4).then_some((nx / len, nz / len))
     }
 }
