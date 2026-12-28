@@ -4,10 +4,10 @@
 //! Delays Factory until `t >= 260s` (or large surplus) so almost the entire early army is
 //! Infantry/Bazookas (`85-95%` Inf by 5:00), occupying forward Civilian garrisons and dug-in
 //! trench lines while firing off-map Artillery (`$850`) + Smoke (`$250`) on enemy clumps.
-//! Completely distinct from `iron_line` (fast Factory Tank line) and `oil_raids` (split
-//! outer-derrick nomad hunter packs).
+//! Completely distinct from `iron_line` (fast Factory Tank line) and `spearhead` (early
+//! dual-Barracks flanking infantry blitz with no Artillery or garrisons).
 
-use rts_sim::types::{BuildingKind, FowState, MapPingKind, PlayerCommand, UnitKind, NEUTRAL_ID};
+use rts_sim::types::{BuildingKind, PlayerCommand, UnitKind, NEUTRAL_ID};
 
 use crate::apm::CommandPriority;
 use crate::observe::{BotObservation, ObservedBuilding, ObservedUnit};
@@ -17,11 +17,14 @@ use super::defense::{
     assess_defense, defense_anchor, micro_defense_unit, pick_production_target,
     select_home_guards, threatened_building_enemy, visible_artillery_target, DefensePosture,
 };
-use super::field::{assign_no_overkill_targets, dir_norm, InfluenceField};
+use super::field::{dir_norm, InfluenceField};
 use super::genes::Params;
-use super::intel::{army_centroid, assess_forces, nearest_enemy_combat, safe_staging_point};
-use super::memory::{StrategicMode, TacticalMemory, TankRole};
-use super::plans::{count_b, count_u, micro_plan_engineers, plan_basic_rallies, queue_units, try_place_building, try_reverse_tank};
+use super::intel::{assess_forces, safe_staging_point};
+use super::memory::{StrategicMode, TacticalMemory};
+use super::plans::{
+    count_b, count_u, micro_plan_engineers, micro_plan_tanks, plan_basic_rallies,
+    plan_basic_support, queue_units, try_place_building,
+};
 
 const COST_BARRACKS: f32 = 1200.0;
 const COST_FACTORY: f32 = 2200.0;
@@ -29,7 +32,6 @@ const COST_ENG: f32 = 100.0;
 const COST_INF: f32 = 80.0;
 const COST_TANK: f32 = 400.0;
 const COST_ARTY: f32 = 850.0;
-const COST_SMOKE: f32 = 250.0;
 
 /// Runs one full decision tick for the `bastion` plan.
 pub fn run_bastion(
@@ -45,8 +47,8 @@ pub fn run_bastion(
     let saving_for = plan_economy(obs, mem, posture, is_2v2, queue);
     micro_plan_engineers(obs, mem, field, false, false, queue);
     micro_bastion_infantry(obs, mem, field, posture, queue);
-    micro_bastion_tanks(obs, mem, field, params, queue);
-    plan_support(obs, mem, saving_for, queue);
+    micro_plan_tanks(obs, mem, field, params, 10.0, true, queue);
+    plan_basic_support(obs, mem, saving_for, true, 460.0, None, queue);
 }
 
 /// Posture: digs forward (`Stage`), breaks waves (`Defend`), then leapfrogs to base (`Push`/`AllIn`).
@@ -186,15 +188,18 @@ fn plan_economy(
         posture.desired_inf.max(20)
     } else if eff_fac > 0 && fac_done {
         26usize
+    } else if eff_bar == 1 && obs.tick >= 160 * 20 {
+        16usize
     } else {
-        30usize
+        26usize
     };
     let mut inf_rem = target_inf.saturating_sub(live_inf + q_bar);
     let mut eng_rem = need_eng;
-    // Never freeze Barracks #1 to save for Barracks #2; pause for Artillery (10+ Inf) or Factory (12+ Inf / seen Tank / t>=230s)!
-    let save_for_arty = (saving_for - COST_ARTY).abs() < 1.0 && live_inf >= 10;
-    let save_for_fac = (saving_for - COST_FACTORY).abs() < 1.0 && (mem.seen_enemy_tank || live_inf >= 12 || obs.tick >= 230 * 20);
-    let mut bar_budget = if save_for_arty || save_for_fac {
+    // Prioritize Barracks #2 before Artillery #2 so Infantry output doubles against siege waves.
+    let save_for_arty = (saving_for - COST_ARTY).abs() < 1.0 && live_inf >= 12 && (eff_bar >= 2 || obs.tick < 155 * 20);
+    let save_for_fac = (saving_for - COST_FACTORY).abs() < 1.0 && !posture.heavy_air && (mem.seen_enemy_tank || live_inf >= 12 || obs.tick >= 165 * 20);
+    let save_for_bar2 = (saving_for - COST_BARRACKS).abs() < 1.0 && eff_bar == 1 && live_inf >= 14 && obs.tick >= 115 * 20;
+    let mut bar_budget = if save_for_arty || save_for_fac || save_for_bar2 {
         prod_budget
     } else {
         (budget - pending_cost - repair_buf).max(0.0)
@@ -249,12 +254,12 @@ fn plan_buildings(
 
     let want = if eff_bar == 0 {
         Some((BuildingKind::Barracks, COST_BARRACKS, true))
-    } else if eff_bar == 1 && (live_inf >= 5 || *budget >= 1220.0) && eff_fac == 0 {
-        // Add Barracks #2 strictly from surplus (never pause Barracks #1!).
-        Some((BuildingKind::Barracks, COST_BARRACKS, false))
-    } else if eff_fac == 0 && (mem.seen_enemy_tank || (obs.tick >= 200 * 20 && live_inf >= 10) || *budget >= 2100.0) {
-        // Unlock Factory as soon as enemy Tanks appear, by t=3:20, or whenever we have idle cash!
-        Some((BuildingKind::Factory, COST_FACTORY, mem.seen_enemy_tank || obs.tick >= 200 * 20 || *budget >= 2100.0))
+    } else if eff_bar == 1 && (live_inf >= 14 || *budget >= 1220.0) && eff_fac == 0 {
+        // Add Barracks #2 once our first push group is out so reinforcement rate doubles without slowing attack #1.
+        Some((BuildingKind::Barracks, COST_BARRACKS, live_inf >= 14 && obs.tick >= 115 * 20 && !posture.rush_alert))
+    } else if eff_fac == 0 && (mem.seen_enemy_tank || (obs.tick >= 165 * 20 && live_inf >= 12 && !posture.heavy_air) || *budget >= 2100.0) {
+        // Unlock Factory as soon as enemy Tanks appear, by t=2:45 (when not facing gunships), or whenever we have idle cash!
+        Some((BuildingKind::Factory, COST_FACTORY, mem.seen_enemy_tank || (obs.tick >= 165 * 20 && !posture.heavy_air) || *budget >= 2100.0))
     } else if eff_bar == 2 && !posture.rush_alert && ((my_d >= 3 && income >= 18.0 && *budget >= 1250.0) || *budget >= 1650.0) && eff_fac == 0 && obs.tick < 195 * 20 {
         Some((BuildingKind::Barracks, COST_BARRACKS, false))
     } else if eff_fac == 1 && fac1_done && ((income >= if is_2v2 { 15.0 } else { 16.0 } && *budget >= 1450.0) || *budget >= 1850.0) {
@@ -374,8 +379,9 @@ fn micro_bastion_infantry(
             }
             continue;
         }
-        // Occupy up to 6 forward Civilian garrison slots along the central axis (bonus +5–20% range!).
-        if garrison_used < 6 && !inf.is_fortified() && !inf.is_fortifying() && mem.mode != StrategicMode::AllIn && mem.ready(inf.id, obs.tick, 65) {
+        // Occupy fewer Civilian slots during an active rush so defenders stay together in front of production!
+        let max_gar = if posture.rush_alert { 2 } else { 5 };
+        if garrison_used < max_gar && !inf.is_fortified() && !inf.is_fortifying() && mem.mode != StrategicMode::AllIn && mem.ready(inf.id, obs.tick, 65) {
             if let Some(bldg) = pick_bastion_garrison(obs, inf, home, enemy, line_pt) {
                 garrison_used += 1;
                 queue.push_sub(
@@ -393,9 +399,12 @@ fn micro_bastion_infantry(
         let under_shell = inf.is_fortified() && inf.is_suppressed() && inf.hp < inf.max_hp * 0.85 && !armor_threat;
         let hold_trench = !under_shell
             && (armor_threat || (dist_line < 16.0 && mem.mode == StrategicMode::Stage) || threat_here >= 2.2);
-        if hold_trench && !inf.is_fortified() && !inf.is_fortifying() {
+        let engaged_here = obs.enemy_units.iter().any(|e| e.kind != UnitKind::Engineer && (e.x - inf.x).hypot(e.z - inf.z) <= 22.0);
+        if hold_trench && !inf.is_fortified() && !inf.is_fortifying() && (armor_threat || !engaged_here) {
             fortify.push(inf.id);
-        } else if !hold_trench || !inf.is_fortified() {
+        } else if (!inf.is_fortified() && !inf.is_fortifying())
+            || (!hold_trench && !engaged_here && matches!(mem.mode, StrategicMode::Push | StrategicMode::AllIn))
+        {
             mobile.push(inf.id);
         }
     }
@@ -487,155 +496,4 @@ fn pick_bastion_garrison(
         })
         .min_by(|a, b| (a.x - line_pt.0).hypot(a.z - line_pt.1).total_cmp(&(b.x - line_pt.0).hypot(b.z - line_pt.1)))
         .copied()
-}
-
-/// Late finishing Tanks stay behind the Infantry Bazooka screen, using reverse gear and focus fire.
-fn micro_bastion_tanks(
-    obs: &BotObservation<'_>,
-    mem: &mut TacticalMemory,
-    field: &InfluenceField,
-    params: &Params,
-    queue: &mut CmdQueue,
-) {
-    let tanks: Vec<_> = obs
-        .my_units
-        .iter()
-        .filter(|u| u.kind == UnitKind::Tank && !u.is_docked())
-        .copied()
-        .collect();
-    if tanks.is_empty() {
-        return;
-    }
-    let has_fac = obs.my_buildings.iter().any(|b| b.kind == BuildingKind::Factory && b.is_complete());
-    let home = mem.home(obs);
-    let enemy = mem.enemy_anchor(obs);
-    let mut engaged = Vec::new();
-    let mut line = Vec::new();
-
-    for t in tanks {
-        if mem.docking_tanks.contains_key(&t.id) {
-            continue;
-        }
-        let hp = t.hp / t.max_hp.max(1.0);
-        if has_fac && hp < params.tank_dock_hp && mem.ready(t.id, obs.tick, 40) {
-            queue.push_sub(
-                CommandPriority::CriticalSurvival,
-                18,
-                CmdEffect::TankDock(t.id),
-                PlayerCommand::RepairAtBuilding { player_id: obs.player_id, unit_ids: vec![t.id], building_id: 0, shift_queue: false },
-            );
-            continue;
-        }
-        if hp < params.tank_reverse_hp && mem.ready(t.id, obs.tick, 44) && try_reverse_tank(obs, mem, field, &t, queue) {
-            continue;
-        }
-        if nearest_enemy_combat(obs, t.x, t.z, 48.0).is_some() {
-            engaged.push(t);
-        } else {
-            line.push(t.id);
-        }
-    }
-
-    if !engaged.is_empty() && obs.tick.saturating_sub(mem.last_focus_tick) >= 36 {
-        for (tid, vids) in assign_no_overkill_targets(obs, &engaged, true, 48.0) {
-            queue.push_sub(
-                CommandPriority::TacticalMicro,
-                50,
-                CmdEffect::TankFocus(vids.clone()),
-                PlayerCommand::AttackEntity { player_id: obs.player_id, unit_ids: vids, target_id: tid, shift_queue: false },
-            );
-        }
-    }
-
-    if line.is_empty() || obs.tick.saturating_sub(mem.last_tank_group_tick) < 60 {
-        return;
-    }
-    // During Push/AllIn, drive Tanks directly onto enemy production (focusing Helipad vs gunships!).
-    if matches!(mem.mode, StrategicMode::Push | StrategicMode::AllIn) {
-        if let Some((bid, bx, bz)) = pick_production_target(obs, mem, home, mem.seen_enemy_heli) {
-            if bid != 0 && engaged.is_empty() && obs.enemy_units.iter().all(|e| e.kind != UnitKind::Tank || (e.x - bx).hypot(e.z - bz) > 55.0) {
-                queue.push_sub(
-                    CommandPriority::ArmyMovement,
-                    104,
-                    CmdEffect::TankGroupMove(line.clone(), Some(TankRole::MainLine)),
-                    PlayerCommand::AttackEntity { player_id: obs.player_id, unit_ids: line, target_id: bid, shift_queue: false },
-                );
-                return;
-            }
-            let (dx, dz) = obs.find_nearest_fair_passable(UnitKind::Tank, bx, bz, 10);
-            let (fx, fz) = field.threat_facing_from(dx, dz, 64.0).unwrap_or_else(|| dir_norm(dx, dz, bx, bz));
-            queue.push_sub(
-                CommandPriority::ArmyMovement,
-                104,
-                CmdEffect::TankGroupMove(line.clone(), Some(TankRole::MainLine)),
-                PlayerCommand::FormationMove { player_id: obs.player_id, unit_ids: line, center_x: dx, center_z: dz, facing_rad: fz.atan2(fx), spacing: 5.0, shift_queue: false },
-            );
-            return;
-        }
-    }
-    // Otherwise anchor slightly behind our Infantry centroid so cannon shells fire cleanly over our Bazooka screen!
-    let dest = if mem.mode == StrategicMode::Defend {
-        defense_anchor(obs, mem)
-    } else if let Some((icx, icz)) = army_centroid(obs, Some(UnitKind::Infantry)) {
-        let d = dir_norm(icx, icz, home.0, home.1);
-        (icx + d.0 * 10.0, icz + d.1 * 10.0)
-    } else {
-        safe_staging_point(obs, home, enemy, 0.34)
-    };
-    let (dx, dz) = obs.find_nearest_fair_passable(UnitKind::Tank, dest.0, dest.1, 10);
-    let (fx, fz) = field.threat_facing_from(dx, dz, 64.0).unwrap_or_else(|| dir_norm(dx, dz, enemy.0, enemy.1));
-    queue.push_sub(
-        CommandPriority::ArmyMovement,
-        106,
-        CmdEffect::TankGroupMove(line.clone(), Some(TankRole::MainLine)),
-        PlayerCommand::FormationMove { player_id: obs.player_id, unit_ids: line, center_x: dx, center_z: dz, facing_rad: fz.atan2(fx), spacing: 5.0, shift_queue: false },
-    );
-}
-
-/// Fires `Visible`-only off-map Artillery on enemy trenches/clumps and Smoke to screen advances.
-fn plan_support(obs: &BotObservation<'_>, mem: &TacticalMemory, saving_for: f32, queue: &mut CmdQueue) {
-    let arty_budget = if (saving_for - COST_ARTY).abs() < 1.0 {
-        obs.economy.credits
-    } else {
-        (obs.economy.credits - saving_for).max(0.0)
-    };
-    if obs.economy.artillery_cooldown_sec <= 0.01 && arty_budget >= COST_ARTY {
-        if let Some((ax, az, _)) = visible_artillery_target(obs, 460.0, 11.5) {
-            queue.push_sub(
-                CommandPriority::TacticalMicro,
-                38,
-                CmdEffect::ArtillerySent,
-                PlayerCommand::ArtilleryCall { player_id: obs.player_id, x: ax, z: az },
-            );
-            return;
-        }
-    }
-    let free_cr = (obs.economy.credits - saving_for).max(0.0);
-    if obs.economy.smoke_cooldown_sec <= 0.01 && free_cr >= COST_SMOKE + 300.0 && matches!(mem.mode, StrategicMode::Push | StrategicMode::AllIn) {
-        if let Some((icx, icz)) = army_centroid(obs, Some(UnitKind::Infantry)) {
-            if let Some((e, dist)) = nearest_enemy_combat(obs, icx, icz, 50.0) {
-                if dist > 18.0 && e.kind == UnitKind::Tank {
-                    let (sx, sz) = (icx + (e.x - icx) * 0.45, icz + (e.z - icz) * 0.45);
-                    if obs.fow_at(sx, sz) == FowState::Visible {
-                        queue.push_sub(
-                            CommandPriority::TacticalMicro,
-                            42,
-                            CmdEffect::None,
-                            PlayerCommand::SmokeCall { player_id: obs.player_id, x: sx, z: sz },
-                        );
-                    }
-                }
-            }
-        }
-    }
-    if !obs.ally_units.is_empty() && obs.tick.saturating_sub(mem.last_ping_tick) >= 240 {
-        if let Some((cx, cz)) = army_centroid(obs, None) {
-            queue.push_sub(
-                CommandPriority::Housekeeping,
-                225,
-                CmdEffect::PingSent(0),
-                PlayerCommand::MapPing { player_id: obs.player_id, kind: MapPingKind::Attack, x: cx, z: cz },
-            );
-        }
-    }
 }

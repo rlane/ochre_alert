@@ -19,8 +19,8 @@ pub mod genes;
 pub mod infantry;
 pub mod intel;
 pub mod memory;
-pub mod oil_raids;
 pub mod plans;
+pub mod spearhead;
 pub mod thoughts;
 
 use rts_sim::PlayerCommand;
@@ -42,8 +42,8 @@ use engineers::micro_engineers;
 use genes::Params;
 use infantry::micro_infantry;
 use memory::TacticalMemory;
-use oil_raids::run_oil_raids;
 use plans::Playbook;
+use spearhead::run_spearhead;
 use thoughts::Mind;
 
 /// Clean-slate Gemini Helium High bot instance.
@@ -173,8 +173,8 @@ impl CompetitorBot for Competitor {
             Playbook::Bastion => {
                 run_bastion(obs, &mut self.memory, &field, &self.params, is_2v2, &mut queue);
             }
-            Playbook::OilRaids => {
-                run_oil_raids(obs, &mut self.memory, &field, &self.params, is_2v2, &mut queue);
+            Playbook::Spearhead => {
+                run_spearhead(obs, &mut self.memory, &field, &self.params, is_2v2, &mut queue);
             }
         }
 

@@ -56,7 +56,7 @@ pub fn micro_helis(obs: &BotObservation<'_>, mem: &mut Memory, cmds: &mut CmdLis
             }));
             continue;
         }
-        if let Some(tgt_id) = pick_heli_target(obs, mem, h, anchor, home) {
+        if let Some(tgt_id) = pick_heli_target(obs, mem, h, helis.len(), anchor, home) {
             if mem.can_order(h.id, tick, 22) { focus_groups.entry(tgt_id).or_default().push(h.id); }
             continue;
         }
@@ -86,7 +86,7 @@ fn count_enemy_inf(obs: &BotObservation<'_>, x: f32, z: f32, r: f32) -> usize {
 }
 
 /// Scores visible enemies for a Helicopter: prioritizes enemy Helis, spies/Bazookas, and safe flanks.
-fn pick_heli_target(obs: &BotObservation<'_>, mem: &Memory, h: &ObservedUnit, anchor: Pt, home: Pt) -> Option<u32> {
+fn pick_heli_target(obs: &BotObservation<'_>, mem: &Memory, h: &ObservedUnit, pack_n: usize, anchor: Pt, home: Pt) -> Option<u32> {
     let mut best: Option<(f32, u32)> = None;
     let healthy = h.hp >= h.max_hp * 0.72;
     for eu in &obs.enemy_units {
@@ -100,7 +100,11 @@ fn pick_heli_target(obs: &BotObservation<'_>, mem: &Memory, h: &ObservedUnit, an
         let hp_bonus = (1.0 - (eu.hp / eu.max_hp.max(1.0)).clamp(0.05, 1.0)) * 55.0;
         let score = match eu.kind {
             UnitKind::Helicopter => {
-                if aa_risk >= 4 && !healthy { continue; }
+                let e_fleet = obs.enemy_units.iter()
+                    .filter(|o| o.kind == UnitKind::Helicopter && dist_sq(o.x, o.z, eu.x, eu.z) <= 44.0 * 44.0).count();
+                let our_aa = obs.my_units.iter().chain(obs.ally_units.iter())
+                    .filter(|u| u.kind == UnitKind::Infantry && !u.is_docked() && !u.is_hold_fire() && dist_sq(u.x, u.z, eu.x, eu.z) <= 30.0 * 30.0).count();
+                if (e_fleet > pack_n && our_aa < 3) || (aa_risk >= 4 && !healthy) { continue; }
                 220.0 + hp_bonus - d_h * 0.7 - (aa_risk as f32) * 14.0
             }
             UnitKind::Infantry => {

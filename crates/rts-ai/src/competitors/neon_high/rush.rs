@@ -15,8 +15,8 @@ use super::state::Memory;
 /// Infantry that stay out of the squad, for scouting.
 pub const SCOUTS: usize = 2;
 /// Size of the first wave, and of those that follow it.
-pub const FIRST_WAVE: usize = 10;
-const NEXT_WAVE: usize = 5;
+pub const FIRST_WAVE: usize = 12;
+const NEXT_WAVE: usize = 6;
 /// With this many Tanks, Infantry go back to screening them.
 const TANKS_TAKE_OVER: usize = 4;
 

@@ -188,9 +188,9 @@ const LINES: Script = &[
             "No waiting on the market. Our first tanks leave at once for their wells.",
     ]),
     ("plan_skybaron", &[
-            "Airborne acquisition: helipad before factory. Gunships will rule the sky.",
-            "Executive air power comes first today. Expect helicopters over your wells.",
-            "Fast aviation charter today: gunships and airlifted crews before heavy armor.",
+            "Airborne acquisition: fast armor into an early air wing. Gunships will rule the sky.",
+            "Executive air power is on the budget today. Expect helicopters over your wells.",
+            "Combined aviation charter: early gunships and airlifted crews backing our tanks.",
     ]),
     ("bailiff_march", &[
             "Dispatching the bailiffs down the outer flank. Unsecured wells are forfeit.",

@@ -174,7 +174,7 @@ fn assist_and_build_structures(
             }
         } else if mem.pending_build_eng.is_none()
             && ((bkind == BuildingKind::Factory && obs.economy.credits >= 1720.0)
-                || (mem.playbook == super::plans::Playbook::Air && !mem.is_team_mode && bkind == BuildingKind::Helipad && obs.economy.credits >= 1140.0))
+                || (mem.playbook == super::plans::Playbook::Air && bkind == BuildingKind::Helipad && obs.economy.credits >= 1140.0))
         {
             let want_pre = if (bkind == BuildingKind::Factory && obs.economy.credits >= 1920.0)
                 || (bkind == BuildingKind::Helipad && obs.economy.credits >= 1260.0)

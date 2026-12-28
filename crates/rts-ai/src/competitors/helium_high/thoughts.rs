@@ -31,10 +31,10 @@ const SCRIPT: Script = &[
         ],
     ),
     (
-        "plan_oil_raids",
+        "plan_spearhead",
         &[
-            "Flight plan Oil Raids: no front line, just split packs on every derrick.",
-            "Launching Oil Raids—crews swarm the wells while flankers tear both sides.",
+            "Flight plan Spearhead: dual barracks blitz their flank on foot first.",
+            "Launching Spearhead—no waiting on steel, sweeping hard for their yard.",
         ],
     ),
     // Plan-specific key moments.
@@ -60,17 +60,17 @@ const SCRIPT: Script = &[
         ],
     ),
     (
-        "raids_derrick_push",
+        "spearhead_rush",
         &[
-            "Splitting crews left and right. Hit every well before they dig in.",
-            "No front line today—two raiding packs sweeping the outer oil fields.",
+            "First wave rolling wide. Going straight for enemy production pads.",
+            "Flanking march underway—rifles and bazookas knocking on their back door.",
         ],
     ),
     (
-        "raids_collapse",
+        "spearhead_all_in",
         &[
-            "Oil edge secured. Collapsing both raiding wings onto their yard now.",
-            "Converging both flanks—time to turn the derrick lead into a finish.",
+            "Full spearhead committed. Flooding the yard until the last pad drops.",
+            "Pressing every column onto production—steel closing right behind.",
         ],
     ),
     // Strategic mode shifts.
@@ -349,8 +349,8 @@ impl Mind {
                 (Playbook::Bastion, StrategicMode::Push | StrategicMode::AllIn) => {
                     Some("bastion_advance")
                 }
-                (Playbook::OilRaids, StrategicMode::Push) => Some("raids_derrick_push"),
-                (Playbook::OilRaids, StrategicMode::AllIn) => Some("raids_collapse"),
+                (Playbook::Spearhead, StrategicMode::Push) => Some("spearhead_rush"),
+                (Playbook::Spearhead, StrategicMode::AllIn) => Some("spearhead_all_in"),
                 (_, StrategicMode::Expand) => Some("mode_expand"),
                 (_, StrategicMode::Stage) => Some("mode_stage"),
                 (_, StrategicMode::Push) => Some("mode_push"),

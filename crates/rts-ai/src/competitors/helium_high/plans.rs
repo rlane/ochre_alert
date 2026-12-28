@@ -11,8 +11,8 @@ pub enum Playbook {
     IronLine,
     /// Mass Barracks, fortified Bazookas, Civilian garrisons, and early off-map Artillery.
     Bastion,
-    /// Barracks + mass Engineers/Infantry raid outer Derricks with two flanking packs; no front line.
-    OilRaids,
+    /// Early dual-Barracks flanking Infantry blitz onto enemy production, followed by siege Tanks.
+    Spearhead,
 }
 
 pub const PLANS: &[Plan] = &[
@@ -25,15 +25,15 @@ pub const PLANS: &[Plan] = &[
         summary: "Mass barracks, fortified bazookas, and early artillery break waves before pushing",
     },
     Plan {
-        name: "oil_raids",
-        summary: "Infantry core guards base while split flank packs raid oil derricks, then collapse",
+        name: "spearhead",
+        summary: "Dual-Barracks flanking infantry blitz straight onto enemy production, tanks follow",
     },
 ];
 
 impl Playbook {
     /// Converts a plan index (matching [`PLANS`]) into a [`Playbook`].
     pub fn from_index(plan: usize) -> Self {
-        [Self::IronLine, Self::Bastion, Self::OilRaids]
+        [Self::IronLine, Self::Bastion, Self::Spearhead]
             .get(plan)
             .copied()
             .unwrap_or_default()
@@ -44,12 +44,12 @@ impl Playbook {
         match self {
             Self::IronLine => "plan_iron_line",
             Self::Bastion => "plan_bastion",
-            Self::OilRaids => "plan_oil_raids",
+            Self::Spearhead => "plan_spearhead",
         }
     }
 }
 
-// --- Shared helpers for new plans (`Bastion`, `OilRaids`); `IronLine` does not call these. ---
+// --- Shared helpers for new plans (`Bastion`, `Spearhead`); `IronLine` does not call these. ---
 
 use rts_sim::types::{BuildingKind, PlayerCommand, UnitKind};
 
@@ -214,7 +214,7 @@ pub fn plan_basic_rallies(obs: &BotObservation<'_>, mem: &TacticalMemory, frac: 
     }
 }
 
-/// Shared Engineer micro for `AirCav` and `OilRaids` (retreat, build assist, Derricks, scrap).
+/// Shared Engineer micro for `Bastion` and `Spearhead` (retreat, build assist, Derricks, scrap).
 pub fn micro_plan_engineers(
     obs: &BotObservation<'_>,
     mem: &mut TacticalMemory,
@@ -346,6 +346,159 @@ pub fn micro_plan_engineers(
                     reclaim_radius: 52.0,
                 },
             );
+        }
+    }
+}
+
+/// Shared Tank micro for `Bastion` and `SkyLance`: dock, reverse, focus fire, push production.
+pub fn micro_plan_tanks(
+    obs: &BotObservation<'_>,
+    mem: &mut TacticalMemory,
+    field: &super::field::InfluenceField,
+    params: &super::genes::Params,
+    screen_offset: f32,
+    wait_on_tanks: bool,
+    queue: &mut CmdQueue,
+) {
+    use super::defense::{defense_anchor, pick_production_target};
+    use super::field::{assign_no_overkill_targets, dir_norm};
+    use super::intel::{army_centroid, nearest_enemy_combat};
+    use super::memory::{StrategicMode, TankRole};
+
+    let tanks: Vec<_> = obs
+        .my_units
+        .iter()
+        .filter(|u| u.kind == UnitKind::Tank && !u.is_docked())
+        .copied()
+        .collect();
+    if tanks.is_empty() {
+        return;
+    }
+    let has_fac = obs.my_buildings.iter().any(|b| b.kind == BuildingKind::Factory && b.is_complete());
+    let home = mem.home(obs);
+    let enemy = mem.enemy_anchor(obs);
+    let mut engaged = Vec::new();
+    let mut line = Vec::new();
+
+    for t in tanks {
+        if mem.docking_tanks.contains_key(&t.id) {
+            continue;
+        }
+        let hp = t.hp / t.max_hp.max(1.0);
+        if has_fac && hp < params.tank_dock_hp && mem.ready(t.id, obs.tick, 40) {
+            queue.push_sub(
+                CommandPriority::CriticalSurvival,
+                18,
+                CmdEffect::TankDock(t.id),
+                PlayerCommand::RepairAtBuilding { player_id: obs.player_id, unit_ids: vec![t.id], building_id: 0, shift_queue: false },
+            );
+            continue;
+        }
+        if hp < params.tank_reverse_hp && mem.ready(t.id, obs.tick, 44) && try_reverse_tank(obs, mem, field, &t, queue) {
+            continue;
+        }
+        if nearest_enemy_combat(obs, t.x, t.z, 48.0).is_some() {
+            engaged.push(t);
+        } else {
+            line.push(t.id);
+        }
+    }
+
+    if !engaged.is_empty() && obs.tick.saturating_sub(mem.last_focus_tick) >= 36 {
+        for (tid, vids) in assign_no_overkill_targets(obs, &engaged, true, 48.0) {
+            queue.push_sub(
+                CommandPriority::TacticalMicro,
+                50,
+                CmdEffect::TankFocus(vids.clone()),
+                PlayerCommand::AttackEntity { player_id: obs.player_id, unit_ids: vids, target_id: tid, shift_queue: false },
+            );
+        }
+    }
+    if line.is_empty() || obs.tick.saturating_sub(mem.last_tank_group_tick) < 58 {
+        return;
+    }
+    if matches!(mem.mode, StrategicMode::Push | StrategicMode::AllIn) {
+        if let Some((bid, bx, bz)) = pick_production_target(obs, mem, home, mem.seen_enemy_heli) {
+            let safe_direct = bid != 0
+                && engaged.is_empty()
+                && (!wait_on_tanks || obs.enemy_units.iter().all(|e| e.kind != UnitKind::Tank || (e.x - bx).hypot(e.z - bz) > 55.0));
+            if safe_direct {
+                queue.push_sub(
+                    CommandPriority::ArmyMovement,
+                    104,
+                    CmdEffect::TankGroupMove(line.clone(), Some(TankRole::MainLine)),
+                    PlayerCommand::AttackEntity { player_id: obs.player_id, unit_ids: line, target_id: bid, shift_queue: false },
+                );
+                return;
+            }
+            let (dx, dz) = obs.find_nearest_fair_passable(UnitKind::Tank, bx, bz, 10);
+            let (fx, fz) = field.threat_facing_from(dx, dz, 64.0).unwrap_or_else(|| dir_norm(dx, dz, bx, bz));
+            queue.push_sub(
+                CommandPriority::ArmyMovement,
+                104,
+                CmdEffect::TankGroupMove(line.clone(), Some(TankRole::MainLine)),
+                PlayerCommand::FormationMove { player_id: obs.player_id, unit_ids: line, center_x: dx, center_z: dz, facing_rad: fz.atan2(fx), spacing: 5.0, shift_queue: false },
+            );
+            return;
+        }
+    }
+    let dest = if mem.mode == StrategicMode::Defend {
+        defense_anchor(obs, mem)
+    } else if let Some((icx, icz)) = army_centroid(obs, Some(UnitKind::Infantry)) {
+        let d = dir_norm(icx, icz, home.0, home.1);
+        (icx + d.0 * screen_offset, icz + d.1 * screen_offset)
+    } else {
+        safe_staging_point(obs, home, enemy, 0.30)
+    };
+    let (dx, dz) = obs.find_nearest_fair_passable(UnitKind::Tank, dest.0, dest.1, 10);
+    let (fx, fz) = field.threat_facing_from(dx, dz, 64.0).unwrap_or_else(|| dir_norm(dx, dz, enemy.0, enemy.1));
+    queue.push_sub(
+        CommandPriority::ArmyMovement,
+        105,
+        CmdEffect::TankGroupMove(line.clone(), Some(TankRole::MainLine)),
+        PlayerCommand::FormationMove { player_id: obs.player_id, unit_ids: line, center_x: dx, center_z: dz, facing_rad: fz.atan2(fx), spacing: 5.0, shift_queue: false },
+    );
+}
+
+/// Shared `Visible`-only Artillery, Smoke screen, and 2v2 `MapPing` helper for plans.
+#[allow(clippy::too_many_arguments)]
+pub fn plan_basic_support(
+    obs: &BotObservation<'_>,
+    mem: &TacticalMemory,
+    saving_for: f32,
+    allow_arty: bool,
+    arty_min_val: f32,
+    ping_kind: Option<UnitKind>,
+    queue: &mut CmdQueue,
+) {
+    use rts_sim::types::{FowState, MapPingKind};
+    use super::defense::visible_artillery_target;
+    use super::intel::{army_centroid, nearest_enemy_combat};
+    use super::memory::StrategicMode;
+
+    let arty_budget = if (saving_for - 850.0).abs() < 1.0 { obs.economy.credits } else { (obs.economy.credits - saving_for).max(0.0) };
+    if allow_arty && obs.economy.artillery_cooldown_sec <= 0.01 && arty_budget >= 850.0 {
+        if let Some((ax, az, _)) = visible_artillery_target(obs, arty_min_val, 11.5) {
+            queue.push_sub(CommandPriority::TacticalMicro, 38, CmdEffect::ArtillerySent, PlayerCommand::ArtilleryCall { player_id: obs.player_id, x: ax, z: az });
+            return;
+        }
+    }
+    let free_cr = (obs.economy.credits - saving_for).max(0.0);
+    if obs.economy.smoke_cooldown_sec <= 0.01 && free_cr >= 550.0 && matches!(mem.mode, StrategicMode::Push | StrategicMode::AllIn) {
+        if let Some((icx, icz)) = army_centroid(obs, Some(UnitKind::Infantry)) {
+            if let Some((e, d)) = nearest_enemy_combat(obs, icx, icz, 50.0) {
+                if d > 18.0 && e.kind == UnitKind::Tank {
+                    let (sx, sz) = (icx + (e.x - icx) * 0.45, icz + (e.z - icz) * 0.45);
+                    if obs.fow_at(sx, sz) == FowState::Visible {
+                        queue.push_sub(CommandPriority::TacticalMicro, 42, CmdEffect::None, PlayerCommand::SmokeCall { player_id: obs.player_id, x: sx, z: sz });
+                    }
+                }
+            }
+        }
+    }
+    if !obs.ally_units.is_empty() && obs.tick.saturating_sub(mem.last_ping_tick) >= 240 {
+        if let Some((cx, cz)) = army_centroid(obs, ping_kind) {
+            queue.push_sub(CommandPriority::Housekeeping, 225, CmdEffect::PingSent(0), PlayerCommand::MapPing { player_id: obs.player_id, kind: MapPingKind::Attack, x: cx, z: cz });
         }
     }
 }

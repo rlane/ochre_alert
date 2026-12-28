@@ -15,6 +15,9 @@ const LAUNCH_POWER: f32 = 16.0;
 /// A broken rush is a reason to strike until this tick; later the rival has an army again.
 const STRIKE_BACK: u32 = 9600;
 
+/// From this tick on a lost battle costs no more than running out of time: attack at even odds, and stay.
+const LAST_CALL: u32 = 21000;
+
 /// Enemy fighters stand next to our production.
 pub fn base_raided(obs: &BotObservation<'_>) -> bool {
     enemy_fighters(obs).any(|e| production(&obs.my_buildings).any(|b| within(e, b, 40.0)))
@@ -138,7 +141,8 @@ impl TacticalMemory {
         // Walking away hands over the wreck field and takes free hits, so only a clear
         // disadvantage justifies it; hold a little longer over salvage or close to home.
         let piles = obs.visible_scrap.iter().filter(|s| within(s, center, 20.0));
-        let mut tolerance = self.params.retreat_ratio;
+        let last_call = obs.tick >= LAST_CALL;
+        let mut tolerance = self.params.retreat_ratio + if last_call { 0.5 } else { 0.0 };
         if piles.map(|s| s.credit_value as f32).sum::<f32>() >= 300.0 {
             tolerance += 0.1;
         }
@@ -148,7 +152,7 @@ impl TacticalMemory {
         let outgunned = local_enemy > local_mine * tolerance + 1.0;
         let remaining = f.wave_power + f.reserve_power * 0.5 + f.ally_power;
         // `need` carries launch margins: trading evenly with the enemy army is no reason to leave.
-        let depleted = remaining < need * self.params.give_up && remaining < self.enemy_army_prior(obs) * 0.9;
+        let depleted = !last_call && remaining < need * self.params.give_up && remaining < self.enemy_army_prior(obs) * 0.9;
         if !outgunned && !depleted {
             return false;
         }
@@ -214,6 +218,9 @@ impl TacticalMemory {
         let (joint_share, press_margin) =
             if has_team(obs) { (0.95, self.params.press_margin) } else { (0.8, 1.3) };
         (tanks >= launch_tanks && total >= need)
+            || (obs.tick >= LAST_CALL
+                && tanks >= 3
+                && total >= self.enemy_power_est(obs.tick).max(self.enemy_army_prior(obs) * 0.85))
             // Half an army loses alone: at even strength already, follow a teammate who has left.
             || (ally_attacks(obs, 240)
                 && tanks >= 2

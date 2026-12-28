@@ -17,15 +17,27 @@
 - `siting.rs` — build placement; `engineers.rs` — Engineer jobs (all plans)
 - `thoughts.rs` — spoken lines; `Mind::follow` gives the plan away
 
+## Round 31: `line` finishes the match
+Timeouts now score at most 0.25. A strike from `GREAT_STRIKE_TICK` (900 s), on a spent wave or
+against gunships takes ALL rifles but `HOME_GUARD`, lays smoke, fights on until 70% of its Tanks
+are gone, is re-launched at 12 Tanks, and is reinforced in packets (3x `reinforce_power`).
+Gunships: 30+ rifles (plus the guard) march with no Tanks. A/B `line` 1v1, 16 games per opponent: siege/rush/gunship
+16.8 -> 21.1 (timeouts 22 -> 17); carbon/helium/neon/prev1 36.0 -> 40.7 (timeouts 32 -> 20).
+
+| Tried and rejected in R31 | |
+| :--- | :--- |
+| Strike when "our army is bigger" (from 14 Tanks) or after a broken attack | rush 50 -> 12%: hidden armor, the estimate reads 0 |
+| Great strike at 650 s | league set 36 -> 30%, neon 38 -> 12% (timeouts 32 -> 15) |
+
+Open: `line` still 0% vs `siege` (artillery on its parked Tanks) and ~6% vs `exp:gunship`.
+
 ## Round 30: `line` against gunships and unseen guns; `storm` is now the worst
 `line`: early Helicopter pair (`intel.gunships`) -> 3 Barracks, 44 rifles in three ranks, Bazookas
 march with the strike; line steps back when shelled; strike keeps going on losses to unseen guns
 until half are gone. A/B 1v1 `line` (16 games each): siege 33 -> 30, rush 52 -> 51, gunship 8 -> 10,
 all within noise. **No real gain.** Strike still starts at 900 s (or 14 watched Tank kills).
 
-**Open, urgent:** `final-check` FAILED: `storm` 9.5% vs prev1 + opus_med (`line` 31.6, `thicket`
-56.2), needs 21.6. `storm` code is unchanged this round: the new champion beats it. Untested idea:
-mob 13 -> 20 (`Army::new`), or a 2nd Barracks before the Factory.
+R30 `final-check` failed on `storm` (the new champion beat it); idea: mob 13 -> 20 (`Army::new`).
 
 | Tried and rejected this round | |
 | :--- | :--- |

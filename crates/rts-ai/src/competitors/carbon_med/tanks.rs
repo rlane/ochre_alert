@@ -197,9 +197,13 @@ fn try_tank_fire_or_siege(ctx: &TankCtx<'_>, mem: &TacticalMemory, tank: &Observ
     let obs = ctx.obs;
     let my_cr = cannon_range_at(obs, tank.x, tank.z) - 0.4;
     let enemy_tank_near = obs.enemy_units.iter().any(|e| e.kind == UnitKind::Tank && dist_sq(tank.x, tank.z, e.x, e.z) < (my_cr + 0.2).powi(2));
-    if mem.recent_shell_shooters.is_empty()
-        && ((ctx.team_tanks.len() >= 7 && ctx.team_tanks.len() >= ctx.vis_enemy_tanks_all * 2 + 2)
-            || (ctx.team_tanks.len() >= 4 && ctx.vis_enemy_tanks_all == 0 && !enemy_tank_near))
+    let wounded_prod_finish = ctx.team_tanks.len() >= ctx.vis_enemy_tanks_all + 2
+        && obs.enemy_buildings.iter().any(|b| b.kind.is_production() && b.hp < b.max_hp * 0.72 && obs.fow_at(b.x, b.z) == FowState::Visible && dist_sq(tank.x, tank.z, b.x, b.z) <= (my_cr - 0.4).powi(2));
+    let closeout_bldg_lock = mem.closeout_push && ctx.team_tanks.len() >= ctx.vis_enemy_tanks_all + 3 && mem.recent_shell_shooters.len() <= 2;
+    if wounded_prod_finish || closeout_bldg_lock
+        || (mem.recent_shell_shooters.is_empty()
+            && ((ctx.team_tanks.len() >= 7 && ctx.team_tanks.len() >= ctx.vis_enemy_tanks_all * 2 + 2)
+                || (ctx.team_tanks.len() >= 4 && ctx.vis_enemy_tanks_all == 0 && !enemy_tank_near)))
     {
         if let Some(fb) = obs.enemy_buildings.iter().filter(|b| b.kind.is_production() && obs.fow_at(b.x, b.z) == FowState::Visible && dist_sq(tank.x, tank.z, b.x, b.z) <= (my_cr - 0.4).powi(2))
             .min_by(|a, b| {

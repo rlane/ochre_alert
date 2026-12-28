@@ -119,6 +119,10 @@ pub struct TacticalMemory {
     pub camp_mark: Option<(f32, f32)>,
     /// Last tick with a parked enemy army in view of nobody but our lookouts.
     pub siege_seen: Option<u32>,
+    /// Last tick with a crowd of standing or dug-in enemy soldiers in view.
+    pub nest_seen: Option<u32>,
+    /// Where and when we last called for artillery.
+    pub barrage: Option<((f32, f32), u32)>,
     /// Helicopters on their way to or on a Helipad.
     pub reloading_helis: BTreeSet<u32>,
     /// Every Helicopter we ever had.
@@ -347,14 +351,17 @@ impl TacticalMemory {
         let near_us = |s: &SeenEnemy, r: f32| {
             friends(obs).any(|u| u.kind != UnitKind::Engineer && within(u, s, r))
         };
+        // Our shells land 8 seconds after the call, mostly far from our troops.
+        let barrage = self.barrage.filter(|b| (150..340).contains(&now.saturating_sub(b.1)));
+        let shelled = |s: &SeenEnemy| barrage.is_some_and(|b| within(s, b.0, 18.0));
         let killed: Vec<(u32, f32)> = self
             .enemy_seen
             .iter()
             .filter(|(_, s)| s.tick != now && now.saturating_sub(s.tick) <= 24)
             .filter(|(_, s)| match s.kind {
                 UnitKind::Engineer => false,
-                UnitKind::Infantry => visible(s.x, s.z) && around(s) == 4 && near_us(s, 26.0),
-                _ => near_us(s, 56.0) && (s.hp < 110.0 || (visible(s.x, s.z) && around(s) >= 3)),
+                UnitKind::Infantry => visible(s.x, s.z) && around(s) == 4 && (near_us(s, 26.0) || shelled(s)),
+                _ => (near_us(s, 56.0) || shelled(s)) && (s.hp < 110.0 || (visible(s.x, s.z) && around(s) >= 3)),
             })
             .map(|(id, s)| (*id, unit_power(s.kind)))
             .collect();

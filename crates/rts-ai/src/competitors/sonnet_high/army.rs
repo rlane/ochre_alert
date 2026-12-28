@@ -33,8 +33,15 @@ const GREAT_STRIKE_TICK: u32 = 18_000;
 const GREAT_STRIKE_TANKS: usize = 18;
 /// Enemy Tanks we must have watched die before attacking on our own initiative (both modes).
 const PRESS_KILLS: usize = 14;
-/// Against gunships: Infantry that stay at home when a strike marches.
+/// Infantry that stay at home when everything else marches.
 const HOME_GUARD: usize = 6;
+/// The finisher: tanks that start another strike in a long war, and its lead over what is in sight.
+const FINISH_TANKS: usize = 12;
+const BROKEN_LEAD: f32 = 1.3;
+/// Against gunships Bazookas in these numbers march without waiting for armor.
+const FLAK_WAVE: usize = 30;
+/// A finishing strike presses on until this share of its Tanks is gone and they are strong.
+const FINISH_LOSS: f32 = 0.7;
 /// `WaveCall` reason for calling a strike off to save the base.
 pub const BASE_RECALL: &str = "base cannot hold alone";
 
@@ -53,6 +60,8 @@ pub struct Army {
     pub(super) regroup_until: u32,
     /// Every Tank sent on the current strike, the dead included.
     pub(super) committed: BTreeSet<u32>,
+    /// Whether the strike out now is a finishing one.
+    pub(super) finishing: bool,
     /// Tanks sent to a Factory for repair.
     pub(super) healing: BTreeSet<u32>,
     pub(super) last_strike_call: u32,
@@ -119,6 +128,7 @@ impl Army {
             regroup_until: 0,
             committed: BTreeSet::new(),
             healing: BTreeSet::new(),
+            finishing: false,
             last_strike_call: 0,
             last_ping: 0,
             wave_call: WaveCall::default(),
@@ -230,6 +240,9 @@ impl Army {
             } else {
                 (tx, tz)
             };
+            if self.finishing {
+                self.screen_smoke(obs, orders, (cx, cz));
+            }
             self.march_out(obs, intel, orders, &strikers, goal);
         }
         self.artillery(obs, orders);
@@ -367,11 +380,14 @@ impl Army {
             // A teammate is attacking: two smaller groups together beat one group alone.
             let join = ally_call(obs).is_some()
                 && tanks >= min_tanks.saturating_sub(JOIN_DISCOUNT).max(2);
+            let foot = reserve.iter().filter(|u| u.kind == UnitKind::Infantry).count();
+            let finish = self.finish_reason(obs, intel, tanks, foot, ready);
             if obs.tick >= self.regroup_until
                 && !intel.rush
                 && threat < POKE
                 && (join
                     || press
+                    || finish.is_some()
                     // A long war ends with the whole tank park rolling out.
                     || (obs.tick >= GREAT_STRIKE_TICK && tanks >= GREAT_STRIKE_TANKS)
                     // Alone, a count of our own Tanks says nothing about theirs: wait for `press`.
@@ -380,18 +396,19 @@ impl Army {
                             || tanks >= self.params.strike_min_tanks + 2
                             || (near_cap && ready >= 8.0))))
             {
-                // Against gunships the Bazookas march too, all but a small home guard.
-                let foot = reserve.iter().filter(|u| u.kind == UnitKind::Infantry).count();
-                let march = if intel.gunships {
-                    foot.saturating_sub(HOME_GUARD).max(self.params.strike_infantry)
+                // A late strike goes for the kill: the Bazookas march too, all but a small guard.
+                self.finishing = intel.gunships || press || obs.tick >= GREAT_STRIKE_TICK;
+                let march = if self.finishing {
+                    foot.saturating_sub(HOME_GUARD)
                 } else {
                     self.params.strike_infantry
                 };
                 self.enlist(&reserve, 0, march);
-                let reason = match (join, near_cap) {
+                let reason = match (join, finish) {
                     (true, _) => "joining ally push",
                     _ if press => "their wave is spent",
-                    (_, true) => "near supply cap",
+                    (_, Some(why)) => why,
+                    _ if near_cap => "near supply cap",
                     _ => "wave ready",
                 };
                 self.wave_call = WaveCall { reason, ours: ready, against: Some(needed) };
@@ -399,6 +416,8 @@ impl Army {
             return;
         }
 
+        // A finishing strike is fed in packets worth something, not one Tank at a time.
+        let packet = if self.finishing { 3.0 } else { 1.0 };
         // Break off a losing fight instead of feeding it.
         let main = core(&strikers);
         let (cx, cz) = centroid(&main);
@@ -412,8 +431,10 @@ impl Army {
         let local_own = power(&main) + allied;
         let local_enemy = intel.enemy_strength_near(obs, cx, cz, 30.0);
         let (hx, hz) = intel.home();
-        let outgunned =
-            !near_cap && local_enemy >= 6.0 && local_enemy > local_own * self.params.retreat_ratio;
+        let margin = if self.finishing { 1.3 } else { 1.0 };
+        let outgunned = !near_cap
+            && local_enemy >= 6.0
+            && local_enemy > local_own * self.params.retreat_ratio * margin;
         // Guns out-range sight, so losses show a failed attack before the enemy does.
         let lost = self
             .committed
@@ -422,8 +443,11 @@ impl Army {
             .count();
         // Losses with nothing much in view are no reason to turn around until half are gone.
         let share = lost as f32 / self.committed.len().max(1) as f32;
-        let bled = share > 0.55
-            || (share > self.params.abort_loss && local_enemy > local_own * 0.35);
+        let bled = if self.finishing {
+            share > FINISH_LOSS && local_enemy > local_own * 0.5
+        } else {
+            share > 0.55 || (share > self.params.abort_loss && local_enemy > local_own * 0.35)
+        };
         if (outgunned || bled) && dist(cx, cz, hx, hz) > 60.0 {
             self.strike.clear();
             self.regroup_until = obs.tick + REGROUP_TICKS;
@@ -431,10 +455,33 @@ impl Army {
             self.wave_call = WaveCall { reason, ours: local_own, against: Some(local_enemy) };
         } else if power(&strikers) < 5.0 {
             self.strike.clear();
-        } else if power(&reserve) >= self.params.reinforce_power && threat < POKE {
-            let foot = strikers.iter().filter(|u| u.kind == UnitKind::Infantry).count();
-            self.enlist(&reserve, foot, self.params.strike_infantry);
+        } else if power(&reserve) >= self.params.reinforce_power * packet && threat < POKE {
+            let (foot, march) = if self.finishing {
+                (0, reserve.iter().filter(|u| u.kind == UnitKind::Infantry).count().saturating_sub(HOME_GUARD))
+            } else {
+                let out = strikers.iter().filter(|u| u.kind == UnitKind::Infantry).count();
+                (out, self.params.strike_infantry)
+            };
+            self.enlist(&reserve, foot, march);
         }
+    }
+
+    /// Why the great strike should start now: their attack has broken, or our army is far bigger.
+    fn finish_reason(
+        &self,
+        obs: &BotObservation<'_>,
+        intel: &Intel,
+        tanks: usize,
+        foot: usize,
+        ready: f32,
+    ) -> Option<&'static str> {
+        let theirs = intel.enemy_strength();
+        if intel.gunships && foot >= FLAK_WAVE + HOME_GUARD && ready >= theirs * BROKEN_LEAD {
+            return Some("bazookas to their nest");
+        }
+        // Late in a long war, finish it: go again as soon as a new tank park stands ready.
+        (obs.tick >= GREAT_STRIKE_TICK && tanks >= FINISH_TANKS && ready >= theirs * BROKEN_LEAD)
+            .then_some("time to end it")
     }
 
     /// Where the strike force is heading: visible buildings, remembered bases, then the mirror.

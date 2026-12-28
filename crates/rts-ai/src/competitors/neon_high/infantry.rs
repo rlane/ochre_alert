@@ -117,7 +117,7 @@ pub fn micro_infantry(
             busy_def = micro_opening_base_defense(obs, mem, &def_pool, threat, full_recall, cmds);
             if full_recall && my_tanks.is_empty() { return; }
         }
-        let recon_cutoff = if mem.playbook == super::plans::Playbook::Air && !mem.is_team_mode { 3600 } else { 2800 };
+        let recon_cutoff = if mem.playbook == super::plans::Playbook::Air { 3600 } else { 2800 };
         if my_tanks.is_empty() && tick < recon_cutoff {
             let mut recon: Vec<&ObservedUnit> = all_inf.iter().copied().filter(|u| !busy_def.contains(&u.id)).collect();
             recon.sort_by_key(|u| u.id);
@@ -186,7 +186,7 @@ pub fn micro_infantry(
     }
 }
 
-/// Opening 3-sector unexplored recon sweep to uncover all friendly-half Oil Derricks quickly.
+/// Opening recon (first 2 scouts) + dug-in home defense squad (3rd+ soldiers stay together at base!).
 fn micro_opening_recon(
     obs: &BotObservation<'_>,
     mem: &mut Memory,
@@ -194,15 +194,17 @@ fn micro_opening_recon(
     cmds: &mut CmdList,
 ) {
     let (tick, pid, home, enemy) = (obs.tick, obs.player_id, mem.home_pt(obs), mem.enemy_base_guess);
-    let air_home_guard = mem.playbook == super::plans::Playbook::Air && !mem.is_team_mode;
     let (mut hold_fire_batch, mut hf_off, mut guard_move, mut guard_fort) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
-    let guard_pt = obs.find_nearest_fair_passable(UnitKind::Infantry, step_toward(home, enemy, 13.0).0, step_toward(home, enemy, 13.0).1, 6);
+    let anchor = obs.my_buildings.iter().filter(|b| b.kind.is_production())
+        .min_by(|a, b| dist_sq(a.x, a.z, enemy.0, enemy.1).total_cmp(&dist_sq(b.x, b.z, enemy.0, enemy.1)))
+        .map_or(home, |b| (b.x, b.z));
+    let guard_pt = obs.find_nearest_fair_passable(UnitKind::Infantry, step_toward(anchor, enemy, 12.0).0, step_toward(anchor, enemy, 12.0).1, 6);
     for (idx, inf) in all_inf.iter().enumerate() {
-        if air_home_guard && idx >= 2 {
+        if idx >= 2 {
             if inf.is_hold_fire() && mem.can_order(inf.id, tick, 30) { hf_off.push(inf.id); }
             if inf.is_garrisoned() { continue; }
             let is_dug = inf.is_fortified() || inf.is_fortifying();
-            if dist_sq(inf.x, inf.z, guard_pt.0, guard_pt.1) > 13.0 * 13.0 {
+            if dist_sq(inf.x, inf.z, guard_pt.0, guard_pt.1) > 12.0 * 12.0 {
                 if !inf.is_moving() && mem.can_order(inf.id, tick, 36) { guard_move.push(inf.id); }
             } else if !is_dug && !inf.is_moving() && mem.can_order(inf.id, tick, 30) {
                 guard_fort.push(inf.id);

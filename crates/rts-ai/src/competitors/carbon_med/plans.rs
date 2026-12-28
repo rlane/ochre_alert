@@ -10,7 +10,7 @@ pub enum Playbook {
     Ledger,
     /// Foreclosure protocol: early flank raiders and the very first Tanks hunt Derricks and Engineers.
     Foreclose,
-    /// Airborne acquisition: Helipad before Factory, gunship raids and airlifted Derrick crews.
+    /// Airborne acquisition: fast Factory into early Helipads, gunship raids and airlifted Derrick crews.
     Skybaron,
 }
 
@@ -25,7 +25,7 @@ pub const PLANS: &[Plan] = &[
     },
     Plan {
         name: "skybaron",
-        summary: "Helipad before Factory: gunship packs and airlifted crews claim the field from above",
+        summary: "Fast Factory into early Helipads: gunship packs and airlifted crews strike with armor",
     },
 ];
 
