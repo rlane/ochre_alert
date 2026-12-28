@@ -70,7 +70,7 @@ impl BotDifficulty {
 /// The round of `ai_arena/tournaments` that the order of [`BotProfile::ALL`], the ratings and the
 /// taglines are based on. A test fails when there is a newer round: read its report, then update all
 /// of them (`docs/WORKER_PLAYBOOK.md`, section 4).
-pub const TOURNAMENT_ROUND: u32 = 29;
+pub const TOURNAMENT_ROUND: u32 = 30;
 
 /// An AI that players can choose, offline (`rts-wasm`) and on a server (`rts-server`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, serde::Serialize, serde::Deserialize)]
@@ -149,10 +149,10 @@ impl BotProfile {
     fn style(self) -> &'static str {
         match self {
             Self::OpusMed => "Best in 1v1, Second in 2v2 · Fewest Losses",
-            Self::NeonHigh => "Best in 2v2, Third in 1v1 · Fewest Units Lost",
-            Self::SonnetHigh => "Second in 1v1, Fifth in 2v2 · Most Derricks",
-            Self::CarbonMed => "Fourth in 1v1, Third in 2v2 · Top Oil Income",
-            Self::HeliumHigh => "Fifth in 1v1, Fourth in 2v2 · Late Factory",
+            Self::NeonHigh => "Best in 2v2, Third in 1v1 · Fastest Factory",
+            Self::SonnetHigh => "Second in 1v1, Fourth in 2v2 · Most Derricks",
+            Self::CarbonMed => "Third in 2v2, Fourth in 1v1 · High Oil Income",
+            Self::HeliumHigh => "Fifth in 1v1 and 2v2 · Late Factory, Low Oil",
         }
     }
 
@@ -165,11 +165,11 @@ impl BotProfile {
     /// Mean of the 1v1 and 2v2 ratings of [`TOURNAMENT_ROUND`].
     pub fn elo(self) -> u32 {
         match self {
-            Self::OpusMed => 1982,
-            Self::NeonHigh => 1885,
-            Self::SonnetHigh => 1870,
-            Self::CarbonMed => 1853,
-            Self::HeliumHigh => 1786,
+            Self::OpusMed => 1856,
+            Self::NeonHigh => 1812,
+            Self::SonnetHigh => 1797,
+            Self::CarbonMed => 1772,
+            Self::HeliumHigh => 1622,
         }
     }
 
