@@ -527,14 +527,7 @@ fn units_cancel_attack_entity_on_civilian_building_once_occupants_die() {
     for attacker_kind in [UnitKind::Tank, UnitKind::Infantry, UnitKind::Helicopter] {
         let (mut w, civ) = big_building_arena(BuildingKind::CivilianBlock);
         let occupants = fill_building(&mut w, civ, 1);
-        let attacker = w.spawn_match_unit(
-            attacker_kind,
-            1,
-            1,
-            136.0,
-            120.0,
-            std::f32::consts::PI,
-        );
+        let attacker = w.spawn_match_unit(attacker_kind, 1, 1, 136.0, 120.0, std::f32::consts::PI);
         // Ensure attacker has live vision and steady footing (for Infantry bazooka).
         let ai = w.units.index_of(attacker).unwrap();
         w.units.stationary_sec[ai] = 5.0;

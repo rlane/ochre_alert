@@ -1049,7 +1049,10 @@ fn units_run_continuously_through_intermediate_move_and_formation_waypoints() {
             transitioned = true;
         }
     }
-    assert!(transitioned, "Infantry should pass waypoint 1 and move to waypoint 2");
+    assert!(
+        transitioned,
+        "Infantry should pass waypoint 1 and move to waypoint 2"
+    );
     assert!(
         min_speed_during_transition >= full_speed * 0.90,
         "Infantry should not slow down at intermediate Move waypoint (min_speed={min_speed_during_transition:.2}, full={full_speed:.2})"
@@ -1106,7 +1109,10 @@ fn units_run_continuously_through_intermediate_move_and_formation_waypoints() {
                 min_spd = min_spd.min(wf.units.vel_x[ui].hypot(wf.units.vel_z[ui]));
             }
         }
-        assert!(saw_near_wp1, "{kind:?} should pass near intermediate formation waypoint");
+        assert!(
+            saw_near_wp1,
+            "{kind:?} should pass near intermediate formation waypoint"
+        );
         assert!(
             min_spd >= expected_speed * 0.90,
             "{kind:?} must not brake/stop at intermediate FormationSlot (min_spd={min_spd:.2}, full={expected_speed:.2})"

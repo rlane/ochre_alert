@@ -586,7 +586,10 @@ fn lost_friendly_occupied_building_in_fow_shows_unoccupied_without_leaking_new_o
     for _ in 0..25 {
         w.step();
     }
-    assert_eq!(w.buildings.garrison_count[w.buildings.index_of(civ).unwrap()], 1);
+    assert_eq!(
+        w.buildings.garrison_count[w.buildings.index_of(civ).unwrap()],
+        1
+    );
     assert_eq!(w.fow.state_at(0, 128.0, 128.0), FowState::Shroud);
     assert_eq!(
         read_civ(&w),

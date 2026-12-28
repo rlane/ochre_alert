@@ -188,8 +188,7 @@ impl World {
                 };
                 let dx = x - self.units.pos_x[i];
                 let dz = z - self.units.pos_z[i];
-                if dx * dx + dz * dz
-                    <= INTERMEDIATE_WAYPOINT_RADIUS * INTERMEDIATE_WAYPOINT_RADIUS
+                if dx * dx + dz * dz <= INTERMEDIATE_WAYPOINT_RADIUS * INTERMEDIATE_WAYPOINT_RADIUS
                 {
                     self.units.order_queue[i].pop_front();
                     self.units.stuck_ticks[i] = 0;
