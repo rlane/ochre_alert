@@ -167,10 +167,10 @@ phase_collect() {
     wt="${WT[$bot]}"; folder="crates/rts-ai/src/competitors/$bot"
     [ -d "$wt" ] || { echo "WARN: no worktree for $bot; keeping old code"; continue; }
     # First let the worker finish by itself: edits that were cut off may be untested
-    if [ "$(git -C "$wt" rev-parse HEAD)" = "$PREP_HEAD" ]; then
-      echo "NUDGE: $bot has no commit; resuming once"
+    if [ "$(git -C "$wt" rev-parse HEAD)" = "$PREP_HEAD" ] || [ -n "$(git -C "$wt" status --porcelain -- "$folder")" ]; then
+      echo "NUDGE: $bot has no commit or uncommitted edits; resuming once"
       STUB_WORKTREE="$wt" ARENA_ROUND="$ROUND" ARENA_PREP_HEAD="$PREP_HEAD" timeout 20m scripts/${LAUNCHER[$bot]} resume "$bot" \
-        "You have not committed yet, and your time is up. Do not start new experiments. Within 15 minutes: run test (0 warnings) and your free final-check if you still have it, revert whatever made the bot worse, update NOTES.md, then git commit your work inside your worktree and reply with the commit hash." \
+        "You have uncommitted work or no commit yet, and your time is up. Do not start new experiments. Within 15 minutes: run test (0 warnings) and your free final-check if you still have it, revert whatever made the bot worse, update NOTES.md, then git commit your work inside your worktree and reply with the commit hash." \
         > "$RDIR/${bot}.nudge.log" 2>&1 < /dev/null &
       nudge_pid=$!; echo "$nudge_pid" > "$RDIR/${bot}.nudge.pid"
       watch_workers "$bot=$RDIR/${bot}.nudge.pid"
