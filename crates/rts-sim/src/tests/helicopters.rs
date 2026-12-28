@@ -137,40 +137,40 @@ fn helicopter_rotates_to_target_enforces_rocket_5pct_and_gun_25pct_cones_and_str
         "Rockets should only launch once nose aligned within ±9° (err={err:.3} rad)"
     );
 
-    // 2. Compare forward flight distance vs sideways strafe distance while locked onto target
+    // 2. Compare forward flight distance vs short sideways strafe (<= reverse_max_dist) while locked onto target
     let mut w_fwd = World::new_match(MatchConfig::on_proving_ground(2));
     let h_fwd = w_fwd.spawn_match_unit(UnitKind::Helicopter, 0, 0, 120.0, 120.0, 0.0);
     w_fwd.apply_player_command(PlayerCommand::Move {
         player_id: 0,
         unit_ids: vec![h_fwd],
-        x: 160.0,
+        x: 131.0,
         z: 120.0,
         shift_queue: false,
     });
-    for _ in 0..40 {
+    for _ in 0..16 {
         w_fwd.step();
     }
     let fwd_dist = w_fwd.units.pos_x[w_fwd.units.index_of(h_fwd).unwrap()] - 120.0;
 
     let mut w_strafe = World::new_match(MatchConfig::on_proving_ground(2));
     let h_str = w_strafe.spawn_match_unit(UnitKind::Helicopter, 0, 0, 120.0, 120.0, 0.0);
-    // Enemy directly East keeps nose locked East (0 rad) while helicopter strafes South (+Z)
+    // Enemy directly East keeps nose locked East (0 rad) while helicopter strafes 11 tiles South (<= 12t)
     let _lock_target = w_strafe.spawn_match_unit(UnitKind::Tank, 1, 1, 136.0, 120.0, PI);
     w_strafe.apply_player_command(PlayerCommand::Move {
         player_id: 0,
         unit_ids: vec![h_str],
         x: 120.0,
-        z: 160.0,
+        z: 131.0,
         shift_queue: false,
     });
-    for _ in 0..40 {
+    for _ in 0..16 {
         w_strafe.step();
     }
     let strafe_dist = w_strafe.units.pos_z[w_strafe.units.index_of(h_str).unwrap()] - 120.0;
     let ratio = strafe_dist / fwd_dist.max(0.1);
     assert!(
         ratio > 0.40 && ratio < 0.72,
-        "Sideways strafing while engaging should be ~55% of forward speed (fwd={fwd_dist:.2}, strafe={strafe_dist:.2}, ratio={ratio:.2})"
+        "Short sideways strafing (<= reverse_max_dist) while engaging should be ~55% of forward speed (fwd={fwd_dist:.2}, strafe={strafe_dist:.2}, ratio={ratio:.2})"
     );
 }
 
@@ -598,4 +598,132 @@ fn kill_tracking_records_bazooka_and_crush_and_friendly_fire() {
         1
     );
     assert_eq!(world.counters.friendly_deaths, [[0; 4]; 2]);
+}
+
+#[test]
+fn helicopter_turns_for_long_off_axis_moves_ignores_side_rear_targets_and_flies_forward_to_helipad()
+{
+    use crate::types::wrap_angle;
+    use std::f32::consts::{FRAC_PI_2, PI};
+
+    // 1. Short pullback (<= 12t) keeps nose on target East and reverses.
+    let mut w_short = new_open_arena();
+    let h_short = w_short.spawn_match_unit(UnitKind::Helicopter, 0, 0, 120.0, 120.0, 0.0);
+    let _tank_e = w_short.spawn_match_unit(UnitKind::Tank, 1, 1, 136.0, 120.0, PI);
+    for _ in 0..3 {
+        w_short.step();
+    }
+    w_short.apply_player_command(PlayerCommand::Move {
+        player_id: 0,
+        unit_ids: vec![h_short],
+        x: 111.0, // 9 tiles behind <= 12t reverse_max_dist
+        z: 120.0,
+        shift_queue: false,
+    });
+    for _ in 0..20 {
+        w_short.step();
+    }
+    let hi = w_short.units.index_of(h_short).unwrap();
+    assert!(
+        wrap_angle(w_short.units.hull_heading[hi] - 0.0).abs() < 0.25,
+        "Short pullback (9t <= 12t) should keep nose aimed East (hull={:.2})",
+        w_short.units.hull_heading[hi]
+    );
+    assert!(
+        w_short.units.pos_x[hi] < 118.0,
+        "Short pullback should reverse West (pos_x={:.2})",
+        w_short.units.pos_x[hi]
+    );
+
+    // 2. Long sideways move (> 12t) turns nose South, flies fast, ignores tank to the East,
+    //    and STILL engages a tank ahead along the flight path (South)!
+    let mut w_side = new_open_arena();
+    let h_side = w_side.spawn_match_unit(UnitKind::Helicopter, 0, 0, 120.0, 120.0, 0.0);
+    let east_tank = w_side.spawn_match_unit(UnitKind::Tank, 1, 1, 135.0, 120.0, PI);
+    let south_tank = w_side.spawn_match_unit(UnitKind::Tank, 1, 1, 122.0, 149.0, -FRAC_PI_2);
+    let ei = w_side.units.index_of(east_tank).unwrap();
+    let si = w_side.units.index_of(south_tank).unwrap();
+    w_side.units.weapon_cd[ei] = 100.0;
+    w_side.units.weapon_cd[si] = 100.0;
+    w_side.refresh_spatial_and_fow();
+    let east_hp0 = w_side.units.hp[ei];
+    let south_hp0 = w_side.units.hp[si];
+    w_side.apply_player_command(PlayerCommand::Move {
+        player_id: 0,
+        unit_ids: vec![h_side],
+        x: 120.0,
+        z: 165.0, // 45 tiles South (> 12t)
+        shift_queue: false,
+    });
+    for _ in 0..45 {
+        w_side.step();
+    }
+    let hi = w_side.units.index_of(h_side).unwrap();
+    assert!(
+        w_side.units.pos_z[hi] > 138.0,
+        "Long sideways move (>12t) should turn South and fly fast (pos_z={:.2})",
+        w_side.units.pos_z[hi]
+    );
+    assert!(
+        wrap_angle(w_side.units.hull_heading[hi] - FRAC_PI_2).abs() < 0.35,
+        "Long sideways move should point nose South (hull={:.2})",
+        w_side.units.hull_heading[hi]
+    );
+    assert_eq!(
+        w_side.units.hp[w_side.units.index_of(east_tank).unwrap()],
+        east_hp0,
+        "Helicopter flying South must ignore off-arc enemy Tank to the East"
+    );
+    assert!(
+        w_side.units.hp[w_side.units.index_of(south_tank).unwrap()] < south_hp0,
+        "Helicopter flying South should still engage enemy Tank in its forward flight arc"
+    );
+
+    // 3. Returning to Helipad for repair (even at short distance <= 12t behind) must NEVER fly
+    //    sideways or in reverse, and must ignore enemies behind/beside it!
+    let mut w_pad = new_open_arena();
+    let pad = w_pad.spawn_match_building(BuildingKind::Helipad, 0, 0, 100.0, 120.0, 1.0);
+    // Helicopter at (110, 120) facing East (0 rad): Helipad is 10 tiles behind (< 12t!),
+    // while enemy Tank is 12 tiles ahead to the East.
+    let h_pad = w_pad.spawn_match_unit(UnitKind::Helicopter, 0, 0, 110.0, 120.0, 0.0);
+    let _tank_bait = w_pad.spawn_match_unit(UnitKind::Tank, 1, 1, 122.0, 120.0, PI);
+    let hpi = w_pad.units.index_of(h_pad).unwrap();
+    w_pad.units.hp[hpi] = 150.0; // damaged -> needs repair even with full rockets
+    for _ in 0..3 {
+        w_pad.step();
+    }
+    w_pad.apply_player_command(PlayerCommand::RepairAtBuilding {
+        player_id: 0,
+        unit_ids: vec![h_pad],
+        building_id: pad,
+        shift_queue: false,
+    });
+    let mut saw_forward_flight = false;
+    for _ in 0..60 {
+        w_pad.step();
+        let hi = w_pad.units.index_of(h_pad).unwrap();
+        if (w_pad.units.flags[hi] & UNIT_FLAG_DOCKED) != 0 {
+            break;
+        }
+        let spd = w_pad.units.vel_x[hi].hypot(w_pad.units.vel_z[hi]);
+        if spd > 1.0 {
+            let move_dir = w_pad.units.vel_z[hi].atan2(w_pad.units.vel_x[hi]);
+            let off_axis = wrap_angle(move_dir - w_pad.units.hull_heading[hi]).abs();
+            assert!(
+                off_axis < 0.9,
+                "Helicopter returning to helipad must not fly sideways/reverse (off_axis={off_axis:.2} rad, spd={spd:.2})"
+            );
+            saw_forward_flight = true;
+        }
+    }
+    assert!(
+        saw_forward_flight,
+        "Helicopter should turn and fly nose-forward toward the helipad"
+    );
+    let hi_end = w_pad.units.index_of(h_pad).unwrap();
+    assert_ne!(
+        w_pad.units.flags[hi_end] & UNIT_FLAG_DOCKED,
+        0,
+        "Damaged helicopter should reach and dock at the helipad cleanly"
+    );
 }

@@ -2,7 +2,8 @@
 
 use crate::combat::{
     acquire_and_plan_fire_detailed, cleanup_destroyed_entities, det_unit, execute_fire_actions,
-    step_ordnance_and_splash, FireAction, PlannedCombat,
+    heli_forward_flight_dir, step_ordnance_and_splash, FireAction, PlannedCombat,
+    HELI_FORWARD_ARC_RAD,
 };
 use crate::sim::World;
 use crate::types::{
@@ -172,6 +173,12 @@ impl World {
             let Some(plan) = self.combat_aim_scratch[i] else {
                 self.units.flags[i] &= !UNIT_FLAG_LOF_BLOCKED;
                 self.rest_weapon(i, kind);
+                if kind == UnitKind::Helicopter
+                    && heli_forward_flight_dir(&self.vars, &self.units, &self.buildings, i)
+                        .is_some()
+                {
+                    self.units.no_target_ticks[i] = self.units.no_target_ticks[i].max(12);
+                }
                 self.units.no_target_sec[i] = (self.units.no_target_sec[i] + SIM_TICK_DT).min(60.0);
                 continue;
             };
@@ -228,13 +235,20 @@ impl World {
             self.units.hull_heading[i] = aim_angle;
             self.units.turret_heading[i] = aim_angle;
         } else if kind == UnitKind::Helicopter {
-            let retreating = self.is_retreating(i, aim_angle);
-            if retreating {
+            let turning_to_flight =
+                heli_forward_flight_dir(&self.vars, &self.units, &self.buildings, i).is_some_and(
+                    |flight_dir| {
+                        wrap_angle(flight_dir - self.units.hull_heading[i]).abs()
+                            > HELI_FORWARD_ARC_RAD
+                    },
+                );
+            if turning_to_flight {
                 self.units.no_target_ticks[i] = self.units.no_target_ticks[i].max(12);
             } else {
                 self.units.no_target_ticks[i] = 0;
                 // Helicopters rotate their nose (`hull_heading`) smoothly toward their target
-                // to align rockets (±9°) and chin gun (±22.5°) while hovering or strafing!
+                // to align rockets (±9°) and chin gun (±22.5°) while hovering, strafing, or
+                // engaging forward targets in flight!
                 let new_h = turn_toward(
                     self.units.hull_heading[i],
                     aim_angle,
@@ -246,33 +260,6 @@ impl World {
         } else {
             self.units.no_target_ticks[i] = 0;
             self.units.turret_heading[i] = aim_angle;
-        }
-    }
-
-    /// Whether helicopter `i` flies away from its target. It then turns around and flees at full
-    /// speed, instead of keeping its nose on the target and flying backwards.
-    fn is_retreating(&mut self, i: usize, aim_angle: f32) -> bool {
-        match self.units.order_queue[i].front().copied() {
-            Some(UnitOrder::Move { x, z } | UnitOrder::FormationSlot { x, z, .. }) => {
-                let dx = x - self.units.pos_x[i];
-                let dz = z - self.units.pos_z[i];
-                if dx * dx + dz * dz > 2.25 {
-                    let ang_diff = wrap_angle(dz.atan2(dx) - aim_angle).abs();
-                    if self.units.heli_retreat_mode[i] != 0 || ang_diff > 2.27 {
-                        self.units.heli_retreat_mode[i] = 1;
-                        true
-                    } else {
-                        false
-                    }
-                } else {
-                    self.units.heli_retreat_mode[i] = 0;
-                    false
-                }
-            }
-            _ => {
-                self.units.heli_retreat_mode[i] = 0;
-                false
-            }
         }
     }
 

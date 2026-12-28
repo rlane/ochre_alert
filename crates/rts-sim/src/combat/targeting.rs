@@ -12,8 +12,8 @@ use crate::soa::{BuildingStore, UnitStore};
 use crate::spatial::SpatialHash;
 use crate::terrain::TerrainGrid;
 use crate::types::{
-    is_pos_in_smoke, BuildingKind, SmokeCloud, UnitKind, BLDG_FLAG_ALIVE, NEUTRAL_ID,
-    UNIT_FLAG_ALIVE, UNIT_FLAG_DOCKED, UNIT_FLAG_FORTIFIED, UNIT_FLAG_FORTIFYING,
+    is_pos_in_smoke, wrap_angle, BuildingKind, SmokeCloud, UnitKind, UnitOrder, BLDG_FLAG_ALIVE,
+    NEUTRAL_ID, UNIT_FLAG_ALIVE, UNIT_FLAG_DOCKED, UNIT_FLAG_FORTIFIED, UNIT_FLAG_FORTIFYING,
     UNIT_FLAG_GARRISONED, UNIT_FLAG_HOLD_FIRE, UNIT_FLAG_MOVING, UNIT_FLAG_REVEALED,
     UNIT_FLAG_STEALTH,
 };
@@ -22,6 +22,56 @@ use crate::vars::GameVars;
 /// How many targets of one group are checked for allies in the way before the unit gives up and
 /// holds fire. Without a limit, large packed armies check hundreds.
 const MAX_FRIENDLY_FIRE_CHECKS: usize = 14;
+
+/// Half-angle of a helicopter's forward flight cone (`60°`). Targets or long move orders
+/// outside this cone would force sideways strafing or reversing.
+pub(crate) const HELI_FORWARD_ARC_RAD: f32 = std::f32::consts::FRAC_PI_3;
+
+/// Minimum squared distance from destination at which a helicopter enforces forward flight.
+const HELI_FAST_FLIGHT_STOP_SQ: f32 = 1.5 * 1.5;
+
+/// Returns the travel heading when helicopter `i` should fly nose-forward instead of strafing
+/// or reversing:
+/// - Always for `HelipadReload` / `RepairAtBuilding` orders (at any distance beyond 1.5 tiles)
+/// - For `Move` / `FormationSlot` orders when latched in `heli_retreat_mode`, or while remaining
+///   distance exceeds `vars.helicopter.reverse_max_dist`.
+pub(crate) fn heli_forward_flight_dir(
+    vars: &GameVars,
+    units: &UnitStore,
+    buildings: &BuildingStore,
+    i: usize,
+) -> Option<f32> {
+    if units.kind[i] != UnitKind::Helicopter as u8 {
+        return None;
+    }
+    let order = units.order_queue[i].front().copied()?;
+    match order {
+        UnitOrder::HelipadReload { helipad_id }
+        | UnitOrder::RepairAtBuilding {
+            building_id: helipad_id,
+        } => {
+            let bi = buildings.index_of(helipad_id)?;
+            let dx = buildings.pos_x[bi] - units.pos_x[i];
+            let dz = buildings.pos_z[bi] - units.pos_z[i];
+            (dx * dx + dz * dz > HELI_FAST_FLIGHT_STOP_SQ).then(|| dz.atan2(dx))
+        }
+        UnitOrder::Move { x, z } | UnitOrder::FormationSlot { x, z, .. } => {
+            let dx = x - units.pos_x[i];
+            let dz = z - units.pos_z[i];
+            let dist_sq = dx * dx + dz * dz;
+            if dist_sq <= HELI_FAST_FLIGHT_STOP_SQ {
+                return None;
+            }
+            let max_rev = vars.helicopter.reverse_max_dist;
+            if units.heli_retreat_mode[i] != 0 || dist_sq > max_rev * max_rev {
+                Some(dz.atan2(dx))
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
+}
 
 /// The unit that is looking for something to shoot at, and what it can know about the world.
 pub(super) struct Shooter<'a> {
@@ -50,6 +100,9 @@ pub(super) struct Shooter<'a> {
     reach_mult: f32,
     /// Suppressed units shoot less accurately.
     suppression_spread_mult: f32,
+    /// When set, this helicopter is in fast forward flight and ignores targets outside its
+    /// forward cone (`HELI_FORWARD_ARC_RAD`) around this travel heading.
+    heli_flight_dir: Option<f32>,
 }
 
 /// Whether infantry unit `i` has found the footing to get its bazooka ready.
@@ -152,6 +205,7 @@ impl<'a> Shooter<'a> {
                 * vars.fog.range_mult(kind, units.pos_y[i]),
             suppression_spread_mult: 1.0
                 + vars.suppression.spread_increase * suppression.clamp(0.0, 1.0),
+            heli_flight_dir: heli_forward_flight_dir(vars, units, buildings, i),
         })
     }
 
@@ -298,11 +352,25 @@ impl<'a> Shooter<'a> {
         self.fow.is_live_visible(self.team, bx, bz)
     }
 
+    /// Whether any live enemy unit is inside building `bi`.
+    fn has_enemy_inside(&self, bi: usize) -> bool {
+        self.buildings.garrison_units[bi].iter().any(|&uid| {
+            self.units.index_of(uid).is_some_and(|ui| {
+                (self.units.flags[ui] & UNIT_FLAG_ALIVE) != 0
+                    && self.units.hp[ui] > 0.0
+                    && self.units.team[ui] != self.team
+            })
+        })
+    }
+
     /// Whether an enemy inside building `bi` has given itself away.
     fn has_revealed_enemy_inside(&self, bi: usize) -> bool {
         self.buildings.garrison_units[bi].iter().any(|&uid| {
             self.units.index_of(uid).is_some_and(|ui| {
-                self.units.team[ui] != self.team && (self.units.flags[ui] & UNIT_FLAG_REVEALED) != 0
+                (self.units.flags[ui] & UNIT_FLAG_ALIVE) != 0
+                    && self.units.hp[ui] > 0.0
+                    && self.units.team[ui] != self.team
+                    && (self.units.flags[ui] & UNIT_FLAG_REVEALED) != 0
             })
         })
     }
@@ -357,7 +425,11 @@ impl<'a> Search<'_, 'a> {
             }
         } else if let Some(bi) = s.buildings.index_of(id) {
             if s.can_engage_building(bi) {
-                self.add(s.building_target(bi, 1.2, true), 3.0);
+                let is_civ = BuildingKind::from_u8(s.buildings.kind[bi])
+                    .is_some_and(BuildingKind::is_civilian);
+                if !is_civ || s.has_enemy_inside(bi) {
+                    self.add(s.building_target(bi, 1.2, true), 3.0);
+                }
             }
         }
     }
@@ -435,6 +507,13 @@ impl<'a> Search<'_, 'a> {
         let range = s.range(&weapon);
         if d_sq > range * range || d_sq < 0.01 {
             return;
+        }
+        if let Some(flight_dir) = s.heli_flight_dir {
+            if !target.is_ordered
+                && wrap_angle(dz.atan2(dx) - flight_dir).abs() > HELI_FORWARD_ARC_RAD
+            {
+                return;
+            }
         }
         self.group.push(Candidate {
             target,

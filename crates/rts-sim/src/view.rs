@@ -82,7 +82,19 @@ impl World {
         {
             BuildingSight::Live
         } else {
-            BuildingSight::Remembered(self.last_seen_civ_state(viewer_team, b.ids[i]))
+            let remembered = self.last_seen_civ_state(viewer_team, b.ids[i]).map(|s| {
+                if s.team == viewer_team {
+                    LastSeenCivState {
+                        team: NEUTRAL_ID,
+                        owner: NEUTRAL_ID,
+                        garrison_count: 0,
+                        ruined: s.ruined,
+                    }
+                } else {
+                    s
+                }
+            });
+            BuildingSight::Remembered(remembered)
         };
         view.as_seen_by_enemy(sight)
     }

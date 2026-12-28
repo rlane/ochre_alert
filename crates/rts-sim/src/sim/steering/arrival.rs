@@ -22,6 +22,7 @@ impl Steering<'_> {
         } = self.ctx;
         let is_working = (units.flags[i] & UNIT_FLAG_WORKING) != 0;
         match front_order {
+            Some(UnitOrder::FormationSlot { .. }) if self.ctx.is_intermediate => 1.6,
             Some(UnitOrder::FormationSlot { .. }) => 0.22,
             Some(UnitOrder::AttackEntity { target_id }) => match kind {
                 UnitKind::Tank => {
@@ -137,11 +138,16 @@ impl Steering<'_> {
         let cx = self.ctx;
         let facing = match cx.front_order {
             Some(UnitOrder::FormationSlot { facing_rad, .. }) => {
-                // Done once it faces the right way, or is busy fighting.
-                let fights = matches!(cx.kind, UnitKind::Infantry | UnitKind::Tank)
-                    && cx.units.no_target_ticks[cx.i] < 12;
-                self.reached_goal = fights || wrap_angle(facing_rad - self.hull).abs() < 0.08;
-                (!fights).then_some(facing_rad)
+                if cx.is_intermediate {
+                    self.reached_goal = true;
+                    None
+                } else {
+                    // Done once it faces the right way, or is busy fighting.
+                    let fights = matches!(cx.kind, UnitKind::Infantry | UnitKind::Tank)
+                        && cx.units.no_target_ticks[cx.i] < 12;
+                    self.reached_goal = fights || wrap_angle(facing_rad - self.hull).abs() < 0.08;
+                    (!fights).then_some(facing_rad)
+                }
             }
             Some(
                 UnitOrder::Build { .. }
@@ -194,7 +200,8 @@ impl Steering<'_> {
         // Units in a formation have a place of their own, so they wait for it.
         let circling = units.circling_ticks[cx.i];
         let is_blocked = units.stuck_ticks[cx.i] >= 10 || circling >= 20;
-        cx.is_move_like && (on_goal || (is_blocked && touching > 0) || circling >= GIVE_UP_TICKS)
+        (cx.is_move_like || cx.is_intermediate)
+            && (on_goal || (is_blocked && touching > 0) || circling >= GIVE_UP_TICKS)
     }
 
     fn is_goal_enclosed(&self) -> bool {

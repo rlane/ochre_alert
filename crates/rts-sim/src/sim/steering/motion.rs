@@ -15,14 +15,15 @@ impl Steering<'_> {
         let full_speed = cx.stats.speed * cell.speed_multiplier(kind) * cx.suppressed_speed_mult();
 
         // Infantry keep facing whom they fight, even while walking backwards, and so do
-        // helicopters unless they flee.
-        let retreating = units.heli_retreat_mode[i] != 0
-            && matches!(
-                cx.front_order,
-                Some(UnitOrder::Move { .. } | UnitOrder::FormationSlot { .. })
-            );
+        // helicopters unless they must turn nose-forward for fast flight / helipad return.
+        let heli_flight_dir =
+            crate::combat::heli_forward_flight_dir(cx.vars, units, cx.buildings, i);
+        let heli_turning_to_flight = heli_flight_dir.is_some_and(|_| {
+            wrap_angle(desired_heading - self.hull).abs() > crate::combat::HELI_FORWARD_ARC_RAD
+        });
         let keeps_facing = units.no_target_ticks[i] < 12
-            && (kind == UnitKind::Infantry || (kind == UnitKind::Helicopter && !retreating));
+            && (kind == UnitKind::Infantry
+                || (kind == UnitKind::Helicopter && !heli_turning_to_flight));
 
         // Short-range Tank reverse: when backing up <= `reverse_max_dist` to a waypoint behind
         // the hull, drive in reverse at `reverse_speed_mult` speed instead of spinning 180° and
@@ -50,9 +51,18 @@ impl Steering<'_> {
         };
         let error = wrap_angle(turn_target - self.hull).abs();
         let is_slow = units.vel_x[i].hypot(units.vel_z[i]) <= 0.25;
+        let is_final_slot = cx.is_final_formation_slot();
+        let is_helipad_return = matches!(
+            cx.front_order,
+            Some(UnitOrder::HelipadReload { .. } | UnitOrder::RepairAtBuilding { .. })
+        );
         let pivots = match kind {
-            UnitKind::Tank => error > 0.85 && (is_slow || cx.is_formation_slot || error > 1.9),
-            UnitKind::Helicopter => cx.is_formation_slot && !keeps_facing && error > 0.85,
+            UnitKind::Tank => error > 0.85 && (is_slow || is_final_slot || error > 1.9),
+            UnitKind::Helicopter => {
+                !keeps_facing
+                    && error > 0.85
+                    && (is_slow || is_final_slot || is_helipad_return || error > 1.5)
+            }
             _ => false,
         };
         if !keeps_facing {
@@ -72,7 +82,7 @@ impl Steering<'_> {
         };
         let error = wrap_angle(desired_heading - heading).abs();
 
-        if cx.is_formation_slot
+        if is_final_slot
             && cx.dist <= full_speed * dt * 1.15
             && error < 0.90
             && cx.can_move_to(cx.target_x, cx.target_z)
@@ -88,7 +98,7 @@ impl Steering<'_> {
         } else if kind == UnitKind::Helicopter {
             speed *= crate::combat::helicopter_strafe_speed_mult(heading, self.hull);
         }
-        if cx.is_formation_slot {
+        if is_final_slot {
             // Slows down for a clean stop.
             let brake_r = (full_speed * 0.42).max(1.35);
             speed *= (cx.dist / brake_r).clamp(0.32, 1.0);

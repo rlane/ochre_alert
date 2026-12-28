@@ -5,7 +5,8 @@ use std::collections::{BTreeMap, HashMap};
 
 use rts_sim::sim::LastSeenCivState;
 use rts_sim::types::{
-    FowState, UNIT_FLAG_FORTIFYING, UNIT_FLAG_SELECTED, UNIT_FLAG_SHOOTING, UNIT_FLAG_SUPPRESSED,
+    FowState, BLDG_FLAG_RUINED, NEUTRAL_ID, UNIT_FLAG_FORTIFYING, UNIT_FLAG_SELECTED,
+    UNIT_FLAG_SHOOTING, UNIT_FLAG_SUPPRESSED,
 };
 use rts_sim::view::BuildingSight;
 
@@ -570,6 +571,7 @@ impl ClientDeltaEncoder {
         }
 
         // The viewer still remembers buildings that were destroyed out of its sight.
+        let viewer_team = self.viewer_team;
         let sent = &mut self.sent_buildings;
         self.remembered_buildings.retain(|&id, memory| {
             if std::mem::take(&mut memory.exists) {
@@ -577,7 +579,7 @@ impl ClientDeltaEncoder {
             }
             let state = sight.state_of_building(&memory.building);
             if state == FowState::Shroud as u8 {
-                let b = as_remembered(memory.building);
+                let b = as_remembered(memory.building, viewer_team);
                 sent.update(id, b, |sent| b.diff_from(sent), &mut changes);
             }
             state != FowState::Visible as u8
@@ -626,12 +628,28 @@ impl ClientDeltaEncoder {
         let memory = self.remembered_buildings.get(&b.entity_id);
         let memory = memory.map(|m| m.building);
         if is_civilian && last_seen.is_some() {
-            let known = BuildingSight::Remembered(last_seen);
+            let sanitized = last_seen.map(|s| {
+                if s.team == self.viewer_team {
+                    LastSeenCivState {
+                        team: NEUTRAL_ID,
+                        owner: NEUTRAL_ID,
+                        garrison_count: 0,
+                        ruined: s.ruined,
+                    }
+                } else {
+                    s
+                }
+            });
+            let known = BuildingSight::Remembered(sanitized);
             let seen = mask_enemy_building(memory.unwrap_or(b), known);
             self.remember(seen);
             Some(seen)
         } else if let Some(memory) = memory {
-            Some(as_remembered(memory))
+            let seen = as_remembered(memory, self.viewer_team);
+            if is_civilian && memory.team == self.viewer_team {
+                self.remember(seen);
+            }
+            Some(seen)
         } else if state == FowState::Visible as u8 {
             // Only a corner is in sight: the building shows, but not who is in it.
             let seen = sight.mask_building(b, BuildingSight::Remembered(None));
@@ -684,9 +702,22 @@ impl ClientDeltaEncoder {
 }
 
 /// A building of another team that the viewer has seen, but does not see now.
-fn as_remembered(b: QuantizedBuilding) -> QuantizedBuilding {
+fn as_remembered(b: QuantizedBuilding, viewer_team: u8) -> QuantizedBuilding {
     if building_kind(&b).is_civilian() {
-        b // Already as last seen.
+        if b.team == viewer_team {
+            let ruined = (b.flags & BLDG_FLAG_RUINED) != 0;
+            mask_enemy_building(
+                b,
+                BuildingSight::Remembered(Some(LastSeenCivState {
+                    team: NEUTRAL_ID,
+                    owner: NEUTRAL_ID,
+                    garrison_count: 0,
+                    ruined,
+                })),
+            )
+        } else {
+            b // Already as last seen.
+        }
     } else {
         mask_enemy_building(b, BuildingSight::Remembered(None))
     }

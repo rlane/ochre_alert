@@ -70,6 +70,7 @@ struct Ctx<'a> {
     front_order: Option<UnitOrder>,
     is_move_like: bool,
     is_formation_slot: bool,
+    is_intermediate: bool,
     target_x: f32,
     target_z: f32,
     dx: f32,
@@ -81,6 +82,11 @@ struct Ctx<'a> {
 }
 
 impl Ctx<'_> {
+    #[inline]
+    fn is_final_formation_slot(&self) -> bool {
+        self.is_formation_slot && !self.is_intermediate
+    }
+
     fn can_move_to(&self, x: f32, z: f32) -> bool {
         self.kind.is_air()
             || is_unit_footprint_fully_clear(
@@ -198,6 +204,7 @@ pub(super) fn step_single_match_unit(
         front_order,
         is_move_like: matches!(front_order, Some(UnitOrder::Move { .. })),
         is_formation_slot: matches!(front_order, Some(UnitOrder::FormationSlot { .. })),
+        is_intermediate: crate::sim::orders::is_intermediate_waypoint(&units.order_queue[i]),
         target_x,
         target_z,
         dx,

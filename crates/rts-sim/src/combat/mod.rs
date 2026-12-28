@@ -41,7 +41,7 @@ pub use fire_plan::{acquire_and_plan_fire_detailed, helicopter_strafe_speed_mult
 pub use ordnance::step_ordnance_and_splash;
 pub(crate) use random::det_unit;
 pub use suppression::apply_suppression_pulse;
-pub(crate) use targeting::is_steady;
+pub(crate) use targeting::{heli_forward_flight_dir, is_steady, HELI_FORWARD_ARC_RAD};
 pub use weapons::*;
 
 /// The parts of the world that a shot can change, and what is needed to find what it hits.
