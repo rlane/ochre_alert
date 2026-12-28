@@ -207,6 +207,18 @@ impl World {
                 let team_id = t_idx as u8;
                 if occ_team == team_id || self.fow.is_live_visible(team_id, bx, bz) {
                     team_map.insert(bid, live_state);
+                } else if let Some(prev) = team_map.get_mut(&bid) {
+                    // If this team lost its own garrison and no longer has vision here, clear its
+                    // stale friendly occupancy so the building shows as unoccupied in FoW without
+                    // leaking whether an enemy has moved in.
+                    if prev.team == team_id {
+                        *prev = LastSeenCivState {
+                            team: NEUTRAL_ID,
+                            owner: NEUTRAL_ID,
+                            garrison_count: 0,
+                            ruined: prev.ruined,
+                        };
+                    }
                 }
             }
         }

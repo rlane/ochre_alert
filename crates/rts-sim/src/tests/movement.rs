@@ -998,3 +998,125 @@ fn tanks_crush_infantry_that_stands_in_their_way() {
         w.counters.tank_crushes
     );
 }
+
+#[test]
+fn units_run_continuously_through_intermediate_move_and_formation_waypoints() {
+    use crate::types::UNIT_FLAG_MOVING;
+
+    // 1. Infantry on shift-queued Move waypoints keeps running without slowing or stopping at waypoint 1.
+    let mut w = new_open_arena();
+    w.terrain.cells.fill(TerrainCell::Open as u8);
+    w.terrain.heights.fill(1.0);
+    w.terrain.building_occ.fill(0);
+    w.flow_fields = FlowFieldCache::new(w.terrain.width, w.terrain.height);
+    let inf = w.spawn_match_unit(UnitKind::Infantry, 0, 0, 100.0, 120.0, 0.0);
+    w.apply_player_command(PlayerCommand::Move {
+        player_id: 0,
+        unit_ids: vec![inf],
+        x: 112.0,
+        z: 120.0,
+        shift_queue: false,
+    });
+    w.apply_player_command(PlayerCommand::Move {
+        player_id: 0,
+        unit_ids: vec![inf],
+        x: 112.0,
+        z: 136.0,
+        shift_queue: true,
+    });
+
+    let full_speed = defaults().units.infantry.speed;
+    let mut min_speed_during_transition = f32::MAX;
+    let mut transitioned = false;
+    for _ in 0..160 {
+        w.step();
+        let ui = w.units.index_of(inf).unwrap();
+        let qlen = w.units.order_queue[ui].len();
+        if qlen == 0 {
+            break;
+        }
+        let spd = w.units.vel_x[ui].hypot(w.units.vel_z[ui]);
+        let dist_wp1 = (w.units.pos_x[ui] - 112.0).hypot(w.units.pos_z[ui] - 120.0);
+        if dist_wp1 < 4.0 {
+            min_speed_during_transition = min_speed_during_transition.min(spd);
+            assert_ne!(
+                w.units.flags[ui] & UNIT_FLAG_MOVING,
+                0,
+                "Infantry must remain MOVING across intermediate Move waypoint"
+            );
+        }
+        if qlen == 1 {
+            transitioned = true;
+        }
+    }
+    assert!(transitioned, "Infantry should pass waypoint 1 and move to waypoint 2");
+    assert!(
+        min_speed_during_transition >= full_speed * 0.90,
+        "Infantry should not slow down at intermediate Move waypoint (min_speed={min_speed_during_transition:.2}, full={full_speed:.2})"
+    );
+    let ui = w.units.index_of(inf).unwrap();
+    assert!(
+        (w.units.pos_z[ui] - 136.0).abs() < 2.0,
+        "Infantry should reach final Move waypoint (pos=({:.2},{:.2}))",
+        w.units.pos_x[ui],
+        w.units.pos_z[ui]
+    );
+
+    // 2. Infantry, Tank, and Helicopter on shift-queued FormationMove waypoints skip braking and
+    //    intermediate facing turns, then stop cleanly at the final formation slot.
+    for kind in [UnitKind::Infantry, UnitKind::Tank, UnitKind::Helicopter] {
+        let mut wf = new_open_arena();
+        wf.terrain.cells.fill(TerrainCell::Open as u8);
+        wf.terrain.heights.fill(1.0);
+        wf.terrain.building_occ.fill(0);
+        wf.flow_fields = FlowFieldCache::new(wf.terrain.width, wf.terrain.height);
+        let u = wf.spawn_match_unit(kind, 0, 0, 100.0, 120.0, 0.0);
+        // Waypoint 1 has opposite facing (PI) — intermediate waypoint must NOT stop to turn around!
+        wf.apply_player_command(PlayerCommand::FormationMove {
+            player_id: 0,
+            unit_ids: vec![u],
+            center_x: 112.0,
+            center_z: 120.0,
+            facing_rad: std::f32::consts::PI,
+            spacing: 2.0,
+            shift_queue: false,
+        });
+        wf.apply_player_command(PlayerCommand::FormationMove {
+            player_id: 0,
+            unit_ids: vec![u],
+            center_x: 126.0,
+            center_z: 120.0,
+            facing_rad: 0.0,
+            spacing: 2.0,
+            shift_queue: true,
+        });
+
+        let expected_speed = defaults().unit(kind).speed;
+        let mut min_spd = f32::MAX;
+        let mut saw_near_wp1 = false;
+        for _ in 0..200 {
+            wf.step();
+            let ui = wf.units.index_of(u).unwrap();
+            if wf.units.order_queue[ui].is_empty() {
+                break;
+            }
+            let dist_wp1 = (wf.units.pos_x[ui] - 112.0).hypot(wf.units.pos_z[ui] - 120.0);
+            if dist_wp1 < 3.0 {
+                saw_near_wp1 = true;
+                min_spd = min_spd.min(wf.units.vel_x[ui].hypot(wf.units.vel_z[ui]));
+            }
+        }
+        assert!(saw_near_wp1, "{kind:?} should pass near intermediate formation waypoint");
+        assert!(
+            min_spd >= expected_speed * 0.90,
+            "{kind:?} must not brake/stop at intermediate FormationSlot (min_spd={min_spd:.2}, full={expected_speed:.2})"
+        );
+        let ui = wf.units.index_of(u).unwrap();
+        assert!(
+            wf.units.order_queue[ui].is_empty() && (wf.units.pos_x[ui] - 126.0).abs() < 0.5,
+            "{kind:?} should finish cleanly at final FormationSlot (pos_x={:.2}, q={:?})",
+            wf.units.pos_x[ui],
+            wf.units.order_queue[ui]
+        );
+    }
+}

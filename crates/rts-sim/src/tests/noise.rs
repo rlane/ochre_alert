@@ -9,17 +9,12 @@ use crate::*;
 
 const GUN: (f32, f32) = (120.0, 120.0);
 
-/// A unit of team 1 at [`GUN`] that shoots at an empty house beside it, once it is ready.
+/// A unit of team 1 at [`GUN`] that shoots at an enemy factory beyond its vision, once ready.
 fn shooter_at_a_house(kind: UnitKind) -> (World, u32) {
     let mut w = new_open_arena();
-    let house = w.spawn_match_building(
-        BuildingKind::CivilianTower,
-        NEUTRAL_ID,
-        NEUTRAL_ID,
-        GUN.0 + 14.0,
-        GUN.1,
-        1.0,
-    );
+    // Place the Team 0 Factory 22 tiles away: beyond its 18-tile vision (so Team 0 cannot see
+    // the shooter), but well inside Infantry (27t) / Tank (30t) vision and Bazooka/Cannon range.
+    let house = w.spawn_match_building(BuildingKind::Factory, 0, 0, GUN.0 + 22.0, GUN.1, 1.0);
     let shooter = w.spawn_match_unit(kind, 1, 1, GUN.0, GUN.1, 0.0);
     w.apply_player_command(PlayerCommand::AttackEntity {
         player_id: 1,

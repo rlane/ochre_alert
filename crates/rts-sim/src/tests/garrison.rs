@@ -521,3 +521,73 @@ fn bigger_buildings_let_infantry_see_and_shoot_further() {
         assert!(!sees(27.0 * mult + 3.0), "{kind:?}");
     }
 }
+
+#[test]
+fn units_cancel_attack_entity_on_civilian_building_once_occupants_die() {
+    for attacker_kind in [UnitKind::Tank, UnitKind::Infantry, UnitKind::Helicopter] {
+        let (mut w, civ) = big_building_arena(BuildingKind::CivilianBlock);
+        let occupants = fill_building(&mut w, civ, 1);
+        let attacker = w.spawn_match_unit(
+            attacker_kind,
+            1,
+            1,
+            136.0,
+            120.0,
+            std::f32::consts::PI,
+        );
+        // Ensure attacker has live vision and steady footing (for Infantry bazooka).
+        let ai = w.units.index_of(attacker).unwrap();
+        w.units.stationary_sec[ai] = 5.0;
+        w.refresh_spatial_and_fow();
+
+        w.apply_player_command(PlayerCommand::AttackEntity {
+            player_id: 1,
+            unit_ids: vec![attacker],
+            target_id: civ,
+            shift_queue: false,
+        });
+        // Step a few ticks while enemy is inside so attacker begins attacking
+        for _ in 0..10 {
+            w.step();
+        }
+        assert!(
+            matches!(
+                w.units.order_queue[w.units.index_of(attacker).unwrap()].front(),
+                Some(UnitOrder::AttackEntity { target_id }) if *target_id == civ
+            ),
+            "{attacker_kind:?} should keep AttackEntity while enemy occupant is alive"
+        );
+
+        // Kill the occupant inside the building while building still stands
+        let oi = w.units.index_of(occupants[0]).unwrap();
+        w.units.hp[oi] = 0.0;
+        w.step(); // cleanup vacates building
+        w.step(); // prepare_order_targets cancels AttackEntity on empty live-visible civilian building
+
+        let ai_after = w.units.index_of(attacker).unwrap();
+        assert!(
+            w.units.order_queue[ai_after].is_empty(),
+            "{attacker_kind:?} must cancel AttackEntity once civilian building occupants are dead (q={:?})",
+            w.units.order_queue[ai_after]
+        );
+        // Wait for any in-flight shells to land, then confirm no further shots are fired
+        for _ in 0..20 {
+            w.step();
+        }
+        let hp_settled = w.buildings.hp[w.buildings.index_of(civ).unwrap()];
+        let mut extra_shots = 0usize;
+        for _ in 0..80 {
+            w.step();
+            extra_shots += w.fx.ballistics.len() + w.fx.shots.len();
+        }
+        assert_eq!(
+            extra_shots, 0,
+            "{attacker_kind:?} must stop shooting previously occupied civilian building after occupants die"
+        );
+        assert_eq!(
+            w.buildings.hp[w.buildings.index_of(civ).unwrap()],
+            hp_settled,
+            "Empty civilian building must take no further damage"
+        );
+    }
+}

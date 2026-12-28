@@ -141,6 +141,7 @@ var_structs! {
         rocket_aim_degrees: f32,
         gun_aim_degrees: f32,
         fuze_radius: f32,
+        reverse_max_dist: f32,
         passengers: u8,
         land_time: f32,
         takeoff_time: f32,

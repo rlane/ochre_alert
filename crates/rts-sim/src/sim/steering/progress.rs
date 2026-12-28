@@ -119,8 +119,8 @@ impl World {
         self.units.stuck_ticks[i] = 0;
         self.units.circling_ticks[i] = 0;
         self.units.closest_to_goal[i] = f32::MAX;
-        self.units.heli_retreat_mode[i] = 0;
-        if was_formation {
+        self.update_heli_retreat_mode(i);
+        if was_formation && self.units.order_queue[i].is_empty() {
             self.units.formation_arrived[i] = 1;
         }
     }

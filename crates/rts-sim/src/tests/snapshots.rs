@@ -509,3 +509,88 @@ fn red_team_buildings_always_pack_team_1_in_render_snapshot() {
         }
     }
 }
+
+#[test]
+fn lost_friendly_occupied_building_in_fow_shows_unoccupied_without_leaking_new_occupant() {
+    use crate::abi::{BLDG_ENTITY_ID, BLDG_META_PACKED, BUILDING_STRIDE_WORDS, HDR_BUILDING_COUNT};
+    use crate::types::{FowState, NEUTRAL_ID};
+
+    let mut w = new_open_arena();
+    // Move starting units far away so only the garrisoned infantry sees the civilian building
+    for ui in 0..w.units.len() {
+        w.units.pos_x[ui] = 16.0;
+        w.units.pos_z[ui] = 16.0;
+    }
+    let civ = w.spawn_match_building(
+        BuildingKind::CivilianSmall,
+        NEUTRAL_ID,
+        NEUTRAL_ID,
+        128.0,
+        128.0,
+        1.0,
+    );
+    let inf = w.spawn_match_unit(UnitKind::Infantry, 0, 0, 125.0, 128.0, 0.0);
+    w.apply_player_command(PlayerCommand::Garrison {
+        player_id: 0,
+        unit_ids: vec![inf],
+        building_id: civ,
+        shift_queue: false,
+    });
+    for _ in 0..25 {
+        w.step();
+    }
+    let bi = w.buildings.index_of(civ).unwrap();
+    assert_eq!(w.buildings.garrison_count[bi], 1);
+    assert_eq!(w.fow.state_at(0, 128.0, 128.0), FowState::Visible);
+
+    // Kill Team 0's garrisoned infantry so the building is lost and immediately drops into Shroud!
+    let ui = w.units.index_of(inf).unwrap();
+    w.units.hp[ui] = 0.0;
+    w.step(); // cleanup vacates garrison
+    w.step(); // FoW updates -> building is now Shroud for Team 0
+    assert_eq!(w.fow.state_at(0, 128.0, 128.0), FowState::Shroud);
+
+    let read_civ = |w: &World| -> (u8, u8, u8) {
+        let mut snap = RenderSnapshotBuffer::new(128, 64, 32, 32);
+        snap.write_from_world(w, 0.0);
+        let count = snap.header[HDR_BUILDING_COUNT] as usize;
+        for k in 0..count {
+            let base = k * BUILDING_STRIDE_WORDS;
+            if snap.buildings[base + BLDG_ENTITY_ID] == civ {
+                let meta = snap.buildings[base + BLDG_META_PACKED];
+                return (
+                    ((meta >> 8) & 0xFF) as u8,
+                    ((meta >> 16) & 0xFF) as u8,
+                    ((meta >> 24) & 0xFF) as u8,
+                );
+            }
+        }
+        panic!("civilian building missing from snapshot");
+    };
+
+    w.local_team_id = 0;
+    assert_eq!(
+        read_civ(&w),
+        (NEUTRAL_ID, NEUTRAL_ID, 0),
+        "Lost friendly occupied building in FoW must show as unoccupied (NEUTRAL, 0)"
+    );
+
+    // Even if Team 1 subsequently occupies it out of Team 0's sight, Team 0 still sees unoccupied (no leak!)
+    let enemy = w.spawn_match_unit(UnitKind::Infantry, 1, 1, 125.0, 128.0, 0.0);
+    w.apply_player_command(PlayerCommand::Garrison {
+        player_id: 1,
+        unit_ids: vec![enemy],
+        building_id: civ,
+        shift_queue: false,
+    });
+    for _ in 0..25 {
+        w.step();
+    }
+    assert_eq!(w.buildings.garrison_count[w.buildings.index_of(civ).unwrap()], 1);
+    assert_eq!(w.fow.state_at(0, 128.0, 128.0), FowState::Shroud);
+    assert_eq!(
+        read_civ(&w),
+        (NEUTRAL_ID, NEUTRAL_ID, 0),
+        "Enemy occupying a lost building in Team 0's FoW must not leak enemy team colors"
+    );
+}

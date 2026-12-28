@@ -9,15 +9,29 @@ mod engineers;
 mod garrison;
 mod transport;
 
+use crate::combat::HELI_FORWARD_ARC_RAD;
 use crate::pathfind::{FlowRequest, NavLayer};
 use crate::sim::World;
 use crate::types::{
-    wrap_angle, UnitKind, UnitOrder, BLDG_FLAG_ALIVE, SCRAP_FLAG_SALVAGING, SIM_TICK_DT,
-    UNIT_FLAG_ALIVE, UNIT_FLAG_DOCKED, UNIT_FLAG_FORTIFIED, UNIT_FLAG_FORTIFYING,
+    wrap_angle, BuildingKind, UnitKind, UnitOrder, BLDG_FLAG_ALIVE, SCRAP_FLAG_SALVAGING,
+    SIM_TICK_DT, UNIT_FLAG_ALIVE, UNIT_FLAG_DOCKED, UNIT_FLAG_FORTIFIED, UNIT_FLAG_FORTIFYING,
     UNIT_FLAG_GARRISONED, UNIT_FLAG_WORKING,
 };
 use engineers::Crews;
-use std::f32::consts::FRAC_PI_2;
+use std::collections::VecDeque;
+
+/// Distance (tiles) at which a unit seamlessly advances to the next queued waypoint without
+/// slowing down or stopping.
+const INTERMEDIATE_WAYPOINT_RADIUS: f32 = 1.6;
+
+/// Whether the front order is a waypoint with another travel/action order queued after it.
+#[inline]
+pub(in crate::sim) fn is_intermediate_waypoint(queue: &VecDeque<UnitOrder>) -> bool {
+    matches!(
+        queue.front(),
+        Some(UnitOrder::Move { .. } | UnitOrder::FormationSlot { .. })
+    ) && matches!(queue.get(1), Some(next) if !matches!(next, UnitOrder::Fortify { .. }))
+}
 
 /// Where an order sends a unit.
 #[derive(Clone, Copy)]
@@ -53,16 +67,13 @@ impl World {
                     self.release_helipad_slot_for_heli(uid);
                 }
             }
-            if self.units.kind[ui] == UnitKind::Helicopter as u8 {
-                self.units.heli_retreat_mode[ui] = u8::from(self.is_retreat_order(ui, &order));
-                if self.units.heli_retreat_mode[ui] != 0 {
-                    self.units.no_target_ticks[ui] = self.units.no_target_ticks[ui].max(12);
-                }
-            }
             self.units.order_queue[ui].clear();
             self.units.formation_arrived[ui] = 0;
         }
         self.units.order_queue[ui].push_back(order);
+        if self.units.order_queue[ui].len() == 1 {
+            self.update_heli_retreat_mode(ui);
+        }
         self.units.stuck_ticks[ui] = 0;
         self.units.circling_ticks[ui] = 0;
         self.units.closest_to_goal[ui] = f32::MAX;
@@ -77,25 +88,47 @@ impl World {
         }
     }
 
-    /// Whether `order` sends helicopter `ui` away from what it is shooting at. It then turns and
-    /// flees at full speed, instead of keeping its nose on the target and flying backwards.
-    fn is_retreat_order(&self, ui: usize, order: &UnitOrder) -> bool {
-        // A little over 90°, so that a helicopter strafing exactly sideways keeps its aim.
-        const RETREAT_ORDER_RAD: f32 = FRAC_PI_2 + 0.09;
-        let (UnitOrder::Move { x, z } | UnitOrder::FormationSlot { x, z, .. }) = *order else {
-            return false;
-        };
-        let dx = x - self.units.pos_x[ui];
-        let dz = z - self.units.pos_z[ui];
-        if dx * dx + dz * dz <= 2.25 {
-            return false;
+    /// Updates helicopter `ui`'s latched fast-flight mode (`heli_retreat_mode`) for whatever order
+    /// is currently at the front of its queue.
+    pub(in crate::sim) fn update_heli_retreat_mode(&mut self, ui: usize) {
+        if self.units.kind[ui] != UnitKind::Helicopter as u8 {
+            return;
         }
-        let ref_aim = if self.units.no_target_ticks[ui] < 12 {
-            self.units.last_combat_aim[ui]
-        } else {
-            self.units.hull_heading[ui]
+        let Some(order) = self.units.order_queue[ui].front().copied() else {
+            self.units.heli_retreat_mode[ui] = 0;
+            return;
         };
-        wrap_angle(dz.atan2(dx) - ref_aim).abs() > RETREAT_ORDER_RAD
+        let fast = self.is_fast_flight_order(ui, &order);
+        self.units.heli_retreat_mode[ui] = u8::from(fast);
+        if fast {
+            self.units.no_target_ticks[ui] = self.units.no_target_ticks[ui].max(12);
+        }
+    }
+
+    /// Whether `order` requires helicopter `ui` to turn nose-forward and fly fast instead of
+    /// reversing or flying sideways:
+    /// - Always when returning to a Helipad for reload/repair (at any distance)
+    /// - For `Move` / `FormationSlot` orders farther than `helicopter.reverse_max_dist` outside
+    ///   the forward cone (`HELI_FORWARD_ARC_RAD`).
+    fn is_fast_flight_order(&self, ui: usize, order: &UnitOrder) -> bool {
+        match *order {
+            UnitOrder::HelipadReload { .. } | UnitOrder::RepairAtBuilding { .. } => true,
+            UnitOrder::Move { x, z } | UnitOrder::FormationSlot { x, z, .. } => {
+                let dx = x - self.units.pos_x[ui];
+                let dz = z - self.units.pos_z[ui];
+                let max_rev = self.vars.helicopter.reverse_max_dist;
+                if dx * dx + dz * dz <= max_rev * max_rev {
+                    return false;
+                }
+                let ref_aim = if self.units.no_target_ticks[ui] < 12 {
+                    self.units.last_combat_aim[ui]
+                } else {
+                    self.units.hull_heading[ui]
+                };
+                wrap_angle(dz.atan2(dx) - ref_aim).abs() > HELI_FORWARD_ARC_RAD
+            }
+            _ => false,
+        }
     }
 
     /// Starts digging in or packing up. No-op if the unit is already in, or already heading to,
@@ -145,12 +178,36 @@ impl World {
                 self.find_work_for_idle_engineer(i);
             }
 
+            // Seamlessly advance through reached intermediate waypoints before computing this
+            // tick's destination and flow field, so units keep running without pausing or braking.
+            while is_intermediate_waypoint(&self.units.order_queue[i]) {
+                let Some(UnitOrder::Move { x, z } | UnitOrder::FormationSlot { x, z, .. }) =
+                    self.units.order_queue[i].front().copied()
+                else {
+                    break;
+                };
+                let dx = x - self.units.pos_x[i];
+                let dz = z - self.units.pos_z[i];
+                if dx * dx + dz * dz
+                    <= INTERMEDIATE_WAYPOINT_RADIUS * INTERMEDIATE_WAYPOINT_RADIUS
+                {
+                    self.units.order_queue[i].pop_front();
+                    self.units.stuck_ticks[i] = 0;
+                    self.units.circling_ticks[i] = 0;
+                    self.units.closest_to_goal[i] = f32::MAX;
+                    self.update_heli_retreat_mode(i);
+                } else {
+                    break;
+                }
+            }
+
             let goal = match self.units.order_queue[i].front().copied() {
                 Some(order) => self.order_goal(i, order),
                 None => Goal::Here,
             };
             if let Goal::Cancel = goal {
                 self.units.order_queue[i].pop_front();
+                self.update_heli_retreat_mode(i);
             }
             let Goal::At(gx, gz) = goal else {
                 self.units.target_x[i] = self.units.pos_x[i];
@@ -185,7 +242,7 @@ impl World {
             | UnitOrder::FormationSlot { x, z, .. }
             | UnitOrder::Build { x, z, .. } => Goal::At(x, z),
             UnitOrder::Fortify { .. } => Goal::Here,
-            UnitOrder::AttackEntity { target_id } => self.attack_goal(target_id),
+            UnitOrder::AttackEntity { target_id } => self.attack_goal(i, target_id),
             UnitOrder::Garrison { building_id } => self.garrison_goal(i, building_id),
             UnitOrder::RepairOrAssist { building_id } => self.repair_building_goal(i, building_id),
             UnitOrder::RepairUnit { unit_id } => self.repair_tank_goal(i, unit_id),
@@ -202,7 +259,7 @@ impl World {
         }
     }
 
-    fn attack_goal(&self, target_id: u32) -> Goal {
+    fn attack_goal(&self, i: usize, target_id: u32) -> Goal {
         if let Some(ti) = self.units.index_of(target_id) {
             let tf = self.units.flags[ti];
             if (tf & UNIT_FLAG_ALIVE) != 0 && (tf & UNIT_FLAG_DOCKED) == 0 {
@@ -210,10 +267,32 @@ impl World {
             }
         } else if let Some(bi) = self.buildings.index_of(target_id) {
             if (self.buildings.flags[bi] & BLDG_FLAG_ALIVE) != 0 {
+                let is_civ = BuildingKind::from_u8(self.buildings.kind[bi])
+                    .is_some_and(BuildingKind::is_civilian);
+                if is_civ {
+                    let my_team = self.units.team[i];
+                    let bx = self.buildings.pos_x[bi];
+                    let bz = self.buildings.pos_z[bi];
+                    if self.fow.is_live_visible(my_team, bx, bz)
+                        && !self.building_has_enemy_occupant(bi, my_team)
+                    {
+                        return Goal::Cancel;
+                    }
+                }
                 return self.building_center(bi);
             }
         }
         Goal::Cancel
+    }
+
+    fn building_has_enemy_occupant(&self, bi: usize, my_team: u8) -> bool {
+        self.buildings.garrison_units[bi].iter().any(|&uid| {
+            self.units.index_of(uid).is_some_and(|ui| {
+                (self.units.flags[ui] & UNIT_FLAG_ALIVE) != 0
+                    && self.units.hp[ui] > 0.0
+                    && self.units.team[ui] != my_team
+            })
+        })
     }
 
     fn building_center(&self, bi: usize) -> Goal {

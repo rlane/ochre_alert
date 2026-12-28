@@ -280,6 +280,7 @@ rearm_time = 2.5             # on a helipad
 rocket_aim_degrees = 9.0     # how well the nose must point at the target to fire rockets
 gun_aim_degrees = 22.5       # ... and the gun
 fuze_radius = 1.8            # rockets go off this close to an enemy helicopter
+reverse_max_dist = 12.0      # max waypoint distance outside forward arc that a helicopter strafes/reverses instead of turning
 
 
 # --- Protection ---

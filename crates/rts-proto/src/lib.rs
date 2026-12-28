@@ -1801,6 +1801,67 @@ mod tests {
     }
 
     #[test]
+    fn lost_friendly_civilian_building_in_shroud_shows_unoccupied_in_delta_encoder() {
+        use rts_sim::types::NEUTRAL_ID;
+
+        let (w, h) = (32u16, 32u16);
+        let mut fow = vec![FowState::Unexplored as u8; (w * h) as usize];
+        // Team 0 occupies civilian building 901 while visible
+        for z in 10..24 {
+            for x in 10..24 {
+                fow[z * (w as usize) + x] = FowState::Visible as u8;
+            }
+        }
+        let civ_own = QuantizedBuilding {
+            entity_id: 901,
+            kind: BuildingKind::CivilianSmall as u8,
+            team: 0,
+            owner: 0,
+            pos_x: 32 * 16,
+            pos_y: 0,
+            pos_z: 32 * 16,
+            hp: 900,
+            build_progress: 255,
+            garrison_count: 2,
+            flags: BLDG_FLAG_ALIVE,
+            footprint_x: 4,
+            footprint_z: 4,
+            look: 0,
+        };
+        let mut world = OmniscientTickView {
+            tick: 1,
+            map_width: w,
+            map_height: h,
+            buildings: vec![civ_own],
+            ..Default::default()
+        };
+
+        let mut enc = ClientDeltaEncoder::new(0, 0);
+        let mut client = ClientViewState::default();
+        client
+            .apply_baseline(&enc.build_baseline(&world, &fow))
+            .unwrap();
+        assert_eq!(client.buildings[&901].team, 0);
+        assert_eq!(client.buildings[&901].garrison_count, 2);
+
+        // Team 0 loses the building and it drops into Shroud (even if Team 1 moves in out of sight)
+        for z in 10..24 {
+            for x in 10..24 {
+                fow[z * (w as usize) + x] = FowState::Shroud as u8;
+            }
+        }
+        world.tick = 2;
+        world.buildings[0].team = 1;
+        world.buildings[0].owner = 1;
+        world.buildings[0].garrison_count = 3;
+        client.apply_delta(&enc.build_delta(&world, &fow)).unwrap();
+        let b_lost = client.buildings[&901];
+        assert_eq!(b_lost.team, NEUTRAL_ID);
+        assert_eq!(b_lost.owner, NEUTRAL_ID);
+        assert_eq!(b_lost.garrison_count, 0);
+    }
+
+    #[test]
     fn match_start_carries_the_map_layout() {
         let msg = ServerMessage::MatchStart {
             map_seed: 346977,
