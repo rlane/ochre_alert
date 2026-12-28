@@ -1097,19 +1097,19 @@ mod tests {
                 BotDifficulty::Normal,
                 false,
             );
-            let mut missing = Vec::new();
-            for _ in 0..4 {
-                for _ in 0..600 {
+            // An enemy may destroy a Barracks again, so remember who has had one.
+            let mut missing: Vec<u8> = (1..32).collect();
+            for _ in 0..24 {
+                for _ in 0..100 {
                     bots.step_world(&mut world);
                     world.step();
                 }
-                let has_barracks = |id: u8| {
-                    (0..world.buildings.len()).any(|i| {
+                missing.retain(|&id| {
+                    !(0..world.buildings.len()).any(|i| {
                         world.buildings.owner[i] == id
                             && world.buildings.kind[i] == BuildingKind::Barracks as u8
                     })
-                };
-                missing = (1..32).filter(|&id| !has_barracks(id)).collect();
+                });
                 if missing.is_empty() {
                     break;
                 }
@@ -1122,7 +1122,7 @@ mod tests {
             let missing = without_barracks(profile, teams);
             assert!(
                 missing.is_empty(),
-                "{} ({teams} teams): players {missing:?} have no Barracks after two minutes",
+                "{} ({teams} teams): players {missing:?} built no Barracks in two minutes",
                 profile.id()
             );
         }
