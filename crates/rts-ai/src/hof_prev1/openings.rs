@@ -7,6 +7,7 @@ use rts_sim::types::{BuildingKind, PlayerCommand, UnitKind};
 use rts_sim::vars::DefaultStats;
 
 use super::geom::*;
+use super::helicopters::grounded;
 use super::memory::TacticalMemory;
 use super::plans::Playbook;
 use super::siege::CREW;
@@ -22,8 +23,12 @@ const PAD_GUARD: usize = 6;
 const GUARD: usize = 6;
 /// Helicopters are ordered up to this many, and one more for every five soldiers.
 const FLIGHT: usize = 2;
-/// Helicopters of a lone player that take off before it saves for the Factory.
+/// Helicopters of a lone player that take off before it saves for the Factory, against a crowd on foot.
 const SOLO_FLIGHT: usize = 3;
+/// The same against anybody else, who has Tanks soon.
+const FAST_FLIGHT: usize = 1;
+/// Soldiers of a lone player that are enough to save for the Factory.
+const SOLO_GUARD: usize = 8;
 
 /// Whether this player opens with the Helipad. In teams every other one does; the rest march.
 pub fn flies(obs: &BotObservation<'_>) -> bool {
@@ -46,18 +51,21 @@ pub fn next_building(obs: &BotObservation<'_>, mem: &TacticalMemory) -> Option<B
         Playbook::Siege => (infantry >= if mem.siege.repelled { GUARD } else { CREW }).then_some(Factory),
         Playbook::Airstrike => {
             let (pads, barracks) = (count(obs, Helipad), count(obs, Barracks));
+            let crowd = mem.rush.since.is_some();
             if pads == 0 && flies(obs) && has_team(obs) {
                 Some(Helipad)
             } else if barracks == 0 {
                 (!flies(obs) || !has_team(obs) || mem.siege.guarded || mem.helis_built.len() >= FIRST_FLIGHT).then_some(Barracks)
+            } else if mem.siege.flood {
+                (infantry >= if mem.siege.repelled { GUARD } else { CREW }).then_some(Factory)
             } else if mem.rush.active(obs.tick) && infantry < mem.guards_wanted(obs) {
                 None
             } else if pads == 0 && !has_team(obs) {
                 // A lone flyer needs somebody to guard the pad first.
                 (infantry >= PAD_GUARD).then_some(Helipad)
-            } else if !has_team(obs) && !mem.siege.repelled && mem.helis_built.len() < SOLO_FLIGHT {
+            } else if !has_team(obs) && !mem.siege.repelled && mem.helis_built.len() < if crowd { SOLO_FLIGHT } else { FAST_FLIGHT } {
                 None
-            } else if infantry < if mem.siege.repelled || (mem.siege.guarded && !has_team(obs)) { GUARD } else { LANDING } {
+            } else if infantry < if mem.siege.repelled { GUARD } else if has_team(obs) || (crowd && !mem.siege.guarded) { LANDING } else if crowd { GUARD } else { SOLO_GUARD } {
                 None
             } else {
                 Some(if pads == 0 && !mem.siege.repelled { Helipad } else { Factory })
@@ -92,13 +100,15 @@ pub fn queue_opening(
     // Behind enough guards, soldiers do not eat up the price of a waiting Helicopter.
     let idle_pad = obs.my_buildings.iter().any(|b| b.kind == BuildingKind::Helipad && b.is_complete() && b.queue_len == 0);
     let guarded = !raided && infantry >= PAD_GUARD.max(if mem.rush.active(obs.tick) { mem.guards_wanted(obs) } else { 0 });
-    let flight = if idle_pad && guarded && !has_team(obs) && helis < FLIGHT + infantry / 5 {
+    let grounded = grounded(obs, mem);
+    let flight = if idle_pad && !grounded && guarded && !has_team(obs) && helis < FLIGHT + infantry / 5 {
         UnitKind::Helicopter.credit_cost() as f32
     } else {
         0.0
     };
     for b in obs.my_buildings.iter().filter(|b| b.is_complete()) {
         let (kind, most) = match b.kind {
+            BuildingKind::Helipad if grounded => continue,
             BuildingKind::Helipad if helis < FLIGHT + infantry / 5 => (UnitKind::Helicopter, 1),
             BuildingKind::Barracks => (UnitKind::Infantry, 2),
             _ => continue,

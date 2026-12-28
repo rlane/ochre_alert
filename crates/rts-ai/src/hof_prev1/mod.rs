@@ -1,7 +1,7 @@
-//! Frozen Hall-of-Fame anchor `hof:prev1` (`hof_r29_opus`): Round 29 #1 `opus_med` @ `85f8f15`.
+//! Frozen Hall-of-Fame anchor `hof:prev1` (`hof_r30_opus`): Round 30 #1 `opus_med` @ `bf751aa`.
 //!
 //! Most recent winner: arena Elo is anchored on it at `1900.0`.
-//! This is the exact Round 29 tournament version (including its evolved genome, if any).
+//! This is the exact Round 30 tournament version (including its evolved genome, if any).
 //! It is frozen, so `rts-arena evolve` never tunes it. Do not edit.
 //! Gated behind the `hof_anchors` Cargo feature so routine worker builds stay fast.
 
@@ -124,11 +124,11 @@ impl EvolvableBot for Competitor {
 
 impl CompetitorBot for Competitor {
     fn id(&self) -> &'static str {
-        "hof_r29_opus"
+        "hof_r30_opus"
     }
 
     fn display_name(&self) -> &'static str {
-        "HoF Prev1 (R29 #1 opus_med)"
+        "HoF Prev1 (R30 #1 opus_med)"
     }
 
     fn player_id(&self) -> u8 {

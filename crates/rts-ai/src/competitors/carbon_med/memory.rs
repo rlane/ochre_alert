@@ -618,16 +618,17 @@ impl TacticalMemory {
         let arty_ready_soon = obs.economy.artillery_cooldown_sec <= 6.0 && (self.recent_shell_shooters.len() >= 3 || !self.remembered_enemy_buildings.is_empty() || obs.enemy_units.iter().filter(|e| !e.is_moving() && !e.kind.is_air()).count() >= 3);
         let high_supply_bank = obs.effective_supply_used() >= 96 && self.committed_attackers.is_empty() && fac_busy && obs.economy.credits >= if arty_ready_soon { 1500.0 } else { 1150.0 };
         let owned_d = obs.oil_derricks.iter().filter(|d| d.team == obs.team_id).count();
-        let derrick_boom = my_tanks >= 5 && fac_busy && (if has_teammate(obs) {
-            owned_d >= 5 && fac_double_q && obs.economy.credits >= 1350.0
+        let calm_wave = self.committed_attackers.is_empty() || my_tanks >= 9;
+        let start_fac2 = my_tanks >= 6 && fac_busy && calm_wave && (if has_teammate(obs) {
+            (owned_d >= 4 && obs.economy.credits >= 850.0) || (owned_d >= 5 && fac_double_q && obs.economy.credits >= 680.0)
         } else {
-            (owned_d >= 4 && obs.economy.credits >= 850.0) || (owned_d >= 3 && my_tanks >= 7 && fac_double_q && obs.economy.credits >= 850.0)
+            (owned_d >= 4 && obs.economy.credits >= 720.0)
+                || (owned_d >= 3 && (obs.economy.credits >= 820.0 || (my_tanks >= 7 && fac_double_q && obs.economy.credits >= 680.0)))
         });
-        let plan_fac2_latch = self.playbook != Playbook::Ledger && !has_teammate(obs) && my_tanks >= 5
-            && ((fac_busy && owned_d >= 3 && obs.economy.credits >= 780.0) || (self.saving_second_factory && obs.economy.credits >= 520.0) || obs.economy.credits >= 1350.0);
-        let keep_ledger_latch = self.saving_second_factory && my_tanks >= 5 && (owned_d >= 3 && (!has_teammate(obs) || obs.economy.credits >= 950.0));
-        let surplus = high_supply_bank || derrick_boom || keep_ledger_latch || (fac_busy && obs.economy.credits >= 1850.0) || (fac_double_q && obs.economy.credits >= 1450.0) || obs.economy.credits >= 2250.0 || plan_fac2_latch;
-        self.saving_second_factory = own_facs == 1 && own_complete_facs == 1 && !base_sieged && !air_unanswered && my_tanks >= 4 && surplus && {
+        let keep_fac2 = self.saving_second_factory && my_tanks >= 6 && calm_wave && owned_d >= if has_teammate(obs) { 4 } else { 3 } && obs.economy.credits >= 420.0;
+        let surplus = high_supply_bank || start_fac2 || keep_fac2 || (fac_busy && obs.economy.credits >= 1750.0) || (fac_double_q && obs.economy.credits >= 1400.0) || obs.economy.credits >= 2150.0;
+        let skip_fac2_for_pad = self.playbook == Playbook::Skybaron && !obs.my_buildings.iter().any(|b| b.kind == BuildingKind::Helipad);
+        self.saving_second_factory = !skip_fac2_for_pad && own_facs == 1 && own_complete_facs == 1 && !base_sieged && !air_unanswered && my_tanks >= 6 && surplus && {
             let eng_pos = obs.my_units.iter().find(|u| u.kind == UnitKind::Engineer).map(|u| (u.x, u.z));
             find_build_site_with_fallback(obs, BuildingKind::Factory, hx, hz, eng_pos, obs.player_id, self.build_retry_count, &self.failed_build_sites).is_some()
         };

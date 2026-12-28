@@ -1,8 +1,7 @@
-//! Fast Mech-Air Cavalry plan (`air`):
-//! t=0:00 Helipad (finishes 0:23!) -> Heli #1 (1:01) sweeps our Derricks & disrupts enemy Engineers
-//! (delaying enemy Factory by 60-90s!) -> Direct Factory (~3:10, matching Factory-first enemies!)
-//! -> Heli #2/#3 + non-stop Tanks -> Barracks (~3:55) for spotters & extra Engineers -> 3-5 Gunships + Tanks!
-//! In 2v2, teammate 0 leads Mech-Air while teammate 1 anchors Fast-Factory Tanks.
+//! Early-Helipad Air Cavalry plan (`air`):
+//! Barracks -> 9-10 living Infantry (2 scouts + 7-8 dug-in home guards) -> Helipad (~2:00)
+//! -> Gunships raid enemy Engineers/flanks -> Factory + Tanks + 3-6 Gunships close the match.
+//! In 2v2, teammate 0 leads Air Cavalry while teammate 1 anchors Fast-Factory Tanks (18-20 team Inf @ 2:00).
 
 use rts_sim::types::{BuildingKind, PlayerCommand, ProjectileKind, UnitKind};
 
@@ -23,49 +22,44 @@ const FACTORY_COST: f32 = 2200.0;
 const HELI_COST: f32 = 550.0;
 const HELI_SUPPLY: usize = 4;
 
-/// Computes the next production building for `air` (with shared rush-defense pivot).
+/// Opening Infantry count trained before saving for Helipad (2 scouts + 6 dug-in home guards).
+fn air_open_inf_target(_mem: &Memory) -> u8 {
+    8
+}
+
+/// Computes the next production building for `air` (shared Barracks->Infantry->Helipad->Factory opening).
 pub fn desired_air_building(obs: &BotObservation<'_>, mem: &Memory) -> Option<BuildingKind> {
     let helipads_n = obs.my_buildings.iter().filter(|b| b.kind == BuildingKind::Helipad).count();
     let factories_n = obs.my_buildings.iter().filter(|b| b.kind == BuildingKind::Factory).count();
     let barracks_n = obs.my_buildings.iter().filter(|b| b.kind == BuildingKind::Barracks).count();
     let has_unbuilt = obs.my_buildings.iter().any(|b| !b.is_complete());
     let live_inf = obs.my_units.iter().filter(|u| u.kind == UnitKind::Infantry).count();
+    let my_tanks = obs.my_units.iter().filter(|u| u.kind == UnitKind::Tank).count();
     let want_def = rush_inf_target(obs, mem);
     let was_rushed = want_def > 0 || mem.rush_occurred;
 
-    if !mem.is_team_mode {
-        if barracks_n == 0 { return Some(BuildingKind::Barracks); }
-        if has_unbuilt { return None; }
-        // Under a real early rush (or if Helipad was canceled/lost to a rush), pivot straight to Factory!
-        if helipads_n == 0 && factories_n == 0 && !was_rushed {
-            return Some(BuildingKind::Helipad);
-        }
-        if factories_n == 0 {
-            if want_def > 0 && live_inf < 6 && obs.economy.credits < FACTORY_COST { return None; }
-            let ready = was_rushed || mem.air_helis_queued >= 2 || obs.tick >= 3000 || obs.economy.credits >= FACTORY_COST;
-            return ready.then_some(BuildingKind::Factory);
-        }
-        let my_tanks = obs.my_units.iter().filter(|u| u.kind == UnitKind::Tank).count();
-        if helipads_n == 0 && my_tanks >= 3 && obs.economy.credits >= HELIPAD_COST + 400.0 {
-            return Some(BuildingKind::Helipad);
-        }
-    } else {
-        if helipads_n == 0 { return Some(BuildingKind::Helipad); }
-        if has_unbuilt { return None; }
-        if want_def > 0 && mem.enemy_rush_inf_peak >= 9 && barracks_n == 0 && factories_n == 0 {
-            return Some(BuildingKind::Barracks);
-        }
-        if factories_n == 0 {
-            if want_def > 0 && barracks_n > 0 && live_inf < 6 { return None; }
-            return (mem.air_helis_queued >= 1 || obs.tick >= 1400 || obs.economy.credits >= FACTORY_COST)
-                .then_some(BuildingKind::Factory);
-        }
-        let my_tanks = obs.my_units.iter().filter(|u| u.kind == UnitKind::Tank).count();
-        if barracks_n == 0 && my_tanks >= 3 && obs.economy.credits >= BARRACKS_COST + 250.0 {
-            return Some(BuildingKind::Barracks);
-        }
+    if barracks_n == 0 {
+        return Some(BuildingKind::Barracks);
     }
-    let my_tanks = obs.my_units.iter().filter(|u| u.kind == UnitKind::Tank).count();
+    if has_unbuilt {
+        return None;
+    }
+    // Under a real early rush (or if Helipad was canceled/lost to a rush), pivot straight to Factory!
+    if helipads_n == 0 && factories_n == 0 && !was_rushed {
+        return Some(BuildingKind::Helipad);
+    }
+    if factories_n == 0 {
+        if want_def > 0 && live_inf < 6 && obs.economy.credits < FACTORY_COST {
+            return None;
+        }
+        let early_air_war = mem.enemy_air_peak >= 3;
+        let want_pre_helis = if mem.is_team_mode || early_air_war { 1 } else { 2 };
+        let ready = was_rushed || mem.air_helis_queued >= want_pre_helis || obs.tick >= 3600 || obs.economy.credits >= FACTORY_COST;
+        return ready.then_some(BuildingKind::Factory);
+    }
+    if helipads_n == 0 && my_tanks >= 4 && mem.base_threat.is_none() && obs.economy.credits >= HELIPAD_COST {
+        return Some(BuildingKind::Helipad);
+    }
     if factories_n == 1 && my_tanks >= 6 && obs.economy.credits >= 2300.0 && obs.remaining_supply() >= 18 {
         return Some(BuildingKind::Factory);
     }
@@ -75,7 +69,7 @@ pub fn desired_air_building(obs: &BotObservation<'_>, mem: &Memory) -> Option<Bu
     None
 }
 
-/// Reserves credits cleanly for the next building in `air`, pausing tech during an active rush.
+/// Reserves credits cleanly for the next building in `air`, after our opening Infantry squad is queued.
 pub fn air_credit_reserve(obs: &BotObservation<'_>, mem: &Memory) -> f32 {
     let helipads_n = obs.my_buildings.iter().filter(|b| b.kind == BuildingKind::Helipad).count();
     let factories_n = obs.my_buildings.iter().filter(|b| b.kind == BuildingKind::Factory).count();
@@ -83,24 +77,23 @@ pub fn air_credit_reserve(obs: &BotObservation<'_>, mem: &Memory) -> f32 {
     let live_inf = obs.my_units.iter().filter(|u| u.kind == UnitKind::Infantry).count();
     let want_def = rush_inf_target(obs, mem);
     let was_rushed = want_def > 0 || mem.rush_occurred;
-    if !mem.is_team_mode {
-        if barracks_n == 0 { return BARRACKS_COST; }
-        if want_def > 0 && live_inf < want_def && !(obs.economy.credits >= FACTORY_COST && live_inf >= 6) {
-            return 0.0;
-        }
-        if helipads_n == 0 && factories_n == 0 && !was_rushed {
-            return if mem.opening_eng_queued >= 2 && mem.opening_inf_queued >= 2 { HELIPAD_COST } else { 0.0 };
-        }
-        if factories_n == 0 && (was_rushed || mem.air_helis_queued >= 2 || obs.tick >= 3000) {
-            if live_inf < 5 && mem.opening_inf_queued < 5 && obs.economy.credits < 1700.0 { return 0.0; }
-            return FACTORY_COST;
-        }
+    if barracks_n == 0 {
+        return BARRACKS_COST;
+    }
+    if want_def > 0 && live_inf < want_def && !(obs.economy.credits >= FACTORY_COST && live_inf >= 6) {
         return 0.0;
     }
-    if helipads_n == 0 { return HELIPAD_COST; }
-    if want_def > 0 && mem.enemy_rush_inf_peak >= 9 && barracks_n == 0 && factories_n == 0 { return BARRACKS_COST; }
-    if want_def > 0 && live_inf < want_def { return 0.0; }
-    if factories_n == 0 && mem.air_helis_queued >= 1 { FACTORY_COST } else { 0.0 }
+    let want_eng = if mem.is_team_mode || obs.map_width <= 192 { 1 } else { 2 };
+    let open_done = mem.opening_eng_queued >= want_eng && mem.opening_inf_queued >= air_open_inf_target(mem);
+    if helipads_n == 0 && factories_n == 0 && !was_rushed {
+        return if open_done { HELIPAD_COST } else { 0.0 };
+    }
+    let early_air_war = mem.enemy_air_peak >= 3;
+    let want_pre_helis = if mem.is_team_mode || early_air_war { 1 } else { 2 };
+    if factories_n == 0 && (was_rushed || mem.air_helis_queued >= want_pre_helis || obs.tick >= 3600) {
+        return if open_done || was_rushed { FACTORY_COST } else { 0.0 };
+    }
+    0.0
 }
 
 /// Plans Mech-Air production: Heli #1 -> Direct Factory -> Heli #2 + continuous Tanks -> Barracks -> 3-5 Helis!
@@ -144,9 +137,9 @@ pub fn plan_air_production(
         }
     }
 
-    // 0b. Emergency cancel of unfinished Helipad in 1v1 if a real rush hits before 65% built (+1050 cr refund!).
+    // 0b. Emergency cancel of unfinished Helipad if a real rush hits before 65% built (+1050 cr refund!).
     let want_def = rush_inf_target(obs, mem);
-    if !mem.is_team_mode && want_def > 0 && !has_fac {
+    if want_def > 0 && !has_fac {
         if let Some(pad) = helipads.iter().find(|h| !h.is_complete() && h.build_progress < 0.65) {
             cmds.push((CommandPriority::CriticalSurvival, PlayerCommand::CancelQueue {
                 player_id: pid, building_id: pad.id, slot: 20,
@@ -155,21 +148,15 @@ pub fn plan_air_production(
         }
     }
 
-    // 1. Opening Helicopters + priority AA Helis: in 1v1 train home Infantry/Bazookas BEFORE Heli #2!
+    // 1. Opening Helicopters + priority AA Helis (opening Infantry already dug in before Helipad!).
     let mut total_helis = total_heli_count(obs);
     let air_active = mem.enemy_air_active(obs.tick);
     let live_inf = obs.my_units.iter().filter(|u| u.kind == UnitKind::Infantry).count();
-    let brk_q: usize = barracks.iter().map(|b| b.queue_len).sum();
-    let inf_total = live_inf + brk_q.saturating_sub(mem.queued_eng_ticks.len());
     let pause_heli_for_rush = want_def > 0 && !barracks.is_empty() && live_inf < want_def.min(9);
-    let home_guard_ready = inf_total >= 5 || obs.tick >= 2700;
-    let urgent_pre_heli = !pause_heli_for_rush && if !mem.is_team_mode {
-        !has_fac && !helipads.is_empty() && obs.tick < 3000 && total_helis < 2
-            && (mem.air_helis_queued < 1 || (mem.air_helis_queued < 2 && home_guard_ready))
-    } else {
-        (!has_fac && mem.air_helis_queued < 1)
-            || (has_fac && complete_facs == 0 && total_helis < 2 && credits >= HELI_COST)
-    };
+    let want_pre_helis = if mem.is_team_mode || mem.enemy_air_peak >= 3 { 1 } else { 2 };
+    let urgent_pre_heli = !pause_heli_for_rush && !helipads.is_empty()
+        && ((!has_fac && obs.tick < 3600 && total_helis < want_pre_helis as usize && mem.air_helis_queued < want_pre_helis)
+            || (has_fac && complete_facs == 0 && total_helis < 2 && credits >= HELI_COST));
     let urgent_aa_heli = !pause_heli_for_rush && has_fac && air_active && mem.enemy_air_peak < 5
         && !helipads.is_empty() && total_helis < if mem.is_team_mode { 3 } else { 2 };
     let mut saving_for_aa_heli = false;
@@ -192,8 +179,9 @@ pub fn plan_air_production(
 
     // 2. Continuous Factory Tank production — briefly hold only for urgent AA counter-Helis when out-aired!
     let (mut idle_facs, mut hungry_facs) = (0usize, 0usize);
+    let rebuild_brk = barracks.is_empty() && complete_facs >= 1 && my_tanks_n >= 5 && credits < BARRACKS_COST;
     for fac in &factories {
-        let desired_q = if !fac.is_complete() || saving_for_aa_heli { 1 } else { 2 };
+        let desired_q = if rebuild_brk { 0 } else if !fac.is_complete() || saving_for_aa_heli { 1 } else { 2 };
         let mut q_after = fac.queue_len;
         let hold = saving_for_aa_heli && credits < 950.0;
         if !hold && fac.queue_len < desired_q && credits >= 400.0 && rem_supply >= 3 {
@@ -256,10 +244,10 @@ fn plan_air_opening_barracks(
     obs: &BotObservation<'_>,
     mem: &Memory,
     brk: &crate::observe::ObservedBuilding,
-    has_helipad: bool,
+    _has_helipad: bool,
     credits: f32,
     rem_supply: usize,
-    reserve: f32,
+    _reserve: f32,
     cmds: &mut CmdList,
 ) {
     let pid = obs.player_id;
@@ -269,6 +257,8 @@ fn plan_air_opening_barracks(
     let brk_q: usize = obs.my_buildings.iter().filter(|b| b.kind == BuildingKind::Barracks).map(|b| b.queue_len).sum();
     let inf_total = live_inf + brk_q.saturating_sub(mem.queued_eng_ticks.len());
     let want_def = rush_inf_target(obs, mem);
+    let want_eng: u8 = if mem.is_team_mode || obs.map_width <= 192 { 1 } else { 2 };
+    let want_open_inf = air_open_inf_target(mem);
 
     if want_def > 0 && inf_total < want_def && !(credits >= FACTORY_COST && live_inf >= 6) && credits >= 80.0 && rem_supply >= 1 {
         cmds.push((CommandPriority::CriticalSurvival, PlayerCommand::QueueUnit {
@@ -276,26 +266,22 @@ fn plan_air_opening_barracks(
         }));
         return;
     }
-    if !mem.is_team_mode && mem.opening_inf_queued < 2 && live_eng >= 1 && credits >= 80.0 && rem_supply >= 1 {
+    if mem.opening_inf_queued < 2 && live_eng >= 1 && credits >= 80.0 && rem_supply >= 1 {
         cmds.push((CommandPriority::MacroProduction, PlayerCommand::QueueUnit {
             player_id: pid, building_id: brk.id, kind: UnitKind::Infantry,
         }));
         return;
     }
-    if (mem.opening_eng_queued < if mem.is_team_mode { 1 } else { 2 } || eng_total < 2) && credits >= 100.0 && rem_supply >= 1 {
+    if (mem.opening_eng_queued < want_eng || eng_total < 2) && credits >= 100.0 && rem_supply >= 1 {
         cmds.push((CommandPriority::MacroProduction, PlayerCommand::QueueUnit {
             player_id: pid, building_id: brk.id, kind: UnitKind::Engineer,
         }));
         return;
     }
-    // Train 3 home Infantry/Bazookas right after Heli #1 starts (BEFORE Heli #2!) to defend home & AA!
-    if has_helipad && mem.air_helis_queued >= 1 && inf_total < 5 && rem_supply >= 1 {
-        let need_cr = if inf_total < 5 && credits < 1700.0 { 80.0 } else { 80.0 + reserve };
-        if credits >= need_cr {
-            cmds.push((CommandPriority::MacroProduction, PlayerCommand::QueueUnit {
-                player_id: pid, building_id: brk.id, kind: UnitKind::Infantry,
-            }));
-        }
+    if mem.opening_inf_queued < want_open_inf && credits >= 80.0 && rem_supply >= 1 {
+        cmds.push((CommandPriority::MacroProduction, PlayerCommand::QueueUnit {
+            player_id: pid, building_id: brk.id, kind: UnitKind::Infantry,
+        }));
     }
 }
 
@@ -375,7 +361,9 @@ pub fn micro_air_pack(obs: &BotObservation<'_>, mem: &mut Memory, cmds: &mut Cmd
         .filter(|e| e.kind == UnitKind::Helicopter && dist_sq(e.x, e.z, center.0, center.1) <= 46.0 * 46.0).count();
     let friendly_aa_near = obs.my_units.iter().chain(obs.ally_units.iter())
         .filter(|u| u.kind == UnitKind::Infantry && !u.is_docked() && !u.is_hold_fire() && dist_sq(u.x, u.z, center.0, center.1) <= 30.0 * 30.0).count();
-    if enemy_helis_near > active.len() && friendly_aa_near < 3 {
+    if (enemy_helis_near > active.len() || (enemy_helis_near >= active.len() && active.iter().any(|h| h.hp < h.max_hp * 0.85)))
+        && friendly_aa_near < 3
+    {
         let ids: Vec<u32> = active.iter().map(|h| h.id).filter(|&id| mem.can_order(id, tick, 18)).collect();
         let aa_anchor = obs.my_units.iter()
             .filter(|u| u.kind == UnitKind::Infantry && !u.is_docked() && !u.is_hold_fire() && (u.is_fortified() || u.is_garrisoned()))

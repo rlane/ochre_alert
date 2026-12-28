@@ -45,12 +45,12 @@ pub fn refresh_flank_side(obs: &BotObservation<'_>, mem: &mut TacticalMemory, hx
     else if neg_sc > pos_sc + 14.0 { mem.foreclose_flank = -1; }
 }
 
-/// Pre-T2 infantry count for `Playbook::Foreclose`: builds an 8-Infantry flank storm squad.
+/// Pre-T2 infantry count for `Playbook::Foreclose`: builds a 10-Infantry opening core before flank deployment.
 pub fn pre_t2_inf_goal(mem: &TacticalMemory, enemy_air: bool, rush_est: usize, attackers_near_base: usize) -> usize {
-    if enemy_air { 9 }
-    else if mem.enemy_rush_advancing { (rush_est + 4).clamp(11, if attackers_near_base >= 4 { 20 } else { 17 }) }
-    else if mem.enemy_rush_detected { (rush_est + 3).clamp(10, 16) }
-    else { 8 }
+    if enemy_air { 10 }
+    else if mem.enemy_rush_advancing { (rush_est + 4).clamp(12, if attackers_near_base >= 4 { 20 } else { 17 }) }
+    else if mem.enemy_rush_detected { (rush_est + 3).clamp(11, 16) }
+    else { 10 }
 }
 
 /// Checks if an unguarded enemy or contested outer Derrick exists for a surgical parity raid.
@@ -93,10 +93,11 @@ fn has_open_flank_derrick(obs: &BotObservation<'_>, mem: &TacticalMemory) -> boo
     if mem.enemy_rush_advancing || early_home_pressure || obs.tick < mem.base_attack_until { return None; }
 
     if !has_t2 {
+        if obs.tick < 2480 { return None; }
         if !mem.committed_attackers.is_empty() && total_inf >= 2 {
             return Some("reinforcing flank bailiffs");
         }
-        let ready_bailiffs = total_inf + scout_inf >= 6 && obs.tick <= 4000 && mem.retreat_enemy_tanks == 0;
+        let ready_bailiffs = total_inf + scout_inf >= 9 && obs.tick <= 4200 && mem.retreat_enemy_tanks == 0;
         return ready_bailiffs.then_some("flank bailiffs deployed");
     }
 
@@ -111,10 +112,12 @@ fn has_open_flank_derrick(obs: &BotObservation<'_>, mem: &TacticalMemory) -> boo
     }
 
     let base_clear = !obs.enemy_units.iter().any(|e| e.kind != UnitKind::Engineer && dist_sq(e.x, e.z, hx, hz) < 66.0 * 66.0);
-    if mem.blunted_enemy_rush && base_clear && mem.recent_enemy_tanks <= tm_n && obs.tick < 6400 && total_tanks >= 3 && team_tanks >= 3 * tm_n {
+    if mem.blunted_enemy_rush && base_clear && est_team_tanks <= tm_n && obs.tick < 6400 && total_tanks >= 3 && team_tanks >= 3 * tm_n {
         return Some("foreclosure counter-push");
     }
-    if team_tanks >= 8 * tm_n && team_tanks >= vis_tanks * 2 + 3 * tm_n && team_tanks >= est_team_tanks + 2 * tm_n {
+    if (team_tanks >= 8 * tm_n && team_tanks >= vis_tanks * 2 + 3 * tm_n && team_tanks >= est_team_tanks + 2 * tm_n)
+        || (obs.tick >= 19_200 && team_tanks >= 10 * tm_n && team_tanks >= est_team_tanks + 2 * tm_n && team_pwr >= team_enemy_pwr + 6)
+    {
         return Some("foreclosure liquidation");
     }
 

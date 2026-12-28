@@ -9,7 +9,6 @@ use crate::observe::BotObservation;
 use super::genes::Params;
 use super::geom::{dist_sq, find_build_site, lerp_pt, Pt};
 use super::plans::Playbook;
-use super::rush::{FIRST_WAVE, SCOUTS};
 use super::state::Memory;
 
 pub type CmdList = Vec<(CommandPriority, PlayerCommand)>;
@@ -78,8 +77,11 @@ pub fn building_credit_reserve(obs: &BotObservation<'_>, mem: &Memory) -> f32 {
     if barracks_n == 0 { return 1200.0; }
     if factories_n == 0 {
         let want_extra_eng: u8 = if mem.is_team_mode { 1 } else { 2 };
+        let want_open_inf: u8 = if mem.playbook.opens_with_rush() {
+            if mem.is_team_mode { 16 } else { 18 }
+        } else if mem.is_team_mode { 9 } else { 8 };
         let live_inf = obs.my_units.iter().filter(|u| u.kind == UnitKind::Infantry).count();
-        if mem.opening_eng_queued >= want_extra_eng && mem.opening_inf_queued >= 3 {
+        if mem.opening_eng_queued >= want_extra_eng && mem.opening_inf_queued >= want_open_inf {
             let want_def = rush_inf_target(obs, mem);
             if want_def > 0 && live_inf < want_def && !(obs.economy.credits >= 2200.0 && live_inf >= 5) {
                 return 0.0;
@@ -148,8 +150,9 @@ pub fn plan_production(
     }
 
     let (mut idle_facs_after, mut hungry_facs_after) = (0usize, 0usize);
+    let rebuild_brk = barracks.is_empty() && complete_factories >= 1 && my_tanks_n >= 5 && credits < 1200.0;
     for fac in &factories {
-        let desired_q = if !fac.is_complete() || saving_for_helipad || saving_for_heli { 1 } else { 2 };
+        let desired_q = if rebuild_brk { 0 } else if !fac.is_complete() || saving_for_helipad || saving_for_heli { 1 } else { 2 };
         let mut q_after = fac.queue_len;
         let pad_hold = (saving_for_helipad && credits < 1800.0) || (saving_for_heli && credits < 950.0);
         if !pad_hold && fac.queue_len < desired_q && credits >= 400.0 && tank_budget_rem >= 3 {
@@ -181,7 +184,7 @@ pub fn plan_production(
     }
 }
 
-/// Queues the exact opening Barracks sequence (`2I + 2E + 1I` 1v1, `2I + 1E + 1I` 2v2).
+/// Queues the opening Barracks sequence (`2I + E + home guards`, or 16-18 Inf wave storm in `rush`).
 fn plan_opening_barracks(
     obs: &BotObservation<'_>,
     mem: &Memory,
@@ -217,7 +220,9 @@ fn plan_opening_barracks(
         cmds.push((CommandPriority::MacroProduction, PlayerCommand::QueueUnit { player_id: pid, building_id: brk.id, kind: UnitKind::Engineer }));
         return;
     }
-    let want_inf = if mem.playbook.opens_with_rush() { (SCOUTS + FIRST_WAVE) as u8 } else { 3 };
+    let want_inf: u8 = if mem.playbook.opens_with_rush() {
+        if mem.is_team_mode { 16 } else { 18 }
+    } else if mem.is_team_mode { 9 } else { 8 };
     if mem.opening_inf_queued < want_inf && credits >= 80.0 && tank_budget_rem >= 1 {
         cmds.push((CommandPriority::MacroProduction, PlayerCommand::QueueUnit { player_id: pid, building_id: brk.id, kind: UnitKind::Infantry }));
     }

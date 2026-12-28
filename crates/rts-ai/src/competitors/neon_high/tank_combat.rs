@@ -381,7 +381,7 @@ pub fn issue_focus_fire(
                 _ => 114.0,
             };
             let hp_frac = (b.hp / b.max_hp.max(1.0)).clamp(0.05, 1.0);
-            (base + (1.0 - hp_frac) * 45.0, b.id, (b.x, b.z))
+            (base + (1.0 - hp_frac) * 75.0, b.id, (b.x, b.z))
         })
         .max_by(|a, b| a.0.total_cmp(&b.0));
 

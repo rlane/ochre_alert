@@ -226,7 +226,7 @@ impl Army {
     }
 
     /// Lays smoke on a cluster of defenders that the column is about to reach.
-    fn screen_smoke(&mut self, obs: &BotObservation<'_>, orders: &mut Orders, (cx, cz): (f32, f32)) {
+    pub(super) fn screen_smoke(&mut self, obs: &BotObservation<'_>, orders: &mut Orders, (cx, cz): (f32, f32)) {
         if obs.economy.smoke_cooldown_sec > 0.0
             || obs.economy.credits < 250.0
             || obs.tick < self.last_smoke + 500

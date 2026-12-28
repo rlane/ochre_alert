@@ -1,4 +1,4 @@
-//! `Playbook::Skybaron`: Helipad-before-Factory gunship packs, air-cavalry rear-Derrick drops
+//! `Playbook::Skybaron`: fast Factory into early Helipads, gunship packs, air-cavalry rear-Derrick drops
 //! (`LoadTransport` / `UnloadTransport`), and `39t`-spotted `48t` Tank cannon closeouts.
 
 use std::collections::BTreeSet;
@@ -50,35 +50,28 @@ impl AirliftState {
     }
 }
 
-/// Chooses the next building for `Playbook::Skybaron`: Barracks -> Helipad -> Factory -> 2nd Helipad/Factory.
+/// Chooses the next building for `Playbook::Skybaron`: Barracks -> Factory -> early Helipad -> 2nd Factory -> 2nd Helipad.
 pub fn desired_building(obs: &BotObservation<'_>, mem: &TacticalMemory, bc: &BuildingCounts) -> Option<(BuildingKind, f32)> {
     let cost_of = |k: BuildingKind| Some((k, k.credit_cost() as f32));
+    if bc.factories == 0 { return cost_of(BuildingKind::Factory); }
+    if bc.complete_factories == 0 { return None; }
     if bc.helipads == 0 { return cost_of(BuildingKind::Helipad); }
     if bc.complete_helipads == 0 { return None; }
 
     let minted_helis = mem.skybaron_helis_minted.len()
         + obs.my_buildings.iter().filter(|b| b.kind == BuildingKind::Helipad).map(|b| b.queue_len).sum::<usize>();
-    let my_inf = obs.my_units.iter().filter(|u| u.kind == UnitKind::Infantry).count();
     let my_tanks = obs.my_units.iter().filter(|u| u.kind == UnitKind::Tank).count();
 
-    if bc.factories == 0 {
-        let core_ready = (minted_helis >= 1 && (my_inf >= 6 || mem.enemy_rush_detected || mem.peak_enemy_air_seen >= 2))
-            || (mem.enemy_rush_detected && my_inf >= 10);
-        return (core_ready || minted_helis >= 2 || obs.tick >= 3400 || obs.economy.credits >= 1650.0)
-            .then(|| (BuildingKind::Factory, BuildingKind::Factory.credit_cost() as f32));
-    }
-    if bc.complete_factories == 0 { return None; }
-
-    if bc.factories < 2 && (mem.saving_second_factory || obs.economy.credits >= 2150.0 || my_tanks >= 4) {
+    if bc.factories < 2 && minted_helis >= 1 && (mem.saving_second_factory || obs.economy.credits >= 2050.0 || my_tanks >= 6) {
         return cost_of(BuildingKind::Factory);
     }
-    if bc.helipads < 2 && mem.peak_enemy_air_seen < 3 && (obs.economy.credits >= 1850.0 || (bc.factories >= 2 && my_tanks >= 6 && obs.economy.credits >= 1350.0)) {
+    if bc.helipads < 2 && bc.factories >= 2 && (obs.economy.credits >= 1450.0 || (my_tanks >= 6 && obs.economy.credits >= 1250.0)) {
         return cost_of(BuildingKind::Helipad);
     }
     if bc.factories < 2 && (mem.saving_second_factory || obs.economy.credits >= 2200.0) {
         return cost_of(BuildingKind::Factory);
     }
-    if obs.economy.credits >= 2400.0 && bc.barracks < 2 {
+    if (obs.economy.credits >= 2200.0 || (mem.peak_enemy_air_seen >= 3 && bc.factories >= 2 && obs.economy.credits >= 1350.0)) && bc.barracks < 2 {
         return cost_of(BuildingKind::Barracks);
     }
     None
@@ -113,16 +106,23 @@ pub fn should_launch_wave(
 
     let (hx, hz) = mem.home(obs);
     let base_clear = !obs.enemy_units.iter().any(|e| e.kind != UnitKind::Engineer && dist_sq(e.x, e.z, hx, hz) < 66.0 * 66.0);
-    if mem.blunted_enemy_rush && base_clear && mem.recent_enemy_tanks <= tm_n && obs.tick < 6800 && total_tanks >= 3 && team_tanks >= 3 * tm_n {
+    if mem.blunted_enemy_rush && base_clear && est_team_tanks <= 2 * tm_n && obs.tick < 7200 && total_tanks >= 3 && team_tanks >= 3 * tm_n {
         return Some("post-siege counter-strike");
     }
-    if team_tanks >= (if tm_n == 2 { 16 } else { 13 }) && team_tanks >= vis_tanks * 2 + 3 * tm_n && team_tanks >= est_team_tanks + 3 * tm_n {
+    let broken_armor = mem.enemy_tank_kill_ticks.len() >= 3 * tm_n && base_clear
+        && team_tanks >= 7 * tm_n && team_tanks + team_helis / 2 >= est_team_tanks + 3 * tm_n;
+    if broken_armor {
+        return Some("post-clash liquidation");
+    }
+    let combined_heavy = team_tanks + (team_helis * 3) / 4;
+    if (team_tanks >= (if tm_n == 2 { 15 } else { 12 }) && team_tanks >= vis_tanks * 2 + 3 * tm_n && combined_heavy >= est_team_tanks + 3 * tm_n)
+        || (obs.tick >= 19_200 && team_tanks >= 10 * tm_n && combined_heavy >= eff_et + 2 * tm_n && team_pwr >= team_enemy_pwr + 6)
+    {
         return Some("overwhelming armor closeout");
     }
 
-    let min_tanks = if tm_n == 2 { 10 } else { 4 };
-    let combined_heavy = team_tanks + (team_helis * 3) / 4;
-    let ready = total_tanks >= (if tm_n == 2 { 4 } else { 4 })
+    let min_tanks = if tm_n == 2 { 8 } else { 4 };
+    let ready = total_tanks >= 3
         && team_tanks >= min_tanks
         && (team_helis >= tm_n || team_tanks >= min_tanks + 3)
         && combined_heavy >= eff_et + 2 * tm_n
@@ -324,7 +324,7 @@ fn pick_skybaron_strike_target(
             b.kind.is_production()
                 && count_enemy_aa_at(obs, mem, b.x, b.z, 34.0) == 0
                 && (!outnumbered_air || count_enemy_helis_at(obs, b.x, b.z, 36.0) == 0)
-                && (b.kind == BuildingKind::Helipad || !heavy_enemy_aa || ready_gunships >= 2 || !attacking_tanks.is_empty())
+                && (b.kind == BuildingKind::Helipad || b.hp < b.max_hp * 0.65 || !heavy_enemy_aa || ready_gunships >= 2 || !attacking_tanks.is_empty())
         })
         .min_by(|a, b| {
             let pad_bonus = |k: BuildingKind| if k == BuildingKind::Helipad { -32.0 } else { 0.0 };

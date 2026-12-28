@@ -1,8 +1,7 @@
 //! The defence that `gunline` and `airstrike` share against an early crowd of Infantry: notice it, keep
-//! enough soldiers, hold a dug-in line within rifle reach of where its trenches must be, shell those
-//! trenches, and know when the wave is broken. `siege` has no use for it.
+//! enough soldiers, hold a dug-in line within rifle reach of where its trenches must be, and know when the wave is broken. `siege` has no use for it.
 
-use rts_sim::types::{BuildingKind, FowState, PlayerCommand, UnitKind};
+use rts_sim::types::{BuildingKind, UnitKind};
 
 use super::geom::*;
 use super::memory::TacticalMemory;
@@ -23,9 +22,6 @@ const QUIET: u32 = 1200;
 /// The line stands this far in front of the threatened building. Trenches are dug up to 28 tiles from
 /// it, and rifles reach 16.
 const LINE: f32 = 14.0;
-const BARRAGE: f32 = 850.0;
-/// Dug-in soldiers in one cluster that are worth a barrage.
-const NEST: usize = 5;
 
 #[derive(Debug, Clone, Default)]
 pub struct Rush {
@@ -102,26 +98,4 @@ pub fn guard_post(obs: &BotObservation<'_>, mem: &TacticalMemory) -> (f32, f32) 
     let at = nearest(production(&obs.my_buildings), from).map_or(home, |b| b.pos());
     let d = dist(from, at).max(1.0);
     passable(obs, UnitKind::Infantry, clamp_map(obs, along(at, (from.0 - at.0, from.1 - at.1), d, LINE), 5.0), 8)
-}
-
-/// Shells soldiers who have dug in at our door: Tank shells hardly scratch them. Returns the credits
-/// spent.
-pub fn shell_trenches(obs: &BotObservation<'_>, mem: &TacticalMemory, out: &mut Vec<PlayerCommand>) -> f32 {
-    if !mem.rush.active(obs.tick) || obs.economy.credits < BARRAGE || obs.economy.artillery_cooldown_sec > 0.0 {
-        return 0.0;
-    }
-    let dug: Vec<(f32, f32)> =
-        of_kind(&obs.enemy_units, UnitKind::Infantry).filter(|e| e.is_fortified()).map(|e| e.pos()).collect();
-    let crowd = |at: (f32, f32)| dug.iter().filter(|p| within(**p, at, 9.0)).count();
-    let clear = |at: (f32, f32)| {
-        obs.fow_at(at.0, at.1) == FowState::Visible
-            && !friends(obs).any(|u| within(u, at, 12.0))
-            && !production(&obs.my_buildings).any(|b| within(b, at, 14.0))
-    };
-    let Some(at) = best(dug.iter().copied().filter(|p| clear(*p)), |p| -(crowd(*p) as f32)) else { return 0.0 };
-    if crowd(at) < NEST {
-        return 0.0;
-    }
-    out.push(PlayerCommand::ArtilleryCall { player_id: obs.player_id, x: at.0, z: at.1 });
-    BARRAGE
 }

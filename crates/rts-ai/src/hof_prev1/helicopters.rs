@@ -33,6 +33,23 @@ fn flak(obs: &BotObservation<'_>, mem: &TacticalMemory, p: (f32, f32)) -> usize 
     seen.max(unseen)
 }
 
+/// Whether a lone flyer stops buying Helicopters: against a larger fleet each new one dies alone, and its
+/// price is better spent on Bazookas and Tanks.
+pub fn grounded(obs: &BotObservation<'_>, mem: &TacticalMemory) -> bool {
+    let ours = of_kind(&obs.my_units, UnitKind::Helicopter).count();
+    let theirs = mem.enemy_count_est(obs.tick, UnitKind::Helicopter);
+    mem.playbook == Playbook::Airstrike && !has_team(obs) && theirs >= 2 && theirs > ours
+}
+
+/// Whether their Helicopters rule the air at `p`: rockets hit Helicopters as well, so ours meet them only
+/// in numbers, or above Bazookas of ours.
+fn outflown(obs: &BotObservation<'_>, mem: &TacticalMemory, p: (f32, f32), n: usize) -> bool {
+    let recent = mem.enemy_seen.values().filter(|s| s.kind == UnitKind::Helicopter && obs.tick.saturating_sub(s.tick) <= 200);
+    let theirs = recent.filter(|s| within(*s, p, 45.0)).count();
+    let cover = of_kind(&obs.my_units, UnitKind::Infantry).filter(|u| within(*u, p, 24.0)).count();
+    theirs > 0 && theirs * 2 > n + cover / 2
+}
+
 /// The safest spot from which to hit an Engineer, a Tank or production, if one is safe enough for
 /// `n` Helicopters. With nothing in view, a pair looks for the enemy base.
 fn pick_strike(obs: &BotObservation<'_>, mem: &TacticalMemory, from: (f32, f32), n: usize) -> Option<(f32, f32)> {
@@ -62,6 +79,7 @@ fn pick_strike(obs: &BotObservation<'_>, mem: &TacticalMemory, from: (f32, f32),
     let bold = if raids && !mem.siege.guarded { n } else if n >= 3 { n / 2 } else { 0 };
     // Soldiers of ours who are already there keep theirs busy.
     let crew = |p: (f32, f32)| obs.my_units.iter().filter(|u| mem.siege.crew.contains(&u.id) && within(*u, p, 45.0)).count();
+    let spots = spots.filter(|s| !raids || !outflown(obs, mem, s.2, n));
     best(spots.filter(|s| s.0 <= bold || (raids && s.0 <= bold + crew(s.2))), |s| s.1).map(|s| s.2)
 }
 
@@ -114,7 +132,10 @@ pub fn micro_helicopters(obs: &BotObservation<'_>, mem: &mut TacticalMemory, out
     let Some(from) = centroid(ready.iter()) else { return };
     let army = centroid(of_kind(&obs.my_units, UnitKind::Tank).filter(|t| !t.is_docked()));
     let crew = centroid(obs.my_units.iter().filter(|u| mem.siege.crew.contains(&u.id)));
-    let post = crew.or(army).unwrap_or(mem.home(obs));
+    // Under their Helicopters the safest place is above our own Bazookas.
+    let foot = || centroid(of_kind(&obs.my_units, UnitKind::Infantry).filter(|u| within(*u, mem.home(obs), 60.0)));
+    let hunted = mem.playbook == Playbook::Airstrike && mem.enemy_count_est(obs.tick, UnitKind::Helicopter) > 0;
+    let post = if hunted { crew.or_else(foot).or(army) } else { crew.or(army) }.unwrap_or(mem.home(obs));
     let goal = pick_strike(obs, mem, from, ready.len()).unwrap_or(post);
     // In the air above the army they also see further than its Tanks. Small corrections only cost aim.
     ready.retain(|h| mem.since(obs, h.id) >= 24 && !within(h, goal, 6.0));

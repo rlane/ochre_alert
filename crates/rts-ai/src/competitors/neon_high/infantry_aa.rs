@@ -74,24 +74,6 @@ pub fn micro_opening_base_defense(
         .map_or(home, |b| (b.x, b.z));
     let arc_pt = step_toward(anchor_bldg, threat, 12.0);
     let rush_active = mem.rush_defense_active(obs);
-    // Garrison up to 3 defenders into a healthy civilian building right on our defensive arc (0.28x dmg!).
-    let mut gar_ids = BTreeSet::new();
-    if rush_active {
-        if let Some(civ) = super::geom::find_urban_spotter_garrison(obs, arc_pt.0, arc_pt.1, 22.0) {
-            if !obs.enemy_units.iter().any(|e| dist_sq(e.x, e.z, civ.x, civ.z) < 16.0 * 16.0) {
-                let to_gar: Vec<u32> = defenders.iter()
-                    .filter(|u| !u.is_garrisoned() && !u.is_fortified() && !u.is_moving() && mem.can_order(u.id, tick, 40))
-                    .take(3).map(|u| u.id).collect();
-                if !to_gar.is_empty() {
-                    gar_ids.extend(to_gar.iter().copied());
-                    mem.mark_ordered(&to_gar, tick);
-                    cmds.push((CommandPriority::CriticalSurvival, PlayerCommand::Garrison {
-                        player_id: pid, unit_ids: to_gar, building_id: civ.id, shift_queue: false,
-                    }));
-                }
-            }
-        }
-    }
     let target = obs.enemy_units.iter()
         .filter(|e| e.kind != UnitKind::Engineer && dist_sq(e.x, e.z, anchor_bldg.0, anchor_bldg.1) <= 68.0 * 68.0)
         .min_by(|a, b| {
@@ -101,7 +83,7 @@ pub fn micro_opening_base_defense(
         });
     let (mut movers, mut shooters, mut fort) = (Vec::new(), Vec::new(), Vec::new());
     for inf in &defenders {
-        if inf.is_garrisoned() || gar_ids.contains(&inf.id) { continue; }
+        if inf.is_garrisoned() { continue; }
         let is_dug = inf.is_fortified() || inf.is_fortifying();
         let d_arc = dist_sq(inf.x, inf.z, arc_pt.0, arc_pt.1).sqrt();
         if let Some(tgt) = target {
@@ -146,7 +128,7 @@ pub fn micro_opening_base_defense(
             let dest = obs.find_nearest_fair_passable(UnitKind::Infantry, arc_pt.0, arc_pt.1, 6);
             let facing = (threat.1 - dest.1).atan2(threat.0 - dest.0);
             cmds.push((CommandPriority::CriticalSurvival, PlayerCommand::FormationMove {
-                player_id: pid, unit_ids: movers, center_x: dest.0, center_z: dest.1, facing_rad: facing, spacing: 3.0, shift_queue: false,
+                player_id: pid, unit_ids: movers, center_x: dest.0, center_z: dest.1, facing_rad: facing, spacing: 2.6, shift_queue: false,
             }));
         } else {
             let dest = target.map_or(arc_pt, |t| step_toward((t.x, t.z), home, 10.0));

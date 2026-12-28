@@ -609,11 +609,10 @@ impl Memory {
         } else if self.mode == StrategyMode::PincerAssault {
             self.pincer_target = Some(self.pick_pincer_target(obs));
             let elapsed = tick.saturating_sub(self.mode_since_tick);
-            let sieging_empty_base = my_healthy_tanks >= 4
+            let sieging_empty_base = my_healthy_tanks >= 3
                 && enemy_tanks_near == 0
-                && obs.enemy_buildings.iter().any(|b| {
-                    b.kind.is_production() && dist_sq(b.x, b.z, cx, cz) <= 54.0 * 54.0
-                });
+                && (obs.enemy_buildings.iter().any(|b| b.kind.is_production() && dist_sq(b.x, b.z, cx, cz) <= 58.0 * 58.0)
+                    || self.enemy_buildings.values().any(|b| dist_sq(b.x, b.z, cx, cz) <= 68.0 * 68.0));
             let stalled_outnumbered = elapsed >= 80 && enemy_local > friendly_local * 1.22;
             let bleeding_tanks = !sieging_empty_base
                 && elapsed >= 60
@@ -661,12 +660,15 @@ impl Memory {
             && self.ally_attack_ping.is_some_and(|(_, t)| tick.saturating_sub(t) <= 240);
         let late_decisive = tick >= 14_400 && team_tanks >= if self.is_team_mode { 24 } else { 14 } && ratio >= 1.12;
         let seen_et = self.enemy_units.values().filter(|e| e.kind == UnitKind::Tank).count();
+        let broken_wave_push = self.rush_occurred && !self.rush_defense_active(obs) && tick < 10_800
+            && seen_et == 0 && team_tanks >= if self.is_team_mode { 14 } else { 8 }
+            && my_healthy_tanks >= 7 && ratio >= 1.35;
         let max_army_push = ((if self.is_team_mode { team_tanks >= 36 } else { my_healthy_tanks >= 20 }) && ratio >= 1.05)
             || (team_tanks >= if self.is_team_mode { 44 } else { 24 } && seen_et <= 4);
         let blind_ok = seen_et > 0 || team_tanks >= if self.is_team_mode { 34 } else { 22 };
 
         if (strong_enough && blind_ok && ratio >= params.strike_advantage)
-            || battle_won_push || ally_called || late_decisive || max_army_push
+            || battle_won_push || ally_called || broken_wave_push || late_decisive || max_army_push
         {
             self.mode = StrategyMode::PincerAssault;
             self.mode_since_tick = tick;
