@@ -119,12 +119,12 @@ export function lobbyHandlers(game: Game): LobbyModalCallbacks {
     onStartLocalReplay: () => {
       if (replay.totalKeyframes === 0) replay.captureKeyframe(sim.views);
       replay.scrubTo(0);
-      game.session.playReplay();
+      void game.session.playReplay();
     },
     onLoadReplayFile: (file) => {
       void replay.loadFile(file).then((ok) => {
         if (ok) {
-          game.session.playReplay();
+          void game.session.playReplay();
         } else {
           game.hud.showToast(`${file.name} is not a replay this viewer can play`, 'warn');
           game.lobby.open('replay');

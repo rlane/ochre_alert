@@ -70,9 +70,10 @@ export class MatchSession {
   }
 
   private async loadSkirmish(setup: SkirmishSetup): Promise<void> {
-    const { sim, lobby, sceneRenderer } = this.game;
+    const { sim, lobby, sceneRenderer, skirmishReplays } = this.game;
     const { seed, layout, ...rest } = setup;
     this.lastSkirmish = rest;
+    await skirmishReplays.share();
     this.leaveMatch();
     sim.localPlayerId = 0;
     sim.localTeamId = 0;
@@ -90,6 +91,7 @@ export class MatchSession {
       layout,
       setup.allowCheats
     );
+    skirmishReplays.expect();
     await this.game.pause.set(true);
     lobby.setAiCatalog(sim.getAiCatalog());
     sceneRenderer.rebuildTerrain();
@@ -124,6 +126,7 @@ export class MatchSession {
 
   private async loadBenchmark(seed: number, unitCount: number): Promise<void> {
     const { sim, sceneRenderer } = this.game;
+    await this.game.skirmishReplays.share();
     this.leaveMatch();
     sim.localPlayerId = 0;
     sim.localTeamId = 0;
@@ -145,6 +148,7 @@ export class MatchSession {
 
   private async showScenario(name: string): Promise<boolean> {
     const { sim, input, sceneRenderer, hud } = this.game;
+    await this.game.skirmishReplays.share();
     this.leaveMatch();
     if (!(await this.tryLoad(() => sim.loadScenario(name)))) return false;
     await this.game.pause.set(true);
@@ -167,6 +171,7 @@ export class MatchSession {
 
   private async showCheckpoint(bytes: Uint8Array): Promise<boolean> {
     const { sim, input, sceneRenderer, hud } = this.game;
+    await this.game.skirmishReplays.share();
     this.leaveMatch();
     if (!(await this.tryLoad(() => sim.loadCheckpoint(bytes)))) return false;
     await this.game.pause.set(true);
@@ -184,6 +189,7 @@ export class MatchSession {
 
   private async showBugReport(json: string): Promise<boolean> {
     const { sim, input, sceneRenderer } = this.game;
+    await this.game.skirmishReplays.share();
     this.leaveMatch();
     if (!(await sim.loadBugReportState(json))) return false;
 
@@ -212,8 +218,9 @@ export class MatchSession {
     return true;
   }
 
-  public playReplay(): void {
+  public async playReplay(): Promise<void> {
     const { sim, replay, sceneRenderer } = this.game;
+    await this.game.skirmishReplays.share();
     this.leaveMatch();
     replay.playing = true;
     sceneRenderer.omniscientView = true;
@@ -238,6 +245,8 @@ export class MatchSession {
   public joinServerMatch(start: MatchStart): void {
     const { sim, netClient, lobby, sceneRenderer, hud } = this.game;
     const version = ++this.serverMatchVersion;
+    // The local simulation answers in order, so this comes before it makes the map.
+    void this.game.skirmishReplays.share();
     const isReconnect =
       sim.dataSource === (start.isSpectator ? 'SPECTATOR' : 'MULTIPLAYER') &&
       sim.views === netClient.views &&
@@ -362,6 +371,7 @@ export class MatchSession {
       this.serverMapId = '';
     }
     replay.playing = false;
+    await this.game.skirmishReplays.share();
     this.resetMatchState();
     sim.localPlayerId = 0;
     sim.localTeamId = 0;
@@ -382,6 +392,7 @@ export class MatchSession {
       this.pausedForGameOver = false;
     } else if (!this.pausedForGameOver) {
       this.pausedForGameOver = true;
+      void this.game.skirmishReplays.share();
       if (!sim.isPaused) void pause.setSafely(true);
     }
   }

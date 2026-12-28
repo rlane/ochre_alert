@@ -17,6 +17,7 @@ import { MatchSession } from './matchSession';
 import { PauseControl } from './pause';
 import { PerfStats } from './perfStats';
 import { serverEventHandlers } from './serverEvents';
+import { SkirmishReplays } from './skirmishReplays';
 import { hudHandlers, inputHandlers, lobbyHandlers } from './uiEvents';
 
 /** Longer than the game server keeps an old version running for its last matches. */
@@ -39,6 +40,7 @@ export class Game {
   public readonly sfx = new SfxEngine();
   public readonly sceneRenderer: SceneRenderer;
   public readonly session: MatchSession;
+  public readonly skirmishReplays: SkirmishReplays;
   public readonly frames: FrameLoop;
   public readonly pause: PauseControl;
   public readonly netClient: NetClient;
@@ -57,6 +59,7 @@ export class Game {
     this.sceneRenderer = new SceneRenderer(dom.canvas, sim, this.sfx);
 
     this.session = new MatchSession(this);
+    this.skirmishReplays = new SkirmishReplays(this);
     this.frames = new FrameLoop(this);
     this.pause = new PauseControl(sim, this.sfx, () => this.frames.drawSoon());
     this.netClient = new NetClient(serverEventHandlers(this), () => sim.getGitCommit());

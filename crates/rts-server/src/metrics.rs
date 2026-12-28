@@ -11,6 +11,8 @@ pub struct ServerMetrics {
     pub bytes_sent_total: u64,
     pub active_matches: usize,
     pub reconnects_completed: u64,
+    pub skirmish_replays_saved: u64,
+    pub skirmish_replays_refused: u64,
     pub match_started: bool,
     pub match_ended: bool,
     pub winner_team: Option<u8>,

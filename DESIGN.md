@@ -319,6 +319,7 @@ ochre_alert/
 │   ├── rts-arena/              # Headless multi-bot tournament runner & Elo evaluator
 │   ├── rts-server/             # Native authoritative multi-match server (tokio + rayon + replays + bug CLI)
 │   ├── rts-soak/               # 32-player live WebSocket stress & soak verification harness
+│   ├── rts-skirmish/           # How a skirmish starts and is repeated, shared by rts-wasm and rts-server
 │   ├── rts-testkit/            # Golden-file checks shared by the crates' tests
 │   └── rts-wasm/               # wasm-bindgen + wasm-bindgen-rayon browser runtime & SAB ABI v2 bridge
 ├── web/                        # TypeScript + Vite + Three.js browser frontend (COOP/COEP headers)

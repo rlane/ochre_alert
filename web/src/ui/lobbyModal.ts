@@ -10,6 +10,7 @@ import {
   type AiProfileInfo,
 } from '../bridge/aiCatalog';
 import type { SavedMultiplayerSession } from '../net/mpSessionStorage';
+import { isSharingReplays, setSharingReplays } from '../net/replayUpload';
 import { DEFAULT_GAME_SERVER_HOST, normalizeServerHost } from '../net/serverUrl';
 import type { LobbyServerStatus } from '../net/netClient';
 import { openNewestBuild } from '../net/webBuilds';
@@ -353,6 +354,10 @@ export class LobbyModal {
               <input type="file" id="lobby-bugreport-file" accept=".oabug.json,.json" style="display:none;" />
             </label>
             <div class="sk-launch-row">
+              <label class="sk-cheats" id="sk-share-field" title="Sends your orders to the game server after a skirmish, without your name, to help improve the AI">
+                <input type="checkbox" id="sk-share-replays" />
+                <span>Share replays</span>
+              </label>
               <label class="sk-cheats" id="sk-cheats-field" title="Press / in the match and type help">
                 <input type="checkbox" id="sk-allow-cheats" />
                 <span>Allow cheats</span>
@@ -586,6 +591,9 @@ export class LobbyModal {
     this.skMapSizeSelect = this.root.querySelector('#sk-map-size') as HTMLSelectElement;
     this.skLaunchBtn = this.root.querySelector('#sk-launch') as HTMLButtonElement;
     this.skAllowCheats = this.root.querySelector('#sk-allow-cheats') as HTMLInputElement;
+    const shareReplays = this.root.querySelector('#sk-share-replays') as HTMLInputElement;
+    shareReplays.checked = isSharingReplays();
+    shareReplays.addEventListener('change', () => setSharingReplays(shareReplays.checked));
     this.skMapPanel = new MapPanel(this.root.querySelector('#sk-map-panel') as HTMLElement, {
       id: 'sk',
       layouts: this.layouts,
@@ -995,7 +1003,9 @@ export class LobbyModal {
     }
     // The benchmark has its own map
     this.root.querySelector('#sk-map-panel')!.classList.toggle('hidden', preset === 'benchmark');
-    this.root.querySelector('#sk-cheats-field')!.classList.toggle('hidden', preset === 'benchmark');
+    for (const field of ['#sk-cheats-field', '#sk-share-field']) {
+      this.root.querySelector(field)!.classList.toggle('hidden', preset === 'benchmark');
+    }
     this.skMapPanel.show({
       mapId: this.skMapSelect.value,
       teams: preset === '1v1v1v1' ? 4 : 2,

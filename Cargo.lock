@@ -672,6 +672,7 @@ dependencies = [
  "rts-ai",
  "rts-proto",
  "rts-sim",
+ "rts-skirmish",
  "rts-testkit",
  "rustix",
  "rustls",
@@ -697,6 +698,16 @@ dependencies = [
  "serde_json",
  "toml_edit",
  "zstd",
+]
+
+[[package]]
+name = "rts-skirmish"
+version = "0.1.0"
+dependencies = [
+ "libm",
+ "rts-ai",
+ "rts-proto",
+ "rts-sim",
 ]
 
 [[package]]
@@ -729,6 +740,7 @@ dependencies = [
  "rts-ai",
  "rts-proto",
  "rts-sim",
+ "rts-skirmish",
  "serde_json",
  "wasm-bindgen",
  "wasm-bindgen-rayon",

@@ -238,6 +238,7 @@ sim.take_bot_thoughts_json(): string;      // What the bots thought since the la
 sim.load_scenario(name: string): void;     // opening_build | bridge_pathing | infantry_bridge | forest_garrison_ambush | heli_reload_micro | strategic_zoom_32p | combat_ui_stress | oil_derrick_capture
 sim.load_checkpoint(bytes: Uint8Array): void;
 sim.save_checkpoint(): Uint8Array;
+sim.export_recording(): Uint8Array;                         // Skirmish so far for `0x0C SkirmishReplay` (setup, commands, selections, final state hash); empty after cheats, for other kinds of match, and below 1 minute
 sim.export_bug_report_json(clientMetaJson: string): string; // Self-contained `.oabug.json` v1 bundle (initial setup, unbounded tick-0 command & selection log, base64 `.oastate` snapshot, `git_commit`, `client_meta`)
 sim.export_bug_report_with_details_json(description: string, screenshotPngB64: string, clientMetaJson: string): string; // Full `.oabug.json` v1 bundle attaching user `description`, live canvas `screenshot_png_b64` (raw base64 or `data:image/png;base64,...`), `OA_GIT_COMMIT`, unbounded tick-0 replay log, `.oastate` snapshot, and `client_meta`
 sim.load_bug_report_state(json: string): void;              // Restores reported `.oastate` snapshot immediately (backwards-compatible with legacy bundles)

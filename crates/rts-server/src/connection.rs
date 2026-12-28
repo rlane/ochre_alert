@@ -1,13 +1,17 @@
 //! Socket input and output of one client, and the queue that connects it to the server task.
 
 use futures_util::{SinkExt, StreamExt};
-use rts_proto::{ClientMessage, ServerMessage};
+use rts_proto::{ClientMessage, ServerMessage, MAX_SKIRMISH_RECORDING_BYTES};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::{mpsc, oneshot};
+use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 use tokio_tungstenite::tungstenite::Message;
 
 /// Bounded outbound channel capacity per WebSocket connection.
 const OUTBOUND_QUEUE_CAPACITY: usize = 256;
+
+/// A client that sends more at once is disconnected. The largest message is a skirmish recording.
+const MAX_MESSAGE_BYTES: usize = MAX_SKIRMISH_RECORDING_BYTES + 64;
 
 /// What the socket tasks tell the server task.
 pub(crate) enum InboundEvent {
@@ -33,7 +37,11 @@ pub(crate) async fn handle_ws_connection<S>(
 ) where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
-    let Ok(ws_stream) = tokio_tungstenite::accept_async(stream).await else {
+    let config = WebSocketConfig::default()
+        .max_message_size(Some(MAX_MESSAGE_BYTES))
+        .max_frame_size(Some(MAX_MESSAGE_BYTES));
+    let accepted = tokio_tungstenite::accept_async_with_config(stream, Some(config)).await;
+    let Ok(ws_stream) = accepted else {
         return;
     };
 

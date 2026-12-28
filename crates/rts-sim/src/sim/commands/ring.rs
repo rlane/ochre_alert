@@ -39,16 +39,16 @@ impl World {
             ),
             CommandType::StartSkirmish => *self = World::new_match(skirmish_config(&cmd)),
             _ => {
-                if let Some(player_cmd) = self.to_player_command(&cmd) {
+                if let Some(player_cmd) = self.resolve_command(&cmd) {
                     self.apply_player_command(player_cmd);
                 }
             }
         }
     }
 
-    /// Fills in the selected units or building. Returns `None` for commands that only concern the
-    /// client, and for invalid ones.
-    fn to_player_command(&self, cmd: &SimCommand) -> Option<PlayerCommand> {
+    /// The order that a command stands for, with the selected units or building filled in. Returns
+    /// `None` for commands that only concern the client, and for invalid ones.
+    pub fn resolve_command(&self, cmd: &SimCommand) -> Option<PlayerCommand> {
         let player_id = cmd.player_id;
         let shift_queue = (cmd.flags & CMD_FLAG_SHIFT_QUEUE) != 0;
         let selected_units = || self.selected_unit_ids(player_id);

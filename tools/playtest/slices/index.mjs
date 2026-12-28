@@ -22,6 +22,7 @@ import { renderBurstStrip, renderFilmstrip, saveScreenshot } from '../lib/filmst
 import { runModeSwitching, runModeSwitchingMainThread } from './modes.mjs';
 import { runConsole } from './console.mjs';
 import { runLeaveMatch } from './leaveMatch.mjs';
+import { runSkirmishReplay, runSkirmishReplayMainThread } from './skirmishReplay.mjs';
 import { runQueueEarly, runWatching } from './watching.mjs';
 import { runBugReportDialog, runLobbyAiPicker, runLobbyBugReport, runLoadFailure, runMpRejoin } from './ui.mjs';
 
@@ -1020,6 +1021,8 @@ export const SLICE_REGISTRY = {
   load_failure: runLoadFailure,
   console: runConsole,
   leave_match: runLeaveMatch,
+  skirmish_replay: runSkirmishReplay,
+  skirmish_replay_main_thread: runSkirmishReplayMainThread,
   queue_early: runQueueEarly,
   watching: runWatching,
   mode_switching: runModeSwitching,

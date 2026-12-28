@@ -284,7 +284,7 @@ impl Write for Counter {
 
 /// Deletes the oldest replays until all together are small enough. Those of running matches count,
 /// but stay.
-fn evict(storage: &ReplayStorage) -> io::Result<()> {
+pub(crate) fn evict(storage: &ReplayStorage) -> io::Result<()> {
     let now = SystemTime::now();
     let mut total = 0;
     let mut finished = Vec::new();
@@ -330,13 +330,13 @@ fn evict(storage: &ReplayStorage) -> io::Result<()> {
 
 /// Bytes that are free for this user.
 #[cfg(unix)]
-fn free_disk_space(dir: &Path) -> io::Result<u64> {
+pub(crate) fn free_disk_space(dir: &Path) -> io::Result<u64> {
     let stat = rustix::fs::statvfs(dir)?;
     Ok(stat.f_bavail * stat.f_frsize)
 }
 
 #[cfg(not(unix))]
-fn free_disk_space(_: &Path) -> io::Result<u64> {
+pub(crate) fn free_disk_space(_: &Path) -> io::Result<u64> {
     Err(io::Error::new(
         io::ErrorKind::Unsupported,
         "cannot tell how full the disk is on this system",
@@ -344,7 +344,7 @@ fn free_disk_space(_: &Path) -> io::Result<u64> {
 }
 
 /// Like `20261225T035617Z`.
-fn utc_timestamp(time: SystemTime) -> String {
+pub(crate) fn utc_timestamp(time: SystemTime) -> String {
     let secs = time
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()

@@ -45,7 +45,8 @@ node tools/playtest/biome-verify.mjs target/shots alpine_village/4              
 12. `console` — `/` opens the console; cheats, game variables, export and import work with "Allow cheats" on, and are refused without.
 13. `leave_match` — The new map is all that shows when a match starts; leaving a skirmish and a server match, and rejoining the latter.
 14. `queue_early` — Units queued and a rally point set while a Barracks is under construction take effect once it is finished.
-15. `watching` — In a replay and as a spectator, any unit or building can be selected to inspect it, but not ordered (needs `rts-server`).
+15. `skirmish_replay` and `skirmish_replay_main_thread` — Skirmishes that were left or lost are uploaded, and `rts-server` accepts them; nothing is sent after cheating or with "Share replays" off.
+16. `watching` — In a replay and as a spectator, any unit or building can be selected to inspect it, but not ordered (needs `rts-server`).
 
 ## Other scripts
 - `mp-playtest.mjs` — 32-player match through `ws-proxy.mjs`, which adds latency and jitter and drops the connection. Its burst-span check fails on machines without a GPU.

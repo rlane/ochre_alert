@@ -12,6 +12,8 @@ The web client and the server must come from the same commit, but they cannot be
 - **Agent** (`agent.py`, every 30 seconds): starts the server of the commit that the branch `live` is at, from the GitHub release `build-<commit>`, makes the version that the website's `version.json` names the default, and retires the others.
 - **Retired server:** after 15 minutes it gets `SIGUSR1`: it refuses new lobbies, and exits after its last match. After 4 more hours it is stopped. `SIGUSR2` takes the first signal back.
 - **Replays:** all versions save the replay of every match in `~/ochre/replays` (`.part` while the match runs). The oldest are deleted when all together exceed 1 GB. Matches that start while less than 1 GB of the disk is free are not recorded. A replay can only be read by a build with the same replay format and protocol version, such as the one named in its file name.
+- **Skirmish replays:** clients upload the skirmishes that people play on their own, unless they turn "Share replays" off. For each one the server runs `rts-server replay check-skirmish` with the lowest priority, which simulates it again and only saves it if the result is the same. At most one runs at a time per version, and it is stopped after 4 minutes of processor time or at 2 GB of memory. Saved ones go to `~/ochre/replays/skirmish`, with limits of their own that are the same as above, so that uploads can't push out the replays of real matches.
+- Browsers and the server have to calculate exactly alike for that. After updating Rust or `libm`, run `node tools/check-skirmish-replays.mjs target/x86_64-unknown-linux-musl/release/rts-server`.
 - **Website** (`scripts/assemble-site.mjs`): has the newest build at the top, and all recent builds at `/v/<commit>/`. A player who reloads during a match is sent there to rejoin.
 - `server_info` is the only message that clients read from servers of other versions. Do not change its format.
 
@@ -22,7 +24,7 @@ The web client and the server must come from the same commit, but they cannot be
 | Update the agent or router | `./scripts/setup-server-host.sh` (also lists what root has to do once on a new host) |
 | See what runs | `systemctl --user list-units 'rts-server@*'` |
 | See what happened | `journalctl --user -u ochre-agent -u 'rts-server@*'` |
-| Get the replays | `scp 'gameserver@ochre-alert:ochre/replays/*.oareplay' .` |
+| Get the replays | `scp 'gameserver@ochre-alert:ochre/replays/*.oareplay' .` (skirmishes: `ochre/replays/skirmish/`) |
 | Test an update during a match | `node tools/playtest/version-update-verify.mjs` |
 
 GitHub has to allow deployments from both `master` and `live` (repository settings, *Environments*, `github-pages`).
