@@ -35,6 +35,17 @@ pub fn micro_support(
 
     let has_factory = obs.my_buildings.iter().any(|b| b.kind == BuildingKind::Factory && b.is_complete());
     let my_tanks_n = obs.my_units.iter().filter(|u| u.kind == UnitKind::Tank).count();
+    // Never spend 850 cr on Artillery before our Factory is built (except rich 2v2 Air-Lead!).
+    let trench_arty_ok = obs.economy.artillery_cooldown_sec <= 0.05
+        && obs.economy.credits >= 900.0
+        && (has_factory || (mem.is_team_mode && obs.economy.credits >= 2800.0));
+    if trench_arty_ok {
+        if let Some((x, z)) = find_trench_artillery_target(obs, mem) {
+            mem.saving_for_arty_until = 0;
+            cmds.push((CommandPriority::TacticalMicro, PlayerCommand::ArtilleryCall { player_id: pid, x, z }));
+            return;
+        }
+    }
     if !has_factory || my_tanks_n < 5 {
         return;
     }
@@ -72,6 +83,33 @@ pub fn micro_support(
             }
         }
     }
+}
+
+/// Targets entrenched/stationary enemy Infantry lines (>= 7 dug-in/stationary) with Artillery (0.75x vs trenches!).
+fn find_trench_artillery_target(obs: &BotObservation<'_>, mem: &Memory) -> Option<Pt> {
+    let dug: Vec<_> = obs.enemy_units.iter().filter(|e| {
+        e.kind == UnitKind::Infantry
+            && (e.is_fortified() || e.is_fortifying()
+                || mem.enemy_units.get(&e.id).is_some_and(|tr| tr.stationary_ticks >= 30))
+    }).collect();
+    if dug.len() < 7 { return None; }
+    let mut best: Option<(usize, Pt)> = None;
+    for c in &dug {
+        if !is_visible(obs, c.x, c.z) { continue; }
+        let safe = !obs.my_buildings.iter().chain(obs.ally_buildings.iter())
+            .any(|b| b.kind.is_production() && dist_sq(b.x, b.z, c.x, c.z) < 16.0 * 16.0)
+            && !obs.my_units.iter().chain(obs.ally_units.iter())
+                .any(|u| u.kind == UnitKind::Tank && !u.is_docked() && dist_sq(u.x, u.z, c.x, c.z) < 16.0 * 16.0);
+        if !safe { continue; }
+        let (mut cnt, mut sx, mut sz) = (0usize, 0.0_f32, 0.0_f32);
+        for e in &dug {
+            if dist_sq(e.x, e.z, c.x, c.z) <= 13.0 * 13.0 { cnt += 1; sx += e.x; sz += e.z; }
+        }
+        if cnt >= 7 && best.is_none_or(|(b, _)| cnt > b) {
+            best = Some((cnt, (sx / cnt as f32, sz / cnt as f32)));
+        }
+    }
+    best.map(|(_, p)| p)
 }
 
 fn find_artillery_target(obs: &BotObservation<'_>, mem: &Memory, min_value: f32) -> Option<Pt> {

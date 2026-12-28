@@ -382,89 +382,39 @@ fn assign_derrick_captures(
         }
     }
 
-    // Cap unescorted Derrick depth to our actual hold line (0.50 pre-Factory, retreating cleanly
-    // when pushed back so Engineers never march through 15 enemy Tanks into a 40-Engineer meatgrinder!).
-    let max_unescorted_prog = if !has_factory {
-        if mem.is_team_mode { 0.54 } else { 0.58 }
-    } else if matches!(mem.mode, super::state::StrategyMode::BaseDefense | super::state::StrategyMode::Regroup) {
-        (mem.hold_frac - 0.04).clamp(0.28, 0.44)
-    } else {
-        (mem.hold_frac + 0.08).clamp(0.36, 0.64)
-    };
-    let mut candidate_derricks: Vec<_> = obs
-        .oil_derricks
-        .iter()
-        .filter(|d| {
-            let prog = axis_progress((d.x, d.z), home, enemy);
-            let tank_escorted = obs
-                .my_units
-                .iter()
-                .chain(obs.ally_units.iter())
-                .any(|u| u.kind == UnitKind::Tank && !u.is_docked() && dist_sq(u.x, u.z, d.x, d.z) < 36.0 * 36.0);
-            d.team != obs.team_id
-                && is_point_safe_for_eng(obs, mem, d.x, d.z)
-                && (prog <= max_unescorted_prog || tank_escorted)
-        })
-        .collect();
-    candidate_derricks.sort_by(|a, b| {
-        dist_sq(a.x, a.z, home.0, home.1).total_cmp(&dist_sq(b.x, b.z, home.0, home.1))
-    });
+    // Cap unescorted Derrick depth to our actual hold line (0.38 under rush, 0.54-0.58 pre-Factory).
+    let max_unescorted_prog = if mem.rush_defense_active(obs) { 0.38 }
+        else if !has_factory { if mem.is_team_mode { 0.54 } else { 0.58 } }
+        else if matches!(mem.mode, super::state::StrategyMode::BaseDefense | super::state::StrategyMode::Regroup) { (mem.hold_frac - 0.04).clamp(0.28, 0.44) }
+        else { (mem.hold_frac + 0.08).clamp(0.36, 0.64) };
+    let mut candidate_derricks: Vec<_> = obs.oil_derricks.iter().filter(|d| {
+        let prog = axis_progress((d.x, d.z), home, enemy);
+        let tank_escorted = obs.my_units.iter().chain(obs.ally_units.iter())
+            .any(|u| u.kind == UnitKind::Tank && !u.is_docked() && dist_sq(u.x, u.z, d.x, d.z) < 36.0 * 36.0);
+        d.team != obs.team_id && is_point_safe_for_eng(obs, mem, d.x, d.z) && (prog <= max_unescorted_prog || tank_escorted)
+    }).collect();
+    candidate_derricks.sort_by(|a, b| dist_sq(a.x, a.z, home.0, home.1).total_cmp(&dist_sq(b.x, b.z, home.0, home.1)));
 
     for e in engineers {
-        if assigned.contains(&e.id) {
-            continue;
-        }
-        // Prefer unclaimed derrick (with 2v2 parity bias if multiple are open).
-        let pick = candidate_derricks
-            .iter()
-            .enumerate()
+        if assigned.contains(&e.id) { continue; }
+        let pick = candidate_derricks.iter().enumerate()
             .filter(|(_, d)| !claimed_derricks.contains(&d.id))
-            .filter(|(_, d)| {
-                // Skip if an ally Engineer is already sitting right on it in 2v2, or midpoint is unsafe!
-                !obs.ally_units.iter().any(|au| {
-                    au.kind == UnitKind::Engineer && dist_sq(au.x, au.z, d.x, d.z) < 10.0 * 10.0
-                }) && is_point_safe_for_eng(obs, mem, (e.x + d.x) * 0.5, (e.z + d.z) * 0.5)
-            })
+            .filter(|(_, d)| !obs.ally_units.iter().any(|au| au.kind == UnitKind::Engineer && dist_sq(au.x, au.z, d.x, d.z) < 10.0 * 10.0)
+                && is_point_safe_for_eng(obs, mem, (e.x + d.x) * 0.5, (e.z + d.z) * 0.5))
             .min_by(|(ia, a), (ib, b)| {
-                let parity_a = if mem.is_team_mode && (*ia % 2) as u8 != mem.teammate_rank % 2 {
-                    18.0
-                } else {
-                    0.0
-                };
-                let parity_b = if mem.is_team_mode && (*ib % 2) as u8 != mem.teammate_rank % 2 {
-                    18.0
-                } else {
-                    0.0
-                };
-                let neut_a = if a.team == NEUTRAL_ID { -15.0 } else { 0.0 };
-                let neut_b = if b.team == NEUTRAL_ID { -15.0 } else { 0.0 };
-                (dist(e.x, e.z, a.x, a.z) + parity_a + neut_a)
-                    .total_cmp(&(dist(e.x, e.z, b.x, b.z) + parity_b + neut_b))
+                let pa = if mem.is_team_mode && (*ia % 2) as u8 != mem.teammate_rank % 2 { 18.0 } else { 0.0 };
+                let pb = if mem.is_team_mode && (*ib % 2) as u8 != mem.teammate_rank % 2 { 18.0 } else { 0.0 };
+                let na = if a.team == NEUTRAL_ID { -15.0 } else { 0.0 };
+                let nb = if b.team == NEUTRAL_ID { -15.0 } else { 0.0 };
+                (dist(e.x, e.z, a.x, a.z) + pa + na).total_cmp(&(dist(e.x, e.z, b.x, b.z) + pb + nb))
             })
             .map(|(_, d)| *d)
-            .or_else(|| {
-                // Only double-up on closest Derrick during opening if already near it (don't waste
-                // Engineer #3 walking 80t to double-up when Derrick #3 is about to be uncovered!).
-                if !has_factory {
-                    candidate_derricks
-                        .first()
-                        .copied()
-                        .filter(|d| dist_sq(e.x, e.z, d.x, d.z) < 42.0 * 42.0)
-                } else {
-                    None
-                }
-            });
-
+            .or_else(|| (!has_factory).then(|| candidate_derricks.first().copied().filter(|d| dist_sq(e.x, e.z, d.x, d.z) < 42.0 * 42.0)).flatten());
         if let Some(d) = pick {
-            let _is_primary = claimed_derricks.insert(d.id);
+            claimed_derricks.insert(d.id);
             assigned.insert(e.id);
-            let prev_target = mem.eng_derrick_target.insert(e.id, d.id);
-            // Redirect IMMEDIATELY when assigned a new Derrick (even if `e.is_busy` from exploring!),
-            // but once recorded in `eng_derrick_target`, wait until idle so we never spam APM!
-            let is_new_target = prev_target != Some(d.id);
-            if !e.is_working() && (is_new_target || !e.is_busy)
-                && mem.can_order(e.id, tick, if is_new_target { 16 } else { 40 })
-            {
+            let is_new = mem.eng_derrick_target.insert(e.id, d.id) != Some(d.id);
+            if !e.is_working() && (is_new || !e.is_busy) && mem.can_order(e.id, tick, if is_new { 16 } else { 40 }) {
                 mem.mark_ordered(&[e.id], tick);
                 cmds.push((CommandPriority::TacticalMicro, PlayerCommand::RepairOrAssist {
                     player_id: pid, engineer_ids: vec![e.id], building_id: d.id, shift_queue: false,

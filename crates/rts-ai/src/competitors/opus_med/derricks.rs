@@ -88,7 +88,7 @@ pub fn escort_raid(obs: &BotObservation<'_>, mem: &mut TacticalMemory, out: &mut
         mem.raid_after = obs.tick + 2400;
     }
     let site = raid_site(obs, home);
-    let Some(d) = site.filter(|_| obs.team_count == 2 && !has_team(obs) && obs.tick >= mem.raid_after) else {
+    let Some(d) = site.filter(|_| obs.team_count == 2 && !has_team(obs) && obs.tick >= mem.raid_after && !mem.rush.active(obs.tick)) else {
         mem.escorts.clear();
         return;
     };

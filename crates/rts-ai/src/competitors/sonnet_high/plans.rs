@@ -5,7 +5,7 @@ use crate::plan::Plan;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Playbook {
-    /// Factory, a waiting Tank line with hidden spotters, and a late strike from strength.
+    /// A dug-in rifle line, Tanks massing behind it, and a late strike from strength.
     #[default]
     Line,
     /// A mob of rifles goes for their base at once; Tanks and smoke follow.
@@ -15,7 +15,7 @@ pub enum Playbook {
 }
 
 pub const PLANS: &[Plan] = &[
-    Plan { name: "line", summary: "Factory, a patient tank line with hidden spotters, one late great strike" },
+    Plan { name: "line", summary: "A dug-in trench line, tanks massing behind it, one late great strike" },
     Plan { name: "storm", summary: "A mob of rifles at your door within minutes; tanks and smoke if it drags on" },
     Plan { name: "thicket", summary: "Barracks upon barracks: ambushes at your derricks, then a flood of bazookas" },
 ];

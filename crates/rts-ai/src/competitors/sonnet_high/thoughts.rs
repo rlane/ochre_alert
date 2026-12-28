@@ -93,9 +93,9 @@ impl Mind {
         if edge(&mut self.rush_hot, intel.hot) && self.rush_hot {
             shifts.push(Draft::new("rush_hot", why()));
         }
-        if edge(&mut self.held, army.holding) && self.held {
+        if edge(&mut self.held, army.entrenched) && self.held {
             let why = format!("own {}", report.mine);
-            shifts.push(Draft::new("hold_midfield", why));
+            shifts.push(Draft::new("trench_line", why));
         }
         if edge(&mut self.raided, !army.raiders.is_empty()) && self.raided {
             let why = format!("own {}", report.mine);
@@ -142,8 +142,8 @@ impl Mind {
 const LINES: Script = &[
     ("plan_line", &[
             "We will draw a line of iron across the field, and wait by it.",
-            "Patience today. Tanks in a row, quiet eyes in the grass ahead.",
-            "Let them hurry. Our line has all evening.",
+            "Patience today. Spades first, and then the tanks behind them.",
+            "Let them hurry. Our trench has all evening.",
     ]),
     ("plan_storm", &[
             "No waiting today. Boots first, engines behind: a storm at your door.",
@@ -170,11 +170,11 @@ const LINES: Script = &[
             "Oil rises, dark and patient. It is ours.",
             "We raised our colors on the derrick. The wind approves.",
     ]),
-    ("hold_midfield", &[
-            "Forward to the middle ground. Let them walk into our evening.",
-            "We pitch our line where the two roads of the war cross.",
-            "Not their gate, not our hearth: the wide field between.",
-            "Quiet ones go ahead into the grass; the iron waits in a row behind.",
+    ("trench_line", &[
+            "Spades down, rifles up. Here the ground is on our side.",
+            "A long dark furrow, and iron waiting behind it.",
+            "We are planted now. Come and pull us out.",
+            "The trench is cold and the tanks hum at our backs.",
     ]),
     ("ambush_set", &[
             "A few of us lie down by your oil. Do come and collect it.",

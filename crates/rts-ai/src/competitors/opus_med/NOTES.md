@@ -5,6 +5,7 @@
 - `waves.rs` — attack timing; `update_wave`, `launch_need`, `break_off`, `lies_in_wait`, `should_launch`, `ping_wave`
 - `plans.rs` — the three plans; `Playbook` (`mem.playbook`), `PLANS`
 - `openings.rs` — buildings and queues of `siege` and `airstrike` until their Factory stands; `next_building`, `queue_opening`, `flies`
+- `rush.rs` — shared defence of `gunline` and `airstrike` against early Infantry; `watch_rush`, `guards_wanted`, `guard_post`, `shell_trenches`
 - `siege.rs` — marches, trenches, storm and houses of both new plans; `micro_siege`, `besiege`, `repelled`, `guarded`
 - `targets.rs` — group objectives; `pick_ground_combat_target`, `pick_exploration_target`, `drop_settled`
 - `planner.rs` — buildings and queues; `desired_next_building`, `find_build_site`, `plan_production`, `flies_first`, `queue_helicopters`, `queue_heavy`, `queue_barracks`
@@ -24,21 +25,34 @@
 - `geom.rs` — distances, filters, `siege_arc_point`, `blast_zone`
 - `thoughts.rs` — what the bot says about its strategy (reads state only, playbook 2c); `Mind::reflect`, `LINES`
 
-## Round 28: three plans (the first one, `gunline`, is the Round 26 play with unchanged orders)
+## Round 29: a shared defence against rushes (`rush.rs`); `siege` never uses it and is unchanged
+- **The hole:** `gunline` had 2084 cr and 3 Infantry at t=110s; 13+ soldiers arrive at ~150s. One Barracks turns only
+  20 cr/s into Infantry, so money saved for the Factory is useless once they are seen. They must be hired before.
+- **Now:** 8 soldiers before saving, a lookout halfway from 5 soldiers on (alarm at ~105s), 12-16 guards dug in 14 tiles
+  in front of the threatened building, artillery on 5+ dug-in soldiers, no escorts meanwhile. `gunline` strikes back
+  with 2+ Tanks once `rush.broken`. A counterattack on foot (17 soldiers) was thrown back: seed 105.
+- **`airstrike` in 1v1:** Barracks and 6 soldiers first, Helipad ~100-120s, three Helicopters before the Factory, landing
+  only behind a Helicopter. In 2v2 the flyer still opens with the Helipad.
+- Paired `ab`, `screen`, 16 games per cell (+/- 7 to 17 each), old -> new:
+  | plan, mode | all | siege | rush | gunship | ambush | ledger |
+  | :-- | :-- | :-- | :-- | :-- | :-- | :-- |
+  | gunline 1v1 | 41 -> 54 (+13.5 +/- 5.8) | 15 -> 36 | 33 -> 80 | 37 -> 48 | 58 -> 36 | 60 -> 70 |
+  | gunline 2v2 | 38 -> 53 (+15.0 +/- 6.7) | 20 -> 64 | 50 -> 47 | - | 43 -> 47 | - |
+  | airstrike 1v1 | 33 -> 43 (+9.7 +/- 7.0) | 0 -> 47 | 0 -> 67 | 14 -> 12 | **100 -> 42** | 53 -> 48 |
+  | airstrike 2v2 | 66 -> 66 (+0.4 +/- 4.8) | 22 -> 29 | 80 -> 70 | - | 96 -> 100 | - |
+- **The price:** the 61s Helicopter won every 1v1 against a greedy Factory opening, and that is gone. Without the `siege`
+  column (we never meet ourselves) airstrike 1v1 is level (42 -> 42): the bet is that rivals buy Infantry earlier now.
+- The gunline 1v1 and 2v2 rows are from just before the last change (6 soldiers seen at home are a rush only until 140s).
+- `final-check` (prev1 and neon_high, which play the same games this round): gunline 55, siege 97, airstrike 70; whole bot
+  -2.0 +/- 6.3 (1v1 +6.8, **2v2 -10.8 +/- 6.9**: watch it).
+
+## Round 28: three plans
 - **`siege`:** one Barracks, 3 Engineers, 13 Infantry leave at ~90s, dig in 28 tiles from the nearest enemy building and
   storm once few defenders are left. Factory only at 22 Infantry, or after a beaten march (`repelled`).
-- **`airstrike`:** Helipad at t=1s, first Helicopter at 61s, hunts Engineers and the Barracks. Then Barracks, 9 Infantry
-  land. In teams every other player flies, the others march at once. `guarded` (5 soldiers seen) calls off the
-  landing (1v1) and dives at the base, and goes for Barracks and Factory.
-- `screen`, 1v1 + 2v2 unless noted. gunline: boss 27, carbon 55, flanker 55. siege: boss 98, flanker 80, carbon 70 (1v1).
-  airstrike: boss 97, prev1 100 (1v1), carbon 53 (1v1) and 47 (2v2), flanker 30 (1v1) and 33 (2v2). The airstrike
-  2v2 value against carbon and the boss value are from before the last change (`guarded` keeps the pack away).
-- `final-check` (prev1 / neon_high, both modes): gunline 50 / 48, siege 98 / 92, airstrike 98 / 62; gunline unchanged (+0.0).
-- **What fixed airstrike:** marches of 7 trickled into Tanks for the whole game (220 Infantry, no Factory; carbon 15% in 1v1
-  and 31% in 2v2). Ending the marches after the first defeat gave 40% and 47%, no more lone dives 53% (1v1).
-- **Many wins take 2-3 minutes**, because the league bots have 2-7 Infantry then. Two worries: people may find that
-  annoying (read `playtest_notes.md` first), and rivals will buy more early Infantry, as flanker already does.
-- **The weakest plan is now `gunline`**, and half of the league score is the worst plan.
+- **`airstrike`:** Helicopters hunt Engineers and the Barracks, 9 Infantry land. In teams every other player flies, the
+  others march at once. `guarded` (5 soldiers seen) calls off the landing (1v1) and dives at the base.
+- Marches that trickle into Tanks all game lose (carbon 15%): they end after the first defeat.
+- `screen`: siege beats boss 98, flanker 80, carbon 70 (1v1). League: siege 87, airstrike 59, gunline 45.
 
 ### Plans not built
 - **Bunker creep:** a forward Barracks at 45% of the way, soldiers in every house on the road. Beaten by artillery.
@@ -46,24 +60,13 @@
 - **Smoke column:** 5 Tanks and 8 Infantry leave at ~230s behind two smoke calls. Beaten by flanking Tanks.
 - **Oil baron:** 5 Engineers and dug-in guards at every Derrick, then two Factories. Beaten by any early attack.
 
-## Round 27: 1v1 opening settled, seven variants measured, none kept (code is unchanged from Round 26)
-- **Factory first stays.** The Round 25 Helipad-first code scored -11.3 +/- 7.7 (`screen`) and -7.7 +/- 6.8
-  (`round_fast:31`) against it, over prev1, prev2 and carbon.
+## Round 27: 1v1 opening of the Tank line, seven variants measured, none kept
+- Helipad first -11.3 +/- 7.7; Helipad later -15.4 +/- 7.6; Helipad at 5 Tanks -11.2 +/- 7.4; smoke over waiting Tanks
+  -18.7 +/- 6.9; Armorer in 2v2 (one player Factory first) -5.6 to +2.3, always worse against carbon.
 - **The idle 1400 cr at t=300s in 2v2 are the Helipad savings** (`TANKS_PER_HELI`, `tech_savings`): the Factory pauses.
-- Paired `ab` against the Round 26 code, `round_fast:31` unless noted:
-  | variant | 1v1 (prev1, prev2, carbon) | 2v2 (prev1, prev2) |
-  | :-- | :-- | :-- |
-  | Helipad later (14 Tanks; 9 in teams) | -15.4 +/- 7.6 | -2.6 +/- 5.5 |
-  | Helipad at 5 Tanks; both teammates fly | -11.2 +/- 7.4 | -1.3 +/- 4.5 |
-  | Smoke over waiting Tanks shelled by unseen guns | -18.7 +/- 6.9 | -5.6 +/- 4.1 |
-  | Armorer, own Barracks at 6 or 10 Tanks | - | -5.6 to +2.3, carbon always worse |
-- The 1v1 baseline on `round_fast:31` is 60.9% but 51.4% on `screen`: it is a lucky draw, so the 1v1 losses
-  above are probably overstated.
-- **Armorer (2v2):** the sim has no tech tree, so the higher player id builds its Factory first (68s, done at 96s) and
-  its Barracks late. 8-9 Tanks against 3-6 at t=240s, but only 3-5 Infantry until t=300s, and the lead is never used.
 
-## Round 26 (current state): Factory first in 1v1, Tanks before Infantry
-- **1v1 opening:** Barracks, Factory (~120s start, ~140s done), Helipad only at 7 Tanks (`SOLO_PAD_TANKS`).
+## Round 26: Factory first in 1v1, Tanks before Infantry
+- **1v1 opening:** Barracks, Factory (~135s start since Round 29), Helipad only at 7 Tanks (`SOLO_PAD_TANKS`).
 - **`queue_heavy` reserves the next Tank's price even while one is in training** (both modes). Before, Infantry took
   that money: 9 Infantry and 1 Tank at t=180s against neon's 4 and 2.
 - **No even charges (1v1, `CHARGE_EDGE`):** a waiting army storms unseen guns only with 1.2x the Tanks that the prior
@@ -89,11 +92,9 @@
 - `screen` alone misleads (8 seeds): replicate a gain on `round_fast:<N>` before keeping it.
 
 ## Ideas for Next Round
-- Airstrike against 5+ early soldiers (trace `exp:flanker`, seed 111): the Barracks comes at ~180s with a single Engineer.
-- Make `gunline` stronger or replace it: it loses most to neon and the boss.
-- **Armorer, second try:** strike with the 9 vs 6 Tanks of t=200-240s (`lies_in_wait` holds them back), or let the
-  Barracks player buy a full Infantry screen before its Helipad. Find out first why carbon beats it (trace carbon).
-- The forward screen helps only against neon. Find an early sign of a forward gun line (Tanks at the midfield by ~200s).
+- `airstrike` 1v1 against massed Helicopters (12%): its Helicopters die to rockets one by one. Keep them over its own Bazookas.
+- `airstrike` 1v1 against a greedy Factory opening: 9-14 soldiers land one short of winning (seed 101, ambush). Land with
+  two Helicopters, or keep hiring during the landing.
+- `gunline` against ambush (1v1): try `WATCH` 6, or make it a gene (12 is the maximum: drop one). It buys the Factory ~12s earlier.
 - Not tried: hunt the forward spotters (Helicopter chin guns, a Tank pair).
 - Judge a wave by enemies near it, not by a need that grows on arrival (`break_off`, `seen_need`).
-- Make `TANKS_PER_HELI`, `SOLO_PAD_TANKS` and `CHARGE_EDGE` genes (12 is the maximum: drop some).

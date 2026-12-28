@@ -311,14 +311,18 @@ pub fn pick_ground_combat_target(obs: &BotObservation<'_>, mem: &TacticalMemory,
     if !ignore_minor_raid {
         if let Some(threat) = intruders.into_iter().min_by(|a, b| dist_sq(a.x, a.z, home_x, home_z).total_cmp(&dist_sq(b.x, b.z, home_x, home_z))) {
             if !is_attacker {
-                let near_bldg = obs.my_buildings.iter().chain(obs.ally_buildings.iter()).any(|b| b.kind.is_production() && dist_sq(threat.x, threat.z, b.x, b.z) < 34.0 * 34.0);
                 let d = dist_sq(threat.x, threat.z, home_x, home_z).sqrt().max(1.0);
                 if prefer_buildings {
-                    let (tx, tz) = step_clamped(obs, home_x, home_z, threat.x - home_x, threat.z - home_z, 1.0, (d - 32.5).clamp(7.5, 16.5), 6.0);
+                    let standoff = if threat.kind == UnitKind::Infantry { 36.0 } else { 32.5 };
+                    let (tx, tz) = step_clamped(obs, threat.x, threat.z, home_x - threat.x, home_z - threat.z, 1.0, standoff, 6.0);
                     return obs.find_nearest_fair_passable(UnitKind::Tank, tx, tz, 6);
                 }
-                let hold_d = if !has_complete_t2(obs) && !near_bldg { (d - 13.0).clamp(8.5, 14.5) } else { (d - 12.2).clamp(6.5, 24.0) };
-                let (hx, hz) = step_clamped(obs, home_x, home_z, threat.x - home_x, threat.z - home_z, 1.0, hold_d, 6.0);
+                let tank_here = obs.my_units.iter().chain(obs.ally_units.iter()).any(|u| u.kind == UnitKind::Tank && !u.is_docked() && dist_sq(u.x, u.z, threat.x, threat.z) < 48.0 * 48.0);
+                if !tank_here {
+                    let (hx, hz) = step_clamped(obs, threat.x, threat.z, home_x - threat.x, home_z - threat.z, 1.0, 12.5, 6.0);
+                    return find_nearby_forest_tile(obs, hx, hz, 3, &[]).unwrap_or_else(|| obs.find_nearest_fair_passable(UnitKind::Infantry, hx, hz, 6));
+                }
+                let (hx, hz) = step_clamped(obs, home_x, home_z, threat.x - home_x, threat.z - home_z, 1.0, (d - 12.5).clamp(7.5, 24.0), 6.0);
                 return find_nearby_forest_tile(obs, hx, hz, 4, &[]).unwrap_or_else(|| obs.find_nearest_fair_passable(UnitKind::Infantry, hx, hz, 6));
             }
             return (threat.x, threat.z);

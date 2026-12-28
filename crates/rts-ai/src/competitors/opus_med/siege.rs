@@ -71,7 +71,10 @@ pub fn micro_siege(obs: &BotObservation<'_>, mem: &mut TacticalMemory, out: &mut
     mem.siege.guarded |= theirs >= if has_team(obs) { 2 * GUARDED } else { GUARDED };
     let front = mem.siege.crew.len();
     mem.siege.repelled |= mem.siege.marches > 0 && front < BEATEN;
-    let lands = mem.playbook == Playbook::Siege || has_team(obs) || !mem.siege.guarded;
+    // The airstrike lands behind its Helicopters, and never while a crowd is on its way to us.
+    let covered = has_team(obs) || !mem.helis_built.is_empty();
+    let lands = mem.playbook == Playbook::Siege
+        || (covered && !mem.rush.active(obs.tick) && (has_team(obs) || !mem.siege.guarded));
     if !base_raided(obs) && !mem.siege.repelled && lands {
         let full = match mem.siege.marches {
             0 if mem.playbook == Playbook::Siege || !flies(obs) => FIRST_MARCH,

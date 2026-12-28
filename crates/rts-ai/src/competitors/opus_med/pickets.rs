@@ -68,7 +68,10 @@ fn release_outposts(obs: &BotObservation<'_>, mem: &mut TacticalMemory, out: &mu
 
 pub fn micro_pickets(obs: &BotObservation<'_>, mem: &mut TacticalMemory, out: &mut Vec<PlayerCommand>) {
     let has_tank = obs.my_units.iter().any(|u| u.kind == UnitKind::Tank);
-    if obs.team_count != 2 || !has_tank || obs.my_buildings.is_empty() {
+    // Before the first Tank a single lookout halfway warns of a rush.
+    let early = !has_tank;
+    let foot = of_kind(&obs.my_units, UnitKind::Infantry).count();
+    if obs.team_count != 2 || (early && foot < 5) || obs.my_buildings.is_empty() {
         mem.pickets = Default::default();
         return;
     }
@@ -77,7 +80,7 @@ pub fn micro_pickets(obs: &BotObservation<'_>, mem: &mut TacticalMemory, out: &m
     let d = dist(home, foe).max(1.0);
     let (ux, uz) = ((foe.0 - home.0) / d, (foe.1 - home.1) / d);
     let stage = mem.staging_point(obs);
-    let lead = mem.params.picket_lead.min(d * 0.45);
+    let lead = if early { d * 0.4 } else { mem.params.picket_lead.min(d * 0.45) };
     // Teammates have nearly the same midline: their outposts take turns along it.
     let second = obs.ally_units.iter().any(|u| u.owner < obs.player_id);
     let (inner, gap) = if has_team(obs) { (if second { 40.0 } else { 18.0 }, 44.0) } else { (18.0, 26.0) };
@@ -85,9 +88,9 @@ pub fn micro_pickets(obs: &BotObservation<'_>, mem: &mut TacticalMemory, out: &m
     if mem.contested {
         release_outposts(obs, mem, out);
     }
-    let slots = if mem.contested { PICKETS } else if has_team(obs) { SLOTS } else { SOLO_SLOTS };
+    let slots = if early { 1 } else if mem.contested { PICKETS } else if has_team(obs) { SLOTS } else { SOLO_SLOTS };
     for slot in 0..slots {
-        let side = if slot == 0 { SPREAD } else { -SPREAD };
+        let side = if early { 0.0 } else if slot == 0 { SPREAD } else { -SPREAD };
         let outpost = slot >= PICKETS;
         let post = if outpost {
             // The second four stand between and beyond the first four.

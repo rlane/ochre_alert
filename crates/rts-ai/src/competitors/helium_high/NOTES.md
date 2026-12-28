@@ -1,50 +1,47 @@
 ## Module Map
 - `mod.rs` — `Competitor`, `EvolvableBot` (`genome_epoch() = 1`), `CompetitorBot` plan dispatch (`plans`, `follow_plan`), decision cadence.
-- `plans.rs` — `Playbook` (`IronLine`, `AirCav`, `OilRaids`), `PLANS`, plus shared new-plan helpers (`pick_builder`, `try_place_building`, `try_reverse_tank`, `queue_units`, `plan_basic_rallies`, `micro_plan_engineers`).
-- `air_cav.rs` — Helipad-first Air Cavalry plan: early Heli Engineer snipes, Bazooka evasion, airborne Derrick/rear drops, late Factory ground anchor.
-- `oil_raids.rs` — Nomad Derrick Raids plan: Barracks + 4-Engineer/Infantry wave -> Barracks #2 -> split left/right Infantry & Tank hunter packs with no front line, collapsing on oil/armor edge.
+- `plans.rs` — `Playbook` (`IronLine`, `Bastion`, `OilRaids`), `PLANS`, shared plan helpers (`pick_builder`, `try_place_building`, `try_reverse_tank`, `queue_units`, `plan_basic_rallies`, `micro_plan_engineers`).
+- `defense.rs` — Shared FoW-safe rush & air-fleet detector (`update_defense_memory`, `assess_defense`), `defense_anchor`, `threatened_building_enemy`, `select_home_guards`, `micro_defense_unit`, `visible_artillery_target`.
+- `bastion.rs` — `bastion` plan (replaces `air_cav`): continuous Infantry flood -> forward Civilian garrisons + fortified Bazooka trenches -> `Visible`-only early Artillery & Smoke -> late Factory finishing Tanks.
+- `oil_raids.rs` — `oil_raids` plan: early split Left/Right Infantry & Tank hunter packs raiding outer Derricks, rush-safe Engineer cap, `Visible`-only Artillery, no main front line until oil/armor collapse.
 - `genes.rs` — 8 tunable thresholds for `iron_line` (`tank_reverse_hp`, `tank_dock_hp`, `attack_power_ratio`, `min_attack_tanks`, `flank_share`, `inf_target_cap`, `heli_tech_supply`, `artillery_min_value`).
-- `genome.json` — Clean epoch-1 evolved genome file (never hand-tuned).
-- `cmd.rs` — Priority-sorted `CmdQueue` (`has_build_order_for` prevents same-tick Engineer overwrites) applying deferred `CmdEffect`s only to APM-admitted commands.
+- `genome.json` — Clean epoch-1 genome file (never hand-tuned).
+- `cmd.rs` — Priority-sorted `CmdQueue` (`has_build_order_for`) applying deferred `CmdEffect`s only to APM-admitted commands.
 - `field.rs` — `16x16` FoW-safe `InfluenceField`, Bayesian unseen-enemy power prior, asymmetric Lanchester math, `nok_nc` focus fire.
-- `memory.rs` — `TacticalMemory`, unit roles, `PendingBuild`, gunfire noise log, `danger_zones`, Tank facing inference, `seen_enemy_heli`/`seen_enemy_tank`, `is_2v2`, mode hysteresis.
+- `memory.rs` — `TacticalMemory`, unit roles, `PendingBuild`, gunfire noise log, `danger_zones`, Tank facing inference, `rush_alert_until`, `enemy_heli_count_seen`, `enemy_inf_peak`, mode hysteresis.
 - `intel.rs` — FoW-safe `assess_forces`, `is_safe_for_engineer`, armor-first `pick_focus_target`, Artillery clustering, Derrick/scout pickers.
-- `economy.rs` — `iron_line` strategic mode machine, Factory-first build order, reactive AA/Helipad response, distance-guarded `find_build_site`.
+- `economy.rs` — `iron_line` strategic mode machine, Factory-first build order with real-rush defer (`enemy_inf_near >= 3` or early building damage), AA Bazooka scaling, distance-guarded `find_build_site`.
 - `engineers.rs` — `iron_line` Engineer micro (50t retreat, pre-Factory recall, build assist, repair, scrap-first salvage, Derricks, auto-mode).
-- `infantry.rs` — `iron_line` Infantry micro (lateral scouts, forward garrisons, `HoldFire` spotters, Heli-first Bazookas, anti-stealth sweeps).
+- `infantry.rs` — `iron_line` Infantry micro (lateral scouts, forward garrisons, `HoldFire` spotters, `defense.rs` hook for real rush/local Heli, anti-stealth sweeps).
 - `armor.rs` — `iron_line` Tank micro (`<= 10.8t` reverse cone, Factory dock, `nok_nc` focus fire, forward staging, oil-raid wing).
-- `air_support.rs` — `iron_line` Helicopter wolfpack helpers, Smoke, Artillery, 2v2 `MapPing`.
-- `thoughts.rs` — Aerospace/recon commander persona (`Mind`) emitting `plan_<name>` at t=0 plus key-moment tags for `air_cav` and `oil_raids`.
+- `air_support.rs` — `iron_line` Helicopter wolfpack helpers (holds back vs larger enemy air fleets), Smoke, Artillery, 2v2 `MapPing`.
+- `thoughts.rs` — Aerospace/recon commander persona (`Mind`) emitting `plan_<name>` at t=0 plus `bastion_trench`, `bastion_advance`, `rush_alert`, and `raids_*` tags.
 - `META_STRATEGY.md` — Timeless meta-learning loop, verified sim mechanics, and guardrails.
 
-## Round 28 Game Plans (`final-check` passed, `0` warnings, `896/1024` eval games)
-- **`iron_line`** (default, **unchanged**; paired A/B vs `e2446c3`: `9.4% -> 9.4% (+0.0% ± 0.0%, z=+0.00)` on 64g):
-  - Enemy sees: Barracks -> Factory (`4:26`), 2nd Barracks (`4:15`), 2nd Factory (`6:31`), `48%` Inf / `0%` Heli by 5:00, first attack `7:53` off-center.
-  - Wins: combined-arms Tank line with stealth spotters, `HoldFire`, reverse gear, flanking wings, Artillery.
-  - Beaten by: faster Tank mass (`hof:boss`), Helipad-first harass (`hof:prev2`, `exp:flanker`).
-  - Score (`plans --mode both`, 64g `screen` vs `hof_r27_neon` + `neon_high`): **`9.4% ± 5.2%`** (`18.8%` / `0.0%`).
-- **`air_cav`** (new; `plan_air_cav`, `air_drop_launch`, `air_wolfpack`):
-  - Enemy sees: **Helipad first (`0:23`)**, Heli #1 airborne by `t=62s`, `84%` Heli by 5:00, Factory late (`6:39`), first attack **`2:04`**, `21%` base attack.
-  - Wins: snipes enemy Engineers early, captures/steals Derricks via airborne drops, evades `>= 2` Bazookas, then pairs Helis with late Tanks & Artillery.
-  - Beaten by: massed early Bazooka screens (`exp:rush` `0-16`), 3+ Derrick oil booms (`exp:greed` `0-16`), early 1v1 Helipad mirrors (`hof:prev2` `0-16`).
-  - Score: **`6.2% ± 4.3%`** (`12.5%` / `0.0%`; **`50.0%`** on `farmland` vs `hof:prev1` in both 1v1 and 2v2!).
-- **`oil_raids`** (new; `plan_oil_raids`, `raids_derrick_push`, `raids_collapse`):
-  - Enemy sees: Barracks #1 -> 4-Eng/Inf flood (`79%` Inf by 5:00!), 2nd Barracks (`4:04`), Factory (`4:56`), first attack **`1:30`**, `53%` forward, `20%` base attack.
-  - Wins: steals outer Derricks (`d=4v1` in 1v1, `d=5v1` in 2v2 traces; `1.1` stolen/g vs `exp:greed`) with dual split packs & no front line, then collapses both wings onto production.
-  - Beaten by: fast Tank rush holding central ground, uncontested `HoldFire` spotter lines punishing open Infantry.
-  - Score: **`15.8% ± 5.1%`** (`23.6%` / `8.0%`) — strongest plan in the bot! Exploiter 1v1 checks: `12.5%` vs `exp:greed`, `6.2%` vs `exp:rush`.
-- **Distinctness (`final-check`):** **`3 different plan(s) of 3`** (`iron_line`/`oil_raids`: army `1.7`, first attack `8.3`, where `1.9`; `air_cav`/`oil_raids`: buildings `7.6`, army `5.5`, where `1.3`).
+## Round 29 Meta Answer (`512/512` eval games, `test` 8/8 `0` warnings)
+- Replaced **`air_cav`** (`3.5%` R28, `0%/0%/0%` vs `siege`/`rush`/`gunship`) with **`bastion`** and added shared **`defense.rs`** across all 3 plans.
+- **`iron_line`** (default):
+  - Enemy sees: Barracks -> Factory (`3:20` vs `hof_r28_neon`, `4:44` vs rushers), `40-61%` Inf by 5:00, `0%` Heli, first attack `7:34-7:43`, off-center `23-24%`.
+  - Wins: combined-arms Tank line with stealth spotters, `HoldFire`, reverse gear, flanking wings, and Artillery.
+  - Beaten by: heavy `siege` trench waves before Factory completes.
+  - Scores: `15.7% ± 4.9%` vs meta 1v1 (`siege` `5.3%`, `rush` `12.5%`, `gunship` `29.3%`); `13.7% ± 5.4%` in `final-check 1/2` (1v1+2v2 vs `hof_r28_neon`/`neon_high`). After final Factory-defer + `micro_defense_unit` tightening: `37.5% -> 31.2% (-6.2% ± 6.2%, z=-1.00)` 1v1 vs `hof:prev1`.
+- **`bastion`** (replaces `air_cav`, `plan_bastion`, `bastion_trench`, `bastion_advance`):
+  - Enemy sees: continuous Barracks #1 -> `100%` Inf by 5:00 (`93-99%` by 7:30), 2nd Barracks surplus, Factory late (`7:28-7:47`), first attack `2:20-3:13`, pure center (`2-3%` off-center).
+  - Wins: holds early rushes with continuous Infantry + `Visible`-only early Artillery (instant-kills fortified trenches), shreds Helicopters with dug-in/garrisoned Bazookas (`26` Heli kills in `gunship` trace!), then adds Smoke + late Tanks to close.
+  - Beaten by: fast Tank transitions (`neon_high#rush` at 5:00+ when Factory lands late) and early 1-Barracks base snipes.
+  - Scores: **`31.1% ± 7.4%`** vs meta 1v1 (`siege` **`20.7%`**, `rush` **`12.5%`**, `gunship` **`60.1%`**); **`19.9% ± 6.2%`** in `final-check 1/2` (1v1+2v2 vs `hof_r28_neon`/`neon_high`).
+- **`oil_raids`** (`plan_oil_raids`, `raids_derrick_push`, `raids_collapse`):
+  - Enemy sees: Barracks #1 -> rapid split packs (`84-90%` Inf by 5:00), Factory `5:44-6:56`, first attack **`1:20-1:23`**, far forward `53-55%`, off-center `19%`, base attack `19%`.
+  - Wins: steals outer Derricks and collapses dual flanking packs onto production; now caps Engineers at 2 under rush/air alert, delays Eng #3/#4 until 6 Inf are out, and fires `Visible`-only Artillery before Factory.
+  - Beaten by: direct `siege`/`rush` base walks killing the lone Barracks while raiding packs are out (`Inf 0` lost, `b=0`).
+  - Scores: paired `ab` vs `a3e1bd7` **`2.1% -> 6.2% (+4.2% ± 2.9%, z=+1.43)`** 1v1 vs meta (`siege` `0.0%`, `rush` `6.2%`, `gunship` `12.5%`); **`21.9% ± 7.1%`** in `final-check 1/2` (1v1+2v2 vs `hof_r28_neon`/`neon_high`, strongest plan vs champion!).
+- **Distinctness (`final-check 1/2`):** **`3 different plan(s) of 3`** (`iron_line`/`bastion`: bldgs `8.7`, army `4.5`, first atk `7.0`, where `1.9`; `bastion`/`oil_raids`: bldgs `3.6`, army `1.2`, first atk `1.3`, where `1.5`).
 
-## Key Fixes This Round
-- `cmd.rs` + `plans.rs`: `CmdQueue::has_build_order_for(eng_id)` fixed same-tick `micro_plan_engineers` / `try_start_drop` overwriting `BuildOrder` (which pinned `pending_build` for 45s at 3 APM).
-- `plans.rs`: added damaged-building repair, `50t` Tank retreat guard, scrap-first salvage, `CaptureDerrick` re-issue dedupe, and `EngineerAutoMode` (stopped idle Engineers from walking toward enemy base).
-- `air_cav.rs`: capped Helis at 2 until Factory #1 completes, redirected opening Heli #1 straight to enemy Engineers/distant Derricks, lowered Artillery threshold to clear AA Bazookas.
-
-## Plan Ideas Not Built (for later rounds)
-- **`sky_siege` (Artillery & Urban Containment):** Barracks -> rush Infantry into central Civilian buildings & Forests on `HoldFire`, delayed Factory, early Smoke + `$850` Artillery vise. Saved because opening mirrors `iron_line` and risks slow timeouts.
-- **`tank_flood` (2-Factory Pure Armor Boom):** Barracks -> 3 Eng -> minimal Infantry -> rapid Factory #1 + Factory #2 pure Tank flood. Saved because opening & win condition overlap `iron_line` and lose the same `3 vs 11` Tank fight.
+## Key Findings & Verification Notes
+- Never pause Barracks #1 to save `$1200` for Barracks #2 during rushes: tested freezing Barracks #1 and both `bastion` (`27.2% -> 15.6%`) and `oil_raids` (`3.3% -> 1.2%`, LOOKALIKE) collapsed.
+- `final-check` (reserved 1/1) passed part 1 (`3/3` different, all `>= 13.7%` vs `hof_r28_neon`/`neon_high`) and flagged `-5.0% (z=-1.99)` on `iron_line` part 2. Follow-up `economy.rs` + `infantry.rs` tightening narrowed `iron_line` 1v1 vs `hof:prev1` to `z=-1.00` (inside `1.25 SE`), verified with `test` (8/8, 0 warnings).
 
 ## Next-Round Priorities
-1. **Lift `air_cav` on `urban_desert` & `alpine_village`** (`50%` on `farmland`, `0%` elsewhere): pull `Barracks #1` and `Factory #1` earlier via faster Heli #1 Engineer disruption, and add Civilian garrisoning + `HoldFire` spotters so Helis aren't zoned out by hidden Bazookas.
-2. **Lift `oil_raids` mid-game conversion** (already `+6.4%` over `iron_line`!): add `HoldFire` stealth spotters per raid pack and tune `Pack A/B` Tank reverse/docking when facing `hof:boss` or `neon_high`'s `ambush` line.
-3. **Remember `iron_line` stays the strongest benchmark for Round 28** — once `round_28_plans.md` scores are in, consider upgrading whichever of the three lands lowest.
+1. **Fix `oil_raids` vs `siege`/`rush` (`0%`/`6%`):** keep a lightweight `2-3` Inf rally/intercept reflex strictly when `threatened_building_enemy(obs)` triggers (without freezing Barracks #1 or slowing the `1:20` raid!).
+2. **Speed up `bastion` Factory #1 from `7:28` to `~5:00`:** reserve `$2200` once `live_inf >= 18` or `t >= 210s` (with `bar_budget` actually honoring `COST_FACTORY` only after `18+` Inf) so `bastion` crushes `neon_high#rush` and converts `exp:gunship` timeouts into wins.
+3. **Lift `iron_line` 2v2 (`0%` vs `hof_r28_neon`/`neon_high`):** trace crowded-team 2v2 site placement and early Infantry count.

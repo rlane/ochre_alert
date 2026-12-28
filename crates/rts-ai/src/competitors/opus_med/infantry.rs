@@ -7,6 +7,7 @@ use rts_sim::vars::DefaultStats;
 
 use super::geom::*;
 use super::memory::TacticalMemory;
+use super::rush::guard_post;
 use super::orders::{attack, formation, fortify, group_move, move_to};
 use super::targets::{drop_settled, pick_ground_combat_target};
 use crate::observe::{BotObservation, ObservedUnit};
@@ -91,7 +92,10 @@ pub fn micro_infantry(obs: &BotObservation<'_>, mem: &mut TacticalMemory, out: &
     }
 
     let mut stage = pick_ground_combat_target(obs, mem, false, false);
-    if stage == mem.staging_point(obs) {
+    if mem.rush.active(obs.tick) {
+        // One line that holds, instead of soldiers who run at the crowd one by one.
+        stage = guard_post(obs, mem);
+    } else if stage == mem.staging_point(obs) {
         stage = screen_post(obs, mem);
     }
     drop_settled(obs, &mut mem.last_inf_group_cmd_tick, &mut groups.staging, stage, 9.0);
@@ -186,6 +190,10 @@ fn assign(
 /// Dug-in units only leave to follow a wave or when stranded far from home; the next move order
 /// packs them up by itself.
 fn stays_dug_in(obs: &BotObservation<'_>, mem: &TacticalMemory, inf: &ObservedUnit) -> bool {
+    if mem.rush.active(obs.tick) && !mem.is_attacker(inf.id) {
+        let engaged = obs.enemy_units.iter().any(|e| within(inf, e, 20.0));
+        return inf.is_fortifying() || (inf.is_fortified() && (engaged || within(inf, guard_post(obs, mem), 14.0)));
+    }
     let away = || !within(inf, screen_post(obs, mem), 20.0);
     let leaves = || {
         mem.is_attacker(inf.id) || ((mem.forward || mem.creeping || !within(inf, mem.home(obs), 50.0)) && away())
@@ -232,6 +240,7 @@ fn wants_to_dig(
     let guard = d2(inf, home) > 12.0 * 12.0
         && ((within(inf, home, 42.0) && !mem.forward && !mem.creeping) || within(inf, screen_post(obs, mem), 16.0))
         && !inf.is_moving();
+    let guard = if mem.rush.active(obs.tick) { within(inf, guard_post(obs, mem), 10.0) } else { guard };
     frontline_hold || guard
 }
 
@@ -249,8 +258,10 @@ fn enter_house(
         return false;
     }
     let home = mem.home(obs);
+    let post = mem.rush.active(obs.tick).then(|| guard_post(obs, mem));
     let houses = obs.civilian_buildings.iter().filter(|c| {
         free_slots.get(&c.id).is_some_and(|s| *s > 0) && within(c, home, 40.0) && within(inf, c, GARRISON_R)
+            && post.is_none_or(|p| within(c, p, 13.0))
     });
     let Some(civ) = nearest(houses, inf) else { return false };
     free_slots.entry(civ.id).and_modify(|s| *s -= 1);

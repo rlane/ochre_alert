@@ -10,15 +10,15 @@ pub enum Playbook {
     Gunline,
     /// A crowd of Infantry digs in around the enemy base before many Tanks are out.
     Siege,
-    /// Helipad before anything else; Helicopters hunt Engineers and the first Barracks, and a landing
-    /// force on foot follows them.
+    /// Helipad long before a Factory (in teams before anything else); Helicopters hunt Engineers and the
+    /// first Barracks, and a landing force on foot follows them.
     Airstrike,
 }
 
 pub const PLANS: &[Plan] = &[
     Plan { name: "gunline", summary: "Tanks wait behind hidden lookouts, then attack in one superior wave" },
     Plan { name: "siege", summary: "Mass infantry digs trenches around the enemy base early, then storms it" },
-    Plan { name: "airstrike", summary: "Helipad first: helicopters hunt engineers from minute one, infantry follows" },
+    Plan { name: "airstrike", summary: "Early Helipad: helicopters hunt engineers and tanks, infantry lands behind them" },
 ];
 
 impl Playbook {

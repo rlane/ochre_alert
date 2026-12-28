@@ -1,0 +1,417 @@
+//! Shared FoW-safe rush and anti-air defence module used by all three `helium_high` plans.
+//!
+//! Recognises early mass-infantry waves (`siege`/`rush`) and massed Helicopter fleets
+//! (`exp:gunship`) strictly from `BotObservation` and `hear()`, coordinates defensive
+//! Infantry/Bazooka spending and fortifying, and exposes a `Visible`-only Artillery picker.
+//! After the threat breaks, each plan returns to its own win condition.
+
+use rts_sim::types::{FowState, PlayerCommand, ProjectileKind, UnitKind};
+
+use crate::apm::CommandPriority;
+use crate::observe::{BotObservation, ObservedUnit};
+
+use super::cmd::{CmdEffect, CmdQueue};
+use super::intel::nearest_enemy_combat;
+use super::memory::TacticalMemory;
+
+/// Snapshot of active rush and air threats derived from `BotObservation` + `TacticalMemory`.
+#[derive(Debug, Clone, Copy)]
+pub struct DefensePosture {
+    pub rush_alert: bool,
+    pub air_alert: bool,
+    pub heavy_air: bool,
+    pub enemy_inf_near: usize,
+    pub enemy_heli_near: usize,
+    pub enemy_tanks_near: usize,
+    pub desired_inf: usize,
+}
+
+/// Evaluates whether the bot must temporarily shift resources to survive a rush or air fleet.
+pub fn assess_defense(obs: &BotObservation<'_>, mem: &TacticalMemory, is_2v2: bool) -> DefensePosture {
+    let (hx, hz) = mem.home(obs);
+    let my_tanks = obs.my_units.iter().filter(|u| u.kind == UnitKind::Tank).count();
+    let enemy_inf_near = obs
+        .enemy_units
+        .iter()
+        .filter(|e| e.kind == UnitKind::Infantry && (e.x - hx).hypot(e.z - hz) < 78.0)
+        .count();
+    let enemy_inf_total = obs
+        .enemy_units
+        .iter()
+        .filter(|e| e.kind == UnitKind::Infantry)
+        .count();
+    let enemy_heli_near = obs
+        .enemy_units
+        .iter()
+        .filter(|e| e.kind == UnitKind::Helicopter && (e.x - hx).hypot(e.z - hz) < 85.0)
+        .count();
+    let enemy_tanks_near = obs
+        .enemy_units
+        .iter()
+        .filter(|e| e.kind == UnitKind::Tank && (e.x - hx).hypot(e.z - hz) < 72.0)
+        .count();
+
+    let early = obs.tick < 220 * 20;
+    let my_inf = obs
+        .my_units
+        .iter()
+        .filter(|u| u.kind == UnitKind::Infantry)
+        .count();
+    let dominated_wave = my_inf >= enemy_inf_total + 4 && enemy_inf_near < 3;
+    let raw_rush = !dominated_wave
+        && ((early && (enemy_inf_total >= 4 || enemy_inf_near >= 2))
+            || (my_tanks < 2 && enemy_inf_near >= 3)
+            || (early && obs.my_buildings.iter().any(|b| b.is_damaged())));
+    let rush_alert = raw_rush
+        || (mem.rush_alert_until > obs.tick && my_tanks < 2 && !dominated_wave && obs.tick < 300 * 20);
+
+    let air_alert = mem.seen_enemy_heli || enemy_heli_near > 0;
+    let heavy_air = mem.enemy_heli_count_seen >= 2 || enemy_heli_near >= 2;
+
+    let rush_floor = if rush_alert {
+        let est = enemy_inf_near
+            .max(enemy_inf_total)
+            .max(mem.enemy_inf_peak);
+        (est + 6).clamp(10, if is_2v2 { 18 } else { 22 })
+    } else {
+        0
+    };
+    let air_floor = if heavy_air {
+        (my_tanks / 2 + 12).clamp(12, if is_2v2 { 16 } else { 20 })
+    } else if air_alert {
+        (my_tanks / 2 + 8).clamp(8, if is_2v2 { 12 } else { 15 })
+    } else {
+        0
+    };
+
+    DefensePosture {
+        rush_alert,
+        air_alert,
+        heavy_air,
+        enemy_inf_near,
+        enemy_heli_near,
+        enemy_tanks_near,
+        desired_inf: rush_floor.max(air_floor),
+    }
+}
+
+/// Updates persistent rush and air-fleet latches inside [`TacticalMemory`].
+pub fn update_defense_memory(obs: &BotObservation<'_>, mem: &mut TacticalMemory) {
+    let tick = obs.tick;
+    let (hx, hz) = mem.home(obs);
+    let en_inf_all = obs
+        .enemy_units
+        .iter()
+        .filter(|e| e.kind == UnitKind::Infantry)
+        .count();
+    let en_inf_near = obs
+        .enemy_units
+        .iter()
+        .filter(|e| e.kind == UnitKind::Infantry && (e.x - hx).hypot(e.z - hz) < 76.0)
+        .count();
+    let en_helis = obs
+        .enemy_units
+        .iter()
+        .filter(|e| e.kind == UnitKind::Helicopter)
+        .count();
+
+    if en_helis > mem.enemy_heli_count_seen {
+        mem.enemy_heli_count_seen = en_helis;
+    }
+    if en_inf_all >= mem.enemy_inf_peak {
+        mem.enemy_inf_peak = en_inf_all;
+    } else if tick % 120 == 0 && mem.enemy_inf_peak > 0 && en_inf_near == 0 {
+        mem.enemy_inf_peak = mem.enemy_inf_peak.saturating_sub(1);
+    }
+
+    let early = tick < 220 * 20;
+    let combat_near_home = obs
+        .enemy_units
+        .iter()
+        .any(|e| e.kind != UnitKind::Engineer && (e.x - hx).hypot(e.z - hz) < 62.0)
+        || threatened_building_enemy(obs).is_some();
+    let noise_near_home = mem.noises.iter().any(|n| {
+        tick.saturating_sub(n.heard_tick) <= 100
+            && matches!(n.kind, ProjectileKind::RifleTracer | ProjectileKind::Bazooka)
+            && (n.x - hx).hypot(n.z - hz) < 56.0
+    });
+    let bldg_hit_early = early && obs.my_buildings.iter().any(|b| b.is_damaged());
+
+    if (early && (en_inf_all >= 4 || en_inf_near >= 2 || combat_near_home || noise_near_home || bldg_hit_early))
+        || en_inf_near >= 3
+    {
+        // Hold alert for 40s after the last rush sighting so we don't drop our guard between waves.
+        mem.rush_alert_until = mem.rush_alert_until.max(tick + 800);
+    }
+}
+
+/// Returns the position of the nearest enemy threatening any friendly production building.
+pub fn threatened_building_enemy(obs: &BotObservation<'_>) -> Option<(f32, f32)> {
+    let mut best: Option<(f32, f32, f32)> = None;
+    for b in &obs.my_buildings {
+        if !b.kind.is_production() {
+            continue;
+        }
+        let urgency = if b.is_damaged() { -20.0 } else { 0.0 };
+        for e in &obs.enemy_units {
+            if e.kind == UnitKind::Engineer {
+                continue;
+            }
+            let d = (e.x - b.x).hypot(e.z - b.z);
+            if d <= 48.0 {
+                let score = d + urgency;
+                if best.is_none_or(|x| score < x.0) {
+                    best = Some((score, e.x, e.z));
+                }
+            }
+        }
+    }
+    best.map(|(_, x, z)| (x, z))
+}
+
+/// Returns the best home defence rally point facing the nearest threat.
+pub fn defense_anchor(obs: &BotObservation<'_>, mem: &TacticalMemory) -> (f32, f32) {
+    if let Some((ex, ez)) = threatened_building_enemy(obs) {
+        return obs.find_nearest_fair_passable(UnitKind::Infantry, ex, ez, 8);
+    }
+    let home = mem.home(obs);
+    if let Some((e, _)) = nearest_enemy_combat(obs, home.0, home.1, 78.0) {
+        let d = super::field::dir_norm(home.0, home.1, e.x, e.z);
+        return obs.find_nearest_fair_passable(
+            UnitKind::Infantry,
+            home.0 + d.0 * 12.0,
+            home.1 + d.1 * 12.0,
+            10,
+        );
+    }
+    let enemy = mem.enemy_anchor(obs);
+    let d = super::field::dir_norm(home.0, home.1, enemy.0, enemy.1);
+    obs.find_nearest_fair_passable(UnitKind::Infantry, home.0 + d.0 * 14.0, home.1 + d.1 * 14.0, 10)
+}
+
+/// Selects up to `count` closest non-garrisoned Infantry to defend our production buildings.
+pub fn select_home_guards(
+    obs: &BotObservation<'_>,
+    mem: &TacticalMemory,
+    count: usize,
+) -> Vec<u32> {
+    if count == 0 {
+        return Vec::new();
+    }
+    let home = mem.home(obs);
+    let mut infs: Vec<(f32, u32)> = obs
+        .my_units
+        .iter()
+        .filter(|u| u.kind == UnitKind::Infantry && !u.is_docked() && !u.is_garrisoned())
+        .map(|u| ((u.x - home.0).hypot(u.z - home.1), u.id))
+        .collect();
+    infs.sort_by(|a, b| a.0.total_cmp(&b.0));
+    infs.into_iter().take(count).map(|(_, id)| id).collect()
+}
+
+/// Returns true if an Infantry defender should dig in now against air, armor, or an incoming wave.
+pub fn should_fortify_for_defense(
+    obs: &BotObservation<'_>,
+    inf: ObservedUnit,
+    home: (f32, f32),
+    posture: DefensePosture,
+) -> bool {
+    if inf.is_fortified() || inf.is_fortifying() || inf.is_garrisoned() {
+        return false;
+    }
+    let heli_close = obs
+        .enemy_units
+        .iter()
+        .any(|e| e.kind == UnitKind::Helicopter && (e.x - inf.x).hypot(e.z - inf.z) <= 38.0);
+    if heli_close {
+        return true;
+    }
+    let tank_close = obs
+        .enemy_units
+        .iter()
+        .any(|e| e.kind == UnitKind::Tank && (e.x - inf.x).hypot(e.z - inf.z) <= 42.0);
+    if tank_close {
+        return true;
+    }
+    if posture.rush_alert {
+        // Dig in before Rifles enter 16t so the 3.5s setup completes while still out of fire!
+        let approaching_inf = obs
+            .enemy_units
+            .iter()
+            .filter(|e| {
+                let d = (e.x - inf.x).hypot(e.z - inf.z);
+                e.kind == UnitKind::Infantry && (16.5..=34.0).contains(&d)
+            })
+            .count();
+        let near_home = (inf.x - home.0).hypot(inf.z - home.1) < 58.0;
+        let has_buddy = obs
+            .my_units
+            .iter()
+            .any(|m| m.id != inf.id && m.kind == UnitKind::Infantry && (m.x - inf.x).hypot(m.z - inf.z) < 20.0);
+        if approaching_inf >= 2 && (near_home || has_buddy) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Picks the best defensive target for an Infantry/Bazooka unit (Heli > Tank > close Rifle).
+pub fn pick_defense_target(obs: &BotObservation<'_>, inf: ObservedUnit) -> Option<u32> {
+    let mut best: Option<(f32, u32)> = None;
+    for e in &obs.enemy_units {
+        let d = (e.x - inf.x).hypot(e.z - inf.z);
+        let max_r = match e.kind {
+            UnitKind::Helicopter | UnitKind::Tank => 31.5,
+            UnitKind::Infantry | UnitKind::Engineer => 16.8,
+        };
+        if d > max_r {
+            continue;
+        }
+        let hp_frac = (e.hp / e.max_hp.max(1.0)).clamp(0.05, 1.0);
+        let base = match e.kind {
+            UnitKind::Helicopter => 42.0,
+            UnitKind::Tank => 30.0,
+            UnitKind::Infantry => {
+                if e.is_fortified() || e.is_garrisoned() {
+                    12.0
+                } else {
+                    18.0
+                }
+            }
+            UnitKind::Engineer => 9.0,
+        };
+        let score = base + (1.0 - hp_frac) * 14.0 - d * 0.15;
+        if best.is_none_or(|b| score > b.0) {
+            best = Some((score, e.id));
+        }
+    }
+    best.map(|b| b.1)
+}
+
+/// Executes urgent defensive micro (disable `HoldFire`, dig in, non-unpacking focus fire) for one Infantry.
+/// Returns `true` if the unit was handled defensively this tick.
+pub fn micro_defense_unit(
+    obs: &BotObservation<'_>,
+    mem: &TacticalMemory,
+    inf: ObservedUnit,
+    home: (f32, f32),
+    posture: DefensePosture,
+    queue: &mut CmdQueue,
+) -> bool {
+    let heli_near = obs
+        .enemy_units
+        .iter()
+        .any(|e| e.kind == UnitKind::Helicopter && (e.x - inf.x).hypot(e.z - inf.z) <= 38.0);
+    let rush_near = posture.rush_alert
+        && obs
+            .enemy_units
+            .iter()
+            .any(|e| e.kind == UnitKind::Infantry && (e.x - inf.x).hypot(e.z - inf.z) <= 38.0);
+    if !heli_near && !rush_near {
+        return false;
+    }
+
+    // Never leave HoldFire enabled when shooting down Helicopters or breaking a rush!
+    if inf.is_hold_fire() && mem.ready(inf.id, obs.tick, 18) {
+        queue.push_sub(
+            CommandPriority::CriticalSurvival,
+            26,
+            CmdEffect::UnitOrders(vec![inf.id]),
+            PlayerCommand::HoldFire {
+                player_id: obs.player_id,
+                unit_ids: vec![inf.id],
+                enable: Some(false),
+            },
+        );
+        return true;
+    }
+    if should_fortify_for_defense(obs, inf, home, posture) && mem.ready(inf.id, obs.tick, 22) {
+        queue.push_sub(
+            CommandPriority::CriticalSurvival,
+            34,
+            CmdEffect::UnitOrders(vec![inf.id]),
+            PlayerCommand::Fortify {
+                player_id: obs.player_id,
+                unit_ids: vec![inf.id],
+                enable: Some(true),
+                shift_queue: false,
+            },
+        );
+        return true;
+    }
+    if (inf.is_fortified() || inf.is_garrisoned()) && mem.ready(inf.id, obs.tick, 28) {
+        if let Some(tid) = pick_defense_target(obs, inf) {
+            queue.push_sub(
+                CommandPriority::TacticalMicro,
+                52,
+                CmdEffect::UnitOrders(vec![inf.id]),
+                PlayerCommand::AttackEntity {
+                    player_id: obs.player_id,
+                    unit_ids: vec![inf.id],
+                    target_id: tid,
+                    shift_queue: false,
+                },
+            );
+            return true;
+        }
+    }
+    false
+}
+
+/// Finds the highest-value **currently `Visible`** cluster for Artillery (8.5t scatter, zero FF!).
+/// Strongly rewards fortified trench lines (`0.75x` vs Artillery = instant kill on 80 HP Infantry).
+pub fn visible_artillery_target(
+    obs: &BotObservation<'_>,
+    min_value: f32,
+    cluster_radius: f32,
+) -> Option<(f32, f32, f32)> {
+    let mut best: Option<(f32, f32, f32)> = None;
+    for anchor in &obs.enemy_units {
+        if anchor.kind == UnitKind::Engineer || anchor.kind == UnitKind::Helicopter {
+            continue;
+        }
+        let (ax, az) = (anchor.x, anchor.z);
+        if obs.fow_at(ax, az) != FowState::Visible {
+            continue;
+        }
+        // Zero friendly fire: never call Artillery within 9.5t of any friendly unit.
+        let friend_near = obs
+            .my_units
+            .iter()
+            .chain(obs.ally_units.iter())
+            .any(|u| (u.x - ax).hypot(u.z - az) < 9.5);
+        if friend_near {
+            continue;
+        }
+        let mut val = 0.0_f32;
+        for e in &obs.enemy_units {
+            if e.kind == UnitKind::Helicopter || (e.x - ax).hypot(e.z - az) > cluster_radius {
+                continue;
+            }
+            let unit_val = match e.kind {
+                UnitKind::Tank => 420.0,
+                UnitKind::Infantry => {
+                    if e.is_fortified() || e.is_garrisoned() {
+                        160.0
+                    } else if !e.is_moving() {
+                        115.0
+                    } else {
+                        75.0
+                    }
+                }
+                UnitKind::Engineer => 100.0,
+                UnitKind::Helicopter => 0.0,
+            };
+            val += unit_val;
+        }
+        for b in &obs.enemy_buildings {
+            if b.kind.is_production() && (b.x - ax).hypot(b.z - az) <= cluster_radius + 2.0 {
+                val += 520.0;
+            }
+        }
+        if val >= min_value && best.is_none_or(|b| val > b.0) {
+            best = Some((val, ax, az));
+        }
+    }
+    best.map(|(v, x, z)| (x, z, v))
+}

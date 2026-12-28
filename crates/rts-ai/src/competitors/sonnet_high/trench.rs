@@ -1,0 +1,75 @@
+//! The trench line of `line`: rifles that are not on a strike dig in ahead of home and stay there.
+//! Dug in, shells barely scratch them, so the Tanks behind can fight from safety.
+
+use rts_sim::types::UnitKind;
+
+use crate::observe::{BotObservation, ObservedUnit};
+
+use super::army::Army;
+use super::intel::Intel;
+use super::micro::nearest;
+use super::orders::{dist, Orders};
+
+/// Tiles from home toward the enemy at which the trenches are dug.
+const DEPTH: f32 = 22.0;
+/// Places side by side, and the tiles between two of them.
+const FILES: u32 = 9;
+const FILE_GAP: f32 = 3.5;
+/// An enemy on our buildings and farther than this from a rifle makes it leave its hole.
+const OUT_OF_REACH: f32 = 26.0;
+
+impl Army {
+    /// Puts the reserve's rifles into the trenches and returns everyone else.
+    pub(super) fn trenches<'a>(
+        &mut self,
+        obs: &BotObservation<'_>,
+        intel: &Intel,
+        orders: &mut Orders,
+        reserve: Vec<&'a ObservedUnit>,
+    ) -> Vec<&'a ObservedUnit> {
+        let (foot, rest): (Vec<&ObservedUnit>, Vec<&ObservedUnit>) =
+            reserve.into_iter().partition(|u| u.kind == UnitKind::Infantry);
+        self.entrenched = foot.iter().filter(|u| u.is_fortified()).count() >= 8;
+        let (hx, hz) = intel.home();
+        let (ex, ez) = intel.enemy_anchor(obs);
+        let len = dist(hx, hz, ex, ez).max(1.0);
+        let (dx, dz) = ((ex - hx) / len, (ez - hz) / len);
+        // Someone shooting our houses from where the trenches cannot answer.
+        let raider = obs.enemy_units.iter().find(|e| {
+            e.kind != UnitKind::Helicopter
+                && obs.my_buildings.iter().any(|b| dist(e.x, e.z, b.x, b.z) < 32.0)
+        });
+        let mut dig = Vec::new();
+        for file in 0..FILES {
+            let side = (file as f32 - (FILES / 2) as f32) * FILE_GAP;
+            let (x, z) = (hx + dx * DEPTH - dz * side, hz + dz * DEPTH + dx * side);
+            let (x, z) = obs.find_nearest_fair_passable(UnitKind::Infantry, x, z, 8);
+            let mut march = Vec::new();
+            for &u in foot.iter().filter(|u| u.id % FILES == file && !u.is_garrisoned()) {
+                let dug = u.is_fortified() || u.is_fortifying();
+                if let Some(r) = raider {
+                    let idle = nearest(obs, u.x, u.z, OUT_OF_REACH, |_| true).is_none();
+                    if idle {
+                        orders.march(obs, &[u], r.x, r.z);
+                        continue;
+                    }
+                }
+                if dug {
+                    continue;
+                }
+                if dist(u.x, u.z, x, z) > 5.0 {
+                    march.push(u);
+                } else {
+                    dig.push(u);
+                }
+            }
+            if !march.is_empty() {
+                orders.march(obs, &march, x, z);
+            }
+        }
+        if !dig.is_empty() {
+            orders.fortify(obs, &dig, true);
+        }
+        rest
+    }
+}

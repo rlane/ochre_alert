@@ -260,19 +260,6 @@ impl Orders {
         self.push_units(CommandPriority::CriticalSurvival, cmd, ids, intent);
     }
 
-    /// Stops or resumes firing. The unit's own flag says whether it took, so nothing is recorded.
-    pub fn hold_fire(&mut self, obs: &BotObservation<'_>, units: &[&ObservedUnit], enable: bool) {
-        if units.is_empty() {
-            return;
-        }
-        let cmd = PlayerCommand::HoldFire {
-            player_id: obs.player_id,
-            unit_ids: units.iter().map(|u| u.id).collect(),
-            enable: Some(enable),
-        };
-        self.push_units(CommandPriority::TacticalMicro, cmd, Vec::new(), Intent::Fortify(enable));
-    }
-
     /// Lets idle Engineers field-repair damaged Tanks and buildings on their own.
     pub fn auto_repair(&mut self, obs: &BotObservation<'_>, ids: Vec<u32>) {
         let cmd = PlayerCommand::EngineerAutoMode {

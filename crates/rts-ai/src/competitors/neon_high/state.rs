@@ -136,8 +136,10 @@ pub struct Memory {
     /// Air-threat memory: last tick an enemy Helicopter or Helipad was spotted.
     pub enemy_air_seen_tick: u32,
     pub enemy_helipad_seen: bool,
-    /// Last tick we observed heavy enemy Infantry/Bazooka mass (>= 5 Infantry tracked).
+    /// Last tick we observed heavy enemy Infantry/Bazooka mass or an early infantry rush.
     pub enemy_inf_heavy_tick: u32,
+    pub enemy_rush_seen_tick: u32,
+    pub enemy_rush_inf_peak: usize,
 }
 
 impl Memory {
@@ -150,6 +152,21 @@ impl Memory {
     #[inline]
     pub fn enemy_inf_heavy(&self, tick: u32) -> bool {
         self.enemy_inf_heavy_tick > 0 && tick.saturating_sub(self.enemy_inf_heavy_tick) <= 3000
+    }
+    /// Returns true while defending against an early/mid mass-infantry rush until Tanks break it.
+    pub fn rush_defense_active(&self, obs: &BotObservation<'_>) -> bool {
+        let big = self.enemy_rush_inf_peak >= if self.is_team_mode { 11 } else { 6 };
+        let latch = if big { 1500 } else { 400 };
+        if self.enemy_rush_seen_tick == 0 || obs.tick.saturating_sub(self.enemy_rush_seen_tick) > latch {
+            return false;
+        }
+        let home = self.home_pt(obs);
+        let team_tanks = obs.my_units.iter().chain(obs.ally_units.iter())
+            .filter(|u| u.kind == UnitKind::Tank && !u.is_docked()).count();
+        let near_inf = obs.enemy_units.iter()
+            .filter(|e| e.kind == UnitKind::Infantry && dist_sq(e.x, e.z, home.0, home.1) <= 64.0 * 64.0).count();
+        let tank_clear = if self.is_team_mode { 6 } else { 3 };
+        team_tanks < tank_clear || near_inf >= 4
     }
     pub fn record_admitted(&mut self, cmds: &[rts_sim::PlayerCommand], tick: u32) {
         for cmd in cmds {
@@ -268,6 +285,27 @@ impl Memory {
         if tracked_inf >= if self.is_team_mode { 6 } else { 5 } {
             self.enemy_inf_heavy_tick = tick;
         }
+        let home = self.home_pt(obs);
+        let seen_et = self.enemy_units.values().filter(|e| e.kind == UnitKind::Tank).count();
+        let team_tanks = obs.my_units.iter().chain(obs.ally_units.iter())
+            .filter(|u| u.kind == UnitKind::Tank && !u.is_docked()).count();
+        let home_inf = obs.enemy_units.iter()
+            .filter(|e| e.kind == UnitKind::Infantry && dist_sq(e.x, e.z, home.0, home.1) <= 62.0 * 62.0).count();
+        let base_inf = obs.enemy_units.iter()
+            .filter(|e| e.kind == UnitKind::Infantry && dist_sq(e.x, e.z, home.0, home.1) <= 46.0 * 46.0).count();
+        let bldg_hurt = obs.my_buildings.iter().any(|b| b.kind.is_production() && b.hp < b.max_hp * 0.90);
+        let early_wave = tick < 3000 && seen_et == 0 && tracked_inf >= if self.is_team_mode { 11 } else { 6 };
+        let home_wave = tick < 4800 && team_tanks < if self.is_team_mode { 5 } else { 3 }
+            && home_inf >= if self.is_team_mode { 6 } else { 4 };
+        let base_wave = tick < 4800 && team_tanks < if self.is_team_mode { 4 } else { 3 }
+            && if self.is_team_mode { base_inf >= 5 || (base_inf >= 3 && bldg_hurt) } else { base_inf >= 3 || (base_inf >= 2 && bldg_hurt) };
+        if early_wave || home_wave || base_wave {
+            self.enemy_rush_seen_tick = tick;
+            self.enemy_inf_heavy_tick = tick;
+            self.enemy_rush_inf_peak = self.enemy_rush_inf_peak.max(tracked_inf.max(home_inf));
+        } else if tick.saturating_sub(self.enemy_rush_seen_tick) > 600 && tick % 240 < 6 {
+            self.enemy_rush_inf_peak = self.enemy_rush_inf_peak.saturating_sub(1);
+        }
 
         let live_eb_ids: BTreeSet<u32> = obs.enemy_buildings.iter().map(|b| b.id).collect();
         for eb in &obs.enemy_buildings {
@@ -365,9 +403,16 @@ impl Memory {
         let derrick_pay = if self.is_team_mode { 5.0 } else { 4.0 };
         let est_opp_inc = 10.0 * team_scale + est_opp_d * derrick_pay;
         let tanks_per_sec = (est_opp_inc / 460.0).min(team_scale / 16.5);
-        let air_discount = if self.enemy_helipad_seen || self.enemy_air_active(tick) { 0.72 } else { 1.0 };
-        let prior_tanks = if sec < 160.0 { 0.0 } else { ((sec - 160.0) * tanks_per_sec * air_discount).min(34.0 * team_scale) };
+        let air_discount: f32 = if self.enemy_helipad_seen || self.enemy_air_active(tick) { 0.72 } else { 1.0 };
         let seen_et = self.enemy_units.values().filter(|e| e.kind == UnitKind::Tank).count() as f32;
+        let inf_discount: f32 = if self.enemy_rush_inf_peak >= 8 && seen_et < 0.5 && tick < 9600 {
+            0.45
+        } else if self.enemy_inf_heavy(tick) && seen_et < 0.5 {
+            0.70
+        } else {
+            1.0
+        };
+        let prior_tanks = if sec < 160.0 { 0.0 } else { ((sec - 160.0) * tanks_per_sec * air_discount.min(inf_discount)).min(34.0 * team_scale) };
         let prior_adj = (prior_tanks - self.enemy_tanks_killed_recent * 0.85).max(0.0);
         if seen_et > self.est_enemy_tanks {
             self.est_enemy_tanks = seen_et;
@@ -406,27 +451,19 @@ impl Memory {
 
         let my_tanks: Vec<_> = obs.my_units.iter().filter(|u| u.kind == UnitKind::Tank && !u.is_docked()).collect();
         let ally_tanks_n = obs.ally_units.iter().filter(|u| u.kind == UnitKind::Tank && !u.is_docked()).count();
-        let air_bonus = if self.playbook == Playbook::Air && my_tanks.len() >= 4 {
-            obs.my_units.iter().filter(|u| u.kind == UnitKind::Helicopter && !u.is_docked() && u.hp >= u.max_hp * 0.50).count()
-        } else {
-            0
-        };
-        let ally_air_bonus = if self.playbook == Playbook::Air && my_tanks.len() >= 4 {
-            obs.ally_units.iter().filter(|u| u.kind == UnitKind::Helicopter && !u.is_docked() && u.hp >= u.max_hp * 0.50).count()
-        } else {
-            0
-        };
+        let heli_ok = |u: &&crate::observe::ObservedUnit| u.kind == UnitKind::Helicopter && !u.is_docked() && u.hp >= u.max_hp * 0.50;
+        let (air_bonus, ally_air_bonus) = if self.playbook == Playbook::Air && my_tanks.len() >= 4 {
+            (obs.my_units.iter().filter(heli_ok).count(), obs.ally_units.iter().filter(heli_ok).count())
+        } else { (0, 0) };
         let team_tanks = my_tanks.len() + ally_tanks_n + air_bonus + ally_air_bonus;
         let my_healthy_tanks = my_tanks.iter().filter(|u| u.hp >= u.max_hp * params.dock_hp_frac).count() + air_bonus;
 
         if self.base_threat.is_some() && !my_tanks.is_empty() {
             let near_threat_enemies = self.base_threat.map_or(0, |(tx, tz)| {
-                obs.enemy_units
-                    .iter()
-                    .filter(|e| !e.kind.is_air() && dist_sq(e.x, e.z, tx, tz) <= 45.0 * 45.0)
-                    .count()
+                obs.enemy_units.iter().filter(|e| !e.kind.is_air() && dist_sq(e.x, e.z, tx, tz) <= 45.0 * 45.0).count()
             });
             if near_threat_enemies >= 2
+                || self.rush_defense_active(obs)
                 || obs.enemy_units.iter().any(|e| e.kind == UnitKind::Tank && dist_sq(e.x, e.z, home.0, home.1) < 62.0 * 62.0)
             {
                 if self.mode != StrategyMode::BaseDefense {

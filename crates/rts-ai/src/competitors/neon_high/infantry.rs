@@ -62,16 +62,19 @@ pub fn micro_infantry(
     //    - Up to 3 Front Stealth Spotters (HoldFire = true, always ahead of our Tank line in cover!)
     //    - Up to 2 Flank / Derrick Watchers (reduced to 1 under air threat so more Bazookas guard Tanks/base!)
     let air_active = mem.enemy_air_active(tick);
-    let want_spotters = if all_inf.len() >= 5 { if air_active { 2 } else { 3 } } else { all_inf.len().min(2) };
-    let want_watchers = if air_active {
-        if all_inf.len() >= 6 { 1 } else { 0 }
-    } else if all_inf.len() >= 7 {
-        2
-    } else if all_inf.len() >= 4 {
-        1
+    let rush_def = mem.rush_defense_active(obs);
+    let want_spotters = if rush_def {
+        if all_inf.len() >= 10 { 1 } else { 0 }
+    } else if all_inf.len() >= 5 {
+        if air_active { 2 } else { 3 }
     } else {
-        0
+        all_inf.len().min(2)
     };
+    let want_watchers = if rush_def {
+        0
+    } else if air_active {
+        if all_inf.len() >= 6 { 1 } else { 0 }
+    } else if all_inf.len() >= 7 { 2 } else if all_inf.len() >= 4 { 1 } else { 0 };
     while mem.spotter_ids.len() > want_spotters {
         if let Some(&id) = mem.spotter_ids.iter().next_back() {
             mem.spotter_ids.remove(&id);
@@ -101,22 +104,25 @@ pub fn micro_infantry(
         }
     }
 
-    // PRE-TANK BASE DEFENSE & OPENING RECON: never abandon our Barracks/Engineers while we have
-    // 0 Tanks (even past t=140s when a 2v2 Factory is still building!).
-    let my_tanks: Vec<_> = obs
-        .my_units
-        .iter()
-        .filter(|u| u.kind == UnitKind::Tank && !u.is_docked())
-        .collect();
-    if my_tanks.is_empty() {
+    // SHARED RUSH & PRE-TANK BASE DEFENSE: fortify all defenders at our base until >= 4 Tanks break the wave!
+    let my_tanks: Vec<_> = obs.my_units.iter().filter(|u| u.kind == UnitKind::Tank && !u.is_docked()).collect();
+    if my_tanks.is_empty() || (rush_def && my_tanks.len() < 3) {
         let mut busy_def = BTreeSet::new();
         if let Some((threat, full_recall)) = opening_base_threat(obs, mem) {
-            busy_def = micro_opening_base_defense(obs, mem, &all_inf, threat, full_recall, cmds);
-            if full_recall { return; }
+            let def_pool: Vec<&ObservedUnit> = if my_tanks.is_empty() {
+                all_inf.clone()
+            } else {
+                all_inf.iter().copied().filter(|u| !mem.spotter_ids.contains(&u.id)).collect()
+            };
+            busy_def = micro_opening_base_defense(obs, mem, &def_pool, threat, full_recall, cmds);
+            if full_recall && my_tanks.is_empty() { return; }
         }
-        if tick < 2800 {
+        if my_tanks.is_empty() && tick < 2800 {
             let recon: Vec<&ObservedUnit> = all_inf.iter().copied().filter(|u| !busy_def.contains(&u.id)).collect();
             if !recon.is_empty() { micro_opening_recon(obs, mem, &recon, cmds); }
+            return;
+        }
+        if !busy_def.is_empty() && rush_def {
             return;
         }
     }
@@ -561,9 +567,7 @@ fn micro_combat_screen(
 
         let mut need_move = Vec::new();
         for inf in &combat_inf_refs {
-            if garrisoning_ids.contains(&inf.id) {
-                continue;
-            }
+            if garrisoning_ids.contains(&inf.id) { continue; }
             let d2 = dist_sq(inf.x, inf.z, screen_pos.0, screen_pos.1);
             if enemy_tank_close && d2 <= 24.0 * 24.0 {
                 if !inf.is_fortified() && !inf.is_fortifying() && mem.can_order(inf.id, tick, 30) {
@@ -577,22 +581,12 @@ fn micro_combat_screen(
                 fortify_batch.push(inf.id);
             }
         }
-
         if !need_move.is_empty() {
             mem.mark_ordered(&need_move, tick);
             let facing = (front_target.1 - screen_pos.1).atan2(front_target.0 - screen_pos.0);
-            cmds.push((
-                CommandPriority::ArmyMovement,
-                PlayerCommand::FormationMove {
-                    player_id: pid,
-                    unit_ids: need_move,
-                    center_x: screen_pos.0,
-                    center_z: screen_pos.1,
-                    facing_rad: facing,
-                    spacing: 3.4,
-                    shift_queue: false,
-                },
-            ));
+            cmds.push((CommandPriority::ArmyMovement, PlayerCommand::FormationMove {
+                player_id: pid, unit_ids: need_move, center_x: screen_pos.0, center_z: screen_pos.1, facing_rad: facing, spacing: 3.4, shift_queue: false,
+            }));
         }
     }
 }

@@ -16,6 +16,7 @@ pub mod orders;
 pub mod pickets;
 pub mod planner;
 pub mod plans;
+pub mod rush;
 pub mod scout;
 pub mod siege;
 pub mod spy;
@@ -168,7 +169,8 @@ impl CompetitorBot for Competitor {
         let mut cmds = Vec::new();
         let full_tech = self.difficulty != BotDifficulty::Easy;
         let mut credits = obs.economy.credits.max(0.0);
-        credits -= barrage::call_barrage(obs, mem, &mut cmds);
+        let shelled = rush::shell_trenches(obs, mem, &mut cmds);
+        credits -= if shelled > 0.0 { shelled } else { barrage::call_barrage(obs, mem, &mut cmds) };
         planner::plan_production(obs, mem, credits, full_tech, &mut cmds);
         engineers::micro_engineers(obs, mem, credits, full_tech, &mut cmds);
         scout::scout_home_half(obs, mem, &mut cmds);

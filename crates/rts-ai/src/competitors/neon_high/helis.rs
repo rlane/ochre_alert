@@ -41,8 +41,15 @@ pub fn micro_helis(obs: &BotObservation<'_>, mem: &mut Memory, cmds: &mut CmdLis
                 continue;
             }
         }
-        if count_enemy_inf(obs, h.x, h.z, 33.0) >= 3 && h.hp < h.max_hp * 0.80 && mem.can_order(h.id, tick, 24) {
-            let safe = step_toward((h.x, h.z), home, 22.0);
+        let enemy_helis_near = obs.enemy_units.iter()
+            .filter(|e| e.kind == UnitKind::Helicopter && dist_sq(e.x, e.z, h.x, h.z) <= 44.0 * 44.0).count();
+        let our_aa_near = obs.my_units.iter().chain(obs.ally_units.iter())
+            .filter(|u| u.kind == UnitKind::Infantry && !u.is_docked() && !u.is_hold_fire() && dist_sq(u.x, u.z, h.x, h.z) <= 30.0 * 30.0).count();
+        if ((count_enemy_inf(obs, h.x, h.z, 33.0) >= 3 && h.hp < h.max_hp * 0.80)
+            || (enemy_helis_near > helis.len() && our_aa_near < 3))
+            && mem.can_order(h.id, tick, 24)
+        {
+            let safe = step_toward((h.x, h.z), home, 26.0);
             mem.mark_ordered(&[h.id], tick);
             cmds.push((CommandPriority::CriticalSurvival, PlayerCommand::Move {
                 player_id: pid, unit_ids: vec![h.id], x: safe.0, z: safe.1, shift_queue: false,

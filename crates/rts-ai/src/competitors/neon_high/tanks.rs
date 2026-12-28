@@ -53,18 +53,28 @@ pub fn micro_tanks(
 
     if mem.mode == StrategyMode::BaseDefense {
         if let Some(threat) = mem.base_threat {
-            let stand = step_toward(threat, home, 28.0);
+            let bldg_crit = obs.my_buildings.iter().any(|b| b.kind.is_production() && b.hp < b.max_hp * 0.72);
+            let enemy_tank_home = obs.enemy_units.iter()
+                .any(|e| e.kind == UnitKind::Tank && dist_sq(e.x, e.z, threat.0, threat.1) <= 50.0 * 50.0);
+            // Stand outside 31t Bazooka range (38t!) vs Infantry rushes, unless our building is dying!
+            let standoff = if enemy_tank_home || bldg_crit || combat_tanks.len() >= 4 { 28.0 } else { 38.0 };
+            let anchor = obs.my_buildings.iter().filter(|b| b.kind.is_production())
+                .min_by(|a, b| dist_sq(a.x, a.z, threat.0, threat.1).total_cmp(&dist_sq(b.x, b.z, threat.0, threat.1)))
+                .map_or(home, |b| (b.x, b.z));
+            let stand = step_toward(threat, anchor, standoff);
             let ground = best_tank_ground(obs, stand.0, stand.1, 8);
             let facing = angle_between(ground, threat);
-            issue_tank_formation(obs, mem, &combat_tanks, ground, facing, 4.6, false, true, cmds);
-            let near_threat: Vec<&ObservedUnit> = combat_tanks
-                .iter()
-                .copied()
-                .filter(|t| dist_sq(t.x, t.z, threat.0, threat.1) <= 48.0 * 48.0)
-                .collect();
-            if !near_threat.is_empty() {
-                issue_focus_fire(obs, mem, &near_threat, true, cmds);
+            let too_close_to_inf = !enemy_tank_home && !bldg_crit && combat_tanks.len() < 4 && combat_tanks.iter().any(|t| {
+                obs.enemy_units.iter().any(|e| e.kind == UnitKind::Infantry && dist_sq(e.x, e.z, t.x, t.z) <= 32.0 * 32.0)
+            });
+            if too_close_to_inf {
+                issue_short_reverse(obs, mem, &combat_tanks, ground, threat, cmds);
+            } else {
+                issue_tank_formation(obs, mem, &combat_tanks, ground, facing, 4.8, false, true, cmds);
             }
+            let near_threat: Vec<&ObservedUnit> = combat_tanks.iter().copied()
+                .filter(|t| dist_sq(t.x, t.z, threat.0, threat.1) <= 48.0 * 48.0).collect();
+            if !near_threat.is_empty() { issue_focus_fire(obs, mem, &near_threat, true, cmds); }
             return;
         }
     }
@@ -72,64 +82,31 @@ pub fn micro_tanks(
         let fallback_frac = (mem.hold_frac - 0.16).clamp(0.24, 0.36);
         let ground = best_dry_staging_ground(obs, home, enemy, fallback_frac);
         let facing = angle_between(ground, enemy);
-        // Split Tanks still under visible OR unseen spotter-guided cannon fire (<= 56t / recent
-        // TankShell / first 5s of Regroup) for short <=10t front-armor reverse; clear Tanks drive fast.
         let tick = obs.tick;
         let just_broke = tick.saturating_sub(mem.mode_since_tick) <= 100;
-        let enemy_tanks: Vec<_> = obs
-            .enemy_units
-            .iter()
-            .filter(|e| e.kind == UnitKind::Tank)
-            .collect();
-        let shell_threat = mem
-            .heard_noises
-            .iter()
+        let enemy_tanks: Vec<_> = obs.enemy_units.iter().filter(|e| e.kind == UnitKind::Tank).collect();
+        let shell_threat = mem.heard_noises.iter()
             .filter(|n| n.kind == ProjectileKind::TankShell && tick.saturating_sub(n.tick) <= 60)
-            .last()
-            .map(|n| (n.x, n.z));
-        let threat_pt = tank_centroid(&enemy_tanks)
-            .or(shell_threat)
-            .or_else(|| {
-                obs.enemy_units.iter()
-                    .filter(|e| matches!(e.kind, UnitKind::Infantry | UnitKind::Helicopter))
-                    .min_by(|a, b| dist_sq(a.x, a.z, ground.0, ground.1).total_cmp(&dist_sq(b.x, b.z, ground.0, ground.1)))
-                    .map(|e| (e.x, e.z))
-            })
-            .unwrap_or(enemy);
-        let (under_fire, safe_retreat): (Vec<&ObservedUnit>, Vec<&ObservedUnit>) = combat_tanks
-            .iter()
-            .copied()
-            .partition(|t| {
-                dist_sq(t.x, t.z, ground.0, ground.1) > 16.0 * 16.0
-                    && (just_broke
-                        || enemy_tanks.iter().any(|e| dist_sq(e.x, e.z, t.x, t.z) <= 56.0 * 56.0)
-                        || obs.enemy_units.iter().any(|e| {
-                            (e.kind == UnitKind::Infantry && dist_sq(e.x, e.z, t.x, t.z) <= 36.0 * 36.0)
-                                || (e.kind == UnitKind::Helicopter && dist_sq(e.x, e.z, t.x, t.z) <= 48.0 * 48.0)
-                        })
-                        || mem.heard_noises.iter().any(|n| {
-                            tick.saturating_sub(n.tick) <= 60
-                                && ((n.kind == ProjectileKind::TankShell && dist_sq(n.x, n.z, t.x, t.z) <= 60.0 * 60.0)
-                                    || (matches!(n.kind, ProjectileKind::Bazooka | ProjectileKind::HeliRocket)
-                                        && dist_sq(n.x, n.z, t.x, t.z) <= 42.0 * 42.0))
-                        }))
-            });
-        if !under_fire.is_empty() {
-            issue_short_reverse(obs, mem, &under_fire, ground, threat_pt, cmds);
-        }
-        if !safe_retreat.is_empty() {
-            issue_tank_formation(obs, mem, &safe_retreat, ground, facing, 5.2, false, true, cmds);
-        }
-        // Only focus-fire with Tanks already settled at the regroup rally point so reversing/retreating
-        // Tanks NEVER get stopped or dragged forward by an AttackEntity order!
-        let settled: Vec<&ObservedUnit> = combat_tanks
-            .iter()
-            .copied()
-            .filter(|t| !t.is_moving() && dist_sq(t.x, t.z, ground.0, ground.1) <= 18.0 * 18.0)
-            .collect();
-        if !settled.is_empty() {
-            issue_focus_fire(obs, mem, &settled, true, cmds);
-        }
+            .last().map(|n| (n.x, n.z));
+        let threat_pt = tank_centroid(&enemy_tanks).or(shell_threat).or_else(|| {
+            obs.enemy_units.iter().filter(|e| matches!(e.kind, UnitKind::Infantry | UnitKind::Helicopter))
+                .min_by(|a, b| dist_sq(a.x, a.z, ground.0, ground.1).total_cmp(&dist_sq(b.x, b.z, ground.0, ground.1)))
+                .map(|e| (e.x, e.z))
+        }).unwrap_or(enemy);
+        let (under_fire, safe_retreat): (Vec<&ObservedUnit>, Vec<&ObservedUnit>) = combat_tanks.iter().copied().partition(|t| {
+            dist_sq(t.x, t.z, ground.0, ground.1) > 16.0 * 16.0 && (just_broke
+                || enemy_tanks.iter().any(|e| dist_sq(e.x, e.z, t.x, t.z) <= 56.0 * 56.0)
+                || obs.enemy_units.iter().any(|e| (e.kind == UnitKind::Infantry && dist_sq(e.x, e.z, t.x, t.z) <= 36.0 * 36.0)
+                    || (e.kind == UnitKind::Helicopter && dist_sq(e.x, e.z, t.x, t.z) <= 48.0 * 48.0))
+                || mem.heard_noises.iter().any(|n| tick.saturating_sub(n.tick) <= 60
+                    && ((n.kind == ProjectileKind::TankShell && dist_sq(n.x, n.z, t.x, t.z) <= 60.0 * 60.0)
+                        || (matches!(n.kind, ProjectileKind::Bazooka | ProjectileKind::HeliRocket) && dist_sq(n.x, n.z, t.x, t.z) <= 42.0 * 42.0))))
+        });
+        if !under_fire.is_empty() { issue_short_reverse(obs, mem, &under_fire, ground, threat_pt, cmds); }
+        if !safe_retreat.is_empty() { issue_tank_formation(obs, mem, &safe_retreat, ground, facing, 5.2, false, true, cmds); }
+        let settled: Vec<&ObservedUnit> = combat_tanks.iter().copied()
+            .filter(|t| !t.is_moving() && dist_sq(t.x, t.z, ground.0, ground.1) <= 18.0 * 18.0).collect();
+        if !settled.is_empty() { issue_focus_fire(obs, mem, &settled, true, cmds); }
         return;
     }
 
@@ -492,17 +469,18 @@ fn micro_engaged_duel(
         }
     }
 
-    // Back out of enemy fortified/garrisoned Bazooka ambush walls (>= 3, 31t range) in short steps!
-    let close_bazookas: Vec<_> = obs.enemy_units.iter()
-        .filter(|e| e.kind == UnitKind::Infantry && (e.is_fortified() || e.is_garrisoned()) && dist_sq(e.x, e.z, cx, cz) <= 33.0 * 33.0)
+    // Back out of enemy Bazooka ambush walls (>= 3 fortified, or >= 5 infantry closing within 32t) in short steps!
+    let close_inf: Vec<_> = obs.enemy_units.iter()
+        .filter(|e| e.kind == UnitKind::Infantry && dist_sq(e.x, e.z, cx, cz) <= 33.0 * 33.0)
         .collect();
-    if close_bazookas.len() >= 3 {
+    let fort_inf_n = close_inf.iter().filter(|e| e.is_fortified() || e.is_garrisoned()).count();
+    if fort_inf_n >= 3 || close_inf.len() >= 5 {
         let bz_pt = (
-            close_bazookas.iter().map(|e| e.x).sum::<f32>() / close_bazookas.len() as f32,
-            close_bazookas.iter().map(|e| e.z).sum::<f32>() / close_bazookas.len() as f32,
+            close_inf.iter().map(|e| e.x).sum::<f32>() / close_inf.len() as f32,
+            close_inf.iter().map(|e| e.z).sum::<f32>() / close_inf.len() as f32,
         );
         let in_bz_range: Vec<&ObservedUnit> = combat_tanks.iter().copied()
-            .filter(|t| dist_sq(t.x, t.z, bz_pt.0, bz_pt.1) <= 32.0 * 32.0)
+            .filter(|t| dist_sq(t.x, t.z, bz_pt.0, bz_pt.1) <= 32.5 * 32.5)
             .collect();
         if !in_bz_range.is_empty() {
             let goal = step_toward(bz_pt, home, 40.0);

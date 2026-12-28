@@ -45,6 +45,9 @@ pub struct Mind {
     airborne: bool,
     /// The marches have ended.
     repelled: bool,
+    /// The alarm about a rush, and its end, have been announced.
+    alarmed: bool,
+    relieved: bool,
 }
 
 impl Mind {
@@ -66,6 +69,8 @@ impl Mind {
             stormed: 0,
             airborne: false,
             repelled: false,
+            alarmed: false,
+            relieved: false,
         }
     }
 
@@ -141,6 +146,14 @@ impl Mind {
             self.repelled = true;
             shifts.push(Draft::new("repelled", format!("{} soldiers left, turning to tanks", mem.siege.crew.len())));
         }
+        if mem.rush.active(obs.tick) && !self.alarmed {
+            self.alarmed = true;
+            shifts.push(Draft::new("rush_seen", format!("{} soldiers seen, {} guards wanted", mem.rush.peak, mem.guards_wanted(obs))));
+        }
+        if mem.rush.broken && !self.relieved {
+            self.relieved = true;
+            shifts.push(Draft::new("rush_broken", format!("killed {:.0} vs lost {:.0} power", mem.enemy_killed_value, mem.my_lost_value)));
+        }
         if mem.playbook == Playbook::Airstrike && !self.airborne && !mem.helis_built.is_empty() {
             self.airborne = true;
             shifts.push(Draft::new("first_flight", format!("first helicopter at {}s", obs.tick / 20)));
@@ -213,9 +226,9 @@ const LINES: Script = &[
             "I have reread the chapter on trenches. Expect them near your base, soon.",
     ]),
     ("plan_airstrike", &[
-            "My plan: a Helipad before anything else. The ground can wait.",
-            "Today I begin with the sky. Hide your engineers, on principle.",
-            "Helicopters first. I weighed the alternatives, and they were heavier.",
+            "My plan: a Helipad long before a Factory. The ground can wait.",
+            "Today I trust the sky. Hide your engineers, on principle.",
+            "Helicopters, not tanks. I weighed both, and tanks were heavier.",
     ]),
     ("siege_march", &[
             "The infantry is leaving. They took the shovels, so they mean it.",
@@ -236,6 +249,16 @@ const LINES: Script = &[
             "They held. Very well: the same argument again, but with tanks.",
             "The infantry's case was rejected. We appeal, with armor.",
             "That did not work. I will be honest about it, and then buy a Factory.",
+    ]),
+    ("rush_seen", &[
+            "A crowd is coming on foot. Everyone to the line, shovels included.",
+            "So many boots, so early. I had hoped to finish my tea. Dig in!",
+            "They are rushing us. I planned for this, between two other worries.",
+    ]),
+    ("rush_broken", &[
+            "Their rush is spent. Now it is our turn to be impulsive.",
+            "The line held! I should like to doubt it, but the field is empty.",
+            "They gave everything at once. The reply will be more considered.",
     ]),
     ("first_flight", &[
             "The first helicopter is up. Their engineers should look up, too.",

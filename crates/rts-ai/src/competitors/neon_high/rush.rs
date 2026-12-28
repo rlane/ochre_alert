@@ -64,8 +64,10 @@ pub fn micro_rush(obs: &BotObservation<'_>, mem: &mut Memory, cmds: &mut CmdList
         mem.rush.gathering.clear();
     }
 
-    // Defending the base comes first for those who have not left yet.
-    if mem.base_threat.is_none() {
+    // Defending the base comes first for those who have not left yet (including when facing a bigger rush!).
+    let defend_home = mem.base_threat.is_some()
+        || (mem.rush_defense_active(obs) && (mem.rush.waves > 0 || mem.enemy_rush_inf_peak >= if mem.is_team_mode { 16 } else { 8 }));
+    if !defend_home {
         let wave = if mem.rush.waves == 0 { FIRST_WAVE } else { NEXT_WAVE };
         if mem.rush.gathering.len() >= wave {
             let wave = std::mem::take(&mut mem.rush.gathering);
@@ -79,7 +81,7 @@ pub fn micro_rush(obs: &BotObservation<'_>, mem: &mut Memory, cmds: &mut CmdList
     storm(obs, mem, &storming, cmds);
 
     let mut busy = mem.rush.storming.clone();
-    if mem.base_threat.is_none() {
+    if !defend_home {
         busy.extend(&mem.rush.gathering);
     }
     busy

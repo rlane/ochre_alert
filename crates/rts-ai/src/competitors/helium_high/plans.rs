@@ -9,8 +9,8 @@ pub enum Playbook {
     /// Barracks -> Factory -> combined-arms Tank line with spotters and flank wings.
     #[default]
     IronLine,
-    /// Helipad first: early Helicopter raids on Engineers/Derricks plus airborne drops.
-    AirCav,
+    /// Mass Barracks, fortified Bazookas, Civilian garrisons, and early off-map Artillery.
+    Bastion,
     /// Barracks + mass Engineers/Infantry raid outer Derricks with two flanking packs; no front line.
     OilRaids,
 }
@@ -21,8 +21,8 @@ pub const PLANS: &[Plan] = &[
         summary: "Barracks into fast Factory, stealth spotters, and a combined-arms tank line",
     },
     Plan {
-        name: "air_cav",
-        summary: "Helipad first for early engineer raids, airborne drops, and helicopter wolfpacks",
+        name: "bastion",
+        summary: "Mass barracks, fortified bazookas, and early artillery break waves before pushing",
     },
     Plan {
         name: "oil_raids",
@@ -33,7 +33,7 @@ pub const PLANS: &[Plan] = &[
 impl Playbook {
     /// Converts a plan index (matching [`PLANS`]) into a [`Playbook`].
     pub fn from_index(plan: usize) -> Self {
-        [Self::IronLine, Self::AirCav, Self::OilRaids]
+        [Self::IronLine, Self::Bastion, Self::OilRaids]
             .get(plan)
             .copied()
             .unwrap_or_default()
@@ -43,13 +43,13 @@ impl Playbook {
     pub fn thought_tag(self) -> &'static str {
         match self {
             Self::IronLine => "plan_iron_line",
-            Self::AirCav => "plan_air_cav",
+            Self::Bastion => "plan_bastion",
             Self::OilRaids => "plan_oil_raids",
         }
     }
 }
 
-// --- Shared helpers for new plans (`AirCav`, `OilRaids`); `IronLine` does not call these. ---
+// --- Shared helpers for new plans (`Bastion`, `OilRaids`); `IronLine` does not call these. ---
 
 use rts_sim::types::{BuildingKind, PlayerCommand, UnitKind};
 

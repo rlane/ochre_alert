@@ -12,6 +12,9 @@ use crate::observe::{BotObservation, ObservedUnit};
 /// Combat power floor for a wave (Infantry = 1, Tank = 4.2).
 const LAUNCH_POWER: f32 = 16.0;
 
+/// A broken rush is a reason to strike until this tick; later the rival has an army again.
+const STRIKE_BACK: u32 = 9600;
+
 /// Enemy fighters stand next to our production.
 pub fn base_raided(obs: &BotObservation<'_>) -> bool {
     enemy_fighters(obs).any(|e| production(&obs.my_buildings).any(|b| within(e, b, 40.0)))
@@ -174,7 +177,8 @@ impl TacticalMemory {
         }
         let hold = if has_team(obs) { self.params.team_hold_sec } else { self.params.hold_sec };
         let lead = self.enemy_killed_value - self.my_lost_value - self.ally_lost_value;
-        (obs.tick as f32) < hold * 20.0 && lead < self.params.strike_edge && !ally_attacks(obs, 240)
+        // A broken rush leaves the rival with little: that is the moment to strike.
+        !self.rush.broken && (obs.tick as f32) < hold * 20.0 && lead < self.params.strike_edge && !ally_attacks(obs, 240)
     }
 
     /// Whether the reserve leaves now, as a new wave or to reinforce the active one.
@@ -183,6 +187,17 @@ impl TacticalMemory {
         if f.wave_power > 0.0 {
             // Reinforce an active wave only in meaningful packets (no lone-unit trickle).
             return total >= need * 0.8 && f.reserve_power >= 9.0;
+        }
+        // Their rush died at our door: go with the first Tanks, before they have rebuilt. (On foot alone
+        // we were thrown back.) A straggler or two must not hold us up.
+        let sides = if has_team(obs) { 2.0 } else { 1.0 };
+        let strikes = self.playbook == Playbook::Gunline && self.rush.broken && obs.tick < STRIKE_BACK;
+        if strikes
+            && of_kind(&obs.my_units, UnitKind::Tank).count() >= 2
+            && self.enemy_power_near(obs.tick, self.home(obs), 60.0) <= 2.0 * sides
+            && total >= self.seen_need(obs).max(self.enemy_army_prior(obs) * 1.2).max(12.0 * sides)
+        {
+            return true;
         }
         // Never launch a new wave while our own base is still being raided: defend first.
         if base_raided(obs) || !has_complete(obs, BuildingKind::Factory) {

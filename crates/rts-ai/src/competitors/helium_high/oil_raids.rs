@@ -12,6 +12,7 @@ use crate::apm::CommandPriority;
 use crate::observe::BotObservation;
 
 use super::cmd::{CmdEffect, CmdQueue};
+use super::defense::{assess_defense, defense_anchor, micro_defense_unit, threatened_building_enemy, visible_artillery_target, DefensePosture};
 use super::field::{assign_no_overkill_targets, InfluenceField};
 use super::genes::Params;
 use super::intel::{army_centroid, assess_forces, best_artillery_target, nearest_enemy_combat};
@@ -35,10 +36,11 @@ pub fn run_oil_raids(
     is_2v2: bool,
     queue: &mut CmdQueue,
 ) {
-    update_mode(obs, mem, field, is_2v2);
-    let saving_for = plan_economy(obs, mem, is_2v2, queue);
+    let posture = assess_defense(obs, mem, is_2v2);
+    update_mode(obs, mem, field, posture, is_2v2);
+    let saving_for = plan_economy(obs, mem, posture, is_2v2, queue);
     micro_plan_engineers(obs, mem, field, false, true, queue);
-    micro_infantry_packs(obs, mem, field, queue);
+    micro_infantry_packs(obs, mem, field, posture, queue);
     micro_tank_packs(obs, mem, field, params, queue);
     plan_support(obs, mem, params, saving_for, queue);
 }
@@ -48,6 +50,7 @@ fn update_mode(
     obs: &BotObservation<'_>,
     mem: &mut TacticalMemory,
     field: &InfluenceField,
+    posture: DefensePosture,
     is_2v2: bool,
 ) {
     let tick = obs.tick;
@@ -60,16 +63,18 @@ fn update_mode(
         .filter(|d| d.team != obs.team_id && d.team < obs.team_count)
         .count();
     let (hx, hz) = mem.home(obs);
-    let threat_home = obs
-        .enemy_units
-        .iter()
-        .any(|e| matches!(e.kind, UnitKind::Tank | UnitKind::Helicopter) && (e.x - hx).hypot(e.z - hz) < 46.0)
+    let threat_home = threatened_building_enemy(obs).is_some()
+        || (posture.rush_alert && my_tanks < 2)
         || obs
             .enemy_units
             .iter()
-            .filter(|e| e.kind != UnitKind::Engineer && (e.x - hx).hypot(e.z - hz) < 44.0)
+            .any(|e| matches!(e.kind, UnitKind::Tank | UnitKind::Helicopter) && (e.x - hx).hypot(e.z - hz) < 48.0)
+        || obs
+            .enemy_units
+            .iter()
+            .filter(|e| e.kind != UnitKind::Engineer && (e.x - hx).hypot(e.z - hz) < 46.0)
             .count()
-            >= 3;
+            >= 2;
     let eval_pow = if is_2v2 { team_pow } else { my_pow };
     let oil_collapse = my_d >= en_d + 2 && my_tanks >= 6 && eval_pow >= field.bayesian_enemy_power * 1.1;
     let mass_collapse = my_tanks >= if is_2v2 { 10 } else { 9 } && eval_pow >= field.bayesian_enemy_power * 1.15;
@@ -101,6 +106,7 @@ fn update_mode(
 fn plan_economy(
     obs: &BotObservation<'_>,
     mem: &mut TacticalMemory,
+    posture: DefensePosture,
     is_2v2: bool,
     queue: &mut CmdQueue,
 ) -> f32 {
@@ -116,14 +122,25 @@ fn plan_economy(
         BuildingKind::Factory => COST_FACTORY,
         _ => 0.0,
     });
-    let saving_for = if pending_cost > 0.0 {
+    let mut saving_for = if pending_cost > 0.0 {
         pending_cost
     } else {
-        plan_buildings(obs, mem, is_2v2, eff_bar, eff_fac, &mut budget, queue)
+        plan_buildings(obs, mem, posture, is_2v2, eff_bar, eff_fac, &mut budget, queue)
     };
+    // Allow early off-map Artillery vs visible trench/rush clusters without waiting for Factory!
+    let live_inf = count_u(obs, UnitKind::Infantry);
+    if obs.economy.artillery_cooldown_sec > 0.01 {
+        mem.arty_save_until = 0;
+    } else if saving_for == 0.0 && live_inf >= 8 && visible_artillery_target(obs, 520.0, 11.5).is_some() {
+        if obs.tick <= mem.arty_save_until {
+            saving_for = COST_ARTY;
+        } else if obs.tick.saturating_sub(mem.last_arty_tick) >= 750 {
+            mem.arty_save_until = obs.tick + 300;
+            saving_for = COST_ARTY;
+        }
+    }
 
     let live_eng = count_u(obs, UnitKind::Engineer);
-    let live_inf = count_u(obs, UnitKind::Infantry);
     let live_tanks = count_u(obs, UnitKind::Tank);
     let q_bar: usize = obs.my_buildings.iter().filter(|b| b.kind == BuildingKind::Barracks).map(|b| b.queue_len).sum();
     let repair_buf = if obs.my_buildings.iter().any(|b| b.is_damaged()) { 45.0 } else { 10.0 };
@@ -139,10 +156,10 @@ fn plan_economy(
         queue_units(obs, BuildingKind::Factory, UnitKind::Tank, 8, COST_TANK, 3, 10, &mut prod_budget, &mut budget, &mut rem_sup, queue);
     }
 
-    // Mass Engineers early (`4` in 1v1, `3` in 2v2) to vacuum Derricks in 14s pairs!
-    let target_eng: usize = if is_2v2 { 3 } else { 4 };
+    // Cap Engineers at 2 while under rush/air alert so we don't feed 6 Engineers to Rifles/Helis!
+    let target_eng: usize = if posture.rush_alert || posture.air_alert || is_2v2 { 2 } else { 4 };
     let need_eng = target_eng.saturating_sub(live_eng + q_bar.min(target_eng.saturating_sub(live_eng)));
-    let target_inf = if eff_fac == 0 && eff_bar < 2 {
+    let base_target_inf = if eff_fac == 0 && eff_bar < 2 {
         10
     } else if eff_fac == 0 {
         8
@@ -151,9 +168,13 @@ fn plan_economy(
     } else {
         (live_tanks / 2 + 6).clamp(6, 12)
     };
+    let target_inf = base_target_inf.max(posture.desired_inf);
     let need_inf = target_inf.saturating_sub(live_inf + q_bar.saturating_sub(target_eng.saturating_sub(live_eng)));
 
-    let early_raiders = (eff_fac == 0 && saving_for == 0.0) || live_eng < 2 || (mem.seen_enemy_heli && live_inf < 8 && saving_for == 0.0);
+    // Never freeze Barracks #1 to save for Barracks #2; allow Artillery (8+ Inf) or Factory once stable!
+    let save_for_arty = (saving_for - COST_ARTY).abs() < 1.0 && live_inf >= 8;
+    let save_for_fac = (saving_for - COST_FACTORY).abs() < 1.0 && (!posture.rush_alert || live_inf >= 8 || mem.seen_enemy_tank);
+    let early_raiders = !(save_for_arty || save_for_fac) || live_eng < 2 || live_inf < 6;
     let mut bar_budget = if early_raiders {
         (budget - pending_cost - repair_buf).max(0.0)
     } else {
@@ -165,8 +186,9 @@ fn plan_economy(
         if b.kind != BuildingKind::Barracks || b.queue_len >= 2 {
             continue;
         }
-        // Alternate Engineer + Infantry early so scout Inf #1 leaves fast while Engs swarm Derricks.
-        if eng_rem > 0 && live_inf >= 1 && bar_budget >= COST_ENG && rem_sup >= 1 && (b.queue_len == 0 || live_eng < 2) {
+        // Delay Engineers #3/#4 until first 6 Infantry are out so early raiders & defenders arrive on time!
+        let eng_ok = live_eng < 2 || live_inf >= 6;
+        if eng_rem > 0 && eng_ok && live_inf >= 1 && bar_budget >= COST_ENG && rem_sup >= 1 && (b.queue_len == 0 || live_eng < 2) {
             queue.push_sub(
                 CommandPriority::MacroProduction,
                 14,
@@ -197,6 +219,7 @@ fn plan_economy(
 fn plan_buildings(
     obs: &BotObservation<'_>,
     mem: &TacticalMemory,
+    posture: DefensePosture,
     is_2v2: bool,
     eff_bar: usize,
     eff_fac: usize,
@@ -212,9 +235,13 @@ fn plan_buildings(
     // Keep the exact 25.5%-winning curve: no premature Factory #1/#2 freeze that stalls production!
     let want = if eff_bar == 0 {
         Some((BuildingKind::Barracks, COST_BARRACKS, true))
-    } else if eff_bar == 1 && eff_fac == 0 && obs.tick < 115 * 20 && (live_inf >= 3 || *budget >= 900.0) && *budget < 2100.0 {
-        Some((BuildingKind::Barracks, COST_BARRACKS, *budget >= 650.0))
+    } else if eff_bar == 1 && eff_fac == 0 && obs.tick < 150 * 20 && (live_inf >= 6 || *budget >= 1250.0) && *budget < 2100.0 {
+        // Build Barracks #2 strictly from surplus (never pause Barracks #1!).
+        Some((BuildingKind::Barracks, COST_BARRACKS, false))
     } else if eff_fac == 0 && (live_inf >= 6 || my_d >= 2 || obs.tick >= 120 * 20) {
+        if posture.rush_alert && !mem.seen_enemy_tank && obs.tick < 190 * 20 && live_inf < posture.desired_inf.min(10) && *budget < 2600.0 {
+            return 0.0;
+        }
         Some((BuildingKind::Factory, COST_FACTORY, true))
     } else if eff_fac == 1 && fac1_done && ((income >= if is_2v2 { 15.0 } else { 18.0 } && *budget >= 1500.0) || *budget >= 2100.0) {
         Some((BuildingKind::Factory, COST_FACTORY, *budget >= 1550.0))
@@ -238,6 +265,7 @@ fn micro_infantry_packs(
     obs: &BotObservation<'_>,
     mem: &mut TacticalMemory,
     field: &InfluenceField,
+    posture: DefensePosture,
     queue: &mut CmdQueue,
 ) {
     let infs: Vec<_> = obs
@@ -246,16 +274,29 @@ fn micro_infantry_packs(
         .filter(|u| u.kind == UnitKind::Infantry && !u.is_docked() && !u.is_garrisoned())
         .copied()
         .collect();
-    if infs.is_empty() || obs.tick.saturating_sub(mem.last_inf_group_tick) < 88 {
+    if infs.is_empty() {
         return;
     }
     let home = mem.home(obs);
+    let mut handled = Vec::new();
+    for inf in &infs {
+        if micro_defense_unit(obs, mem, *inf, home, posture, queue) {
+            handled.push(inf.id);
+        }
+    }
+    let group_cd = if mem.mode == StrategicMode::Defend { 32 } else { 88 };
+    if obs.tick.saturating_sub(mem.last_inf_group_tick) < group_cd {
+        return;
+    }
     let enemy = mem.enemy_anchor(obs);
     let mut pack_a = Vec::new();
     let mut pack_b = Vec::new();
     let mut fortify = Vec::new();
 
     for inf in infs {
+        if handled.contains(&inf.id) {
+            continue;
+        }
         // Fortify immediately in Bazooka range of armor, or flee back if outnumbered alone vs >=2 Tanks.
         let tanks_near = obs
             .enemy_units
@@ -285,7 +326,7 @@ fn micro_infantry_packs(
         let mut all = pack_a;
         all.extend(pack_b);
         if !all.is_empty() {
-            let dest = nearest_enemy_combat(obs, home.0, home.1, 56.0).map_or(home, |(e, _)| (e.x, e.z));
+            let dest = defense_anchor(obs, mem);
             let (dx, dz) = obs.find_nearest_fair_passable(UnitKind::Infantry, dest.0, dest.1, 10);
             queue.push_sub(
                 CommandPriority::ArmyMovement,
@@ -471,8 +512,16 @@ fn plan_support(
 ) {
     let free_cr = (obs.economy.credits - saving_for).max(0.0);
     let has_fac = obs.my_buildings.iter().any(|b| b.kind == BuildingKind::Factory);
-    if has_fac && obs.economy.artillery_cooldown_sec <= 0.01 && free_cr >= COST_ARTY {
-        if let Some((ax, az, _)) = best_artillery_target(obs, params.artillery_min_value.min(680.0), 11.5) {
+    // Fire `Visible`-only Artillery at trench/rush clusters even before Factory finishes!
+    let arty_budget = if (saving_for - COST_ARTY).abs() < 1.0 {
+        obs.economy.credits
+    } else {
+        free_cr
+    };
+    if obs.economy.artillery_cooldown_sec <= 0.01 && arty_budget >= COST_ARTY {
+        if let Some((ax, az, _)) = visible_artillery_target(obs, 500.0, 11.5)
+            .or_else(|| has_fac.then(|| best_artillery_target(obs, params.artillery_min_value.min(680.0), 11.5)).flatten())
+        {
             queue.push_sub(
                 CommandPriority::TacticalMicro,
                 42,

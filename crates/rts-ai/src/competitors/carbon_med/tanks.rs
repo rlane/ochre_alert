@@ -166,15 +166,16 @@ fn try_tank_kite_bazookas_or_space(ctx: &TankCtx<'_>, mem: &TacticalMemory, tank
         }
     }
     let overwhelming_here = (ctx.team_tanks.len() >= 4 && ctx.vis_enemy_tanks_all == 0 && close_baz_cnt <= ctx.team_tanks.len()) || (ctx.team_tanks.len() >= 6 && ctx.team_tanks.len() >= ctx.vis_enemy_tanks_all * 2 + 2);
-    if !defending_own_bldg && !overwhelming_here && !live_cannon_on_us && nearest_et_d >= 53.0 && close_baz_cnt >= 2 {
+    if !overwhelming_here && !live_cannon_on_us && nearest_et_d >= 52.0 && close_baz_cnt >= 2 {
         let (ex, ez) = (threat_sx / (close_baz_cnt as f32), threat_sz / (close_baz_cnt as f32));
         let baz_d = dist_sq(tank.x, tank.z, ex, ez).sqrt();
-        let (raw_x, raw_z) = step_clamped(obs, tank.x, tank.z, (tank.x - ex) * 0.86 + (ctx.home_x - tank.x) * 0.14, (tank.z - ez) * 0.86 + (ctx.home_z - tank.z) * 0.14, 0.5, (34.8 - baz_d).clamp(5.5, 9.2), 5.0);
+        let (raw_x, raw_z) = step_clamped(obs, tank.x, tank.z, (tank.x - ex) * 0.86 + (ctx.home_x - tank.x) * 0.14, (tank.z - ez) * 0.86 + (ctx.home_z - tank.z) * 0.14, 0.5, (35.2 - baz_d).clamp(5.5, 9.2), 5.0);
         let (kx, kz) = obs.find_nearest_fair_passable(UnitKind::Tank, raw_x, raw_z, 3);
+        let keeps_baz_in_cannon = !defending_own_bldg || dist_sq(kx, kz, ex, ez) <= 45.0 * 45.0;
         let keeps_et = nearest_enemy_tank.is_none_or(|et| dist_sq(kx, kz, et.x, et.z) <= 46.5 * 46.5);
         let allow_bldg_step = !enemy_bldg_in_cannon || (!ctx.has_tm && obs.enemy_buildings.iter().any(|b| b.kind.is_production() && dist_sq(kx, kz, b.x, b.z) <= 46.5 * 46.5));
         let heavy_baz = if ctx.has_tm { close_baz_cnt >= 5 && close_baz_cnt >= local_ally_tanks * 2 } else { close_baz_cnt >= 4 && close_baz_cnt >= local_ally_tanks + 2 };
-        if (allow_bldg_step && nearest_et_d >= 44.5 && close_baz_cnt >= 2) || (close_baz_cnt >= 3 && allow_bldg_step && keeps_et) || heavy_baz {
+        if keeps_baz_in_cannon && ((allow_bldg_step && nearest_et_d >= 44.5 && close_baz_cnt >= 2) || (close_baz_cnt >= 3 && allow_bldg_step && keeps_et) || heavy_baz) {
             let face_pt = nearest_enemy_tank.map(|et| (et.x, et.z)).unwrap_or((ex, ez));
             if mem.needs_move_order(tank, kx, kz, obs.tick, 20, 2.6) {
                 out_cmds.push(PrioritizedCmd::formation_move(CommandPriority::TacticalMicro, obs.player_id, vec![tank.id], kx, kz, (face_pt.1 - kz).atan2(face_pt.0 - kx), 4.2));
@@ -226,7 +227,7 @@ fn try_tank_fire_or_siege(ctx: &TankCtx<'_>, mem: &TacticalMemory, tank: &Observ
             && match e.kind {
                 UnitKind::Tank => true,
                 UnitKind::Engineer => *eng_snipes_assigned < 2 && (!enemy_tank_near || e.is_working()),
-                UnitKind::Infantry => !e.is_fortified() && !e.is_garrisoned() && !enemy_tank_near && (!enemy_prod_in_range || defending_own_bldg || *inf_snipes_assigned < 2),
+                UnitKind::Infantry => !e.is_fortified() && !e.is_garrisoned() && !enemy_tank_near && (!enemy_prod_in_range || defending_own_bldg || *inf_snipes_assigned < if defending_own_bldg { 6 } else { 3 }),
                 _ => false,
             }
     }).min_by(|a, b| {
@@ -235,7 +236,7 @@ fn try_tank_fire_or_siege(ctx: &TankCtx<'_>, mem: &TacticalMemory, tank: &Observ
             match e.kind {
                 UnitKind::Tank => (e.hp / e.max_hp.max(1.0)) * 34.0 + d * 0.35 + if Some(e.id) == ctx.shared_focus_tank_id { -26.0 } else { 0.0 } + if d <= my_cr { -28.0 } else { 0.0 } + if lof_blocked_to(e) { 24.0 } else { 0.0 } + flank_bonus(tank.x, tank.z, e) + stick,
                 UnitKind::Engineer => d * 0.42 + 12.0 + if e.is_working() { -14.0 } else { 0.0 } + stick,
-                _ => (e.hp / e.max_hp.max(1.0)) * 12.0 + d * 0.45 + 24.0 + stick,
+                _ => (e.hp / e.max_hp.max(1.0)) * 12.0 + d * 0.45 + 24.0 + if e.is_fortifying() { -18.0 } else { 0.0 } + stick,
             }
         };
         sc(a).total_cmp(&sc(b))

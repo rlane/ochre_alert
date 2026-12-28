@@ -38,8 +38,6 @@ pub fn desired_building(obs: &BotObservation<'_>, mem: &Memory) -> Option<Buildi
     let ally_helipads = obs.ally_buildings.iter().filter(|b| b.kind == BuildingKind::Helipad).count();
     let team_pad_owner = !mem.is_team_mode
         || (ally_helipads == 0 && (mem.teammate_rank == 0 || obs.economy.credits >= 2000.0));
-    // Strictly air-reactive Helipad (1400 cr): build once Factory is pumping Tanks and enemy air
-    // is active (in 2v2, only 1 teammate builds it so the partner keeps pure Tank output!).
     let want_air_counter = mem.enemy_air_active(obs.tick)
         && team_pad_owner
         && my_tanks >= if mem.is_team_mode { 6 } else { 5 }
@@ -54,16 +52,20 @@ pub fn desired_building(obs: &BotObservation<'_>, mem: &Memory) -> Option<Buildi
     None
 }
 
-/// Counts ground combat raiders during a real pre-Factory rush (building damaged or >= 2 raiders).
-fn opening_rush_raiders(obs: &BotObservation<'_>, mem: &Memory) -> usize {
-    let Some((tx, tz)) = mem.base_threat else { return 0 };
-    let raiders = obs
-        .enemy_units
-        .iter()
-        .filter(|e| !e.kind.is_air() && e.kind != UnitKind::Engineer && (e.x - tx).hypot(e.z - tz) <= 46.0)
-        .count();
-    let bldg_hurt = obs.my_buildings.iter().any(|b| b.kind.is_production() && b.hp < b.max_hp * 0.88);
-    if bldg_hurt || raiders >= 2 { raiders } else { 0 }
+/// Target defensive Infantry count during an active enemy infantry rush (`0` when calm).
+pub fn rush_inf_target(obs: &BotObservation<'_>, mem: &Memory) -> usize {
+    if !mem.rush_defense_active(obs) {
+        return 0;
+    }
+    let my_tanks = obs.my_units.iter().filter(|u| u.kind == UnitKind::Tank).count();
+    if my_tanks >= 3 {
+        return 8;
+    }
+    if mem.is_team_mode {
+        (mem.enemy_rush_inf_peak / 2 + 2).clamp(6, 9)
+    } else {
+        (mem.enemy_rush_inf_peak.max(5) + 2).clamp(8, 14)
+    }
 }
 
 /// Computes credits to keep reserved for the next critical building so we never stall Factory!
@@ -73,15 +75,13 @@ pub fn building_credit_reserve(obs: &BotObservation<'_>, mem: &Memory) -> f32 {
     }
     let barracks_n = obs.my_buildings.iter().filter(|b| b.kind == BuildingKind::Barracks).count();
     let factories_n = obs.my_buildings.iter().filter(|b| b.kind == BuildingKind::Factory).count();
-    if barracks_n == 0 {
-        return 1200.0;
-    }
+    if barracks_n == 0 { return 1200.0; }
     if factories_n == 0 {
         let want_extra_eng: u8 = if mem.is_team_mode { 1 } else { 2 };
         let live_inf = obs.my_units.iter().filter(|u| u.kind == UnitKind::Infantry).count();
         if mem.opening_eng_queued >= want_extra_eng && mem.opening_inf_queued >= 3 {
-            let raiders = opening_rush_raiders(obs, mem);
-            if raiders > 0 && live_inf < (raiders + 2).min(6) {
+            let want_def = rush_inf_target(obs, mem);
+            if want_def > 0 && live_inf < want_def && !(obs.economy.credits >= 2200.0 && live_inf >= 5) {
                 return 0.0;
             }
             return 2200.0;
@@ -195,14 +195,16 @@ fn plan_opening_barracks(
     let eng_total = live_eng + mem.queued_eng_ticks.len();
     let live_inf = obs.my_units.iter().filter(|u| u.kind == UnitKind::Infantry).count();
     let want_extra_eng: u8 = if mem.is_team_mode { 1 } else { 2 };
-    let base_raiders = opening_rush_raiders(obs, mem);
+    let want_def = rush_inf_target(obs, mem);
+    let brk_q: usize = obs.my_buildings.iter().filter(|b| b.kind == BuildingKind::Barracks).map(|b| b.queue_len).sum();
+    let inf_total = live_inf + brk_q.saturating_sub(mem.queued_eng_ticks.len());
     // 0-Engineer emergency ALWAYS trains an Engineer first, even under rush or with 4000+ cr!
     if eng_total == 0 && credits >= 100.0 && tank_budget_rem >= 1 {
         cmds.push((CommandPriority::CriticalSurvival, PlayerCommand::QueueUnit { player_id: pid, building_id: brk.id, kind: UnitKind::Engineer }));
         return;
     }
-    if base_raiders > 0 && live_inf < (base_raiders + 1).min(5) && !(credits >= 2200.0 && live_inf >= 3) && credits >= 80.0 && tank_budget_rem >= 1 {
-        cmds.push((CommandPriority::MacroProduction, PlayerCommand::QueueUnit { player_id: pid, building_id: brk.id, kind: UnitKind::Infantry }));
+    if want_def > 0 && inf_total < want_def && !(credits >= 2200.0 && live_inf >= 5) && credits >= 80.0 && tank_budget_rem >= 1 {
+        cmds.push((CommandPriority::CriticalSurvival, PlayerCommand::QueueUnit { player_id: pid, building_id: brk.id, kind: UnitKind::Infantry }));
         return;
     }
     if mem.opening_inf_queued < 2 && live_eng >= 1 && credits >= 80.0 && tank_budget_rem >= 1 {
@@ -221,9 +223,9 @@ fn plan_opening_barracks(
     }
 }
 
-/// Maintains post-Factory Engineer salvage/repair caps and Infantry spotter/bazooka screen.
+/// Maintains post-Factory Engineer salvage/repair caps and Infantry spotter/bazooka/AA screen.
 #[allow(clippy::too_many_arguments)]
-fn plan_post_factory_barracks(
+pub fn plan_post_factory_barracks(
     obs: &BotObservation<'_>,
     mem: &Memory,
     params: &Params,
@@ -240,39 +242,22 @@ fn plan_post_factory_barracks(
     let visible_scrap_val: u32 = obs.visible_scrap.iter().map(|s| s.credit_value as u32).sum();
     let desired_eng = if visible_scrap_val >= 400 && credits >= 220.0 {
         if mem.is_team_mode { 3 } else { 4 }
-    } else if mem.is_team_mode {
-        2
-    } else {
-        3
-    };
+    } else if mem.is_team_mode { 2 } else { 3 };
     let live_eng = obs.my_units.iter().filter(|u| u.kind == UnitKind::Engineer).count();
     let eng_queued = mem.queued_eng_ticks.len();
     let eng_total = live_eng + eng_queued;
-    let brk_q: usize = obs
-        .my_buildings
-        .iter()
-        .filter(|b| b.kind == BuildingKind::Barracks)
-        .map(|b| b.queue_len)
-        .sum();
+    let brk_q: usize = obs.my_buildings.iter().filter(|b| b.kind == BuildingKind::Barracks).map(|b| b.queue_len).sum();
     let live_inf = obs.my_units.iter().filter(|u| u.kind == UnitKind::Infantry).count();
     let inf_total = live_inf + brk_q.saturating_sub(eng_queued);
-
     let my_tanks_n = obs.my_units.iter().filter(|u| u.kind == UnitKind::Tank).count();
-    let besieged_low = mem.base_threat.is_some() && my_tanks_n < 3;
-    // Replace lost Engineers cleanly: 0-Engineer emergency bypasses Tank reserve; 2nd Engineer
-    // trains once every Factory is busy (unless base is overrun with <3 Tanks).
+    let want_def = rush_inf_target(obs, mem);
+    let besieged_low = (mem.base_threat.is_some() || want_def > 0) && my_tanks_n < 3;
+
     if eng_total < desired_eng && tank_budget_rem >= 1 {
         let urgent_second = eng_total < 2 && complete_factories > 0 && fac_idle_reserve <= 0.0 && !besieged_low;
-        let eff_reserve = if eng_total < 1 || urgent_second {
-            0.0
-        } else {
-            reserve.max(tank_upkeep_reserve)
-        };
+        let eff_reserve = if eng_total < 1 || urgent_second { 0.0 } else { reserve.max(tank_upkeep_reserve) };
         if credits >= 100.0 + eff_reserve {
-            cmds.push((
-                CommandPriority::MacroProduction,
-                PlayerCommand::QueueUnit { player_id: pid, building_id: brk.id, kind: UnitKind::Engineer },
-            ));
+            cmds.push((CommandPriority::MacroProduction, PlayerCommand::QueueUnit { player_id: pid, building_id: brk.id, kind: UnitKind::Engineer }));
             return;
         }
     }
@@ -282,38 +267,24 @@ fn plan_post_factory_barracks(
     let live_air_n = obs.enemy_units.iter().filter(|e| e.kind == UnitKind::Helicopter).count();
     let base_max_inf = if mem.is_team_mode && !air_active && !inf_heavy {
         params.inf_screen_target.saturating_sub(1).max(6)
-    } else {
-        params.inf_screen_target
-    };
-    let max_inf = if air_active {
-        (base_max_inf + 4).min(12)
-    } else if inf_heavy {
-        (base_max_inf + 2).min(11)
-    } else {
-        base_max_inf
-    };
-    // Keep pure-Tank mirrors lean (2 spotters), but scale Infantry floor up to 4-6 when enemy
-    // fields heavy Bazooka walls or Helicopters so our Tanks always have a screen!
-    let emergency_floor = if complete_factories == 0 {
+    } else { params.inf_screen_target };
+    let max_inf = if air_active { (base_max_inf + 4).min(12) }
+        else if inf_heavy { (base_max_inf + 2).min(11) }
+        else { base_max_inf }.max(want_def);
+    let emergency_floor = if want_def > 0 {
+        want_def.min(if my_tanks_n >= 2 { 8 } else { 11 })
+    } else if complete_factories == 0 {
         0
     } else if air_active {
         if live_air_n >= 2 { 6 } else { 5 }
-    } else if inf_heavy && my_tanks_n >= 3 {
-        4
-    } else if my_tanks_n >= 3 {
-        2
-    } else {
-        1
-    };
-    let active_floor = if complete_factories == 0 {
+    } else if inf_heavy && my_tanks_n >= 3 { 4 } else if my_tanks_n >= 3 { 2 } else { 1 };
+    let active_floor = if want_def > 0 {
+        want_def
+    } else if complete_factories == 0 {
         0
     } else if air_active {
         max_inf.min(9)
-    } else if my_tanks_n >= 5 {
-        max_inf.min(7)
-    } else {
-        4
-    };
+    } else if my_tanks_n >= 5 { max_inf.min(7) } else { 4 };
     if inf_total < max_inf && tank_budget_rem >= 1 {
         let eff_reserve = if inf_total < emergency_floor {
             0.0
@@ -323,10 +294,8 @@ fn plan_post_factory_barracks(
             reserve.max(tank_upkeep_reserve)
         };
         if credits >= 80.0 + eff_reserve {
-            cmds.push((
-                CommandPriority::MacroProduction,
-                PlayerCommand::QueueUnit { player_id: pid, building_id: brk.id, kind: UnitKind::Infantry },
-            ));
+            let prio = if want_def > 0 { CommandPriority::CriticalSurvival } else { CommandPriority::MacroProduction };
+            cmds.push((prio, PlayerCommand::QueueUnit { player_id: pid, building_id: brk.id, kind: UnitKind::Infantry }));
         }
     }
 }
@@ -349,8 +318,8 @@ pub fn choose_home_build_site(
         0.0
     };
     let anchor = if kind == BuildingKind::Factory {
-        // Opening Factory leans slightly forward; rebuilt/threatened Factory tucks safely behind home!
-        let fwd_frac = if mem.base_threat.is_some() { -0.10 } else if obs.tick > 5000 { -0.06 } else { 0.05 };
+        // Opening Factory leans slightly forward; threatened/rushed Factory tucks safely behind home!
+        let fwd_frac = if mem.base_threat.is_some() || mem.rush_defense_active(obs) { -0.12 } else if obs.tick > 5000 { -0.06 } else { 0.05 };
         let fwd = lerp_pt(home, enemy, fwd_frac);
         (fwd.0 + perp.0 * rank_sign * 4.0, fwd.1 + perp.1 * rank_sign * 4.0)
     } else {

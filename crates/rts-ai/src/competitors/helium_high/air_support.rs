@@ -84,8 +84,10 @@ fn micro_single_helicopter(
             return;
         }
     }
-    if ready_helis < 2 {
-        if let Some((tcx, tcz)) = army_centroid(obs, Some(UnitKind::Tank)) {
+    if ready_helis < 2 || (mem.enemy_heli_count_seen >= 2 && ready_helis < mem.enemy_heli_count_seen) {
+        if let Some((tcx, tcz)) = army_centroid(obs, Some(UnitKind::Tank))
+            .or_else(|| army_centroid(obs, Some(UnitKind::Infantry)))
+        {
             if (heli.x - tcx).hypot(heli.z - tcz) > 22.0 {
                 queue.push_sub(
                     CommandPriority::ArmyMovement, 112, CmdEffect::UnitOrders(vec![heli.id]),

@@ -33,6 +33,7 @@ pub fn is_point_safe_for_field_medic(obs: &BotObservation<'_>, mem: &TacticalMem
 fn enemy_blocks_eng_path(obs: &BotObservation<'_>, mem: &TacticalMemory, px: f32, pz: f32, mx: f32, mz: f32, tr: f32, mtr: f32, or_r: f32, mor_r: f32, bldg_r: f32) -> bool {
     obs.enemy_units.iter().any(|e| match e.kind {
         UnitKind::Tank => dist_sq(e.x, e.z, px, pz) < tr * tr || dist_sq(e.x, e.z, mx, mz) < mtr * mtr,
+        UnitKind::Helicopter => dist_sq(e.x, e.z, px, pz) < 38.0 * 38.0 || dist_sq(e.x, e.z, mx, mz) < 35.0 * 35.0,
         UnitKind::Engineer => false,
         _ => dist_sq(e.x, e.z, px, pz) < or_r * or_r || dist_sq(e.x, e.z, mx, mz) < mor_r * mor_r,
     }) || mem.recent_shell_shooters.iter().any(|&(sx, sz, _)| {
@@ -76,19 +77,21 @@ fn handle_survival_and_base_builds(obs: &BotObservation<'_>, mem: &TacticalMemor
             && !obs.enemy_units.iter().any(|e| e.kind != UnitKind::Engineer && dist_sq(e.x, e.z, eng.x, eng.z) < 13.5 * 13.5);
         let fire_danger = !near_own_bldg && !finishing_derrick && (obs.enemy_units.iter().any(|e| match e.kind {
             UnitKind::Tank => dist_sq(e.x, e.z, eng.x, eng.z) < 50.0 * 50.0 && !screened_from(e.x, e.z),
+            UnitKind::Helicopter => dist_sq(e.x, e.z, eng.x, eng.z) < 36.5 * 36.5,
             UnitKind::Engineer => false,
             _ => dist_sq(e.x, e.z, eng.x, eng.z) < 21.0 * 21.0,
         }) || mem.recent_shell_shooters.iter().any(|&(sx, sz, ht)| {
             obs.tick.saturating_sub(ht) <= 96 && dist_sq(sx, sz, eng.x, eng.z) < 50.2 * 50.2 && !screened_from(sx, sz)
         }) || mem.pending_noises.iter().any(|n| {
-            let lim = if n.kind == ProjectileKind::TankShell { 50.5_f32 } else { 20.5 };
+            let lim = if n.kind == ProjectileKind::TankShell { 50.5_f32 } else if matches!(n.kind, ProjectileKind::HeliGunTracer | ProjectileKind::HeliRocket) { 36.0 } else { 20.5 };
             dist_sq(n.x, n.z, eng.x, eng.z) < lim * lim && (n.kind != ProjectileKind::TankShell || !screened_from(n.x, n.z))
         }));
         let hunter = (!near_own_bldg).then_some(None).unwrap_or_else(|| {
             (!crit_finishing).then(|| {
                 obs.enemy_units.iter().filter(|e| {
                     let d2 = dist_sq(e.x, e.z, eng.x, eng.z);
-                    e.kind != UnitKind::Engineer && d2 < (if e.kind == UnitKind::Tank { 49.0_f32 } else { 18.5 }).powi(2)
+                    let hr = if e.kind == UnitKind::Tank { 49.0_f32 } else if e.kind == UnitKind::Helicopter { 30.5 } else { 18.5 };
+                    e.kind != UnitKind::Engineer && d2 < hr * hr
                         && (eng.hp < eng.max_hp * 0.85 || dist_sq(e.x, e.z, safe_x, safe_z) < 20.5 * 20.5
                             || !obs.my_units.iter().chain(obs.ally_units.iter()).any(|a| a.kind != UnitKind::Engineer && !a.is_docked() && dist_sq(a.x, a.z, e.x, e.z) + 9.0 < d2))
                 }).min_by(|a, b| dist_sq(a.x, a.z, eng.x, eng.z).total_cmp(&dist_sq(b.x, b.z, eng.x, eng.z)))
@@ -114,7 +117,17 @@ fn handle_survival_and_base_builds(obs: &BotObservation<'_>, mem: &TacticalMemor
     if mem.pending_build.is_none() {
         if let Some((bkind, min_cr)) = desired_next_building(obs, mem, focus, allow_full_tech, false).filter(|&(_, mc)| obs.economy.credits + incoming_bounty >= (mc - stage_margin).max(0.0)) {
             reserve_one_for_build = true;
-            if let Some(builder) = engineers.iter().filter(|e| !assigned.contains(&e.id)).min_by(|a, b| (a.is_working() as u8).cmp(&(b.is_working() as u8)).then_with(|| dist_sq(a.x, a.z, home_x, home_z).total_cmp(&dist_sq(b.x, b.z, home_x, home_z)))) {
+            let builder = engineers.iter().filter(|e| !assigned.contains(&e.id))
+                .min_by(|a, b| (a.is_working() as u8).cmp(&(b.is_working() as u8)).then_with(|| dist_sq(a.x, a.z, home_x, home_z).total_cmp(&dist_sq(b.x, b.z, home_x, home_z))))
+                .or_else(|| {
+                    (obs.economy.credits >= min_cr).then(|| {
+                        engineers.iter().filter(|e| {
+                            e.hp >= e.max_hp * 0.55
+                                && !obs.enemy_units.iter().any(|eu| (eu.kind == UnitKind::Tank && dist_sq(eu.x, eu.z, e.x, e.z) < 13.0 * 13.0) || (eu.kind != UnitKind::Engineer && dist_sq(eu.x, eu.z, e.x, e.z) < 10.5 * 10.5))
+                        }).min_by(|a, b| dist_sq(a.x, a.z, home_x, home_z).total_cmp(&dist_sq(b.x, b.z, home_x, home_z)))
+                    }).flatten()
+                });
+            if let Some(builder) = builder {
                 if let Some((bx, bz)) = find_build_site_with_fallback(obs, bkind, home_x, home_z, Some((builder.x, builder.z)), obs.player_id, mem.build_retry_count, &mem.failed_build_sites) {
                     if obs.economy.credits >= min_cr {
                         out_cmds.push(PrioritizedCmd::build_order(obs.player_id, PendingBuild { engineer_id: builder.id, kind: bkind, x: bx, z: bz, issued_tick: obs.tick }));
@@ -124,6 +137,12 @@ fn handle_survival_and_base_builds(obs: &BotObservation<'_>, mem: &TacticalMemor
                         mem.push_move(obs, out_cmds, CommandPriority::TacticalMicro, builder, sx, sz, 24, 2.5);
                         assigned.insert(builder.id);
                     }
+                } else if obs.economy.credits >= min_cr && !builder.is_working() {
+                    let (cx, cz) = (obs.map_width as f32 * 0.5, obs.map_height as f32 * 0.5);
+                    let (wx, wz) = step_clamped(obs, builder.x, builder.z, cx - builder.x, cz - builder.z, 1.0, 22.0, 8.0);
+                    let (sx, sz) = obs.find_nearest_fair_passable(UnitKind::Engineer, wx, wz, 8);
+                    mem.push_move(obs, out_cmds, CommandPriority::TacticalMicro, builder, sx, sz, 24, 3.0);
+                    assigned.insert(builder.id);
                 }
             }
         }
@@ -174,12 +193,14 @@ fn try_assign_scrap_or_derrick(obs: &BotObservation<'_>, mem: &TacticalMemory, e
             };
             let scrap_blocked = obs.enemy_units.iter().any(|e| match e.kind {
                 UnitKind::Engineer => false,
+                UnitKind::Helicopter => dist_sq(e.x, e.z, s.x, s.z) < 40.0 * 40.0 || dist_sq(e.x, e.z, mx, mz) < 36.0 * 36.0,
                 UnitKind::Tank => {
                     let (ds2, dm2) = (dist_sq(e.x, e.z, s.x, s.z), dist_sq(e.x, e.z, mx, mz));
                     ds2 < 38.0 * 38.0 || dm2 < 38.0 * 38.0 || ((ds2 < 49.0 * 49.0 || dm2 < 47.5 * 47.5) && !tank_screened(e.x, e.z, ds2.min(dm2)))
                 }
                 _ => dist_sq(e.x, e.z, s.x, s.z) < 21.5 * 21.5 || dist_sq(e.x, e.z, mx, mz) < 18.0 * 18.0,
-            }) || mem.recent_shell_shooters.iter().any(|&(sx, sz, ht)| {
+            }) || (mem.peak_enemy_air_seen >= 3 && dh2 > 70.0 * 70.0 && !obs.my_units.iter().any(|u| u.kind == UnitKind::Infantry && dist_sq(u.x, u.z, s.x, s.z) < 28.0 * 28.0))
+            || mem.recent_shell_shooters.iter().any(|&(sx, sz, ht)| {
                 let (ds2, dm2) = (dist_sq(sx, sz, s.x, s.z), dist_sq(sx, sz, mx, mz));
                 obs.tick.saturating_sub(ht) <= 110 && (ds2 < 38.5 * 38.5 || dm2 < 38.5 * 38.5 || ((ds2 < 49.0 * 49.0 || dm2 < 47.5 * 47.5) && !tank_screened(sx, sz, ds2.min(dm2))))
             }) || obs.enemy_buildings.iter().any(|b| b.kind.is_production() && dist_sq(b.x, b.z, s.x, s.z) < 24.0 * 24.0);

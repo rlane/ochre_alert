@@ -24,10 +24,10 @@ const SCRIPT: Script = &[
         ],
     ),
     (
-        "plan_air_cav",
+        "plan_bastion",
         &[
-            "Flight plan Air Cavalry: helipad first, rotors over rivers, rear drops.",
-            "Calling Air Cavalry—expect gunships hunting builders and backline wells.",
+            "Flight plan Bastion: mass barracks, dug-in bazookas, and heavy shells.",
+            "Establishing Bastion—trench lines and early artillery break any wave.",
         ],
     ),
     (
@@ -39,17 +39,24 @@ const SCRIPT: Script = &[
     ),
     // Plan-specific key moments.
     (
-        "air_drop_launch",
+        "bastion_trench",
         &[
-            "Boarding passengers on the pad. Dropping a team behind their line now.",
-            "Airborne lift away—aiming for an open rig or their back door.",
+            "Fortified bazookas dug in on the line. Shells queued for their cluster.",
+            "Bastion set—holding cover and waiting for the barrage to land.",
         ],
     ),
     (
-        "air_wolfpack",
+        "bastion_advance",
         &[
-            "Rotors formed up in a wolfpack. Hunting armor and builders together.",
-            "Air wing green to strike—keeping clear of stacked bazooka screens.",
+            "Wave broken. Rolling the bastion forward behind fresh smoke and shells.",
+            "Advancing the firing line now—garrisons and bazookas taking ground.",
+        ],
+    ),
+    (
+        "rush_alert",
+        &[
+            "Early foot rush on radar. Diverting every credit to infantry now.",
+            "Incoming mass infantry—holding tech until the perimeter clears.",
         ],
     ),
     (
@@ -329,21 +336,18 @@ impl Mind {
         for ev in events {
             shifts.push(ev.draft(&report));
         }
-        if playbook == Playbook::AirCav
-            && issued
-                .iter()
-                .any(|c| matches!(c, PlayerCommand::LoadTransport { .. }))
-        {
+        if self.started && mem.rush_alert_until > obs.tick && obs.tick.saturating_sub(mem.rush_alert_until.saturating_sub(800)) < 12 {
             shifts.push(Draft::new(
-                "air_drop_launch",
-                format!("airborne drop launched, {}", report.summary()),
+                "rush_alert",
+                format!("rush alert triggered, peak inf {}, {}", mem.enemy_inf_peak, report.summary()),
             ));
         }
         if self.started && mem.mode != self.last_mode {
             let tag = match (playbook, mem.mode) {
                 (_, StrategicMode::Opening) => None,
-                (Playbook::AirCav, StrategicMode::Push | StrategicMode::AllIn) => {
-                    Some("air_wolfpack")
+                (Playbook::Bastion, StrategicMode::Stage) => Some("bastion_trench"),
+                (Playbook::Bastion, StrategicMode::Push | StrategicMode::AllIn) => {
+                    Some("bastion_advance")
                 }
                 (Playbook::OilRaids, StrategicMode::Push) => Some("raids_derrick_push"),
                 (Playbook::OilRaids, StrategicMode::AllIn) => Some("raids_collapse"),

@@ -198,7 +198,14 @@ pub fn plan_production(
         purse.budget = (purse.budget - saving).max(0.0);
     }
     queue_helicopters(obs, mem, &mut c, &mut purse, out);
+    // Until the line in front of the base is manned, the next soldiers are paid before the next Tank.
+    let guards = mem.guards_wanted(obs);
+    let pay = if c.infs < guards && c.has_factory { purse.budget.min(160.0) } else { 0.0 };
+    purse.budget -= pay;
+    purse.avail = (purse.avail - pay).max(0.0);
     let reserve = queue_heavy(obs, &mut c, &mut purse, saving, full_tech, out);
+    purse.budget += pay;
+    purse.avail += pay;
 
     // Behind a basic screen, Infantry leave the money for an idle heavy line.
     let screen = match c.tanks {
@@ -210,12 +217,13 @@ pub fn plan_production(
         3..=4 if !has_team(obs) => 6,
         _ if !has_team(obs) => 8,
         _ => 5,
-    };
+    }
+    .max(guards);
     if full_tech && c.infs >= screen {
         purse.avail = (purse.avail - reserve).max(0.0);
     }
     let desired_engs = desired_engineers(obs, mem, &c, full_tech);
-    let max_inf = max_infantry(obs, mem, &c, credits - chest, full_tech);
+    let max_inf = max_infantry(obs, mem, &c, credits - chest, full_tech).max(if full_tech { guards } else { 0 });
     queue_barracks(obs, mem, &mut c, &mut purse, (desired_engs, max_inf, full_tech), out);
 }
 
@@ -238,8 +246,9 @@ fn set_rally_points(obs: &BotObservation<'_>, mem: &mut TacticalMemory, out: &mu
 fn tech_savings(obs: &BotObservation<'_>, mem: &TacticalMemory, c: &Census, credits: f32, full_tech: bool) -> f32 {
     match desired_next_building(obs, mem, credits, full_tech) {
         Some(next) if next != BuildingKind::Barracks && !c.under_attack && !c.behind => {
-            let screened = c.infs + c.queued >= 3 && c.engs >= 2;
-            let locked_in = credits >= 650.0 && c.engs >= 1 && c.infs >= 2;
+            let wanted = mem.guards_wanted(obs);
+            let screened = c.infs + c.queued >= wanted.max(3) && c.engs >= 2;
+            let locked_in = wanted <= 3 && credits >= 650.0 && c.engs >= 1 && c.infs >= 2;
             if screened || locked_in { next.credit_cost() as f32 } else { 0.0 }
         }
         _ => 0.0,
@@ -256,7 +265,7 @@ fn queue_helicopters(
     let helis = of_kind(&obs.my_units, kind).count();
     let pads = obs.my_buildings.iter().filter(|b| b.kind == BuildingKind::Helipad && b.is_complete());
     for b in pads.filter(|b| b.queue_len == 0) {
-        let share = mem.helis_built.is_empty() || c.tanks > helis;
+        let share = mem.helis_built.is_empty() || c.tanks > helis || (mem.playbook == Playbook::Airstrike && helis < 3);
         if share && helis < HELI_CAP && c.supply_left >= supply && purse.budget >= cost {
             out.push(PlayerCommand::QueueUnit { player_id: obs.player_id, building_id: b.id, kind });
             purse.avail = (purse.avail - cost).max(0.0);

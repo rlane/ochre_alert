@@ -193,22 +193,12 @@ pub fn find_urban_spotter_garrison<'a>(obs: &'a BotObservation<'_>, tx: f32, tz:
 /// Finds a legal build site for `kind` near `anchor` obeying exact footprint alignment.
 pub fn find_build_site(obs: &BotObservation<'_>, kind: BuildingKind, anchor: Pt, toward: Pt, lateral_bias: Pt) -> Option<Pt> {
     let mut ally_owners = 0u32;
-    for u in &obs.ally_units {
-        ally_owners |= 1u32 << (u.owner & 31);
-    }
+    for u in &obs.ally_units { ally_owners |= 1u32 << (u.owner & 31); }
     if ally_owners.count_ones() >= 2 {
         return geo::find_build_site(obs, kind, anchor.0, anchor.1, toward.0, toward.1, 120.0, 2.6)
-            .or_else(|| {
-                obs.my_units
-                    .iter()
-                    .find(|u| u.kind == UnitKind::Engineer)
-                    .and_then(|e| {
-                        geo::find_build_site(obs, kind, e.x, e.z, toward.0, toward.1, 140.0, 0.0)
-                    })
-            })
-            .or_else(|| {
-                geo::find_build_site(obs, kind, anchor.0, anchor.1, toward.0, toward.1, 200.0, 0.0)
-            });
+            .or_else(|| obs.my_units.iter().find(|u| u.kind == UnitKind::Engineer)
+                .and_then(|e| geo::find_build_site(obs, kind, e.x, e.z, toward.0, toward.1, 140.0, 0.0)))
+            .or_else(|| geo::find_build_site(obs, kind, anchor.0, anchor.1, toward.0, toward.1, 200.0, 0.0));
     }
     let dir_ang = angle_between(anchor, toward);
     for spacing in [2.6_f32, 1.5_f32, 0.5_f32] {
@@ -238,115 +228,50 @@ pub fn is_visible(obs: &BotObservation<'_>, x: f32, z: f32) -> bool { obs.fow_at
 #[inline]
 pub fn is_explored(obs: &BotObservation<'_>, x: f32, z: f32) -> bool { obs.fow_at(x, z) != FowState::Unexplored }
 
-/// Picks the nearest `Unexplored` passable tile in our half of the map (`axis_progress <= 0.54`)
-/// belonging to `sector` (`0` = left/back-left, `1` = right/back-right, `2` = center/inner),
-/// falling back to any unexplored tile in our half. Guarantees uncovering ALL friendly-half Oil Derricks
-/// on every map layout and size without hardcoding coordinates!
-pub fn next_unexplored_in_sector(
-    obs: &BotObservation<'_>,
-    from: Pt,
-    home: Pt,
-    enemy: Pt,
-    sector: usize,
-) -> Option<Pt> {
-    let mw = obs.map_width as f32;
-    let mh = obs.map_height as f32;
-    let dx = enemy.0 - home.0;
-    let dz = enemy.1 - home.1;
+/// Picks the nearest `Unexplored` passable tile in our half (`axis_progress <= 0.54`) for `sector`.
+pub fn next_unexplored_in_sector(obs: &BotObservation<'_>, from: Pt, home: Pt, enemy: Pt, sector: usize) -> Option<Pt> {
+    let (mw, mh) = (obs.map_width as f32, obs.map_height as f32);
+    let (dx, dz) = (enemy.0 - home.0, enemy.1 - home.1);
     let len = dx.hypot(dz).max(1.0);
-    let rx = -dz / len;
-    let rz = dx / len;
-
+    let (rx, rz) = (-dz / len, dx / len);
     let step = if obs.map_width <= 192 { 16 } else { 20 };
-    let mut best_sector: Option<(f32, Pt)> = None;
-    let mut best_any: Option<(f32, Pt)> = None;
-
-    let mut z = 16;
-    while z < obs.map_height.saturating_sub(14) {
-        let mut x = 16;
-        while x < obs.map_width.saturating_sub(14) {
-            let fx = x as f32 + 0.5;
-            let fz = z as f32 + 0.5;
-            if obs.fow_at(fx, fz) == FowState::Unexplored
-                && obs.is_fair_passable(UnitKind::Infantry, fx, fz)
-            {
-                let prog = axis_progress((fx, fz), home, enemy);
-                if prog <= 0.54 {
-                    // Lateral coordinate relative to home->enemy centerline
-                    let lat = (fx - home.0) * rx + (fz - home.1) * rz;
-                    let half_band = mw.min(mh) * 0.14;
-                    // Sector 0 = closest to home (finds inner Derrick #1 by t=40s!),
-                    // Sector 1 = left wing, Sector 2 = right wing!
-                    let in_sector = match sector % 3 {
-                        0 => lat.abs() <= half_band * 1.5,
-                        1 => lat > half_band * 0.25,
-                        _ => lat < -half_band * 0.25,
-                    };
-                    let d_from = dist(from.0, from.1, fx, fz);
-                    let d_home = dist(home.0, home.1, fx, fz);
-                    let score = if sector % 3 == 0 {
-                        d_home * 0.7 + d_from * 0.5
-                    } else {
-                        // Push wing scouts straight out toward corner/flank Derricks (instead of zig-zagging near home!)
-                        d_from * 0.75 - lat.abs() * 0.30 + prog.max(0.0) * 16.0
-                    };
-                    if in_sector && best_sector.is_none_or(|b| score < b.0) {
-                        best_sector = Some((score, (fx, fz)));
-                    }
-                    if best_any.is_none_or(|b| score < b.0) {
-                        best_any = Some((score, (fx, fz)));
-                    }
-                }
-            }
-            x += step;
+    let (mut best_sector, mut best_any): (Option<(f32, Pt)>, Option<(f32, Pt)>) = (None, None);
+    let half_band = mw.min(mh) * 0.14;
+    for z in (16..obs.map_height.saturating_sub(14)).step_by(step) {
+        for x in (16..obs.map_width.saturating_sub(14)).step_by(step) {
+            let (fx, fz) = (x as f32 + 0.5, z as f32 + 0.5);
+            if obs.fow_at(fx, fz) != FowState::Unexplored || !obs.is_fair_passable(UnitKind::Infantry, fx, fz) { continue; }
+            let prog = axis_progress((fx, fz), home, enemy);
+            if prog > 0.54 { continue; }
+            let lat = (fx - home.0) * rx + (fz - home.1) * rz;
+            let in_sector = match sector % 3 { 0 => lat.abs() <= half_band * 1.5, 1 => lat > half_band * 0.25, _ => lat < -half_band * 0.25 };
+            let (d_from, d_home) = (dist(from.0, from.1, fx, fz), dist(home.0, home.1, fx, fz));
+            let score = if sector % 3 == 0 { d_home * 0.7 + d_from * 0.5 } else { d_from * 0.75 - lat.abs() * 0.30 + prog.max(0.0) * 16.0 };
+            if in_sector && best_sector.is_none_or(|b| score < b.0) { best_sector = Some((score, (fx, fz))); }
+            if best_any.is_none_or(|b| score < b.0) { best_any = Some((score, (fx, fz))); }
         }
-        z += step;
     }
     best_sector.or(best_any).map(|b| b.1)
 }
 
 pub fn tank_centroid(tanks: &[&crate::observe::ObservedUnit]) -> Option<Pt> {
-    if tanks.is_empty() {
-        return None;
-    }
-    let sx: f32 = tanks.iter().map(|t| t.x).sum();
-    let sz: f32 = tanks.iter().map(|t| t.z).sum();
+    if tanks.is_empty() { return None; }
     let n = tanks.len() as f32;
-    Some((sx / n, sz / n))
+    Some((tanks.iter().map(|t| t.x).sum::<f32>() / n, tanks.iter().map(|t| t.z).sum::<f32>() / n))
 }
 
 /// Weighted local combat power within `radius` of `(cx, cz)`.
 pub fn local_power(obs: &BotObservation<'_>, cx: f32, cz: f32, radius: f32, friendly: bool) -> f32 {
     let r2 = radius * radius;
     let unit_val = |u: &crate::observe::ObservedUnit| -> f32 {
-        if u.is_docked() || dist_sq(u.x, u.z, cx, cz) > r2 {
-            return 0.0;
-        }
-        let hp_frac = (u.hp / u.max_hp.max(1.0)).clamp(0.15, 1.0);
+        if u.is_docked() || dist_sq(u.x, u.z, cx, cz) > r2 { return 0.0; }
+        let hp = (u.hp / u.max_hp.max(1.0)).clamp(0.15, 1.0);
         match u.kind {
-            UnitKind::Tank => 4.2 * hp_frac,
-            UnitKind::Helicopter => 4.5 * hp_frac,
-            UnitKind::Infantry => {
-                // Keep HoldFire spotters low-weight so they don't mask real Tank deficits,
-                // while valuing active fortified/garrisoned Bazooka screens accurately.
-                if u.is_hold_fire() {
-                    0.35 * hp_frac
-                } else if u.is_fortified() || u.is_garrisoned() {
-                    1.20 * hp_frac
-                } else {
-                    0.80 * hp_frac
-                }
-            }
+            UnitKind::Tank => 4.2 * hp,
+            UnitKind::Helicopter => 4.5 * hp,
+            UnitKind::Infantry => if u.is_hold_fire() { 0.35 * hp } else if u.is_fortified() || u.is_garrisoned() { 1.20 * hp } else { 0.80 * hp },
             UnitKind::Engineer => 0.0,
         }
     };
-    if friendly {
-        obs.my_units
-            .iter()
-            .chain(obs.ally_units.iter())
-            .map(unit_val)
-            .sum()
-    } else {
-        obs.enemy_units.iter().map(unit_val).sum()
-    }
+    if friendly { obs.my_units.iter().chain(obs.ally_units.iter()).map(unit_val).sum() } else { obs.enemy_units.iter().map(unit_val).sum() }
 }

@@ -58,6 +58,8 @@ pub struct TacticalMemory {
     /// The game plan of this match.
     pub playbook: Playbook,
     pub siege: super::siege::Siege,
+    /// An early crowd of enemy Infantry, and what became of it.
+    pub rush: super::rush::Rush,
     pub home_pos: Option<(f32, f32)>,
     pub pending_build: Option<PendingBuild>,
     pub build_retry_count: u32,
@@ -314,6 +316,7 @@ impl TacticalMemory {
         }
 
         self.track_enemies(obs);
+        self.watch_rush(obs);
         self.track_guns(obs);
         self.track_buildings(obs);
         self.track_sector(obs);

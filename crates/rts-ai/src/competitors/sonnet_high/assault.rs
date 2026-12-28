@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 
-use rts_sim::types::{BuildingKind, FowState, UnitKind};
+use rts_sim::types::{BuildingKind, FowState, TerrainCell, UnitKind};
 
 use crate::apm::CommandPriority;
 use crate::narrator::WaveCall;
@@ -13,7 +13,6 @@ use super::army::{ally_call, centroid, core, power, Army};
 use super::intel::{strength, Intel};
 use super::micro::{nearest, step};
 use super::orders::{dist, Orders};
-use super::picket::cover_near;
 use super::scout::Scouts;
 
 /// Ticks to regroup after a wave is broken.
@@ -328,4 +327,25 @@ impl Army {
         }
         rest
     }
+}
+
+/// Nearest forest or crop tile within a few tiles, else the point itself.
+fn cover_near(obs: &BotObservation<'_>, x: f32, z: f32) -> (f32, f32) {
+    let covered = |x: f32, z: f32| {
+        matches!(
+            obs.terrain.cell_at_world(x, z),
+            TerrainCell::Forest | TerrainCell::Crops
+        )
+    };
+    for r in 0..8_i32 {
+        for dz in -r..=r {
+            for dx in -r..=r {
+                let (tx, tz) = (x + dx as f32, z + dz as f32);
+                if (dx.abs() == r || dz.abs() == r) && tx > 3.0 && tz > 3.0 && covered(tx, tz) {
+                    return (tx, tz);
+                }
+            }
+        }
+    }
+    (x, z)
 }

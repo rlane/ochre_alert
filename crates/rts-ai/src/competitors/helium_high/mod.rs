@@ -7,10 +7,11 @@
 //!   spotters, `6.5t/8.0t/18.0t` anti-stealth sweeps, Helicopter gunships & fast drops,
 //!   tactical Smoke/Artillery calls, multi-axis flanking wings, and 2v2 `MapPing` comms.
 
-pub mod air_cav;
 pub mod air_support;
 pub mod armor;
+pub mod bastion;
 pub mod cmd;
+pub mod defense;
 pub mod economy;
 pub mod engineers;
 pub mod field;
@@ -32,9 +33,9 @@ use crate::plan::Plan;
 use crate::thoughts::Thought;
 use crate::BotDifficulty;
 
-use air_cav::run_air_cav;
 use air_support::micro_air_and_support;
 use armor::micro_tanks;
+use bastion::run_bastion;
 use cmd::CmdQueue;
 use economy::{plan_economy, update_strategic_mode};
 use engineers::micro_engineers;
@@ -169,8 +170,8 @@ impl CompetitorBot for Competitor {
                 micro_tanks(obs, &mut self.memory, &field, &self.params, &mut queue);
                 micro_air_and_support(obs, &mut self.memory, &field, &self.params, saving_for, &mut queue);
             }
-            Playbook::AirCav => {
-                run_air_cav(obs, &mut self.memory, &field, &self.params, is_2v2, &mut queue);
+            Playbook::Bastion => {
+                run_bastion(obs, &mut self.memory, &field, &self.params, is_2v2, &mut queue);
             }
             Playbook::OilRaids => {
                 run_oil_raids(obs, &mut self.memory, &field, &self.params, is_2v2, &mut queue);

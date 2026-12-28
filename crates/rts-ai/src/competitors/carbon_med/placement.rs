@@ -178,5 +178,10 @@ pub fn find_build_site_with_fallback(obs: &BotObservation<'_>, kind: BuildingKin
     for b in obs.my_buildings.iter().chain(obs.ally_buildings.iter()).filter(|b| (b.x - ax).powi(2) + (b.z - az).powi(2) > 12.0 * 12.0) {
         if let Some(pt) = find_build_site(obs, kind, b.x, b.z, pid, off, failed) { return Some(pt); }
     }
+    if let Some(pt) = crate::geo::find_build_site(obs, kind, ax, az, obs.map_width as f32 * 0.5, obs.map_height as f32 * 0.5, 165.0, 1.2)
+        .filter(|&(cx, cz)| (cx - ax).powi(2) + (cz - az).powi(2) <= 165.0 * 165.0 && !failed.iter().any(|&(rx, rz)| (cx - rx).powi(2) + (cz - rz).powi(2) < 3.4 * 3.4) && is_valid_build_site_relaxed(obs, kind, cx, cz))
+    {
+        return Some(pt);
+    }
     (!failed.is_empty()).then(|| find_build_site(obs, kind, ax, az, pid, off, &[]).or_else(|| builder_pos.and_then(|(ex, ez)| find_build_site(obs, kind, ex, ez, pid, off, &[])))).flatten()
 }

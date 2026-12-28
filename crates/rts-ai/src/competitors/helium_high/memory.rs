@@ -116,6 +116,9 @@ pub struct TacticalMemory {
     pub peak_enemy_tick: u32,
     pub seen_enemy_tank: bool,
     pub seen_enemy_heli: bool,
+    pub rush_alert_until: u32,
+    pub enemy_heli_count_seen: usize,
+    pub enemy_inf_peak: usize,
     pub is_2v2: bool,
     pub next_sector: usize,
 }
@@ -243,6 +246,7 @@ impl TacticalMemory {
         if !obs.my_buildings.iter().any(|b| b.kind == BuildingKind::Helipad && b.is_complete()) {
             self.reloading_helis.clear();
         }
+        super::defense::update_defense_memory(obs, self);
     }
 
     /// Returns our best home base anchor `(x, z)`.

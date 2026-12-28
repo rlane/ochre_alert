@@ -8,11 +8,11 @@ use crate::apm::CommandPriority;
 use crate::geo::flank_waypoint;
 use crate::observe::{BotObservation, ObservedBuilding, ObservedUnit};
 
-use super::air::{count_enemy_aa_at, pick_safe_heli_hover, try_reload_or_dock_heli};
+use super::air::{count_enemy_aa_at, count_enemy_helis_at, pick_safe_heli_hover, try_reload_or_dock_heli};
 use super::memory::TacticalMemory;
 use super::orders::PrioritizedCmd;
 use super::placement::BuildingCounts;
-use super::recon::{civ_extra_r, clamp_map, dist_sq, opp_base, pick_exploration_target, step_clamped, vanguard_tank_centroid};
+use super::recon::{clamp_map, dist_sq, opp_base, pick_exploration_target, step_clamped, vanguard_tank_centroid};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum AirliftPhase {
@@ -58,18 +58,24 @@ pub fn desired_building(obs: &BotObservation<'_>, mem: &TacticalMemory, bc: &Bui
 
     let minted_helis = mem.skybaron_helis_minted.len()
         + obs.my_buildings.iter().filter(|b| b.kind == BuildingKind::Helipad).map(|b| b.queue_len).sum::<usize>();
+    let my_inf = obs.my_units.iter().filter(|u| u.kind == UnitKind::Infantry).count();
     let my_tanks = obs.my_units.iter().filter(|u| u.kind == UnitKind::Tank).count();
 
     if bc.factories == 0 {
-        return (minted_helis >= 2 || obs.tick >= 3600 || obs.economy.credits >= 1750.0 || mem.recent_enemy_inf >= 10)
+        let core_ready = minted_helis >= 1 && (my_inf >= 5 || mem.enemy_rush_detected || mem.peak_enemy_air_seen >= 2);
+        return (core_ready || minted_helis >= 2 || obs.tick >= 3200 || obs.economy.credits >= 1650.0 || mem.recent_enemy_inf >= 8)
             .then(|| (BuildingKind::Factory, BuildingKind::Factory.credit_cost() as f32));
     }
     if bc.complete_factories == 0 { return None; }
 
-    if bc.helipads < 2 && (obs.economy.credits >= 1550.0 || (my_tanks >= 3 && obs.economy.credits >= 1350.0)) {
+    let want_fac2_first = mem.saving_second_factory || obs.economy.credits >= 2200.0 || mem.recent_enemy_tanks >= 2 || mem.peak_enemy_air_seen >= 3 || my_tanks < 7;
+    if bc.factories < 2 && want_fac2_first && (mem.saving_second_factory || obs.economy.credits >= 2200.0) {
+        return cost_of(BuildingKind::Factory);
+    }
+    if bc.helipads < 2 && mem.peak_enemy_air_seen < 3 && (obs.economy.credits >= 1850.0 || (bc.factories >= 2 && my_tanks >= 6 && obs.economy.credits >= 1350.0)) {
         return cost_of(BuildingKind::Helipad);
     }
-    if bc.factories < 2 && (mem.saving_second_factory || obs.economy.credits >= 2250.0) {
+    if bc.factories < 2 && (mem.saving_second_factory || obs.economy.credits >= 2200.0) {
         return cost_of(BuildingKind::Factory);
     }
     if obs.economy.credits >= 2400.0 && bc.barracks < 2 {
@@ -259,6 +265,67 @@ fn update_airlift_mission(
     };
 }
 
+/// Selects the best AA-safe Engineer, armor, air, or production target for a `Skybaron` Gunship.
+#[allow(clippy::too_many_arguments)]
+fn pick_skybaron_strike_target(
+    obs: &BotObservation<'_>,
+    mem: &TacticalMemory,
+    heli: &ObservedUnit,
+    attacking_tanks: &[ObservedUnit],
+    ready_gunships: usize,
+    outnumbered_air: bool,
+    heavy_enemy_aa: bool,
+) -> Option<(u32, f32, f32, f32, u32, bool)> {
+    let best_unit = obs.enemy_units.iter().filter(|e| {
+        let e_aa = count_enemy_aa_at(obs, mem, e.x, e.z, 33.5);
+        let e_helis = count_enemy_helis_at(obs, e.x, e.z, 34.5);
+        match e.kind {
+            UnitKind::Helicopter => {
+                if heli.rocket_count == 0 { return false; }
+                let over_our_aa = obs.my_units.iter().chain(obs.ally_units.iter())
+                    .filter(|u| u.kind == UnitKind::Infantry && !u.is_docked() && dist_sq(u.x, u.z, e.x, e.z) < 30.5 * 30.5).count() >= 1;
+                e_aa == 0 && (over_our_aa || ready_gunships + 1 >= e_helis)
+            }
+            UnitKind::Engineer => e_aa == 0 && (!outnumbered_air || e_helis <= 1),
+            UnitKind::Tank => e_aa <= usize::from(!attacking_tanks.is_empty() && ready_gunships >= 2) && (!outnumbered_air || e_helis <= 1),
+            UnitKind::Infantry => {
+                !e.is_fortified() && !e.is_fortifying() && e.is_moving() && e_aa == 0 && e_helis == 0
+                    && !obs.enemy_units.iter().any(|o| o.id != e.id && o.kind == UnitKind::Infantry && dist_sq(o.x, o.z, e.x, e.z) < 26.0 * 26.0)
+            }
+        }
+    }).min_by(|a, b| {
+        let sc = |e: &ObservedUnit| {
+            let aa_near = (count_enemy_aa_at(obs, mem, e.x, e.z, 34.0) + count_enemy_helis_at(obs, e.x, e.z, 34.5)) as f32;
+            let kind_bias = match e.kind {
+                UnitKind::Engineer => -46.0,
+                UnitKind::Helicopter => -34.0,
+                UnitKind::Tank => -22.0,
+                UnitKind::Infantry => 16.0,
+            };
+            dist_sq(heli.x, heli.z, e.x, e.z).sqrt() * 0.55 + (e.hp / e.max_hp.max(1.0)) * 20.0 + aa_near * 40.0 + kind_bias
+        };
+        sc(a).total_cmp(&sc(b))
+    });
+
+    best_unit.map(|t| {
+        let st = if matches!(t.kind, UnitKind::Infantry | UnitKind::Engineer) || heli.rocket_count == 0 { 22.4 } else { 28.0 };
+        (t.id, t.x, t.z, st, 22u32, t.kind == UnitKind::Helicopter)
+    }).or_else(|| {
+        obs.enemy_buildings.iter().filter(|b| {
+            b.kind.is_production()
+                && count_enemy_aa_at(obs, mem, b.x, b.z, 34.0) == 0
+                && (!outnumbered_air || count_enemy_helis_at(obs, b.x, b.z, 36.0) == 0)
+                && (b.kind == BuildingKind::Helipad || !heavy_enemy_aa || ready_gunships >= 2 || !attacking_tanks.is_empty())
+        })
+        .min_by(|a, b| {
+            let pad_bonus = |k: BuildingKind| if k == BuildingKind::Helipad { -32.0 } else { 0.0 };
+            let sc = |eb: &ObservedBuilding| dist_sq(heli.x, heli.z, eb.x, eb.z).sqrt() * 0.6 + (eb.hp / eb.max_hp.max(1.0)) * 30.0 + pad_bonus(eb.kind);
+            sc(a).total_cmp(&sc(b))
+        })
+        .map(|b| (b.id, b.x, b.z, if heli.rocket_count > 0 { 28.0 } else { 22.4 }, 28u32, false))
+    })
+}
+
 /// Coordinates Gunship pack strikes, air-cavalry Derrick drops, and `39t` AWACS spotting for `Skybaron`.
 pub fn micro_skybaron_helis(obs: &BotObservation<'_>, mem: &mut TacticalMemory, out_cmds: &mut Vec<PrioritizedCmd>) {
     for pad in &obs.my_buildings {
@@ -287,53 +354,21 @@ pub fn micro_skybaron_helis(obs: &BotObservation<'_>, mem: &mut TacticalMemory, 
     let attacking_tanks: Vec<ObservedUnit> = obs.my_units.iter().copied().filter(|u| u.kind == UnitKind::Tank && mem.is_attacker(u.id))
         .chain(obs.ally_units.iter().copied().filter(|a| a.kind == UnitKind::Tank && dist_sq(a.x, a.z, home_x, home_z) > 60.0 * 60.0))
         .collect();
-    let staging_tanks: Vec<ObservedUnit> = obs.my_units.iter().copied().filter(|u| u.kind == UnitKind::Tank && !u.is_docked()).collect();
     let ready_gunships = helis.iter().filter(|h| !busy_helis.contains(&h.id) && !mem.reloading_helis.contains(&h.id) && h.rocket_count >= 2 && h.hp >= h.max_hp * 0.55).count();
-    let heavy_enemy_aa = mem.recent_enemy_inf >= 7 || obs.tick >= 4400;
+    let vis_enemy_helis = obs.enemy_units.iter().filter(|e| e.kind == UnitKind::Helicopter && e.rocket_count > 0).count();
+    let outnumbered_air = mem.peak_enemy_air_seen >= 3 || (vis_enemy_helis >= ready_gunships.max(1) && !(vis_enemy_helis == 1 && ready_gunships >= 2));
+    let heavy_enemy_aa = mem.recent_enemy_inf >= 7 || obs.tick >= 4400 || outnumbered_air;
 
     for heli in &helis {
         if busy_helis.contains(&heli.id) { continue; }
-        let close_aa_cnt = obs.enemy_units.iter().filter(|e| {
-            (e.kind == UnitKind::Infantry && (e.is_fortified() || (!e.is_moving() && !e.is_fortifying())) && dist_sq(e.x, e.z, heli.x, heli.z) < 32.4 * 32.4)
-                || (e.kind == UnitKind::Helicopter && e.rocket_count > 0 && dist_sq(e.x, e.z, heli.x, heli.z) < 30.8 * 30.8)
-        }).count() + mem.contested_civ_buildings.keys().filter(|&&cid| {
-            obs.civilian_buildings.iter().any(|c| c.id == cid && dist_sq(c.x, c.z, heli.x, heli.z) < (32.4 + civ_extra_r(c)).powi(2))
-        }).count();
+        let close_aa_cnt = count_enemy_aa_at(obs, mem, heli.x, heli.z, 33.2)
+            + if outnumbered_air { count_enemy_helis_at(obs, heli.x, heli.z, 34.5) } else { count_enemy_helis_at(obs, heli.x, heli.z, 30.8) };
 
         if try_reload_or_dock_heli(obs, mem, heli, &friendly_pads, close_aa_cnt, out_cmds) { continue; }
 
         let aa_danger = close_aa_cnt >= 1;
-        let best_unit = obs.enemy_units.iter().filter(|e| {
-            !(e.kind == UnitKind::Helicopter && heli.rocket_count == 0)
-                && (matches!(e.kind, UnitKind::Helicopter | UnitKind::Tank | UnitKind::Engineer)
-                    || (e.kind == UnitKind::Infantry && (e.is_moving() || e.is_fortifying()))
-                    || dist_sq(e.x, e.z, home_x, home_z) < 54.0 * 54.0)
-        }).min_by(|a, b| {
-            let sc = |e: &ObservedUnit| {
-                let aa_near = count_enemy_aa_at(obs, mem, e.x, e.z, 32.5) as f32;
-                let kind_bias = match e.kind {
-                    UnitKind::Helicopter => -38.0,
-                    UnitKind::Engineer => -24.0,
-                    UnitKind::Tank => -18.0,
-                    UnitKind::Infantry => 14.0,
-                };
-                dist_sq(heli.x, heli.z, e.x, e.z).sqrt() * 0.55 + (e.hp / e.max_hp.max(1.0)) * 20.0 + aa_near * 34.0 + kind_bias
-            };
-            sc(a).total_cmp(&sc(b))
-        });
-
-        if let Some((tid, tx, tz, standoff, cd)) = best_unit.map(|t| {
-            let st = if matches!(t.kind, UnitKind::Infantry | UnitKind::Engineer) || heli.rocket_count == 0 { 21.8 } else { 27.6 };
-            (t.id, t.x, t.z, st, 22u32)
-        }).or_else(|| {
-            obs.enemy_buildings.iter().filter(|b| b.kind.is_production() && (!heavy_enemy_aa || ready_gunships >= 3 || !attacking_tanks.is_empty()))
-                .min_by(|a, b| {
-                    let sc = |eb: &ObservedBuilding| dist_sq(heli.x, heli.z, eb.x, eb.z).sqrt() * 0.6 + (eb.hp / eb.max_hp.max(1.0)) * 30.0 + count_enemy_aa_at(obs, mem, eb.x, eb.z, 32.5) as f32 * 28.0;
-                    sc(a).total_cmp(&sc(b))
-                })
-                .map(|b| (b.id, b.x, b.z, if heli.rocket_count > 0 { 27.6 } else { 21.8 }, 28u32))
-        }) {
-            if best_unit.is_some_and(|t| t.kind == UnitKind::Helicopter) && heli.rocket_count > 0 && close_aa_cnt == 0 {
+        if let Some((tid, tx, tz, standoff, cd, is_air_tgt)) = pick_skybaron_strike_target(obs, mem, heli, &attacking_tanks, ready_gunships, outnumbered_air, heavy_enemy_aa) {
+            if is_air_tgt && heli.rocket_count > 0 && close_aa_cnt == 0 {
                 if mem.needs_attack_order(heli, tid, obs.tick, 20) {
                     out_cmds.push(PrioritizedCmd::attack(CommandPriority::TacticalMicro, obs.player_id, vec![heli.id], tid, tx, tz));
                 }
@@ -341,10 +376,10 @@ pub fn micro_skybaron_helis(obs: &BotObservation<'_>, mem: &mut TacticalMemory, 
             }
             let (hx, hz) = pick_safe_heli_hover(obs, mem, heli, tx, tz, standoff, home_x, home_z, &claimed_hover_pts);
             let (mx, mz) = ((heli.x + hx) * 0.5, (heli.z + hz) * 0.5);
-            let aa_hover = count_enemy_aa_at(obs, mem, hx, hz, 32.6);
-            let path_aa = dist_sq(heli.x, heli.z, hx, hz) > 14.0 * 14.0 && count_enemy_aa_at(obs, mem, mx, mz, 29.5) >= 1;
+            let aa_hover = count_enemy_aa_at(obs, mem, hx, hz, 33.4) + if outnumbered_air { count_enemy_helis_at(obs, hx, hz, 34.5) } else { 0 };
+            let path_aa = dist_sq(heli.x, heli.z, hx, hz) > 14.0 * 14.0 && (count_enemy_aa_at(obs, mem, mx, mz, 31.0) >= 1 || (outnumbered_air && count_enemy_helis_at(obs, mx, mz, 33.5) >= 1));
             if aa_hover >= 1 || path_aa {
-                let (ax, az) = pick_safe_heli_hover(obs, mem, heli, tx, tz, 36.4, home_x, home_z, &claimed_hover_pts);
+                let (ax, az) = pick_safe_heli_hover(obs, mem, heli, tx, tz, 37.2, home_x, home_z, &claimed_hover_pts);
                 claimed_hover_pts.push((ax, az));
                 let prio = if aa_danger { CommandPriority::CriticalSurvival } else { CommandPriority::TacticalMicro };
                 mem.push_move(obs, out_cmds, prio, heli, ax, az, 16, 2.5);
@@ -364,29 +399,42 @@ pub fn micro_skybaron_helis(obs: &BotObservation<'_>, mem: &mut TacticalMemory, 
         }
 
         let raid_derrick = obs.oil_derricks.iter()
-            .filter(|d| d.team != obs.team_id && dist_sq(d.x, d.z, opp_x, opp_z) > 44.0 * 44.0 && count_enemy_aa_at(obs, mem, d.x, d.z, 33.5) == 0)
+            .filter(|d| {
+                d.team != obs.team_id
+                    && count_enemy_aa_at(obs, mem, d.x, d.z, 34.5) == 0
+                    && count_enemy_helis_at(obs, d.x, d.z, 36.0) == 0
+                    && (dist_sq(d.x, d.z, opp_x, opp_z) > 40.0 * 40.0 || obs.enemy_units.iter().any(|e| e.kind == UnitKind::Engineer && dist_sq(e.x, e.z, d.x, d.z) < 18.0 * 18.0))
+            })
             .min_by(|a, b| {
                 let sc = |d: &ObservedBuilding| {
+                    let eng_here = if obs.enemy_units.iter().any(|e| e.kind == UnitKind::Engineer && dist_sq(e.x, e.z, d.x, d.z) < 20.0 * 20.0) { -60.0 } else { 0.0 };
                     let enemy_half = if dist_sq(d.x, d.z, opp_x, opp_z) <= dist_sq(d.x, d.z, home_x, home_z) * 1.15 { -45.0 } else { 0.0 };
-                    dist_sq(heli.x, heli.z, d.x, d.z).sqrt() * 0.65 + enemy_half - if d.team != NEUTRAL_ID { 45.0 } else { 0.0 }
+                    dist_sq(heli.x, heli.z, d.x, d.z).sqrt() * 0.65 + enemy_half + eng_here - if d.team != NEUTRAL_ID { 45.0 } else { 0.0 }
                 };
                 sc(a).total_cmp(&sc(b))
             });
-        let (sx, sz) = if !attacking_tanks.is_empty() {
+        let (sx, sz) = if let Some(d) = raid_derrick {
+            pick_safe_heli_hover(obs, mem, heli, d.x, d.z, 22.5, home_x, home_z, &claimed_hover_pts)
+        } else if !attacking_tanks.is_empty() && !outnumbered_air {
             let ids: Vec<u32> = attacking_tanks.iter().map(|t| t.id).collect();
             let (ox, oz) = pick_exploration_target(obs, home_x, home_z, &mem.remembered_enemy_buildings, mem.scout_phase, true);
             let (tcx, tcz) = vanguard_tank_centroid(&attacking_tanks, &ids, ox, oz, home_x, home_z);
             let (awx, awz) = step_clamped(obs, tcx, tcz, ox - tcx, oz - tcz, 1.0, 12.5, 8.0);
             pick_safe_heli_hover(obs, mem, heli, awx, awz, 8.0, home_x, home_z, &claimed_hover_pts)
-        } else if let Some(d) = raid_derrick.filter(|_| ready_gunships >= 2 || !heavy_enemy_aa) {
-            pick_safe_heli_hover(obs, mem, heli, d.x, d.z, 22.5, home_x, home_z, &claimed_hover_pts)
-        } else if heavy_enemy_aa && !staging_tanks.is_empty() && ready_gunships < 3 {
-            let ids: Vec<u32> = staging_tanks.iter().map(|t| t.id).collect();
-            let (tcx, tcz) = vanguard_tank_centroid(&staging_tanks, &ids, opp_x, opp_z, home_x, home_z);
-            pick_safe_heli_hover(obs, mem, heli, tcx, tcz, 10.0, home_x, home_z, &claimed_hover_pts)
         } else {
-            let sgn = if (obs.player_id + (heli.id as u8)).is_multiple_of(2) { 1.0 } else { -1.0 };
-            flank_waypoint(obs, home_x, home_z, opp_x, opp_z, sgn, 0.64, 72.0)
+            let ho_d = dist_sq(home_x, home_z, opp_x, opp_z).sqrt().max(1.0);
+            let mut threat_lat = 0.0_f32;
+            for e in obs.enemy_units.iter().filter(|e| matches!(e.kind, UnitKind::Helicopter | UnitKind::Infantry)) {
+                threat_lat += ((e.x - home_x) * (opp_z - home_z) - (e.z - home_z) * (opp_x - home_x)) / ho_d;
+            }
+            let sgn = if threat_lat.abs() > 18.0 { -threat_lat.signum() }
+                else if (obs.player_id + (heli.id as u8)).is_multiple_of(2) { 1.0 } else { -1.0 };
+            let (wx, wz) = flank_waypoint(obs, home_x, home_z, opp_x, opp_z, sgn, 0.88, (ho_d * 0.62).clamp(64.0, 148.0));
+            if dist_sq(heli.x, heli.z, wx, wz) < 22.0 * 22.0 {
+                flank_waypoint(obs, home_x, home_z, opp_x, opp_z, sgn, 0.42, (ho_d * 0.84).clamp(78.0, 176.0))
+            } else {
+                (wx, wz)
+            }
         };
         claimed_hover_pts.push((sx, sz));
         mem.push_move(obs, out_cmds, CommandPriority::ArmyMovement, heli, sx, sz, 28, 4.0);

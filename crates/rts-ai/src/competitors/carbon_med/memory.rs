@@ -338,11 +338,12 @@ impl TacticalMemory {
         let (distinct_inf, vis_tanks_eff) = (self.seen_enemy_inf_ticks.len(), vis_tanks + live_volley_cannons);
         (self.recent_enemy_inf, self.recent_enemy_tanks, self.recent_enemy_helis) = (self.recent_enemy_inf.max(vis_inf + unseen_mid_inf).max(distinct_inf), self.recent_enemy_tanks.max(vis_tanks_eff), self.recent_enemy_helis.max(vis_helis));
 
+        let own_tanks_now = obs.my_units.iter().filter(|u| u.kind == UnitKind::Tank).count();
         let has_t2 = has_complete_t2(obs);
         let rush_t2_done = if self.playbook == Playbook::Skybaron {
-            obs.my_buildings.iter().any(|b| b.kind == BuildingKind::Factory && b.is_complete()) || obs.tick >= 4600
+            (obs.my_buildings.iter().any(|b| b.kind == BuildingKind::Factory && b.is_complete()) && own_tanks_now >= 2) || obs.tick >= 5200
         } else {
-            has_t2
+            (has_t2 && (own_tanks_now >= 2 || close_rushers == 0)) || obs.tick >= 5200
         };
         if !rush_t2_done { self.peak_pre_t2_enemy_inf = self.peak_pre_t2_enemy_inf.max(vis_inf + unseen_mid_inf).max(distinct_inf); }
         if self.seen_enemy_t2_bldg {
@@ -357,7 +358,7 @@ impl TacticalMemory {
             if (real_mass && (crossed_mid_inf >= 4 * tm + 1 || close_rushers >= 3 * tm)) || close_rushers >= 3 * tm + 1 {
                 self.last_rush_advance_tick = Some(obs.tick);
                 (self.enemy_rush_advancing, self.enemy_rush_detected, self.blunted_enemy_rush) = (true, true, true);
-            } else if self.last_rush_advance_tick.is_none_or(|t| obs.tick.saturating_sub(t) > 200) {
+            } else if self.last_rush_advance_tick.is_none_or(|t| obs.tick.saturating_sub(t) > 220) {
                 self.enemy_rush_advancing = false;
             }
             if distinct_inf >= 9 * tm || early_mass || early_probe { (self.enemy_rush_detected, self.blunted_enemy_rush) = (true, true); }
@@ -487,7 +488,8 @@ impl TacticalMemory {
         } else {
             (keep_active || team_tanks_now >= est_front_et + 2, keep_active || (!air_threat && team_tanks_now >= est_front_et + 3 && (self.committed_attackers.is_empty() || own_tanks.len() >= 9)) || (!self.committed_attackers.is_empty() && own_tanks.len() >= 10) || own_tanks.len() >= 10, if air_threat { 10 } else { 7 }, 720, 32.0_f32)
         };
-        let allow_raid = self.playbook != Playbook::Foreclose && has_t2 && self.recent_enemy_helis <= 2 && (!air_threat || own_tanks.len() >= min_raid_tanks) && wave_allows && (da == 0 || team_tanks_now >= 9)
+        let heavy_enemy_air = self.peak_enemy_air_seen >= 2 || (air_threat && self.recent_enemy_helis >= 2);
+        let allow_raid = self.playbook != Playbook::Foreclose && has_t2 && !heavy_enemy_air && self.recent_enemy_helis <= 1 && (!air_threat || own_tanks.len() >= min_raid_tanks) && wave_allows && (da == 0 || team_tanks_now >= 9)
             && calm_front && obs.tick >= self.regroup_until_tick && obs.tick >= self.staging_pullback_until && obs.tick >= self.base_attack_until
             && own_tanks.len() >= min_raid_tanks && own_engs >= 2 && (da == 0 || slot == 1 || !obs.ally_units.iter().any(|a| a.kind == UnitKind::Engineer));
         if !allow_raid { self.raid_derrick_id = None; self.raid_tank_ids.clear(); return; }
@@ -612,9 +614,10 @@ impl TacticalMemory {
         } else {
             (owned_d >= 4 && obs.economy.credits >= 850.0) || (owned_d >= 3 && my_tanks >= 7 && fac_double_q && obs.economy.credits >= 850.0)
         });
-        let foreclose_latch = self.playbook == Playbook::Foreclose && my_tanks >= 4
-            && ((fac_busy && owned_d >= 3 && obs.economy.credits >= 880.0) || (self.saving_second_factory && obs.economy.credits >= 480.0) || obs.economy.credits >= 1480.0);
-        let surplus = high_supply_bank || derrick_boom || (fac_busy && obs.economy.credits >= 1950.0) || (fac_double_q && obs.economy.credits >= 1550.0) || obs.economy.credits >= 2350.0 || foreclose_latch;
+        let plan_fac2_latch = self.playbook != Playbook::Ledger && my_tanks >= 4
+            && ((fac_busy && owned_d >= 3 && (obs.economy.credits >= 520.0 || my_tanks >= 6)) || (self.saving_second_factory && my_tanks >= 4) || obs.economy.credits >= 1350.0);
+        let keep_ledger_latch = self.saving_second_factory && my_tanks >= 5 && owned_d >= 3;
+        let surplus = high_supply_bank || derrick_boom || keep_ledger_latch || (fac_busy && obs.economy.credits >= 1950.0) || (fac_double_q && obs.economy.credits >= 1550.0) || obs.economy.credits >= 2350.0 || plan_fac2_latch;
         self.saving_second_factory = own_facs == 1 && own_complete_facs == 1 && !base_sieged && !air_unanswered && my_tanks >= 4 && surplus && {
             let eng_pos = obs.my_units.iter().find(|u| u.kind == UnitKind::Engineer).map(|u| (u.x, u.z));
             find_build_site_with_fallback(obs, BuildingKind::Factory, hx, hz, eng_pos, obs.player_id, self.build_retry_count, &self.failed_build_sites).is_some()

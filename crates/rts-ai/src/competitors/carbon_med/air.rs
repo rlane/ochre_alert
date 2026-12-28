@@ -109,10 +109,21 @@ pub fn micro_helicopters(obs: &BotObservation<'_>, mem: &mut TacticalMemory, out
     }
 }
 
-/// Counts stationary/fortified enemy Infantry and suspected garrisoned bunkers threatening `(x, z)`.
+/// Counts enemy AA threats (stationary/fortified/fortifying Infantry, Infantry pairs, and suspected bunkers) near `(x, z)`.
 pub(super) fn count_enemy_aa_at(obs: &BotObservation<'_>, mem: &TacticalMemory, x: f32, z: f32, radius: f32) -> usize {
-    obs.enemy_units.iter().filter(|e| e.kind == UnitKind::Infantry && !e.is_garrisoned() && (e.is_fortified() || (!e.is_moving() && !e.is_fortifying())) && dist_sq(x, z, e.x, e.z) < radius * radius).count()
+    let (mut ready_aa, mut mobile_inf) = (0usize, 0usize);
+    for e in &obs.enemy_units {
+        if e.kind == UnitKind::Infantry && !e.is_garrisoned() && dist_sq(x, z, e.x, e.z) < radius * radius {
+            if e.is_fortified() || e.is_fortifying() || !e.is_moving() { ready_aa += 1; } else { mobile_inf += 1; }
+        }
+    }
+    ready_aa + (mobile_inf / 2)
         + mem.contested_civ_buildings.keys().filter(|&&cid| obs.civilian_buildings.iter().any(|c| c.id == cid && dist_sq(x, z, c.x, c.z) < (radius + civ_extra_r(c)).powi(2))).count()
+}
+
+/// Counts armed enemy Helicopters within `radius` of `(x, z)`.
+pub(super) fn count_enemy_helis_at(obs: &BotObservation<'_>, x: f32, z: f32, radius: f32) -> usize {
+    obs.enemy_units.iter().filter(|e| e.kind == UnitKind::Helicopter && e.rocket_count > 0 && dist_sq(x, z, e.x, e.z) < radius * radius).count()
 }
 
 /// Scores a 16-angle ring around `(tx, tz)` to find the safest Helicopter hover point.
@@ -127,11 +138,11 @@ pub(super) fn pick_safe_heli_hover(obs: &BotObservation<'_>, mem: &TacticalMemor
         for e in &obs.enemy_units {
             if e.kind == UnitKind::Infantry && !e.is_garrisoned() {
                 let de = dist_sq(cx, cz, e.x, e.z).sqrt();
-                if e.is_fortified() && de < 33.2 { score -= (33.5 - de) * 46.0; }
-                else if !e.is_moving() && !e.is_fortifying() && de < 32.5 { score -= (32.8 - de) * 32.0; }
-                else if (e.is_moving() || e.is_fortifying()) && de < 15.0 { score -= (15.5 - de) * 8.0; }
-            } else if e.kind == UnitKind::Helicopter && e.rocket_count > 0 && dist_sq(cx, cz, e.x, e.z) < 30.8 * 30.8 {
-                score -= (31.2 - dist_sq(cx, cz, e.x, e.z).sqrt()) * 30.0;
+                if (e.is_fortified() || e.is_fortifying()) && de < 33.8 { score -= (34.1 - de) * 48.0; }
+                else if !e.is_moving() && de < 32.8 { score -= (33.1 - de) * 34.0; }
+                else if e.is_moving() && de < 28.5 { score -= (28.8 - de) * 14.0; }
+            } else if e.kind == UnitKind::Helicopter && e.rocket_count > 0 && dist_sq(cx, cz, e.x, e.z) < 34.6 * 34.6 {
+                score -= (35.0 - dist_sq(cx, cz, e.x, e.z).sqrt()) * 38.0;
             }
         }
         for &cid in mem.contested_civ_buildings.keys() {

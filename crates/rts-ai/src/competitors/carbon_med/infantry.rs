@@ -300,8 +300,8 @@ fn micro_line_infantry_unit(obs: &BotObservation<'_>, mem: &TacticalMemory, inf:
                 return;
             }
         }
-        let bldg_outranged = obs.my_buildings.iter().any(|b| b.kind.is_production() && (b.hp < b.max_hp * 0.93 || obs.enemy_units.iter().any(|e| !e.is_moving() && dist_sq(e.x, e.z, b.x, b.z) <= 29.5 * 29.5)));
-        let out_of_range_siege = bldg_outranged && !inf.is_fortifying() && !has_weapon_target && !obs.enemy_units.iter().any(|e| e.is_moving() && dist_sq(inf.x, inf.z, e.x, e.z) <= 30.0 * 30.0);
+        let bldg_outranged = obs.my_buildings.iter().any(|b| b.kind.is_production() && (b.hp < b.max_hp * 0.96 || obs.enemy_units.iter().any(|e| !e.is_moving() && dist_sq(e.x, e.z, b.x, b.z) <= 36.5 * 36.5)));
+        let out_of_range_siege = bldg_outranged && !inf.is_fortifying() && !has_weapon_target && !obs.enemy_units.iter().any(|e| e.is_moving() && dist_sq(inf.x, inf.z, e.x, e.z) <= 22.0 * 22.0);
         let close_base = obs.enemy_units.iter().any(|e| obs.my_buildings.iter().any(|b| b.kind.is_production() && dist_sq(e.x, e.z, b.x, b.z) < 28.0 * 28.0));
         let derrick_raided = !rush_defense_mode && obs.enemy_units.iter().any(|e| obs.oil_derricks.iter().any(|d| (d.team == obs.team_id || d.team == NEUTRAL_ID) && dist_sq(d.x, d.z, home_x, home_z) <= 105.0 * 105.0 && dist_sq(e.x, e.z, d.x, d.z) <= 29.0 * 29.0));
         let should_unfortify = blocking_build || out_of_range_siege || (derrick_raided && !has_weapon_target && !inf.is_fortifying())
@@ -326,13 +326,15 @@ fn micro_line_infantry_unit(obs: &BotObservation<'_>, mem: &TacticalMemory, inf:
     let rifles_on_us = obs.enemy_units.iter().any(|e| e.kind == UnitKind::Infantry && dist_sq(inf.x, inf.z, e.x, e.z) < 16.5 * 16.5);
     let heavy_close_rifles = inf.hp < inf.max_hp * 0.72 && obs.enemy_units.iter().filter(|e| e.kind == UnitKind::Infantry && dist_sq(inf.x, inf.z, e.x, e.z) < 15.0 * 15.0).count() >= 2;
     let tank_closing = (!rifles_on_us && nearest_tank_d2.is_some_and(|d2| d2 <= 30.5 * 30.5)) || (!heavy_close_rifles && screen_fortify_1v1);
-    let heli_closing = !rifles_on_us && obs.enemy_units.iter().any(|e| e.kind == UnitKind::Helicopter && dist_sq(inf.x, inf.z, e.x, e.z) <= 30.4 * 30.4);
-    let brace = !is_attacker && d_home2 < 56.0 * 56.0 && not_rear_build && !rifles_on_us && nearest_enemy_d2.is_some_and(|d2| (18.2 * 18.2..=40.0 * 40.0).contains(&d2));
-    let rush_wall = !is_attacker && rush_defense_mode && !rifles_on_us && not_rear_build && (9.2 * 9.2..=18.8 * 18.8).contains(&d_home2) && !inf.is_moving();
-    let ring_hold = !is_attacker && !has_complete_t2(obs) && mem.enemy_rush_detected && !base_under_threat && not_rear_build && d_home2 > 8.5 * 8.5 && d_home2 < 30.0 * 30.0 && !inf.is_moving();
+    let heli_closing = !rifles_on_us && obs.enemy_units.iter().any(|e| e.kind == UnitKind::Helicopter && dist_sq(inf.x, inf.z, e.x, e.z) <= 30.6 * 30.6);
+    let near_friendly_tank = obs.my_units.iter().chain(obs.ally_units.iter()).any(|t| t.kind == UnitKind::Tank && !t.is_docked() && dist_sq(inf.x, inf.z, t.x, t.z) < 26.0 * 26.0);
+    let bldg_under_siege = obs.my_buildings.iter().any(|b| b.kind.is_production() && (b.hp < b.max_hp * 0.96 || obs.enemy_units.iter().any(|e| e.kind == UnitKind::Infantry && dist_sq(e.x, e.z, b.x, b.z) <= 36.5 * 36.5)));
+    let has_heavy_threat = nearest_tank_d2.is_some_and(|d2| d2 <= 54.0 * 54.0) || !mem.recent_shell_shooters.is_empty() || mem.enemy_has_active_air(obs.tick);
+    let brace = !is_attacker && (has_heavy_threat || (near_friendly_tank && !bldg_under_siege)) && d_home2 < 56.0 * 56.0 && not_rear_build && !rifles_on_us && nearest_enemy_d2.is_some_and(|d2| (18.2 * 18.2..=38.0 * 38.0).contains(&d2));
+    let rush_wall = !is_attacker && near_friendly_tank && !bldg_under_siege && rush_defense_mode && !rifles_on_us && not_rear_build && (9.2 * 9.2..=18.8 * 18.8).contains(&d_home2) && !inf.is_moving();
     let quick_aa = heli_closing && obs.civilian_buildings.iter().any(|c| garrison_candidates.get(&c.id).copied().unwrap_or(0) > 0 && dist_sq(inf.x, inf.z, c.x, c.z) <= 6.5 * 6.5);
 
-    if !quick_aa && (tank_closing || heli_closing || rush_wall || ((brace || ring_hold) && *fortified_count < max_fortified)) && mem.needs_fortify_order(inf, true, obs.tick) {
+    if !quick_aa && (tank_closing || heli_closing || rush_wall || (brace && *fortified_count < max_fortified)) && mem.needs_fortify_order(inf, true, obs.tick) {
         fortify_on.push(inf.id); *fortified_count += 1; return;
     }
     let garr_r = if quick_aa { 6.5 } else if is_attacker { 22.0 } else { 42.0 };
@@ -344,7 +346,7 @@ fn micro_line_infantry_unit(obs: &BotObservation<'_>, mem: &TacticalMemory, inf:
             }
         }
     }
-    if let Some(ht) = obs.enemy_units.iter().filter(|e| e.kind == UnitKind::Helicopter && (30.4 * 30.4..=44.0 * 44.0).contains(&dist_sq(inf.x, inf.z, e.x, e.z))).min_by(|a, b| dist_sq(inf.x, inf.z, a.x, a.z).total_cmp(&dist_sq(inf.x, inf.z, b.x, b.z))) {
+    if let Some(ht) = obs.enemy_units.iter().filter(|e| e.kind == UnitKind::Helicopter && (30.6 * 30.6..=44.0 * 44.0).contains(&dist_sq(inf.x, inf.z, e.x, e.z))).min_by(|a, b| dist_sq(inf.x, inf.z, a.x, a.z).total_cmp(&dist_sq(inf.x, inf.z, b.x, b.z))) {
         let (rx, rz) = step_clamped(obs, inf.x, inf.z, ht.x - inf.x, ht.z - inf.z, 1.0, (dist_sq(ht.x, ht.z, inf.x, inf.z).sqrt().max(1.0) - 26.0).max(3.0), 6.0);
         let (ax, az) = obs.find_nearest_fair_passable(UnitKind::Infantry, rx, rz, 6);
         mem.push_move(obs, out_cmds, CommandPriority::TacticalMicro, inf, ax, az, 18, 2.4); return;
@@ -364,21 +366,27 @@ fn micro_line_infantry_unit(obs: &BotObservation<'_>, mem: &TacticalMemory, inf:
         return;
     }
 
-    if is_attacker {
+    let active_def_rifle = !is_attacker && (base_under_threat || rush_defense_mode || bldg_under_siege);
+    if is_attacker || active_def_rifle {
         let armor_zone = nearest_tank_d2.is_some_and(|d2| d2 < 48.5 * 48.5) || !mem.recent_shell_shooters.is_empty();
+        let chase_r = if active_def_rifle && !near_friendly_tank { 28.0_f32 } else { 21.5 };
         if let Some(fi) = obs.enemy_units.iter().filter(|e| {
             let d2 = dist_sq(inf.x, inf.z, e.x, e.z);
-            e.kind == UnitKind::Infantry && !e.is_garrisoned() && (d2 <= 16.0 * 16.0 || (!armor_zone && !e.is_fortified() && d2 < 20.5 * 20.5))
-        }).min_by(|a, b| (a.hp * 0.35 + dist_sq(inf.x, inf.z, a.x, a.z).sqrt() - if !a.is_fortified() { 4.0 } else { 0.0 }).total_cmp(&(b.hp * 0.35 + dist_sq(inf.x, inf.z, b.x, b.z).sqrt() - if !b.is_fortified() { 4.0 } else { 0.0 }))) {
-            if mem.needs_attack_order(inf, fi.id, obs.tick, 24) { inf_attack_batches.entry(fi.id).or_default().push(inf.id); }
+            let sieging_bldg = active_def_rifle && !near_friendly_tank && obs.my_buildings.iter().any(|b| b.kind.is_production() && dist_sq(e.x, e.z, b.x, b.z) <= 36.5 * 36.5);
+            e.kind == UnitKind::Infantry && !e.is_garrisoned() && (d2 <= 16.0 * 16.0 || (!armor_zone && (!e.is_fortified() || sieging_bldg) && d2 < chase_r * chase_r))
+        }).min_by(|a, b| {
+            let sc = |e: &ObservedUnit| e.hp * 0.35 + dist_sq(inf.x, inf.z, e.x, e.z).sqrt() - if e.is_fortifying() { 11.0 } else if !e.is_fortified() { 5.0 } else { 0.0 };
+            sc(a).total_cmp(&sc(b))
+        }) {
+            if mem.needs_attack_order(inf, fi.id, obs.tick, 22) { inf_attack_batches.entry(fi.id).or_default().push(inf.id); }
             return;
         }
-        if nearest_enemy_d2.is_none_or(|d2| d2 > 17.5 * 17.5) {
-            if let Some(eb) = obs.enemy_buildings.iter().filter(|b| b.kind.is_production() && dist_sq(inf.x, inf.z, b.x, b.z) < 46.0 * 46.0 && !obs.my_units.iter().chain(obs.ally_units.iter()).any(|a| a.kind == UnitKind::Tank && dist_sq(a.x, a.z, b.x, b.z) < 47.5 * 47.5)).min_by(|a, b| dist_sq(inf.x, inf.z, a.x, a.z).total_cmp(&dist_sq(inf.x, inf.z, b.x, b.z))) {
-                if dist_sq(inf.x, inf.z, eb.x, eb.z) <= 29.5 * 29.5 && not_rear_build && mem.needs_fortify_order(inf, true, obs.tick) { fortify_on.push(inf.id); *fortified_count += 1; }
-                else if mem.needs_attack_order(inf, eb.id, obs.tick, 40) { inf_attack_batches.entry(eb.id).or_default().push(inf.id); }
-                return;
-            }
+    }
+    if is_attacker && nearest_enemy_d2.is_none_or(|d2| d2 > 17.5 * 17.5) {
+        if let Some(eb) = obs.enemy_buildings.iter().filter(|b| b.kind.is_production() && dist_sq(inf.x, inf.z, b.x, b.z) < 46.0 * 46.0 && !obs.my_units.iter().chain(obs.ally_units.iter()).any(|a| a.kind == UnitKind::Tank && dist_sq(a.x, a.z, b.x, b.z) < 47.5 * 47.5)).min_by(|a, b| dist_sq(inf.x, inf.z, a.x, a.z).total_cmp(&dist_sq(inf.x, inf.z, b.x, b.z))) {
+            if dist_sq(inf.x, inf.z, eb.x, eb.z) <= 29.5 * 29.5 && not_rear_build && mem.needs_fortify_order(inf, true, obs.tick) { fortify_on.push(inf.id); *fortified_count += 1; }
+            else if mem.needs_attack_order(inf, eb.id, obs.tick, 40) { inf_attack_batches.entry(eb.id).or_default().push(inf.id); }
+            return;
         }
     }
     if is_attacker { attack_group.push(inf.id); } else { staging_group.push(inf.id); }

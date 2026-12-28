@@ -16,7 +16,8 @@ fn try_call_artillery(obs: &BotObservation<'_>, mem: &TacticalMemory, home_x: f3
     let arty_cost = defaults().artillery.cost;
     let block_for_tech = banking_major_tech && !(mem.saving_second_factory && my_active_tanks >= 8 && *avail_credits < 1850.0) && *avail_credits < 2800.0;
     let _ = (distinct_allies, team_slot);
-    if !has_t2 || (my_active_tanks < 3 && *avail_credits < 2200.0) || block_for_tech
+    let enemy_trench_mass = obs.enemy_units.iter().filter(|e| e.kind == UnitKind::Infantry && e.is_fortified()).count() >= 5;
+    if !has_t2 || (my_active_tanks < 3 && !enemy_trench_mass && *avail_credits < 2200.0) || block_for_tech
         || mem.pending_build.is_some() || obs.economy.artillery_cooldown_sec > 0.0
         || *avail_credits < arty_cost || !mem.last_artillery_strike.is_none_or(|(_, _, t)| obs.tick.saturating_sub(t) > 100)
     { return None; }

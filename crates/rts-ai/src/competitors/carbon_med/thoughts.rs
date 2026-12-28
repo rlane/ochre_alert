@@ -140,7 +140,9 @@ impl Mind {
                 format!("boarding {} crew onto helicopter {:?} for derrick {:?}", mem.airlift.crew_ids.len(), mem.airlift.heli_id, mem.airlift.derrick_id),
             ));
         }
-        let wing_ready = mem.playbook == Playbook::Skybaron && mem.skybaron_helis_minted.len() >= 2;
+        let wing_ready = mem.playbook == Playbook::Skybaron
+            && !mem.skybaron_helis_minted.is_empty()
+            && (mem.skybaron_helis_minted.len() >= 2 || obs.my_buildings.iter().any(|b| b.kind == rts_sim::types::BuildingKind::Factory));
         if edge(&mut self.gunships_ready, wing_ready) && self.gunships_ready {
             shifts.push(Draft::new(
                 "gunship_wing",

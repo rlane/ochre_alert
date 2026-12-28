@@ -47,9 +47,9 @@ pub fn refresh_flank_side(obs: &BotObservation<'_>, mem: &mut TacticalMemory, hx
 
 /// Pre-T2 infantry count for `Playbook::Foreclose`: builds an 8-Infantry flank storm squad.
 pub fn pre_t2_inf_goal(mem: &TacticalMemory, enemy_air: bool, rush_est: usize, attackers_near_base: usize) -> usize {
-    if enemy_air { 8 }
-    else if mem.enemy_rush_advancing { (rush_est + 1).clamp(8, if attackers_near_base >= 4 { 13 } else { 11 }) }
-    else if mem.enemy_rush_detected { rush_est.clamp(8, 10) }
+    if enemy_air { 9 }
+    else if mem.enemy_rush_advancing { (rush_est + 4).clamp(11, if attackers_near_base >= 4 { 20 } else { 17 }) }
+    else if mem.enemy_rush_detected { (rush_est + 3).clamp(10, 16) }
     else { 8 }
 }
 

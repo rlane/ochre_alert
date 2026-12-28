@@ -8,7 +8,7 @@ use crate::apm::CommandPriority;
 use crate::narrator::WaveCall;
 use crate::observe::{BotObservation, ObservedUnit};
 
-use super::genes::{Params, HOLD_TANKS, JOIN_DISCOUNT, TEAM_PRESS, TEAM_PRESS_OWN, TEAM_PULL};
+use super::genes::{Params, JOIN_DISCOUNT, TEAM_PRESS, TEAM_PRESS_OWN};
 use super::intel::{strength, Intel};
 use super::micro::{nearest, step};
 use super::orders::{dist, Orders};
@@ -16,18 +16,20 @@ use super::scout::Scouts;
 
 /// Intrusions weaker than this are left to the reserve without stalling the offensive.
 const POKE: f32 = 4.0;
+/// Tiles from home at which the reserve's Tanks wait, behind the trenches.
+const TANK_POST: f32 = 14.0;
 /// Ticks to regroup after breaking off a strike.
 const REGROUP_TICKS: u32 = 140;
 /// 1v1: enemy Tanks seen at once that count as their army, and how long that is remembered.
 const WAVE_TANKS: usize = 5;
 const WAVE_MEMORY: u32 = 2400;
-/// The reserve's post moves in steps short enough to reverse, one every few seconds.
-const POST_STEP: f32 = 10.0;
-const POST_PERIOD: u32 = 60;
 /// 1v1: how long an unseen enemy Tank still counts as alive.
 const LEFT_MEMORY: u32 = 900;
 /// 1v1: reserve Tanks that attack regardless once theirs seen lately are a third or less.
 const OVERWHELM: usize = 22;
+/// The great strike: how late, and how many Tanks it takes, whatever we know of theirs.
+const GREAT_STRIKE_TICK: u32 = 18_000;
+const GREAT_STRIKE_TANKS: usize = 18;
 /// Enemy Tanks we must have watched die before attacking on our own initiative (both modes).
 const PRESS_KILLS: usize = 14;
 /// 1v1 against Helicopters: Infantry that stay at home when a strike marches.
@@ -41,12 +43,8 @@ pub struct Army {
     pub(super) solo: bool,
     /// Most enemy Tanks in view at once lately, and when.
     wave: (usize, u32),
-    /// The reserve's post is out in the midfield (for `thoughts.rs` only).
-    pub holding: bool,
-    /// How far out from home the reserve's post stands, and when it last moved.
-    post: (f32, u32),
-    /// Infantry on picket duty, in post order.
-    pub(super) picket: Vec<u32>,
+    /// The trench line is manned (for `thoughts.rs` only).
+    pub entrenched: bool,
     pub(super) strike: BTreeSet<u32>,
     pub(super) regroup_until: u32,
     /// Every Tank sent on the current strike, the dead included.
@@ -104,30 +102,13 @@ pub(super) fn ally_call(obs: &BotObservation<'_>) -> Option<(u8, f32, f32)> {
         .map(|p| (p.player_id, p.x, p.z))
 }
 
-fn lerp(a: f32, b: f32, t: f32) -> f32 {
-    a + (b - a) * t
-}
-
-/// Where the teammate's holding line would be: the same share of the way from their buildings.
-fn team_line(obs: &BotObservation<'_>, (ex, ez): (f32, f32), share: f32) -> Option<(f32, f32)> {
-    let n = obs.ally_buildings.len() as f32;
-    if n == 0.0 {
-        return None;
-    }
-    let x = obs.ally_buildings.iter().map(|b| b.x).sum::<f32>() / n;
-    let z = obs.ally_buildings.iter().map(|b| b.z).sum::<f32>() / n;
-    Some((lerp(x, ex, share), lerp(z, ez, share)))
-}
-
 impl Army {
     pub fn new(params: Params) -> Self {
         Self {
             params,
             solo: false,
             wave: (0, 0),
-            holding: false,
-            post: (24.0, 0),
-            picket: Vec::new(),
+            entrenched: false,
             strike: BTreeSet::new(),
             regroup_until: 0,
             committed: BTreeSet::new(),
@@ -201,12 +182,10 @@ impl Army {
         let (strikers, reserve): (Vec<&ObservedUnit>, Vec<&ObservedUnit>) =
             army.iter().partition(|u| self.strike.contains(&u.id));
 
-        // Reserve: meet intruders, otherwise hold ahead of home. Against a rush, stand by the
-        // Barracks and never chase.
-        let rally = self.rally(obs, intel, &reserve);
-        self.holding = dist(rally.0, rally.1, intel.home().0, intel.home().1) > 40.0;
-        let active = self.holding && intruder.is_none() && !intel.rush;
-        let reserve = self.pickets(obs, intel, orders, reserve, rally, active);
+        // Reserve: the rifles man the trenches, the Tanks wait just behind them and meet
+        // whoever gets in. Against a rush they never chase.
+        let rally = intel.along_axis(obs, TANK_POST);
+        let reserve = self.trenches(obs, intel, orders, reserve);
         let reserve_goal = match intruder {
             Some(i) if !intel.rush => (i.x, i.z),
             _ => rally,
@@ -248,57 +227,6 @@ impl Army {
             self.control(obs, intel, orders, &strikers, goal, true, false);
         }
         self.artillery(obs, orders);
-    }
-
-    /// Where the reserve waits: forward in the midfield once it has armor, near home while it is
-    /// small, regrouping or outmatched.
-    fn rally(
-        &mut self,
-        obs: &BotObservation<'_>,
-        intel: &Intel,
-        reserve: &[&ObservedUnit],
-    ) -> (f32, f32) {
-        if intel.rush {
-            return intel.along_axis(obs, 7.0);
-        }
-        // Team games count both armies, so that the two bots go forward and come back together.
-        let allies = obs.ally_units.iter().filter(|u| u.kind == UnitKind::Tank).count();
-        let tanks = reserve.iter().filter(|u| u.kind == UnitKind::Tank).count() + allies;
-        let floor = if self.solo { HOLD_TANKS } else { 2 * HOLD_TANKS };
-        // A forward post short of Tanks is only fed one at a time: gather at home until the
-        // group matches the armor we know of. Once out, it takes a clear deficit to come back.
-        let theirs = intel.seen.values().filter(|s| s.kind == UnitKind::Tank).count();
-        let mut need = theirs.max(floor);
-        if self.holding {
-            need = (need * 3 / 4).max(floor);
-        }
-        let (hx, hz) = intel.home();
-        let (ex, ez) = intel.enemy_anchor(obs);
-        let len = dist(hx, hz, ex, ez).max(1.0);
-        let target = if tanks < need || obs.tick < self.regroup_until {
-            24.0
-        } else {
-            len * self.params.forward_hold
-        };
-        // Team games: never turn round in front of an army (rear armor takes two and a half times
-        // the damage). Alone, stepping measured worse, so the 1v1 post moves at once.
-        if self.solo {
-            self.post = (target, obs.tick);
-        } else if obs.tick >= self.post.1 + POST_PERIOD {
-            let depth = self.post.0 + (target - self.post.0).clamp(-POST_STEP, POST_STEP);
-            self.post = (depth, obs.tick);
-        }
-        let own = intel.along_axis(obs, self.post.0);
-        if self.post.0 <= 30.0 {
-            return own;
-        }
-        match team_line(obs, (ex, ez), self.post.0 / len) {
-            Some((ax, az)) => {
-                let (x, z) = (lerp(own.0, ax, TEAM_PULL), lerp(own.1, az, TEAM_PULL));
-                obs.find_nearest_fair_passable(UnitKind::Tank, x, z, 10)
-            }
-            None => own,
-        }
     }
 
     /// Adds the reserve's Tanks to the strike, with `march` Infantry to spot for them.
@@ -406,6 +334,8 @@ impl Army {
                 && threat < POKE
                 && (join
                     || press
+                    // A long war ends with the whole tank park rolling out.
+                    || (obs.tick >= GREAT_STRIKE_TICK && tanks >= GREAT_STRIKE_TANKS)
                     // Alone, a count of our own Tanks says nothing about theirs: wait for `press`.
                     || (!self.solo && intel.tank_kills >= PRESS_KILLS
                         && ((tanks >= min_tanks && ready >= needed)

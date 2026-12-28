@@ -39,18 +39,10 @@ pub fn micro_pincer_assault(
     let flank_wet = route_water_tiles(obs, (cx, cz), flank_stage) >= 2
         || route_water_tiles(obs, flank_stage, target) >= 2;
     let eff_flank_share = if mem.is_team_mode {
-        if mem.teammate_rank % 2 == 0 {
-            0.0
-        } else if flank_wet {
-            0.25
-        } else {
-            (params.flank_share * 1.45).clamp(0.40, 0.58)
-        }
-    } else if flank_wet {
-        0.0
-    } else {
-        params.flank_share
-    };
+        if mem.teammate_rank % 2 == 0 { 0.0 }
+        else if flank_wet { 0.25 }
+        else { (params.flank_share * 1.45).clamp(0.40, 0.58) }
+    } else if flank_wet { 0.0 } else { params.flank_share };
 
     let want_flank_n = if combat_tanks.len() >= 6 && eff_flank_share > 0.05 {
         ((combat_tanks.len() as f32 * eff_flank_share).round() as usize).clamp(2, combat_tanks.len() - 3)

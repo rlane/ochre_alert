@@ -3,14 +3,14 @@
 //! Layout:
 //! - `orders`  : priority command queue; unit/production state is committed only when APM admits.
 //! - `intel`   : FoW-only memory of enemy units and production sites.
-//! - `economy` : building plan and savings; with `siting`, `production` and `engineers`.
+//! - `storm`   : building plan and training of all plans; with `economy`, `siting`, `engineers`.
 //! - `scout`   : frontier sweep over unexplored map cells.
 //! - `genes`   : tunable constants; `genome.json` holds their evolved values.
 //! - `army`    : gather / strike / retreat controller; with `micro` and `support`.
-//! - `picket`  : `HoldFire` spotters posted ahead of the holding line.
+//! - `trench`  : the dug-in rifle line of `line`.
 //! - `thoughts`: what the bot says about its decisions; reads state only.
-//! - `plans`   : the three game plans; `line` uses the modules above, `storm` and `thicket` use
-//!   `storm` (buildings and training) and `assault` (the attack).
+//! - `plans`   : the three game plans; `line` uses `army` and `trench`, `storm` and `thicket`
+//!   use `assault`.
 //!
 //! Fair-play rules:
 //! - Only edit files inside `crates/rts-ai/src/competitors/sonnet_high/`.
@@ -25,14 +25,13 @@ mod genes;
 mod intel;
 mod micro;
 mod orders;
-mod picket;
 mod plans;
-mod production;
 mod scout;
 mod siting;
 mod storm;
 mod support;
 mod thoughts;
+mod trench;
 
 use rts_sim::PlayerCommand;
 
@@ -96,7 +95,7 @@ impl EvolvableBot for Competitor {
             plan: plans::Playbook::default(),
             intel: intel::Intel::default(),
             orders: orders::Orders::default(),
-            economy: economy::Economy::new(params),
+            economy: economy::Economy::new(),
             scouts: scout::Scouts::default(),
             army: army::Army::new(params),
             mind: thoughts::Mind::new(player_id),
@@ -142,7 +141,6 @@ impl CompetitorBot for Competitor {
             if obs.ally_units.is_empty() && obs.ally_buildings.is_empty() {
                 self.army.params = self.army.params.solo();
                 self.army.solo = true;
-                self.economy.params = self.economy.params.solo();
             }
         }
 
@@ -152,15 +150,15 @@ impl CompetitorBot for Competitor {
         let (intel, orders) = (&self.intel, &mut self.orders);
         match self.plan {
             plans::Playbook::Line => {
-                self.economy.run(obs, intel, orders);
+                self.economy.run_attack(obs, intel, orders, self.plan);
                 self.army.run(obs, intel, &self.scouts, orders);
             }
             plans::Playbook::Storm => {
-                self.economy.run_attack(obs, intel, orders, false);
+                self.economy.run_attack(obs, intel, orders, self.plan);
                 self.army.run_storm(obs, intel, &self.scouts, orders);
             }
             plans::Playbook::Thicket => {
-                self.economy.run_attack(obs, intel, orders, true);
+                self.economy.run_attack(obs, intel, orders, self.plan);
                 self.army.run_thicket(obs, intel, &self.scouts, orders);
             }
         }

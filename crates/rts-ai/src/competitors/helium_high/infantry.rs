@@ -11,6 +11,7 @@ use crate::geo::StealthCover;
 use crate::observe::{BotObservation, ObservedBuilding, ObservedUnit};
 
 use super::cmd::{CmdEffect, CmdQueue};
+use super::defense::{assess_defense, defense_anchor, micro_defense_unit};
 use super::field::{dir_norm, InfluenceField};
 use super::intel::{army_centroid, nearest_enemy_combat, pick_focus_target, pick_scout_waypoint, safe_staging_point};
 use super::memory::{StrategicMode, TacticalMemory};
@@ -31,8 +32,11 @@ pub fn micro_infantry(obs: &BotObservation<'_>, mem: &mut TacticalMemory, field:
 
     let home = mem.home(obs);
     let enemy = mem.enemy_anchor(obs);
+    let posture = assess_defense(obs, mem, mem.is_2v2);
+    let real_rush = posture.enemy_inf_near >= 3
+        || (obs.tick < 220 * 20 && obs.my_buildings.iter().any(|b| b.is_damaged()));
     let tank_center = army_centroid(obs, Some(UnitKind::Tank));
-    let early_scout_phase = obs.tick < 125 * 20 && tank_center.is_none();
+    let early_scout_phase = obs.tick < 125 * 20 && tank_center.is_none() && !real_rush;
     if let Some((tcx, tcz)) = tank_center {
         field_infs.sort_by(|a, b| (a.x - tcx).hypot(a.z - tcz).total_cmp(&(b.x - tcx).hypot(b.z - tcz)));
     }
@@ -50,6 +54,10 @@ pub fn micro_infantry(obs: &BotObservation<'_>, mem: &mut TacticalMemory, field:
     }).copied();
 
     for inf in field_infs {
+        let local_heli = obs.enemy_units.iter().any(|e| e.kind == UnitKind::Helicopter && (e.x - inf.x).hypot(e.z - inf.z) <= 38.0);
+        if (real_rush || local_heli) && micro_defense_unit(obs, mem, inf, home, posture, queue) {
+            continue;
+        }
         if try_low_hp_retreat(obs, mem, inf, queue) {
             continue;
         }
@@ -200,10 +208,10 @@ fn flush_fortify_and_screen(obs: &BotObservation<'_>, mem: &TacticalMemory, home
             PlayerCommand::Fortify { player_id: obs.player_id, unit_ids: fortify_batch, enable: Some(true), shift_queue: false },
         );
     }
-    if !screen_group.is_empty() && obs.tick.saturating_sub(mem.last_inf_group_tick) >= 60 {
+    if !screen_group.is_empty() && obs.tick.saturating_sub(mem.last_inf_group_tick) >= if mem.mode == StrategicMode::Defend { 32 } else { 60 } {
         let anchor = tank_center.unwrap_or_else(|| safe_staging_point(obs, home, enemy, 0.28));
         let (tx, tz) = if mem.mode == StrategicMode::Defend {
-            nearest_enemy_combat(obs, home.0, home.1, 65.0).map_or(anchor, |(e, _)| (e.x, e.z))
+            defense_anchor(obs, mem)
         } else {
             let d = dir_norm(anchor.0, anchor.1, enemy.0, enemy.1);
             (anchor.0 + d.0 * 14.0, anchor.1 + d.1 * 14.0)

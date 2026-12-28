@@ -20,6 +20,7 @@ pub struct Mind {
     air_announced: bool,
     rush_waves: u32,
     ally_pushing: bool,
+    rush_defending: bool,
 }
 
 fn edge(state: &mut bool, now: bool) -> bool {
@@ -37,6 +38,7 @@ impl Mind {
             air_announced: false,
             rush_waves: 0,
             ally_pushing: false,
+            rush_defending: false,
         }
     }
 
@@ -111,6 +113,14 @@ impl Mind {
             ));
         }
 
+        let rush_def = mem.rush_defense_active(obs);
+        if edge(&mut self.rush_defending, rush_def) && rush_def {
+            shifts.push(Draft::new(
+                "rush_defense",
+                format!("rush detected (peak {} inf), fortifying defense, {}", mem.enemy_rush_inf_peak, report.mine),
+            ));
+        }
+
         let is_raiding = mem.raid.is_some() && !mem.raid_tank_ids.is_empty();
         if edge(&mut self.raiding, is_raiding) && is_raiding {
             shifts.push(Draft::new(
@@ -162,6 +172,11 @@ const LINES: Script = &[
     ("air_raid", &[
         "Gunship wolfpack airborne on the flank! Tanks can't shoot up, folks!",
         "Choppers sweeping the wings and hunting spotters! Pure aerial dominance!",
+    ]),
+    ("rush_defense", &[
+        "Incoming rush spotted! Digging trenches at home and pumping rifles!",
+        "Hold the phone, folks! Early infantry storm ahead — fortifying the goal line!",
+        "Defensive audible! Keeping the infantry coming until the wave breaks!",
     ]),
     ("creep_advance", &[
         "Spotters in the trees, tanks rolling to midfield! Textbook territory control!",

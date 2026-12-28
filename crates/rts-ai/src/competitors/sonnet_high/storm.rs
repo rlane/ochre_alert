@@ -1,6 +1,6 @@
-//! Buildings and training of the two attacking plans, and the army of `storm`. Both train a mob of
-//! rifles and put the money into more production as soon as it piles up. `storm` follows the mob
-//! with Tanks; `thicket` adds Barracks instead and leaves the Factory for late.
+//! Buildings and training of all three plans, and the army of `storm`. All train rifles first.
+//! `storm` sends the mob forward and follows it with Tanks; `thicket` adds Barracks and leaves the
+//! Factory for late; `line` puts the rifles in trenches and everything else into Tanks.
 
 use rts_sim::types::{BuildingKind, UnitKind};
 use rts_sim::vars::DefaultStats;
@@ -12,14 +12,23 @@ use super::economy::{base_pressure, count, units, Economy};
 use super::engineers::derrick_targets;
 use super::intel::Intel;
 use super::orders::Orders;
+use super::plans::Playbook;
 use super::scout::Scouts;
 
 /// Rifles trained before the first Factory is planned.
 const OPENING_MOB: usize = 16;
 /// Tick from which the Factory is planned whatever the mob's size.
 const FACTORY_BY: u32 = 2600;
+/// `line`: rifles that hold the trenches before the Factory is planned, and the latest tick for it.
+const BASTION: usize = 9;
+const BASTION_BY: u32 = 2600;
+/// `line`: rifles wanted in the trenches, and how many of them come before any savings.
+const GARRISON: usize = 16;
+const GARRISON_FIRST: usize = 12;
+const OPENING_GARRISON: usize = 24;
 /// The next building.
-fn wanted(obs: &BotObservation<'_>, mob: usize, thicket: bool) -> Option<BuildingKind> {
+fn wanted(obs: &BotObservation<'_>, mob: usize, plan: Playbook) -> Option<BuildingKind> {
+    let thicket = plan == Playbook::Thicket;
     let barracks = count(obs, BuildingKind::Barracks);
     if barracks == 0 {
         return Some(BuildingKind::Barracks);
@@ -39,6 +48,17 @@ fn wanted(obs: &BotObservation<'_>, mob: usize, thicket: bool) -> Option<Buildin
         } else {
             (factories == 0 && credits >= 2600.0).then_some(BuildingKind::Factory)
         };
+    }
+    if plan == Playbook::Line {
+        // One Barracks fills the trenches, then the money turns to armor at once.
+        if factories == 0 {
+            return (mob >= BASTION || obs.tick >= BASTION_BY).then_some(BuildingKind::Factory);
+        }
+        if barracks < 2 && credits >= 1500.0 {
+            return Some(BuildingKind::Barracks);
+        }
+        let second = factories == 1 && credits >= 1800.0 && units(obs, UnitKind::Tank) >= 3;
+        return second.then_some(BuildingKind::Factory);
     }
     if factories == 0 {
         (mob >= OPENING_MOB || obs.tick >= FACTORY_BY).then_some(BuildingKind::Factory)
@@ -61,8 +81,10 @@ impl Economy {
         intel: &Intel,
         orders: &mut Orders,
         wanted: Option<BuildingKind>,
-        thicket: bool,
+        plan: Playbook,
     ) {
+        let thicket = plan == Playbook::Thicket;
+        let line = plan == Playbook::Line;
         let (pressure, defence) = base_pressure(obs);
         let overrun = pressure > defence + 1.0;
         let infantry = units(obs, UnitKind::Infantry) + orders.training_count(UnitKind::Infantry);
@@ -93,10 +115,13 @@ impl Economy {
             }
         }
         // Rifles train fast enough to eat every credit: the next Tank is put aside first.
-        if done(BuildingKind::Factory).any(|b| b.queue_len == 0) {
+        // `line` lives on its Tanks and always saves for one more.
+        if done(BuildingKind::Factory).any(|b| b.queue_len == 0 || (line && intel.air == 0 && b.queue_len < 2)) {
             reserve += tank;
         }
-        let want_engineers = 2 + derrick_targets(obs, intel).len().min(2);
+        // Gunships hunt Engineers: replacing them one after another only feeds the fleet.
+        let spare_hands = if line && intel.air > 0 { 0 } else { 2 };
+        let want_engineers = 2 + derrick_targets(obs, intel).len().min(spare_hands);
         // Cash that piles up goes into rifles.
         let flood = if obs.economy.credits > 900.0 { 16.0 } else { 0.0 };
         let team = if obs.ally_units.is_empty() { 1.0 } else { 0.8 };
@@ -105,7 +130,13 @@ impl Economy {
             (false, true) => 18.0,
             (false, false) => 24.0,
         };
-        let screen = ((base + flood) * team) as usize + (intel.air * 4).min(16);
+        // `line`: deeper trenches until the Factory is planned, then a garrison; never a flood.
+        let armored = obs.my_buildings.iter().any(|b| b.kind == BuildingKind::Factory);
+        let dug = if armored || wanted == Some(BuildingKind::Factory) { GARRISON } else { OPENING_GARRISON };
+        let (base, flood) = if line { (dug as f32, 0.0) } else { (base, flood) };
+        // Gunships are only stopped by Bazookas in numbers.
+        let anti_air = if line { (intel.air * 8).min(32) } else { (intel.air * 4).min(16) };
+        let screen = ((base + flood) * team) as usize + anti_air;
         for b in done(BuildingKind::Barracks) {
             if b.queue_len >= if credits > 600.0 { 2 } else { 1 } {
                 continue;
@@ -118,6 +149,7 @@ impl Economy {
             }
             let cost = f32::from(UnitKind::Infantry.credit_cost());
             let keep = match (thicket, obs.ally_units.is_empty()) {
+                _ if line => GARRISON_FIRST,
                 (true, _) => 20,
                 (false, true) => 12,
                 (false, false) => 6,
@@ -135,16 +167,16 @@ impl Economy {
         obs: &BotObservation<'_>,
         intel: &Intel,
         orders: &mut Orders,
-        thicket: bool,
+        plan: Playbook,
     ) {
         let mob = units(obs, UnitKind::Infantry) + orders.training_count(UnitKind::Infantry);
         // Two teammates' mobs take longer to pay for: the Factory waits for more of them.
         let later = if obs.ally_units.is_empty() { 0 } else { 4 };
-        let next = wanted(obs, mob.saturating_sub(later), thicket);
+        let next = wanted(obs, mob.saturating_sub(later), plan);
         // Engineers only walk to a building that is not yet placed.
         let job = next.filter(|_| obs.my_buildings.iter().all(|b| b.is_complete()));
         self.engineers(obs, intel, orders, job);
-        self.attack_spend(obs, intel, orders, next, thicket);
+        self.attack_spend(obs, intel, orders, next, plan);
     }
 }
 

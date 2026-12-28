@@ -10,6 +10,7 @@ use crate::apm::CommandPriority;
 use crate::observe::BotObservation;
 
 use super::cmd::{CmdEffect, CmdQueue};
+use super::defense::assess_defense;
 use super::field::InfluenceField;
 use super::genes::Params;
 use super::intel::{assess_forces, best_artillery_target, safe_staging_point};
@@ -42,8 +43,12 @@ pub fn update_strategic_mode(
         .iter()
         .filter(|e| e.kind != UnitKind::Engineer && (e.x - hx).hypot(e.z - hz) < 48.0)
         .collect();
+    let posture = assess_defense(obs, mem, is_2v2);
+    let real_rush = posture.enemy_inf_near >= 3
+        || (obs.tick < 220 * 20 && obs.my_buildings.iter().any(|b| b.is_damaged()));
     let enemy_near_base = intruders.iter().any(|e| matches!(e.kind, UnitKind::Tank | UnitKind::Helicopter))
-        || intruders.len() >= 2;
+        || intruders.len() >= 2
+        || (real_rush && my_tanks < 2);
 
     // Bayesian unseen-enemy prior prevents blind suicidal AllIn pushes into Fog (`exp:ambush`!).
     let eff_enemy_pow = field.bayesian_enemy_power;
@@ -106,11 +111,12 @@ pub fn plan_economy(
     let eff_fac = count_bldgs(obs, BuildingKind::Factory) + usize::from(mem.pending_build.is_some_and(|p| p.kind == BuildingKind::Factory));
     let eff_heli = count_bldgs(obs, BuildingKind::Helipad) + usize::from(mem.pending_build.is_some_and(|p| p.kind == BuildingKind::Helipad));
 
+    let posture = assess_defense(obs, mem, is_2v2);
     let pending_cost = mem.pending_build.map_or(0.0, |pb| bldg_cost(pb.kind));
     let mut saving_for = if pending_cost > 0.0 {
         pending_cost
     } else {
-        plan_buildings(obs, mem, params, is_2v2, eff_bar, eff_fac, eff_heli, &mut budget, queue)
+        plan_buildings(obs, mem, params, posture, is_2v2, eff_bar, eff_fac, eff_heli, &mut budget, queue)
     };
 
     // Sticky 20s Artillery reserve (only when no building is reserved or queued this tick!).
@@ -129,7 +135,7 @@ pub fn plan_economy(
         }
     }
 
-    plan_production(obs, mem, params, is_2v2, eff_heli, saving_for, pending_cost, &mut remaining_sup, &mut budget, queue);
+    plan_production(obs, mem, params, posture, is_2v2, eff_heli, saving_for, pending_cost, &mut remaining_sup, &mut budget, queue);
     plan_rallies(obs, mem, queue);
     saving_for
 }
@@ -161,6 +167,7 @@ fn plan_buildings(
     obs: &BotObservation<'_>,
     mem: &TacticalMemory,
     params: &Params,
+    posture: super::defense::DefensePosture,
     is_2v2: bool,
     eff_bar: usize,
     eff_fac: usize,
@@ -195,9 +202,15 @@ fn plan_buildings(
         && ((safe_to_tech && ((is_2v2 && income >= 14.5) || (my_derricks >= 3 && income >= 18.0)) && *budget >= 1550.0)
             || *budget >= 2100.0);
 
+    let real_rush = posture.enemy_inf_near >= 3
+        || (obs.tick < 220 * 20 && obs.my_buildings.iter().any(|b| b.is_damaged()));
     let want = if eff_bar == 0 {
         Some((BuildingKind::Barracks, COST_BARRACKS, true))
     } else if eff_fac == 0 {
+        // Defer Factory ONLY on a real rush at home (not distant scouts) so we keep fast Tank timing vs ambush/air.
+        if real_rush && !mem.seen_enemy_tank && obs.tick < 210 * 20 && count_live(obs, UnitKind::Infantry) < posture.desired_inf.min(10) && *budget < 2900.0 {
+            return 0.0;
+        }
         // Factory-first in both 1v1 and 2v2 so armor is online by ~160-170s.
         Some((BuildingKind::Factory, COST_FACTORY, true))
     } else if reactive_heli && (*budget >= COST_HELIPAD || save_reactive_heli) {
@@ -327,6 +340,7 @@ fn plan_production(
     obs: &BotObservation<'_>,
     mem: &TacticalMemory,
     params: &Params,
+    posture: super::defense::DefensePosture,
     is_2v2: bool,
     eff_heli: usize,
     saving_for: f32,
@@ -380,7 +394,7 @@ fn plan_production(
     let target_eng: usize = if is_2v2 { 2 } else { 3 };
     let eng_cd = mem.last_eng_loss_tick > 0 && obs.tick.saturating_sub(mem.last_eng_loss_tick) < 420 && live_eng >= 2;
     let need_eng = if eng_cd { 0 } else { target_eng.saturating_sub(live_eng + bar_queued.min(target_eng.saturating_sub(live_eng))) };
-    let target_inf = if !fac_complete {
+    let base_target_inf = if !fac_complete {
         3
     } else if mem.seen_enemy_heli {
         if is_2v2 {
@@ -391,10 +405,17 @@ fn plan_production(
     } else {
         (live_tanks / 2 + 4).clamp(4, params.inf_target_cap)
     };
+    let real_rush = posture.enemy_inf_near >= 3
+        || (obs.tick < 220 * 20 && obs.my_buildings.iter().any(|b| b.is_damaged()));
+    let target_inf = if real_rush || (posture.air_alert && fac_complete) || posture.heavy_air {
+        base_target_inf.max(posture.desired_inf)
+    } else {
+        base_target_inf
+    };
     let est_inf_q = bar_queued.saturating_sub(target_eng.saturating_sub(live_eng));
     let mut need_inf = target_inf.saturating_sub(live_inf + est_inf_q);
 
-    let pre_fac_ok = !fac_complete && (live_inf < 3 || live_eng < target_eng.min(2) || (live_eng < target_eng && *budget < 1400.0));
+    let pre_fac_ok = !fac_complete && (live_inf < if real_rush { target_inf.max(3) } else { 3 } || live_eng < target_eng.min(2) || (live_eng < target_eng && *budget < 1400.0));
     let zero_eng_rescue = live_eng < 1 && bar_queued == 0;
     let mut bar_budget = if pre_fac_ok || zero_eng_rescue {
         (*budget - pending_cost - repair_buf).max(0.0)
@@ -404,13 +425,16 @@ fn plan_production(
     if zero_eng_rescue && fac_wants_credits > 0.0 {
         need_inf = 0;
     }
-    if matches!(mem.mode, StrategicMode::Defend) && live_inf < 4 && live_tanks == 0 {
+    if (matches!(mem.mode, StrategicMode::Defend) && live_inf < 4 && live_tanks == 0)
+        || (real_rush && live_inf < target_inf && live_tanks < 2)
+    {
         bar_budget = (*budget - pending_cost - repair_buf).max(0.0);
         need_inf = need_inf.max(2);
     }
     // Against enemy Helis, guarantee Barracks AA Bazookas; vs Tank-only foes, only top up floor (4)
     // or once armor mass is established (6+ Tanks) so we never starve early Tanks!
-    let aa_urgent = mem.seen_enemy_heli && live_inf < target_inf && (live_tanks >= 2 || matches!(mem.mode, StrategicMode::Defend));
+    let aa_urgent = (posture.heavy_air && live_inf < target_inf)
+        || (mem.seen_enemy_heli && live_inf < target_inf && (live_tanks >= 2 || matches!(mem.mode, StrategicMode::Defend)));
     let screen_topup = fac_complete
         && !matches!(mem.mode, StrategicMode::Opening)
         && saving_for == 0.0
