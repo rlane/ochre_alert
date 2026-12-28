@@ -52,7 +52,15 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo run --release -p rts-soak -- --quick
 ```
 
-CI runs all of these on every pull request; only the timing budgets are allowed to fail there.
+CI runs these on every pull request, except Clippy and the timing budgets.
+
+To check formatting and Clippy before every commit that changes Rust code, install the pre-commit hook once per clone:
+
+```bash
+./scripts/install-hooks.sh
+```
+
+It checks the files as they are in your working tree, and skips commits that only change bots. `git commit --no-verify` skips it, and `./scripts/install-hooks.sh --uninstall` removes it.
 
 **Golden files** (`crates/*/tests/golden/`) record exact simulation output and bot orders. A refactor must leave them unchanged. When you change behaviour or balance on purpose, regenerate them and commit the diff with your change:
 

@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+# Checks formatting and Clippy lints before a commit that changes Rust code.
+# Install with scripts/install-hooks.sh. Skip once with `git commit --no-verify`.
+#
+# Checks the working tree, not the index: with a partly staged file, it sees the unstaged part too.
+set -euo pipefail
+
+# Bots are not formatted, and evolution rounds commit them by script, so they are left alone.
+if git diff --cached --quiet -- '*.rs' '*Cargo.toml' Cargo.lock rust-toolchain.toml \
+  ':!crates/rts-ai/src/competitors' ':!crates/rts-ai/src/exploiters' ':!crates/rts-ai/src/hof_prev*'; then
+  exit 0
+fi
+
+cd "$(git rev-parse --show-toplevel)"
+# Git points these at this commit's index, which would confuse build scripts that run git.
+unset $(git rev-parse --local-env-vars)
+
+if ! cargo fmt --all -- --check; then
+  echo "pre-commit: not formatted. Run 'cargo fmt --all', then stage the changes." >&2
+  exit 1
+fi
+if ! cargo clippy --quiet --workspace --all-targets -- -D warnings; then
+  echo "pre-commit: Clippy found problems (see above)." >&2
+  exit 1
+fi
