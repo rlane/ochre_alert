@@ -70,14 +70,14 @@ impl BotDifficulty {
 /// The round of `ai_arena/tournaments` that the order of [`BotProfile::ALL`], the ratings and the
 /// taglines are based on. A test fails when there is a newer round: read its report, then update all
 /// of them (`docs/WORKER_PLAYBOOK.md`, section 4).
-pub const TOURNAMENT_ROUND: u32 = 28;
+pub const TOURNAMENT_ROUND: u32 = 29;
 
 /// An AI that players can choose, offline (`rts-wasm`) and on a server (`rts-server`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, serde::Serialize, serde::Deserialize)]
 pub enum BotProfile {
     #[default]
-    NeonHigh,
     OpusMed,
+    NeonHigh,
     SonnetHigh,
     CarbonMed,
     HeliumHigh,
@@ -103,8 +103,8 @@ impl BotProfile {
     /// Best first, by the league score of [`TOURNAMENT_ROUND`]. Weak plans lower it, so a higher
     /// Elo rating may come later.
     pub const ALL: &'static [BotProfile] = &[
-        Self::NeonHigh,
         Self::OpusMed,
+        Self::NeonHigh,
         Self::SonnetHigh,
         Self::CarbonMed,
         Self::HeliumHigh,
@@ -148,11 +148,11 @@ impl BotProfile {
     /// Where it is strong and how it plays, from the report of [`TOURNAMENT_ROUND`].
     fn style(self) -> &'static str {
         match self {
-            Self::NeonHigh => "Best in 2v2, Second in 1v1 · Fast Factory",
-            Self::OpusMed => "Best in 1v1, Second in 2v2 · Hard to Beat",
-            Self::SonnetHigh => "Third in 1v1 and 2v2 · Most Units Lost",
-            Self::CarbonMed => "Fourth in 1v1 and 2v2 · Most Oil Income",
-            Self::HeliumHigh => "Fifth in 1v1 and 2v2 · Fewest Derricks",
+            Self::OpusMed => "Best in 1v1, Second in 2v2 · Fewest Losses",
+            Self::NeonHigh => "Best in 2v2, Third in 1v1 · Fewest Units Lost",
+            Self::SonnetHigh => "Second in 1v1, Fifth in 2v2 · Most Derricks",
+            Self::CarbonMed => "Fourth in 1v1, Third in 2v2 · Top Oil Income",
+            Self::HeliumHigh => "Fifth in 1v1, Fourth in 2v2 · Late Factory",
         }
     }
 
@@ -165,11 +165,11 @@ impl BotProfile {
     /// Mean of the 1v1 and 2v2 ratings of [`TOURNAMENT_ROUND`].
     pub fn elo(self) -> u32 {
         match self {
-            Self::NeonHigh => 2001,
-            Self::OpusMed => 1991,
-            Self::SonnetHigh => 1929,
-            Self::CarbonMed => 1832,
-            Self::HeliumHigh => 1627,
+            Self::OpusMed => 1982,
+            Self::NeonHigh => 1885,
+            Self::SonnetHigh => 1870,
+            Self::CarbonMed => 1853,
+            Self::HeliumHigh => 1786,
         }
     }
 
