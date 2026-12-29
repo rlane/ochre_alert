@@ -153,6 +153,7 @@ pub const FX_KIND_TACTICAL_ALERT: u8 = 6;
 pub const FX_KIND_ARTILLERY_FLARE: u8 = 7;
 pub const FX_KIND_MAP_PING: u8 = 8;
 pub const FX_KIND_NOISE: u8 = 9;
+pub const FX_KIND_BAZOOKA_LASER: u8 = 10;
 
 // CommandRingHeader word offsets
 pub const RING_WRITE_IDX: usize = 0;
@@ -750,6 +751,29 @@ impl RenderSnapshotBuffer {
             self.fx_events[base + FX_END_Z] = ball.velocity[2].to_bits();
             self.fx_events[base + FX_META_PACKED] = meta;
             self.fx_events[base + FX_SCALE_OR_AGE] = 1.0_f32.to_bits();
+            fx_out += 1;
+        }
+        for laser in &world.fx.bazooka_lasers {
+            if fx_out >= self.max_fx_events {
+                break;
+            }
+            if viewer_team != NEUTRAL_ID
+                && laser.team != viewer_team
+                && !is_live_visible(laser.origin)
+                && !is_live_visible(laser.end)
+            {
+                continue;
+            }
+            let base = fx_out * FX_EVENT_STRIDE_WORDS;
+            let meta = (FX_KIND_BAZOOKA_LASER as u32) | ((laser.team as u32) << 16);
+            self.fx_events[base + FX_POS_X] = laser.origin[0].to_bits();
+            self.fx_events[base + FX_POS_Y] = laser.origin[1].to_bits();
+            self.fx_events[base + FX_POS_Z] = laser.origin[2].to_bits();
+            self.fx_events[base + FX_END_X] = laser.end[0].to_bits();
+            self.fx_events[base + FX_END_Y] = laser.end[1].to_bits();
+            self.fx_events[base + FX_END_Z] = laser.end[2].to_bits();
+            self.fx_events[base + FX_META_PACKED] = meta;
+            self.fx_events[base + FX_SCALE_OR_AGE] = laser.progress.to_bits();
             fx_out += 1;
         }
         for shot in &world.fx.shots {

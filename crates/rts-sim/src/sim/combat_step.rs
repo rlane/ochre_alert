@@ -1,15 +1,17 @@
 //! Runs one tick of combat for the whole world. The rules are in `crate::combat`.
 
 use crate::combat::{
-    acquire_and_plan_fire_detailed, cleanup_destroyed_entities, det_unit, execute_fire_actions,
-    heli_forward_flight_dir, step_ordnance_and_splash, FireAction, PlannedCombat,
-    HELI_FORWARD_ARC_RAD,
+    acquire_and_plan_fire_detailed, bazooka_target_demand, cleanup_destroyed_entities, det_unit,
+    execute_fire_actions, heli_forward_flight_dir, step_ordnance_and_splash, FireAction,
+    PlannedCombat, HELI_FORWARD_ARC_RAD,
 };
 use crate::sim::World;
+use crate::soa::{BAZOOKA_STATE_BAZOOKA, BAZOOKA_STATE_PACKING, BAZOOKA_STATE_RIFLE};
 use crate::types::{
-    turn_toward, wrap_angle, FireBallisticEvent, ProjectileKind, UnitKind, UnitOrder,
-    ALERT_KIND_BUILDING_UNDER_ATTACK, ALERT_KIND_UNIT_UNDER_ATTACK, SIM_TICK_DT,
-    UNIT_FLAG_LOF_BLOCKED,
+    turn_toward, wrap_angle, BazookaLaserFxEvent, FireBallisticEvent, ProjectileKind, UnitKind,
+    UnitOrder, ALERT_KIND_BUILDING_UNDER_ATTACK, ALERT_KIND_UNIT_UNDER_ATTACK, SIM_TICK_DT,
+    UNIT_FLAG_ALIVE, UNIT_FLAG_BAZOOKA_MODE, UNIT_FLAG_DOCKED, UNIT_FLAG_FORTIFIED,
+    UNIT_FLAG_FORTIFYING, UNIT_FLAG_GARRISONED, UNIT_FLAG_LOF_BLOCKED, UNIT_FLAG_MOVING,
 };
 #[cfg(feature = "parallel")]
 use rayon::prelude::*;
@@ -18,6 +20,7 @@ const UNDER_ATTACK_ALERT_COOLDOWN_TICKS: u32 = 100;
 
 impl World {
     pub(super) fn step_combat(&mut self) {
+        self.step_infantry_bazooka_states();
         self.plan_fire();
         let actions = self.aim_weapons();
 
@@ -119,6 +122,124 @@ impl World {
         }
     }
 
+    /// Independent probabilistic Rifle/Bazooka state machine for every Infantry unit.
+    fn step_infantry_bazooka_states(&mut self) {
+        const THRESHOLD_SALT: u32 = 0xBA20_0CA1;
+        const REACT_SALT: u32 = 0x51A7_E001;
+        const STOW_SALT: u32 = 0x570C_0002;
+        let r_min = self.vars.infantry.bazooka_react_min;
+        let r_span = (self.vars.infantry.bazooka_react_max - r_min).max(0.0);
+        let s_min = self.vars.infantry.bazooka_stow_min;
+        let s_span = (self.vars.infantry.bazooka_stow_max - s_min).max(0.0);
+        let n = self.units.len();
+        for i in 0..n {
+            if self.units.kind[i] != UnitKind::Infantry as u8 {
+                continue;
+            }
+            let flags = self.units.flags[i];
+            if (flags & UNIT_FLAG_ALIVE) == 0 || (flags & UNIT_FLAG_DOCKED) != 0 {
+                continue;
+            }
+            let state = self.units.bazooka_state[i];
+            if state != BAZOOKA_STATE_RIFLE {
+                self.units.flags[i] |= UNIT_FLAG_BAZOOKA_MODE;
+            } else {
+                self.units.flags[i] &= !UNIT_FLAG_BAZOOKA_MODE;
+            }
+            if state == BAZOOKA_STATE_PACKING || (flags & UNIT_FLAG_FORTIFYING) != 0 {
+                self.units.bazooka_react_sec[i] = -1.0;
+                self.units.bazooka_aim_sec[i] = 0.0;
+                self.units.bazooka_aim_target_id[i] = 0;
+                continue;
+            }
+            let spd_sq = self.units.vel_x[i] * self.units.vel_x[i]
+                + self.units.vel_z[i] * self.units.vel_z[i];
+            let pending_move = match self.units.order_queue[i].front() {
+                Some(UnitOrder::Garrison { .. } | UnitOrder::Board { .. }) => true,
+                Some(UnitOrder::Move { .. } | UnitOrder::FormationSlot { .. }) => {
+                    let dx = self.units.target_x[i] - self.units.pos_x[i];
+                    let dz = self.units.target_z[i] - self.units.pos_z[i];
+                    dx * dx + dz * dz > 0.25 * 0.25
+                }
+                _ => false,
+            };
+            let is_stationary = !pending_move
+                && ((flags & (UNIT_FLAG_FORTIFIED | UNIT_FLAG_GARRISONED)) != 0
+                    || ((flags & UNIT_FLAG_MOVING) == 0 && spd_sq <= 0.25 * 0.25));
+            if !is_stationary {
+                if state == BAZOOKA_STATE_BAZOOKA {
+                    self.begin_bazooka_pack(i);
+                }
+                self.units.bazooka_react_sec[i] = -1.0;
+                self.units.bazooka_aim_sec[i] = 0.0;
+                self.units.bazooka_aim_target_id[i] = 0;
+                self.units.bazooka_stow_sec[i] = -1.0;
+                continue;
+            }
+
+            let ordered = match self.units.order_queue[i].front() {
+                Some(UnitOrder::AttackEntity { target_id }) => *target_id,
+                _ => 0,
+            };
+            let demand = bazooka_target_demand(
+                &self.vars,
+                i,
+                self.tick,
+                &self.units,
+                &self.buildings,
+                &self.spatial,
+                &self.fow,
+                Some(&self.terrain),
+                &self.smoke_clouds,
+                ordered,
+            );
+            let id = self.units.ids[i];
+            let u_i = det_unit(id, THRESHOLD_SALT);
+            let want_bazooka = demand.force_bazooka
+                || (!demand.force_rifle && demand.probability > 0.0 && u_i < demand.probability);
+
+            match state {
+                BAZOOKA_STATE_RIFLE => {
+                    if want_bazooka {
+                        if self.units.bazooka_react_sec[i] < 0.0 {
+                            self.units.bazooka_react_sec[i] =
+                                r_min + r_span * det_unit(id, self.tick ^ REACT_SALT);
+                        }
+                        self.units.bazooka_react_sec[i] -= SIM_TICK_DT;
+                        if self.units.bazooka_react_sec[i] <= 1e-4 {
+                            self.units.bazooka_state[i] = BAZOOKA_STATE_BAZOOKA;
+                            self.units.flags[i] |= UNIT_FLAG_BAZOOKA_MODE;
+                            self.units.bazooka_react_sec[i] = -1.0;
+                            self.units.bazooka_aim_sec[i] = 0.0;
+                            self.units.bazooka_aim_target_id[i] = 0;
+                            self.units.bazooka_stow_sec[i] = -1.0;
+                        }
+                    } else {
+                        self.units.bazooka_react_sec[i] = -1.0;
+                    }
+                }
+                BAZOOKA_STATE_BAZOOKA => {
+                    if demand.force_rifle {
+                        self.begin_bazooka_pack(i);
+                    } else if want_bazooka {
+                        self.units.bazooka_stow_sec[i] = -1.0;
+                    } else {
+                        if self.units.bazooka_stow_sec[i] < 0.0 {
+                            self.units.bazooka_stow_sec[i] =
+                                s_min + s_span * det_unit(id, self.tick ^ STOW_SALT);
+                        }
+                        self.units.bazooka_stow_sec[i] -= SIM_TICK_DT;
+                        if self.units.bazooka_stow_sec[i] <= 1e-4 {
+                            self.begin_bazooka_pack(i);
+                            self.units.bazooka_stow_sec[i] = -1.0;
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
     /// Picks a target for every unit, in `combat_aim_scratch`.
     fn plan_fire(&mut self) {
         let n = self.units.len();
@@ -172,6 +293,8 @@ impl World {
             let kind = UnitKind::from_u8(self.units.kind[i]).unwrap_or(UnitKind::Infantry);
             let Some(plan) = self.combat_aim_scratch[i] else {
                 self.units.flags[i] &= !UNIT_FLAG_LOF_BLOCKED;
+                self.units.bazooka_aim_sec[i] = 0.0;
+                self.units.bazooka_aim_target_id[i] = 0;
                 self.rest_weapon(i, kind);
                 if kind == UnitKind::Helicopter
                     && heli_forward_flight_dir(&self.vars, &self.units, &self.buildings, i)
@@ -198,8 +321,28 @@ impl World {
             }
             self.units.last_combat_aim[i] = plan.aim_angle;
             self.aim_at(i, kind, plan.aim_angle);
-            if self.has_reacted(i) {
-                actions.extend(plan.action);
+            if let Some(laser) = plan.laser {
+                self.fx.bazooka_lasers.push(BazookaLaserFxEvent {
+                    origin: laser.origin,
+                    end: laser.end,
+                    team: self.units.team[i],
+                    progress: laser.progress,
+                });
+                self.units.no_target_sec[i] = 0.0;
+                if let Some(action) = plan.action {
+                    self.units.bazooka_aim_sec[i] = 0.0;
+                    self.units.bazooka_aim_target_id[i] = 0;
+                    actions.push(action);
+                } else {
+                    self.units.bazooka_aim_target_id[i] = laser.target_id;
+                    self.units.bazooka_aim_sec[i] = laser.next_aim_sec;
+                }
+            } else {
+                self.units.bazooka_aim_sec[i] = 0.0;
+                self.units.bazooka_aim_target_id[i] = 0;
+                if self.has_reacted(i) {
+                    actions.extend(plan.action);
+                }
             }
         }
         actions

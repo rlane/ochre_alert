@@ -312,6 +312,7 @@ impl World {
             | UNIT_FLAG_FORTIFYING
             | UNIT_FLAG_WORKING
             | UNIT_COVER_FLAGS);
+        self.reset_bazooka_to_rifle(p);
     }
 
     fn let_out_passengers(&mut self, i: usize, dt: f32) {
@@ -343,6 +344,7 @@ impl World {
         self.units.stationary_sec[p] = 0.0;
         self.units.transport_id[p] = 0;
         self.units.flags[p] &= !UNIT_FLAG_DOCKED;
+        self.reset_bazooka_to_rifle(p);
     }
 
     /// Puts passenger `p` on the ground if its helicopter doesn't know about it.

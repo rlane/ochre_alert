@@ -441,6 +441,16 @@ fn delta(base: &FullBaselineSnapshot) -> DeltaSnapshot {
             pos_x: 832,
             pos_z: 896,
         }],
+        bazooka_lasers: vec![BazookaLaserFxEvent {
+            team: 1,
+            progress: 128,
+            origin_x: 832,
+            origin_y: 64,
+            origin_z: 896,
+            end_x: 1600,
+            end_y: 64,
+            end_z: 800,
+        }],
     }
 }
 
@@ -570,6 +580,14 @@ fn server_frames() -> Vec<Value> {
     for n in &d.noises {
         let (x, _, z) = pos(n.pos_x, 0, n.pos_z);
         events.push(json!(["onNoise", { "kind": n.kind, "x": x, "z": z }]));
+    }
+    for l in &d.bazooka_lasers {
+        let (x0, y0, z0) = pos(l.origin_x, l.origin_y, l.origin_z);
+        let (x1, y1, z1) = pos(l.end_x, l.end_y, l.end_z);
+        events.push(json!(["onBazookaLaserFx", {
+            "teamId": l.team, "progress": l.progress as f32 / 255.0,
+            "x0": x0, "y0": y0, "z0": z0, "x1": x1, "y1": y1, "z1": z1,
+        }]));
     }
     let delta_frame = frame(
         "DeltaSnapshot",

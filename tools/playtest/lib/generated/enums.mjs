@@ -28,6 +28,7 @@ export const UnitFlags = {
   Docked: 0x8000,
   Suppressed: 0x00010000,
   LightCover: 0x00020000,
+  BazookaMode: 0x00040000,
 };
 
 export const BuildingKind = {

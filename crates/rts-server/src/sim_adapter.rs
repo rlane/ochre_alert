@@ -7,13 +7,13 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use rts_proto::{
-    pack_unit_wire_flags, quantize_angle, quantize_ballistic_vel, quantize_coord, quantize_height,
-    quantize_hp, quantize_radius, quantize_ratio, quantize_scatter_radius,
-    quantize_smoke_remaining, quantize_vel, ArtilleryFlareFxEvent, BuildingQueueState,
-    CreditPopupFxEvent, FireBallisticEvent, ImpactEvent, MatchEndReason, NetCommand, NoiseFxEvent,
-    OmniscientTickView, PlayerEconomyState, PlayerMatchStats, QuantizedBuilding, QuantizedScrap,
-    QuantizedSmokeCloud, QuantizedUnit, ShotFxEvent, TacticalAlertFxEvent,
-    IMPACT_KIND_BUILDING_COLLAPSE, IMPACT_KIND_UNIT_DEATH, OMNISCIENT_TEAM,
+    pack_unit_wire_flags_for_kind, quantize_angle, quantize_ballistic_vel, quantize_coord,
+    quantize_height, quantize_hp, quantize_radius, quantize_ratio, quantize_scatter_radius,
+    quantize_smoke_remaining, quantize_vel, ArtilleryFlareFxEvent, BazookaLaserFxEvent,
+    BuildingQueueState, CreditPopupFxEvent, FireBallisticEvent, ImpactEvent, MatchEndReason,
+    NetCommand, NoiseFxEvent, OmniscientTickView, PlayerEconomyState, PlayerMatchStats,
+    QuantizedBuilding, QuantizedScrap, QuantizedSmokeCloud, QuantizedUnit, ShotFxEvent,
+    TacticalAlertFxEvent, IMPACT_KIND_BUILDING_COLLAPSE, IMPACT_KIND_UNIT_DEATH, OMNISCIENT_TEAM,
 };
 use rts_sim::map_layout::MapLayout;
 use rts_sim::sim::LastSeenCivState;
@@ -129,6 +129,20 @@ pub fn extract_tick_data_into(
                 end_z: quantize_coord(e.end[2]),
             })
             .collect(),
+        bazooka_lasers: fx
+            .bazooka_lasers
+            .iter()
+            .map(|e| BazookaLaserFxEvent {
+                team: e.team,
+                progress: (e.progress.clamp(0.0, 1.0) * 255.0).round() as u8,
+                origin_x: quantize_coord(e.origin[0]),
+                origin_y: quantize_height(e.origin[1]),
+                origin_z: quantize_coord(e.origin[2]),
+                end_x: quantize_coord(e.end[0]),
+                end_y: quantize_height(e.end[1]),
+                end_z: quantize_coord(e.end[2]),
+            })
+            .collect(),
         ballistics: extract_ballistics(world),
         sighted_ballistics: fx
             .sighted_ballistics
@@ -235,7 +249,7 @@ fn extract_units(world: &World, team_ids: &[u8]) -> (Vec<QuantizedUnit>, Vec<u32
                 hull_heading: quantize_angle(u.hull_heading[i]),
                 turret_heading: quantize_angle(u.turret_heading[i]),
                 hp: quantize_hp(u.hp[i]),
-                flags: pack_unit_wire_flags(u.flags[i]),
+                flags: pack_unit_wire_flags_for_kind(u.kind[i], u.flags[i]),
                 rocket_count: u.aux_byte(&world.vars, i),
             };
             let mask = team_mask(team_ids, |t| world.is_unit_visible_to_team(i, t));

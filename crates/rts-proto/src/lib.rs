@@ -22,8 +22,9 @@ pub use client_view::ClientViewState;
 pub use codec::{ProtoError, WireReader, WireWriter};
 pub use command::{FortifyMode, HoldFireMode, NetCommand, NET_CMD_FLAG_SHIFT_QUEUE};
 pub use delta::{
-    pack_unit_wire_flags, CameraViewport, ClientDeltaEncoder, OmniscientTickView,
-    SIM_UNIT_FLAG_SUPPRESSED, WIRE_UNIT_FLAG_SUPPRESSED,
+    pack_unit_wire_flags, pack_unit_wire_flags_for_kind, CameraViewport, ClientDeltaEncoder,
+    OmniscientTickView, SIM_UNIT_FLAG_BAZOOKA_MODE, SIM_UNIT_FLAG_SUPPRESSED,
+    WIRE_UNIT_FLAG_BAZOOKA_MODE, WIRE_UNIT_FLAG_SUPPRESSED,
 };
 pub use fow::{
     apply_fow_patch, compute_fow_patch, decode_fow_rle, encode_fow_rle, encode_fow_rle_uniform,
@@ -37,9 +38,9 @@ pub use lobby_json::{
     MAX_LOBBY_JSON_BYTES, SUPPORTED_MAP_SIZES, SUPPORTED_MAP_TYPES,
 };
 pub use messages::{
-    ArtilleryFlareFxEvent, BuildingDelta, BuildingQueueState, ClientMessage, CreditPopupFxEvent,
-    DeltaSnapshot, ErrorCode, FireBallisticEvent, FullBaselineSnapshot, ImpactEvent,
-    MatchEndReason, NoiseFxEvent, PingKind, PlayerEconomyState, PlayerMatchStats,
+    ArtilleryFlareFxEvent, BazookaLaserFxEvent, BuildingDelta, BuildingQueueState, ClientMessage,
+    CreditPopupFxEvent, DeltaSnapshot, ErrorCode, FireBallisticEvent, FullBaselineSnapshot,
+    ImpactEvent, MatchEndReason, NoiseFxEvent, PingKind, PlayerEconomyState, PlayerMatchStats,
     PlayerRosterEntry, QuantizedBuilding, QuantizedScrap, QuantizedSmokeCloud, QuantizedUnit,
     ScrapDelta, ServerMessage, ShotFxEvent, TacticalAlertFxEvent, TileRun, UnitDelta,
     BLDG_DIRTY_FLAGS, BLDG_DIRTY_GARRISON, BLDG_DIRTY_HP, BLDG_DIRTY_OWNER_TEAM,
@@ -470,6 +471,16 @@ mod tests {
                 pos_x: 700,
                 pos_z: 800,
             }],
+            bazooka_lasers: vec![BazookaLaserFxEvent {
+                team: 0,
+                progress: 128,
+                origin_x: 640,
+                origin_y: 64,
+                origin_z: 640,
+                end_x: 1280,
+                end_y: 64,
+                end_z: 640,
+            }],
         };
 
         let messages = vec![
@@ -873,6 +884,7 @@ mod tests {
         let world = OmniscientTickView {
             tick: 11,
             noises: vec![(noise(1), 0b01), (noise(2), 0b10), (noise(3), 0b11)],
+            bazooka_lasers: Vec::new(),
             ..Default::default()
         };
         for (team, expected) in [

@@ -233,7 +233,10 @@ pub(super) fn step_single_match_unit(
         post: None,
     };
     // Units keep advancing while they fire at enemies in range, at a cost in accuracy (`combat`).
-    if is_dug_in(flags) || units.landing[i] > 0.0 {
+    if is_dug_in(flags)
+        || units.landing[i] > 0.0
+        || units.bazooka_state[i] == crate::soa::BAZOOKA_STATE_PACKING
+    {
         steering.flags &= !UNIT_FLAG_MOVING;
     } else {
         steering.advance();

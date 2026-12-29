@@ -25,6 +25,16 @@ const HELI_ROCKET_DROP: f32 = 0.3 * UNIT_SIZE_SCALE;
 const HELI_GUN_FWD: f32 = 0.8 * UNIT_SIZE_SCALE;
 const HELI_GUN_DROP: f32 = 0.35 * UNIT_SIZE_SCALE;
 
+/// Active bazooka laser-pointer aim output emitted while locking onto a target.
+#[derive(Debug, Clone, Copy)]
+pub struct PlannedLaser {
+    pub target_id: u32,
+    pub origin: [f32; 3],
+    pub end: [f32; 3],
+    pub next_aim_sec: f32,
+    pub progress: f32,
+}
+
 /// Detailed output of per-unit combat target acquisition & fire planning.
 #[derive(Debug, Clone, Copy)]
 pub struct PlannedCombat {
@@ -33,6 +43,8 @@ pub struct PlannedCombat {
     /// True when the unit has a valid in-range target with ready weapon cooldown,
     /// but held fire strictly due to `is_shot_safe_from_friendly_fire`.
     pub lof_blocked: bool,
+    /// Present while an Infantry unit in Bazooka mode is actively laser-aiming (or firing).
+    pub laser: Option<PlannedLaser>,
 }
 
 impl PlannedCombat {
@@ -41,6 +53,7 @@ impl PlannedCombat {
             aim_angle,
             action: None,
             lof_blocked: false,
+            laser: None,
         }
     }
 
@@ -49,6 +62,7 @@ impl PlannedCombat {
             aim_angle,
             action: Some(action),
             lof_blocked: false,
+            laser: None,
         }
     }
 }
@@ -211,6 +225,7 @@ impl Shooter<'_> {
             aim_angle: self.aim_at(&target),
             action: None,
             lof_blocked: self.is_ready(weapon) || gun_is_ready,
+            laser: None,
         }
     }
 
@@ -247,6 +262,36 @@ impl Shooter<'_> {
         let muzzle_dist = ((target.x - mx).powi(2) + (target.z - mz).powi(2))
             .sqrt()
             .max(0.5);
+        let aim_time = self.vars.infantry.bazooka_aim_time;
+        let prev_aim = if self.units.bazooka_aim_target_id[self.i] == target.entity_id {
+            self.units.bazooka_aim_sec[self.i]
+        } else {
+            0.0
+        };
+        let next_aim = prev_aim + SIM_TICK_DT;
+        let laser_origin = self.bazooka_laser_origin(aim_angle);
+        let laser_end = [target.x, target.y, target.z];
+        let progress = if aim_time > 1e-4 {
+            (next_aim / aim_time).clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
+        let laser = Some(PlannedLaser {
+            target_id: target.entity_id,
+            origin: laser_origin,
+            end: laser_end,
+            next_aim_sec: next_aim.min(aim_time),
+            progress,
+        });
+        if aim_time > 1e-4 && next_aim < aim_time - 1e-4 {
+            return PlannedCombat {
+                aim_angle,
+                action: None,
+                lof_blocked: false,
+                laser,
+            };
+        }
+
         let anti_air;
         let (weapon, yaw, spread_dist, flight_sec) = if target.is_air {
             anti_air = self.vars.weapons.bazooka_against_air();
@@ -269,10 +314,28 @@ impl Shooter<'_> {
             yaw.sin() * speed,
         ];
         let max_age_sec = flight_sec + flight.extra_time;
-        PlannedCombat::fire(
+        PlannedCombat {
             aim_angle,
-            self.launch(weapon, muzzle, velocity, target.is_air, max_age_sec),
-        )
+            action: Some(self.launch(weapon, muzzle, velocity, target.is_air, max_age_sec)),
+            lof_blocked: false,
+            laser,
+        }
+    }
+
+    fn bazooka_laser_origin(&self, aim_angle: f32) -> [f32; 3] {
+        let building_id = self.units.garrison_building_id[self.i];
+        if building_id == 0 {
+            return self.infantry_muzzle(aim_angle);
+        }
+        let Some(bi) = self.buildings.index_of(building_id) else {
+            return self.infantry_muzzle(aim_angle);
+        };
+        let r = (longest_side(self.buildings, bi) * 0.5).max(1.0);
+        [
+            self.buildings.pos_x[bi] + aim_angle.cos() * r,
+            self.buildings.pos_y[bi] + 1.4,
+            self.buildings.pos_z[bi] + aim_angle.sin() * r,
+        ]
     }
 
     /// Garrisoned infantry fire from just outside their building so that shots never hit it. The

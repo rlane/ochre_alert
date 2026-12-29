@@ -14,11 +14,11 @@ use crate::fow::{
     apply_fow_patch, compute_fow_patch, encode_fow_rle, encode_fow_rle_uniform, FowPatchRun,
 };
 use crate::messages::{
-    ArtilleryFlareFxEvent, BuildingDelta, BuildingQueueState, CreditPopupFxEvent, DeltaSnapshot,
-    FireBallisticEvent, FullBaselineSnapshot, ImpactEvent, NoiseFxEvent, PlayerEconomyState,
-    QuantizedBuilding, QuantizedScrap, QuantizedSmokeCloud, QuantizedUnit, ScrapDelta, ShotFxEvent,
-    TacticalAlertFxEvent, TileRun, UnitDelta, NO_PLAYER, OMNISCIENT_TEAM, UNIT_DIRTY_FLAGS,
-    UNIT_DIRTY_HP, UNIT_DIRTY_ROCKETS,
+    ArtilleryFlareFxEvent, BazookaLaserFxEvent, BuildingDelta, BuildingQueueState,
+    CreditPopupFxEvent, DeltaSnapshot, FireBallisticEvent, FullBaselineSnapshot, ImpactEvent,
+    NoiseFxEvent, PlayerEconomyState, QuantizedBuilding, QuantizedScrap, QuantizedSmokeCloud,
+    QuantizedUnit, ScrapDelta, ShotFxEvent, TacticalAlertFxEvent, TileRun, UnitDelta, NO_PLAYER,
+    OMNISCIENT_TEAM, UNIT_DIRTY_FLAGS, UNIT_DIRTY_HP, UNIT_DIRTY_ROCKETS,
 };
 use crate::quant::quantize_coord;
 use crate::sight::{building_kind, mask_enemy_building, TeamSight};
@@ -98,6 +98,8 @@ pub struct OmniscientTickView {
     pub team_flattened_crops: BTreeMap<u8, Vec<u32>>,
     /// Gunfire of this tick, and which teams hear it (bit `t` = team `t`).
     pub noises: Vec<(NoiseFxEvent, u32)>,
+    /// Active bazooka laser-pointer aiming beams of this tick.
+    pub bazooka_lasers: Vec<BazookaLaserFxEvent>,
 }
 
 impl OmniscientTickView {
@@ -127,6 +129,13 @@ pub const WIRE_UNIT_FLAG_SUPPRESSED: u16 = 0x0100;
 /// Authoritative `rts-sim` ABI bit for `UNIT_FLAG_SUPPRESSED` (`0x0001_0000`).
 pub const SIM_UNIT_FLAG_SUPPRESSED: u32 = UNIT_FLAG_SUPPRESSED;
 
+/// Wire bit `0x0200` in [`QuantizedUnit::flags`] carrying `UNIT_FLAG_BAZOOKA_MODE` (`0x0004_0000`)
+/// strictly for `UnitKind::Infantry` (bit `0x0200` is `UNIT_FLAG_LOW_AMMO`, which is Helicopter-only).
+pub const WIRE_UNIT_FLAG_BAZOOKA_MODE: u16 = 0x0200;
+
+/// Authoritative `rts-sim` ABI bit for `UNIT_FLAG_BAZOOKA_MODE` (`0x0004_0000`).
+pub const SIM_UNIT_FLAG_BAZOOKA_MODE: u32 = rts_sim::UNIT_FLAG_BAZOOKA_MODE;
+
 /// Packs a 32-bit `rts-sim` unit flag word into the 16-bit wire [`QuantizedUnit::flags`] field.
 /// Strips client-local `UNIT_FLAG_SELECTED` (`0x0100`) and packs `UNIT_FLAG_SUPPRESSED`
 /// (`0x0001_0000`) into [`WIRE_UNIT_FLAG_SUPPRESSED`] (`0x0100`).
@@ -135,6 +144,20 @@ pub const fn pack_unit_wire_flags(sim_flags: u32) -> u16 {
     let mut wire = ((sim_flags & 0xFFFF) as u16) & !(UNIT_FLAG_SELECTED as u16);
     if (sim_flags & SIM_UNIT_FLAG_SUPPRESSED) != 0 {
         wire |= WIRE_UNIT_FLAG_SUPPRESSED;
+    }
+    wire
+}
+
+/// Like [`pack_unit_wire_flags`], and also packs `UNIT_FLAG_BAZOOKA_MODE` into bit `0x0200` for
+/// `UnitKind::Infantry`.
+#[inline]
+pub const fn pack_unit_wire_flags_for_kind(kind: u8, sim_flags: u32) -> u16 {
+    let mut wire = pack_unit_wire_flags(sim_flags);
+    if kind == rts_sim::UnitKind::Infantry as u8 {
+        wire &= !WIRE_UNIT_FLAG_BAZOOKA_MODE;
+        if (sim_flags & SIM_UNIT_FLAG_BAZOOKA_MODE) != 0 {
+            wire |= WIRE_UNIT_FLAG_BAZOOKA_MODE;
+        }
     }
     wire
 }
@@ -384,10 +407,13 @@ impl ClientDeltaEncoder {
         let me = self.viewer_player_id;
         let smoke_clouds = visible(&world.smoke_clouds, |c| sight.sees_smoke(c));
         let noises = events_for(&world.noises, self.viewer_team);
+        let bazooka_lasers = visible(&world.bazooka_lasers, |e| sight.sees_bazooka_laser(e));
         let mut ballistics = visible(&world.ballistics, |e| sight.sees_ballistic(e));
         ballistics.extend(events_for(&world.sighted_ballistics, self.viewer_team));
-        let emit_smoke_clouds =
-            !smoke_clouds.is_empty() || self.had_smoke_clouds || !noises.is_empty();
+        let emit_smoke_clouds = !smoke_clouds.is_empty()
+            || self.had_smoke_clouds
+            || !noises.is_empty()
+            || !bazooka_lasers.is_empty();
         self.had_smoke_clouds = !smoke_clouds.is_empty();
 
         // These fields are positional on the wire: each one needs those before it.
@@ -433,6 +459,7 @@ impl ClientDeltaEncoder {
             smoke_cooldown_sec: emit_smoke.then_some(smoke),
             smoke_clouds: emit_smoke_clouds.then_some(smoke_clouds),
             noises,
+            bazooka_lasers,
         }
     }
 

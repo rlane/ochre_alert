@@ -88,7 +88,7 @@ vision = 18.0
 
 [buildings.factory]
 max_hp = 3000.0
-cost = 2200
+cost = 2000
 build_time = 40.0
 vision = 18.0
 
@@ -161,7 +161,7 @@ spread.fortified_mult = 0.72
 range = 31.0
 noise = 40.0
 damage = 68.0
-cooldown = 2.2
+cooldown = 1.1
 siege_mult = 1.0
 splash_radius = 1.35
 spread.base = 0.025
@@ -243,7 +243,6 @@ edge_mult = 0.75             # damage to what an explosion catches without a dir
 min_time = 0.1               # from first having a target to the first shot
 max_time = 0.5
 reset_time = 1.0             # how long without a target before a unit has to react again
-bazooka_stagger = 1.0        # infantry take up to this much longer to get bazookas ready
 cooldown_variation = 0.1     # share by which each cooldown may be longer or shorter
 
 
@@ -252,7 +251,12 @@ cooldown_variation = 0.1     # share by which each cooldown may be longer or sho
 [infantry]
 fortify_time = 3.5           # to dig in
 unfortify_time = 2.0         # to pack up again
-bazooka_wait = 1.5           # how long infantry in the open must stand still to use bazookas
+bazooka_react_min = 0.25     # shortest reaction time before deploying the bazooka
+bazooka_react_max = 0.85     # longest reaction time before deploying the bazooka
+bazooka_aim_time = 1.1       # laser lock-on duration before each bazooka shot
+bazooka_pack_time = 0.45     # time to stow the bazooka back to rifle before moving
+bazooka_stow_min = 6.0       # shortest wait before idle bazooka infantry auto-stows to rifle
+bazooka_stow_max = 14.0      # longest wait before idle bazooka infantry auto-stows to rifle
 regen_per_sec = 1.0          # health regained out of combat
 regen_delay = 10.0           # how long after the last damage that starts
 regen_max = 0.65             # share of full health that it stops at
@@ -296,7 +300,7 @@ building_mult = 0.6          # ... by infantry in a building
 forest_mult = 0.6            # ... in a forest
 crops_mult = 0.8             # ... among crops
 min_mult = 0.28              # the least that the above can multiply to
-tank_shell_fortified_mult = 0.28 # further reduction of tank shells against fortified infantry
+tank_shell_fortified_mult = 0.35 # further reduction of tank shells against fortified infantry
 artillery_fortified_mult = 0.75  # artillery against fortified infantry, in place of fortified_mult
 collapse_hp = 0.25           # share of full health left to infantry whose building collapses
 bullet_garrison_chance = 0.15 # that a bullet hitting a building also hits one of the units inside

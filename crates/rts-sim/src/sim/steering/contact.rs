@@ -40,6 +40,8 @@ pub(super) fn is_fixed(units: &UnitStore, i: usize) -> bool {
     is_dug_in(units.flags[i])
         || units.landing[i] > 0.0
         || (units.is_airborne(i) && units.reload_progress[i] > 0.0)
+        || (units.kind[i] == UnitKind::Infantry as u8
+            && units.bazooka_state[i] != crate::soa::BAZOOKA_STATE_RIFLE)
 }
 
 /// How much of the overlap between two units each one makes up for by moving away.

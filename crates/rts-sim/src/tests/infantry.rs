@@ -602,8 +602,8 @@ fn fortified_only_bazooka_unfortified_ground_infantry_never_fire_bazookas() {
 
         let mut baz_shots = 0usize;
         let mut rifle_shots = 0usize;
-        let wait_ticks =
-            ((defaults().infantry.bazooka_wait * SIM_TICK_HZ as f32) as usize).saturating_sub(2);
+        let wait_ticks = ((defaults().infantry.bazooka_aim_time * SIM_TICK_HZ as f32) as usize)
+            .saturating_sub(2);
         for _ in 0..wait_ticks {
             w.step();
             baz_shots +=
@@ -619,7 +619,7 @@ fn fortified_only_bazooka_unfortified_ground_infantry_never_fire_bazookas() {
         }
         assert_eq!(
             baz_shots, 0,
-            "Unfortified ground Infantry must NEVER fire Bazookas at {target_kind} (fired {baz_shots})"
+            "Unfortified ground Infantry must NOT fire Bazookas before react+laser aim at {target_kind} (fired {baz_shots})"
         );
         assert_eq!(
             rifle_shots > 0,
@@ -659,12 +659,14 @@ fn fortified_only_bazooka_unfortified_ground_infantry_never_fire_bazookas() {
 }
 
 #[test]
-fn fortified_and_garrisoned_infantry_fire_bazookas_immediately_without_sight_delay() {
-    // 1. Fortified ground Infantry fire Bazookas on tick 1 (zero 0.70s sighting delay!)
-    //    at Tanks, Helicopters, AND Buildings.
+fn fortified_and_garrisoned_infantry_aim_laser_and_fire_bazookas() {
+    // 1. Fortified ground Infantry use the exact same reaction + laser aim sequence
+    //    before firing Bazookas at Tanks, Helicopters, AND Buildings (zero rifle shots).
     for target_kind in ["tank", "helicopter", "building"] {
         let mut w = new_open_arena();
         skip_reactions(&mut w);
+        w.vars.infantry.bazooka_react_min = 0.0;
+        w.vars.infantry.bazooka_react_max = 0.0;
         let inf = w.spawn_match_unit(UnitKind::Infantry, 0, 0, 118.0, 128.0, 0.0);
         let ui = w.units.index_of(inf).unwrap();
         w.units.flags[ui] |= UNIT_FLAG_FORTIFIED;
@@ -694,32 +696,66 @@ fn fortified_and_garrisoned_infantry_fire_bazookas_immediately_without_sight_del
             _ => unreachable!(),
         }
         w.refresh_spatial_and_fow();
-        w.step(); // Single tick! No 0.70s (14-tick) sighting wait!
+        w.step();
 
         let baz_tick1 =
             w.fx.ballistics
                 .iter()
                 .filter(|b| b.kind == ProjectileKind::Bazooka && b.team == 0)
                 .count();
-        let rifle_tick1 =
+        assert_eq!(
+            baz_tick1, 0,
+            "Fortified Infantry must NOT fire Bazooka on tick 1 before laser aim vs {target_kind}"
+        );
+        let mut saw_laser = !w.fx.bazooka_lasers.is_empty();
+        let mut rifle_shots =
             w.fx.shots
                 .iter()
                 .filter(|s| s.kind == ProjectileKind::RifleTracer && s.team == 0)
                 .count();
-        assert_eq!(
-            baz_tick1, 1,
-            "Fortified Infantry must immediately fire Bazooka on tick 1 vs {target_kind} (got {baz_tick1})"
+        let mut baz_launches = baz_tick1;
+        for _ in 0..34 {
+            w.step();
+            if !w.fx.bazooka_lasers.is_empty() {
+                let ui = w.units.index_of(inf).unwrap();
+                assert_ne!(
+                    w.units.flags[ui] & UNIT_FLAG_BAZOOKA_MODE,
+                    0,
+                    "Fortified Infantry must hold UNIT_FLAG_BAZOOKA_MODE while laser aiming vs {target_kind}"
+                );
+                saw_laser = true;
+            }
+            rifle_shots +=
+                w.fx.shots
+                    .iter()
+                    .filter(|s| s.kind == ProjectileKind::RifleTracer && s.team == 0)
+                    .count();
+            baz_launches +=
+                w.fx.ballistics
+                    .iter()
+                    .filter(|b| b.kind == ProjectileKind::Bazooka && b.team == 0)
+                    .count();
+        }
+        assert!(
+            saw_laser,
+            "Fortified Infantry must emit bazooka laser beam while aiming vs {target_kind}"
+        );
+        assert!(
+            baz_launches >= 1,
+            "Fortified Infantry must fire Bazooka after laser aim vs {target_kind} (got {baz_launches})"
         );
         assert_eq!(
-            rifle_tick1, 0,
+            rifle_shots, 0,
             "Fortified Infantry must NOT fire Rifle vs {target_kind}"
         );
     }
 
-    // 2. Garrisoned Infantry inside a Civilian Building also immediately fire Bazookas on tick 1!
+    // 2. Garrisoned Infantry inside a Civilian Building also aim laser from perimeter & fire Bazookas.
     for target_kind in ["tank", "helicopter", "building"] {
         let mut w = new_open_arena();
         skip_reactions(&mut w);
+        w.vars.infantry.bazooka_react_min = 0.0;
+        w.vars.infantry.bazooka_react_max = 0.0;
         let civ_id = w.spawn_match_building(
             BuildingKind::CivilianSmall,
             NEUTRAL_ID,
@@ -770,8 +806,57 @@ fn fortified_and_garrisoned_infantry_fire_bazookas_immediately_without_sight_del
                 .filter(|b| b.kind == ProjectileKind::Bazooka && b.team == 0)
                 .count();
         assert_eq!(
-            baz_tick1, 1,
-            "Garrisoned Infantry must immediately fire Bazooka on tick 1 vs {target_kind} (got {baz_tick1})"
+            baz_tick1, 0,
+            "Garrisoned Infantry must NOT fire Bazooka on tick 1 before laser aim vs {target_kind}"
+        );
+        let mut saw_laser = false;
+        let mut saw_perimeter_origin = false;
+        for ev in &w.fx.bazooka_lasers {
+            saw_laser = true;
+            if ev.origin[0] > 118.5 {
+                saw_perimeter_origin = true;
+            }
+        }
+        let mut rifle_shots =
+            w.fx.shots
+                .iter()
+                .filter(|s| s.kind == ProjectileKind::RifleTracer && s.team == 0)
+                .count();
+        let mut baz_launches = baz_tick1;
+        for _ in 0..34 {
+            w.step();
+            for ev in &w.fx.bazooka_lasers {
+                saw_laser = true;
+                if ev.origin[0] > 118.5 {
+                    saw_perimeter_origin = true;
+                }
+            }
+            rifle_shots +=
+                w.fx.shots
+                    .iter()
+                    .filter(|s| s.kind == ProjectileKind::RifleTracer && s.team == 0)
+                    .count();
+            baz_launches +=
+                w.fx.ballistics
+                    .iter()
+                    .filter(|b| b.kind == ProjectileKind::Bazooka && b.team == 0)
+                    .count();
+        }
+        assert!(
+            saw_laser,
+            "Garrisoned Infantry must emit bazooka laser beam while aiming vs {target_kind}"
+        );
+        assert!(
+            saw_perimeter_origin,
+            "Garrisoned Infantry laser beam must originate near building perimeter (x > 118.5) vs {target_kind}"
+        );
+        assert!(
+            baz_launches >= 1,
+            "Garrisoned Infantry must fire Bazooka after laser aim vs {target_kind} (got {baz_launches})"
+        );
+        assert_eq!(
+            rifle_shots, 0,
+            "Garrisoned Infantry must NOT fire Rifle vs {target_kind}"
         );
     }
 }
@@ -898,8 +983,8 @@ fn bazooka_range_28_and_unfortified_3s_wait_vs_fortified_0s() {
     }
     assert!((defaults().weapons.bazooka.range - 31.0).abs() < 1e-4);
 
-    // 1. Unfortified ground Infantry at 25 tiles: 0 Bazookas during < bazooka_wait (1.5s = 30 ticks),
-    //    then automatically fires Bazookas at >= bazooka_wait and hits the Tank at 25 tiles!
+    // 1. Unfortified ground Infantry at 25 tiles: 0 Bazookas before react + laser aim,
+    //    then automatically fires Bazookas and hits the Tank at 25 tiles!
     let mut w = new_open_arena();
     skip_reactions(&mut w);
     let inf = w.spawn_match_unit(UnitKind::Infantry, 0, 0, 100.0, 128.0, 0.0);
@@ -911,7 +996,7 @@ fn bazooka_range_28_and_unfortified_3s_wait_vs_fortified_0s() {
 
     let mut early_baz = 0usize;
     let wait_ticks =
-        ((defaults().infantry.bazooka_wait * SIM_TICK_HZ as f32) as usize).saturating_sub(2);
+        ((defaults().infantry.bazooka_aim_time * SIM_TICK_HZ as f32) as usize).saturating_sub(2);
     for _ in 0..wait_ticks {
         w.step();
         early_baz +=
@@ -922,10 +1007,10 @@ fn bazooka_range_28_and_unfortified_3s_wait_vs_fortified_0s() {
     }
     assert_eq!(
         early_baz, 0,
-        "unfortified Infantry must wait 3.0s before firing Bazookas"
+        "unfortified Infantry must wait for react + laser aim before firing Bazookas"
     );
 
-    // Moving resets stationary_sec to 0.0
+    // Moving packs the bazooka (0.45s), then moves and resets stationary_sec to 0.0
     w.apply_player_command(PlayerCommand::Move {
         player_id: 0,
         unit_ids: vec![inf],
@@ -933,7 +1018,7 @@ fn bazooka_range_28_and_unfortified_3s_wait_vs_fortified_0s() {
         z: 126.0,
         shift_queue: false,
     });
-    for _ in 0..4 {
+    for _ in 0..14 {
         w.step();
     }
     let ui = w.units.index_of(inf).unwrap();
@@ -943,7 +1028,7 @@ fn bazooka_range_28_and_unfortified_3s_wait_vs_fortified_0s() {
         w.units.stationary_sec[ui]
     );
 
-    // Stop and wait 3.0s + sustained Bazooka fire -> projectiles reach and damage Tank at 25 tiles!
+    // Stop and wait for react + laser lock + sustained Bazooka fire -> hits Tank at 25 tiles!
     w.apply_player_command(PlayerCommand::Stop {
         player_id: 0,
         unit_ids: vec![inf],
@@ -959,7 +1044,7 @@ fn bazooka_range_28_and_unfortified_3s_wait_vs_fortified_0s() {
     }
     assert!(
         post_wait_baz >= 3,
-        "unfortified Infantry must fire Bazookas after 3.0s stationary at 25 tiles (got {post_wait_baz})"
+        "unfortified Infantry must fire Bazookas after stationary react + laser aim at 25 tiles (got {post_wait_baz})"
     );
     let ti = w.units.index_of(tank).unwrap();
     assert!(
@@ -967,10 +1052,12 @@ fn bazooka_range_28_and_unfortified_3s_wait_vs_fortified_0s() {
         "25-tile Bazooka projectile must reach and damage enemy Tank"
     );
 
-    // 2. Fortified Infantry at 27.5 tiles (with friendly forward spotter) fires on tick 1
-    //    and projectile max lifetime comfortably covers >= 34.0 tiles!
+    // 2. Fortified Infantry at 27.5 tiles (with friendly forward spotter) still goes through
+    //    react + laser aim, and projectile max lifetime comfortably covers >= 34.0 tiles!
     let mut w2 = new_open_arena();
     skip_reactions(&mut w2);
+    w2.vars.infantry.bazooka_react_min = 0.0;
+    w2.vars.infantry.bazooka_react_max = 0.0;
     let fort_inf = w2.spawn_match_unit(UnitKind::Infantry, 0, 0, 100.0, 128.0, 0.0);
     let fui = w2.units.index_of(fort_inf).unwrap();
     w2.units.flags[fui] |= UNIT_FLAG_FORTIFIED;
@@ -981,11 +1068,25 @@ fn bazooka_range_28_and_unfortified_3s_wait_vs_fortified_0s() {
     w2.units.weapon_cd[fti] = 99.0;
     w2.refresh_spatial_and_fow();
 
-    w2.step();
-    assert_eq!(
-        w2.projectiles.len(),
-        1,
-        "Fortified Infantry must fire Bazooka immediately on tick 1 at 27.5 tiles"
+    let mut fired = false;
+    let mut saw_laser = false;
+    for _ in 0..30 {
+        w2.step();
+        if !w2.fx.bazooka_lasers.is_empty() {
+            saw_laser = true;
+        }
+        if !w2.projectiles.is_empty() {
+            fired = true;
+            break;
+        }
+    }
+    assert!(
+        saw_laser,
+        "Fortified Infantry must paint laser before firing"
+    );
+    assert!(
+        fired,
+        "Fortified Infantry must fire Bazooka after laser aim at 27.5 tiles"
     );
     let speed = w2.projectiles.vel_x[0].hypot(w2.projectiles.vel_z[0]);
     let max_reach = speed * w2.projectiles.max_age_sec[0];
@@ -1490,4 +1591,274 @@ fn teams_learn_of_flattened_crops_only_by_seeing_them() {
     (w.units.target_x[i], w.units.target_z[i]) = (20.0, 20.0);
     w.step();
     assert_eq!(known(&w, 1), all);
+}
+
+#[test]
+fn bazooka_state_requires_stationary_sight_reaction_and_laser_aim() {
+    let mut w = new_open_arena();
+    w.vars.infantry.bazooka_react_min = 0.4;
+    w.vars.infantry.bazooka_react_max = 0.4;
+    w.vars.infantry.bazooka_aim_time = 1.0;
+    let inf = w.spawn_match_unit(UnitKind::Infantry, 0, 0, 100.0, 128.0, 0.0);
+    let tank = w.spawn_match_unit(UnitKind::Tank, 1, 1, 124.0, 128.0, std::f32::consts::PI);
+    let ti = w.units.index_of(tank).unwrap();
+    w.units.weapon_cd[ti] = 99.0;
+    w.refresh_spatial_and_fow();
+
+    let mut progress_samples = Vec::new();
+    let mut launch_tick = None;
+    for t in 1..=50 {
+        w.step();
+        for l in &w.fx.bazooka_lasers {
+            if l.team == 0 {
+                progress_samples.push((t, l.progress));
+            }
+        }
+        if w.fx
+            .ballistics
+            .iter()
+            .any(|b| b.kind == ProjectileKind::Bazooka && b.team == 0)
+        {
+            launch_tick = Some(t);
+            break;
+        }
+    }
+    let ui = w.units.index_of(inf).unwrap();
+    assert!((w.units.flags[ui] & UNIT_FLAG_BAZOOKA_MODE) != 0);
+    assert!(
+        progress_samples.len() >= 18,
+        "expected continuous laser ticks during lock, got {}",
+        progress_samples.len()
+    );
+    assert!(progress_samples.first().unwrap().1 < progress_samples.last().unwrap().1);
+    let lt = launch_tick.expect("expected bazooka launch after react + laser lock");
+    assert!(
+        (26..=32).contains(&lt),
+        "expected launch around tick 28 (0.4s react + 1.0s aim), got tick {lt}"
+    );
+}
+
+#[test]
+fn bazooka_probabilistic_split_matches_weighted_target_fraction() {
+    let mut w = new_open_arena();
+    w.vars.infantry.bazooka_react_min = 0.0;
+    w.vars.infantry.bazooka_react_max = 0.0;
+    w.vars.infantry.bazooka_aim_time = 0.5;
+    let mut inf_ids = Vec::new();
+    for i in 0..40 {
+        let row = (i / 10) as f32;
+        let col = (i % 10) as f32;
+        let id = w.spawn_match_unit(
+            UnitKind::Infantry,
+            0,
+            0,
+            100.0 + col * 1.1,
+            122.0 + row * 1.6,
+            0.0,
+        );
+        let ui = w.units.index_of(id).unwrap();
+        w.units.hp[ui] = 5000.0;
+        w.units.max_hp[ui] = 5000.0;
+        inf_ids.push(id);
+    }
+    // 1 Tank (weight 3) + 9 enemy Infantry (weight 9) => p = 3/12 = 0.25
+    let tank = w.spawn_match_unit(UnitKind::Tank, 1, 1, 118.0, 124.0, std::f32::consts::PI);
+    let ti = w.units.index_of(tank).unwrap();
+    w.units.weapon_cd[ti] = 99.0;
+    w.units.hp[ti] = 50_000.0;
+    w.units.max_hp[ti] = 50_000.0;
+    for i in 0..9 {
+        let eid = w.spawn_match_unit(
+            UnitKind::Infantry,
+            1,
+            1,
+            114.0,
+            118.0 + i as f32 * 1.5,
+            std::f32::consts::PI,
+        );
+        let ei = w.units.index_of(eid).unwrap();
+        w.units.weapon_cd[ei] = 99.0;
+        w.units.hp[ei] = 5000.0;
+        w.units.max_hp[ei] = 5000.0;
+    }
+    w.refresh_spatial_and_fow();
+    for _ in 0..5 {
+        w.step();
+    }
+    let baz_count = inf_ids
+        .iter()
+        .filter(|&&id| {
+            let ui = w.units.index_of(id).unwrap();
+            (w.units.flags[ui] & UNIT_FLAG_BAZOOKA_MODE) != 0
+        })
+        .count();
+    assert!(
+        (4..=18).contains(&baz_count),
+        "expected ~10/40 (p=0.25) infantry in bazooka mode, got {baz_count}/40"
+    );
+}
+
+#[test]
+fn bazooka_pack_up_on_move_and_parallel_with_unfortify() {
+    let mut w = new_open_arena();
+    w.vars.infantry.bazooka_react_min = 0.0;
+    w.vars.infantry.bazooka_react_max = 0.0;
+    let inf = w.spawn_match_unit(UnitKind::Infantry, 0, 0, 100.0, 128.0, 0.0);
+    let tank = w.spawn_match_unit(UnitKind::Tank, 1, 1, 120.0, 128.0, std::f32::consts::PI);
+    let ti = w.units.index_of(tank).unwrap();
+    w.units.weapon_cd[ti] = 99.0;
+    w.refresh_spatial_and_fow();
+    for _ in 0..3 {
+        w.step();
+    }
+    let ui = w.units.index_of(inf).unwrap();
+    assert_eq!(w.units.bazooka_state[ui], crate::soa::BAZOOKA_STATE_BAZOOKA);
+    let start_x = w.units.pos_x[ui];
+
+    move_unit(&mut w, inf, 90.0, 128.0, false);
+    for _ in 0..6 {
+        w.step();
+    }
+    let ui = w.units.index_of(inf).unwrap();
+    assert_eq!(w.units.bazooka_state[ui], crate::soa::BAZOOKA_STATE_PACKING);
+    assert!((w.units.pos_x[ui] - start_x).abs() < 0.05);
+    for _ in 0..6 {
+        w.step();
+    }
+    let ui = w.units.index_of(inf).unwrap();
+    assert_eq!(w.units.bazooka_state[ui], crate::soa::BAZOOKA_STATE_RIFLE);
+    assert!(w.units.pos_x[ui] < start_x - 0.1);
+
+    // Fortified + Bazooka packs in parallel with unfortify_time (2.0s), NOT 2.45s
+    let mut w2 = new_open_arena();
+    w2.vars.infantry.bazooka_react_min = 0.0;
+    w2.vars.infantry.bazooka_react_max = 0.0;
+    let inf2 = w2.spawn_match_unit(UnitKind::Infantry, 0, 0, 100.0, 128.0, 0.0);
+    let ui2 = w2.units.index_of(inf2).unwrap();
+    w2.units.flags[ui2] |= UNIT_FLAG_FORTIFIED;
+    let t2 = w2.spawn_match_unit(UnitKind::Tank, 1, 1, 120.0, 128.0, std::f32::consts::PI);
+    let ti2 = w2.units.index_of(t2).unwrap();
+    w2.units.weapon_cd[ti2] = 99.0;
+    w2.refresh_spatial_and_fow();
+    for _ in 0..3 {
+        w2.step();
+    }
+    assert_eq!(
+        w2.units.bazooka_state[w2.units.index_of(inf2).unwrap()],
+        crate::soa::BAZOOKA_STATE_BAZOOKA
+    );
+    move_unit(&mut w2, inf2, 90.0, 128.0, false);
+    for _ in 0..42 {
+        w2.step();
+    }
+    let ui2 = w2.units.index_of(inf2).unwrap();
+    assert_eq!(w2.units.bazooka_state[ui2], crate::soa::BAZOOKA_STATE_RIFLE);
+    assert_eq!(
+        w2.units.flags[ui2] & (UNIT_FLAG_FORTIFIED | crate::types::UNIT_FLAG_FORTIFYING),
+        0
+    );
+    assert!(w2.units.pos_x[ui2] < 99.9);
+}
+
+#[test]
+fn bazooka_auto_stow_waits_long_randomized_time() {
+    let mut w = new_open_arena();
+    w.vars.infantry.bazooka_react_min = 0.0;
+    w.vars.infantry.bazooka_react_max = 0.0;
+    w.vars.infantry.bazooka_stow_min = 6.0;
+    w.vars.infantry.bazooka_stow_max = 8.0;
+    let inf = w.spawn_match_unit(UnitKind::Infantry, 0, 0, 100.0, 128.0, 0.0);
+    let tank = w.spawn_match_unit(UnitKind::Tank, 1, 1, 120.0, 128.0, std::f32::consts::PI);
+    let ti = w.units.index_of(tank).unwrap();
+    w.units.weapon_cd[ti] = 99.0;
+    w.refresh_spatial_and_fow();
+    for _ in 0..3 {
+        w.step();
+    }
+    assert_eq!(
+        w.units.bazooka_state[w.units.index_of(inf).unwrap()],
+        crate::soa::BAZOOKA_STATE_BAZOOKA
+    );
+    // Move tank far out of sight/range
+    let ti = w.units.index_of(tank).unwrap();
+    w.units.pos_x[ti] = 200.0;
+    w.units.target_x[ti] = 200.0;
+    w.refresh_spatial_and_fow();
+    // Still in Bazooka after 5.5s
+    for _ in 0..110 {
+        w.step();
+    }
+    assert_eq!(
+        w.units.bazooka_state[w.units.index_of(inf).unwrap()],
+        crate::soa::BAZOOKA_STATE_BAZOOKA
+    );
+    // Auto-stowed to Rifle after 9.0s total (max 8.0 + pack 0.45)
+    for _ in 0..70 {
+        w.step();
+    }
+    assert_eq!(
+        w.units.bazooka_state[w.units.index_of(inf).unwrap()],
+        crate::soa::BAZOOKA_STATE_RIFLE
+    );
+}
+
+#[test]
+fn bazooka_laser_visible_to_enemy_without_breaking_stealth() {
+    let mut w = new_open_arena();
+    w.vars.infantry.bazooka_react_min = 0.0;
+    w.vars.infantry.bazooka_react_max = 0.0;
+    w.vars.infantry.bazooka_aim_time = 1.5;
+    let cell = w.terrain.index(100, 128);
+    w.terrain.cells[cell] = TerrainCell::Forest as u8;
+    let inf = w.spawn_match_unit(UnitKind::Infantry, 0, 0, 100.5, 128.5, 0.0);
+    let tank = w.spawn_match_unit(UnitKind::Tank, 1, 1, 122.0, 128.5, std::f32::consts::PI);
+    let ti = w.units.index_of(tank).unwrap();
+    w.units.weapon_cd[ti] = 99.0;
+    w.refresh_spatial_and_fow();
+    for _ in 0..6 {
+        w.step();
+    }
+    let ui = w.units.index_of(inf).unwrap();
+    assert!((w.units.flags[ui] & UNIT_FLAG_STEALTH) != 0);
+    assert_eq!(w.units.flags[ui] & crate::types::UNIT_FLAG_REVEALED, 0);
+    assert!(!w.fx.bazooka_lasers.is_empty());
+
+    // Enemy ABI snapshot must include the laser FX event (target tank is visible to team 1)
+    w.local_team_id = 1;
+    let mut snap = RenderSnapshotBuffer::new(64, 16, 16, 64);
+    snap.write_from_world(&w, 0.0);
+    let fx_count = snap.hud[abi::HUD_FX_EVENT_COUNT] as usize;
+    let saw_laser_in_enemy_snap = (0..fx_count).any(|k| {
+        let meta = snap.fx_events[k * abi::FX_EVENT_STRIDE_WORDS + abi::FX_META_PACKED];
+        (meta & 0xFF) as u8 == FX_KIND_BAZOOKA_LASER
+    });
+    assert!(
+        saw_laser_in_enemy_snap,
+        "enemy snapshot must receive FX_KIND_BAZOOKA_LASER while target is visible"
+    );
+}
+
+#[test]
+fn hold_fire_suppresses_bazooka_switch_and_laser() {
+    let mut w = new_open_arena();
+    w.vars.infantry.bazooka_react_min = 0.0;
+    w.vars.infantry.bazooka_react_max = 0.0;
+    let inf = w.spawn_match_unit(UnitKind::Infantry, 0, 0, 100.0, 128.0, 0.0);
+    let tank = w.spawn_match_unit(UnitKind::Tank, 1, 1, 120.0, 128.0, std::f32::consts::PI);
+    let ti = w.units.index_of(tank).unwrap();
+    w.units.weapon_cd[ti] = 99.0;
+    w.apply_player_command(PlayerCommand::HoldFire {
+        player_id: 0,
+        unit_ids: vec![inf],
+        enable: Some(true),
+    });
+    w.refresh_spatial_and_fow();
+    for _ in 0..40 {
+        w.step();
+        assert!(w.fx.bazooka_lasers.is_empty());
+    }
+    assert_eq!(
+        w.units.bazooka_state[w.units.index_of(inf).unwrap()],
+        crate::soa::BAZOOKA_STATE_RIFLE
+    );
 }
