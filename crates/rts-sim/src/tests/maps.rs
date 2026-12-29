@@ -496,7 +496,8 @@ fn destructible_bridge_collapse_drowning_repair_and_checkpoint() {
         .terrain
         .is_terrain_passable(UnitKind::Tank, 128.0, 128.0));
 
-    // Spawn an Engineer near the dry SW abutment and order it to reconstruct the ruined bridge
+    // Spawn an Engineer near the dry SW abutment at 0 credits and confirm repair is free & timed
+    restored.players[0].credits = 0.0;
     let (a0, _a1) = restored.terrain.bridges[0].abutments();
     let (ex, ez) = restored.terrain.find_nearest_footprint_passable(
         UnitKind::Engineer,
@@ -512,15 +513,24 @@ fn destructible_bridge_collapse_drowning_repair_and_checkpoint() {
         building_id: bridge_id,
         shift_queue: false,
     });
-    for _ in 0..1600 {
+    for _ in 0..200 {
         restored.step();
+    }
+    assert!(
+        restored.terrain.bridges[0].destroyed,
+        "ruined bridge repair must take meaningful time (still ruined after 10s)"
+    );
+    let mut repaired_ticks = 200u32;
+    for _ in 0..900 {
+        restored.step();
+        repaired_ticks += 1;
         if !restored.terrain.bridges[0].destroyed {
             break;
         }
     }
     assert!(
         !restored.terrain.bridges[0].destroyed,
-        "engineer must fully reconstruct ruined bridge from abutment (hp={}/{}, flags={:#x}, eng={:?}, credits={})",
+        "engineer must fully reconstruct ruined bridge from abutment at 0 credits (ticks={repaired_ticks}, hp={}/{}, flags={:#x}, eng={:?}, credits={})",
         restored.buildings.hp[restored.buildings.index_of(bridge_id).unwrap()],
         restored.buildings.max_hp[restored.buildings.index_of(bridge_id).unwrap()],
         restored.buildings.flags[restored.buildings.index_of(bridge_id).unwrap()],
@@ -531,6 +541,11 @@ fn destructible_bridge_collapse_drowning_repair_and_checkpoint() {
             restored.units.order_queue[ui].front().copied(),
         )),
         restored.players[0].credits,
+    );
+    assert!(
+        restored.players[0].credits >= 100.0,
+        "free bridge repair must not deduct credits (got {})",
+        restored.players[0].credits
     );
     let bi_repaired = restored.buildings.index_of(bridge_id).unwrap();
     assert_eq!(

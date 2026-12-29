@@ -190,6 +190,7 @@ var_structs! {
     }
     RepairVars {
         building_per_sec: f32,
+        bridge_per_sec: f32,
         tank_per_sec: f32,
         tank_max: f32,
         garrison_max: f32,

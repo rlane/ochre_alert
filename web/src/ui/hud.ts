@@ -653,7 +653,7 @@ export class HudOverlay {
       if (selectedBldgs.length === 1 && first.kind === BuildingKind.Bridge) {
         const isRuined = (first.flags & BuildingFlags.Ruined) !== 0;
         if (isRuined) {
-          pills.push(`<span class="unit-pill" style="border-color:#e5a93c;">Destroyed — send Engineer to repair</span>`);
+          pills.push(`<span class="unit-pill" style="border-color:#e5a93c;">Destroyed — send Engineer to repair (free)</span>`);
         } else {
           pills.push(`<span class="unit-pill">Bridge — Ctrl+RMB with armed units to demolish</span>`);
         }
