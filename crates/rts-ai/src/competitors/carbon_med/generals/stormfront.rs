@@ -114,8 +114,9 @@ impl General for StormfrontGeneral {
         ctx.roster.assign_many(&ctx.roster.unassigned_of_kind(obs, UnitKind::Engineer), pioneer_id, obs.tick);
         ctx.roster.assign_many(&ctx.roster.unassigned_of_kind(obs, UnitKind::Tank), line_id, obs.tick);
         let qrf_want = if crisis.is_some() { 6 } else if n_inf >= 18 { 3 } else { 0 };
+        let early_fog_scouts = sec < 95.0 && intel.derricks_mine + intel.derricks_neutral < 3;
         for uid in ctx.roster.unassigned_of_kind(obs, UnitKind::Infantry) {
-            let want_recon = if crisis.is_some() { 0 } else if n_inf >= 14 { 2 } else { 1 };
+            let want_recon = if crisis.is_some() { 0 } else if early_fog_scouts || n_inf >= 14 { 2 } else { 1 };
             if ctx.roster.count_kind(obs, recon_id, UnitKind::Infantry) < want_recon {
                 ctx.roster.assign(uid, recon_id, obs.tick);
             } else if ctx.roster.count_kind(obs, qrf_id, UnitKind::Infantry) < qrf_want {

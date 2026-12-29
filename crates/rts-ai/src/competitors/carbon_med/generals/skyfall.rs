@@ -79,45 +79,45 @@ impl General for SkyfallGeneral {
         *ctx.reserve_reason = "";
 
         let small_map = intel.map.base_span < 220.0;
-        let early_inf_floor = if small_map || intel.rush_alert_level > 0.25 { 13 } else { ctx.params.skyfall_early_inf.max(9) };
+        let early_inf_floor = if small_map || intel.rush_alert_level > 0.25 { 16 } else { 14 };
 
         if n_brk == 0 {
             push_mandate(obs, home, enemy_home, BuildingKind::Barracks, 1, true, true, &mut mandates, ctx.reserved_credits, ctx.reserve_reason, "barracks_1");
         } else if n_pad == 0 {
-            if n_inf >= early_inf_floor.saturating_sub(1) || obs.economy.credits >= 1800.0 {
+            if n_inf >= early_inf_floor || obs.economy.credits >= 1450.0 || (sec >= 120.0 && intel.derricks_mine >= 3) {
                 push_mandate(obs, home, enemy_home, BuildingKind::Helipad, 3, obs.economy.credits >= 1050.0, true, &mut mandates, ctx.reserved_credits, ctx.reserve_reason, "helipad_1");
             }
         } else if n_heli == 0 {
             *ctx.reserved_credits = 550.0;
             *ctx.reserve_reason = "first_heli";
-        } else if n_pad == 1 && (n_heli >= 2 || obs.economy.credits >= 1850.0) {
-            push_mandate(obs, home, enemy_home, BuildingKind::Helipad, 2, obs.economy.credits >= 1150.0, false, &mut mandates, ctx.reserved_credits, ctx.reserve_reason, "helipad_2");
-        } else if n_pad >= 1 && n_fac == 0 && sec >= 215.0 && (n_pad >= 2 || n_heli >= 3 || obs.economy.credits >= 2200.0) {
+        } else if n_pad == 1 && (n_heli >= 2 || obs.economy.credits >= 1400.0 || sec >= 210.0) {
+            push_mandate(obs, home, enemy_home, BuildingKind::Helipad, 2, obs.economy.credits >= 1050.0, true, &mut mandates, ctx.reserved_credits, ctx.reserve_reason, "helipad_2");
+        } else if n_pad >= 2 && n_fac == 0 && (sec >= 285.0 || n_heli >= 5 || obs.economy.credits >= 2200.0) {
             push_mandate(obs, home, enemy_home, BuildingKind::Factory, 2, false, false, &mut mandates, ctx.reserved_credits, ctx.reserve_reason, "factory_pincer");
         }
 
         let brk_q = brk_queue_len(obs);
         let saving_res = *ctx.reserved_credits;
         let home_danger = intel.threat.local_enemy_danger(obs, home.0, home.1, 48.0);
-        let eng_cap = if sec > 180.0 && home_danger > 160.0 { 1 } else if sec > 150.0 && intel.derricks_mine >= 2 { 4 } else { 3 };
+        let eng_cap = if sec > 180.0 && home_danger > 160.0 { 1 } else if sec > 140.0 && intel.derricks_mine >= 2 { 4 } else { 3 };
         let inf_in_flight = n_inf + brk_q;
 
         if !queue_opening_or_engineers(obs, pid, n_brk, n_eng, n_inf, eng_cap, brk_q, saving_res, ctx.macro_intents) && n_brk > 0 {
             let want_inf = if rush_hot {
-                early_inf_floor.max(16)
+                early_inf_floor.max(18)
             } else if n_pad == 0 {
                 early_inf_floor
             } else if n_pad >= 2 || n_heli >= 3 {
                 22
             } else {
-                12
+                16
             };
             let saving_pad = n_pad == 0 && inf_in_flight >= early_inf_floor && obs.economy.credits < 1400.0 && !rush_hot;
             let saving_h1 = n_pad >= 1 && n_heli == 0 && obs.economy.credits < 630.0;
             let saving_big = matches!(*ctx.reserve_reason, "helipad_2" | "factory_pincer");
-            let inf_cr_ok = n_pad == 0 || obs.economy.credits >= 650.0 || n_inf < 6;
+            let inf_cr_ok = n_pad == 0 || obs.economy.credits >= 650.0 || n_inf < 8;
             if inf_in_flight < want_inf && !saving_pad && !saving_h1 && !saving_big && inf_cr_ok && obs.remaining_supply() >= 1
-                && credits_allow_queue(obs.economy.credits, saving_res, UnitKind::Infantry, n_inf < early_inf_floor.min(6))
+                && credits_allow_queue(obs.economy.credits, saving_res, UnitKind::Infantry, n_inf < 10)
             {
                 let prio = if rush_hot || n_inf < early_inf_floor { OrderPriority::MacroCritical } else { OrderPriority::MacroStandard };
                 queue_at_best_building(obs, pid, BuildingKind::Barracks, UnitKind::Infantry, 3, prio, ctx.macro_intents, "sky_q_inf");
@@ -153,8 +153,9 @@ impl General for SkyfallGeneral {
             let to_air = airlift_needs_crew && n_eng >= 3 && ctx.roster.count_kind(obs, airlift, UnitKind::Engineer) == 0;
             ctx.roster.assign(uid, if to_air { airlift } else { pioneer_id }, obs.tick);
         }
-        let qrf_want = if crisis.is_some() || rush_hot { 8 } else { 4 };
-        let want_recon = if crisis.is_some() || rush_hot { 0 } else if n_pad >= 1 { 2 } else { 1 };
+        let qrf_want = if crisis.is_some() || rush_hot { 10 } else if n_pad == 0 { 6 } else { 4 };
+        let early_fog_scouts = sec < 95.0 && intel.derricks_mine + intel.derricks_neutral < 3;
+        let want_recon = if crisis.is_some() || rush_hot { 0 } else if early_fog_scouts || n_pad >= 1 { 2 } else { 1 };
         for uid in ctx.roster.unassigned_of_kind(obs, UnitKind::Infantry) {
             if airlift_needs_crew && ctx.roster.count_kind(obs, airlift, UnitKind::Infantry) < 3 {
                 ctx.roster.assign(uid, airlift, obs.tick);
@@ -187,7 +188,7 @@ impl General for SkyfallGeneral {
             Some((id, pos)) => (pos, Some(id)),
             None => (intel.map.axis_point(0.92, self.side_sign * 32.0), None),
         };
-        let ground_commit = (n_heli >= 3 && n_inf >= 10) || n_tank >= 2;
+        let ground_commit = (n_heli >= 2 && n_inf >= 10) || n_inf >= 15 || n_tank >= 2;
         let (wing_l_obj, wing_l_posture, inf_obj, inf_posture) = if let Some(cpos) = crisis {
             (
                 Objective::AssaultTarget { pos: cpos, focus_buildings: false }, Posture::SynchronizedCommit,

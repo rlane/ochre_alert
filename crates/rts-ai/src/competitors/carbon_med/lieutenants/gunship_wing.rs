@@ -61,7 +61,8 @@ impl Lieutenant for GunshipWingLieutenant {
             let air_d = intel.threat.air_danger_at(h.x, h.z);
             let needs_reload = h.rocket_count == 0
                 && !obs.enemy_units.iter().any(|e| e.kind == UnitKind::Engineer && (e.x - h.x).hypot(e.z - h.z) < 26.0 && air_d < aa_limit);
-            if has_pad && (hp < ctx.params.heli_retreat_hp.max(0.50) || needs_reload) {
+            let retreat_hp = if helis.len() >= 4 { ctx.params.heli_retreat_hp.min(0.42) } else { ctx.params.heli_retreat_hp.max(0.50) };
+            if has_pad && (hp < retreat_hp || needs_reload) {
                 intents.push(lt_reload_heli(ctx.id, OrderPriority::EmergencySurvival, pid, vec![h.id], "heli_rtb_reload"));
                 continue;
             }
@@ -105,8 +106,9 @@ impl Lieutenant for GunshipWingLieutenant {
 
             if let Some(tgt) = if defend_mode { armor_or_air.or(soft) } else { soft.or(armor_or_air) } {
                 intents.push(lt_attack(ctx.id, OrderPriority::LethalTactical, pid, ids, tgt.id, "heli_strike"));
-            } else if let Some(b) = obs.enemy_buildings.iter().find(|b| b.kind.is_production() && (b.x - rc.0).hypot(b.z - rc.1) < 68.0) {
-                if intel.threat.air_danger_at(b.x, b.z) < aa_limit {
+            } else if let Some(b) = obs.enemy_buildings.iter().find(|b| b.kind.is_production() && (b.x - rc.0).hypot(b.z - rc.1) < 78.0) {
+                let b_lim = aa_limit + if helis.len() >= 4 { 0.45 } else { 0.1 };
+                if intel.threat.air_danger_at(b.x, b.z) < b_lim {
                     intents.push(lt_attack(ctx.id, OrderPriority::LethalTactical, pid, ids, b.id, "heli_hit_bldg"));
                 } else if let Some((inf, _)) = nearest_enemy(obs, b.x, b.z, 40.0, |e| e.kind == UnitKind::Infantry) {
                     let (dx, dz) = (b.x - inf.x, b.z - inf.z);
