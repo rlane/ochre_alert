@@ -18,7 +18,11 @@ WRAPPER="$(git rev-parse --show-toplevel)/scripts/arena-worker.sh"  # or <repo>/
 
 # 1. FREE single-game chronological debugger (does NOT consume eval budget!):
 #    Prints Oil Derrick captures, building completions/deaths, unit bursts & periodic snapshots.
-"$WRAPPER" <bot_id> trace --a bot:<bot_id> --b bot:opus_med --seed 101 --interval 60
+#    Add `--micro` for 5s combat windows (losses, damage, tank F/S/R, spotter hits, crushes,
+#    heli reloads, stances), opening queue order, build milestones, transports & Engineer losses.
+#    Add `--json-out <file>` to export the full structured `TraceJson` (including `deaths_by_cause`,
+#    `prod_idle_ratio`, `avg_credit_float`, `tank_lof_blocked_secs`, `cmds`, `rejected`, `timeline`).
+"$WRAPPER" <bot_id> trace --a bot:<bot_id> --b bot:opus_med --seed 101 --interval 60 --micro
 
 # 1a. FREE 2-second micro-scenario drills (opening speed across 3 biomes, 10v10 tank concave, urban skirmish):
 "$WRAPPER" <bot_id> drill --b hof:prev1 --scenario all
