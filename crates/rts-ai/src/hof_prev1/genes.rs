@@ -1,4 +1,4 @@
-//! Frozen gene table of `hof_r30_opus`; `genome.json` holds the values evolved for Round 30.
+//! Frozen gene table of `hof_r31_opus`; `genome.json` holds the values evolved for Round 31.
 //! Do not edit: changing a default would change how the anchor plays.
 
 crate::gene::genes! {
@@ -24,7 +24,7 @@ crate::gene::genes! {
         /// Second of a duel until which the army lets the rival attack first.
         hold_sec: f32 = 1450.0, 600.0..=1500.0;
         /// The same for team games.
-        team_hold_sec: f32 = 1150.0, 600.0..=1400.0;
+        team_hold_sec: f32 = 720.0, 420.0..=1400.0;
         /// Lead in destroyed combat power that ends the wait: their wave is broken, strike back.
         strike_edge: f32 = 25.0, 5.0..=60.0;
     }
