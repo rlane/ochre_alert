@@ -1176,6 +1176,28 @@ body,
   font-size: 11px;
 }
 
+.build-stamp {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  letter-spacing: 0.03em;
+  color: rgba(143, 163, 184, 0.55);
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.lobby-build-stamp {
+  position: fixed;
+  right: 12px;
+  bottom: 8px;
+}
+
+.help-build-stamp {
+  margin-top: 12px;
+  padding-top: 8px;
+  border-top: 1px solid rgba(255, 255, 255, 0.06);
+  text-align: right;
+}
+
 .bug-report-backdrop {
   z-index: 70;
 }

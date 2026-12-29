@@ -1,4 +1,5 @@
 import { STARTING_CREDITS } from '../bridge/abi';
+import { getBuildInfo } from '../buildInfo';
 import {
   AI_DIFFICULTY_TIERS,
   DEFAULT_AI_CATALOG,
@@ -241,6 +242,7 @@ export class LobbyModal {
           `<option value="${tier.value}"${tier.value === selectedTier ? ' selected' : ''}>${escapeHtml(tier.label)}</option>`
       ).join('');
 
+    const buildInfo = getBuildInfo();
     this.root = document.createElement('div');
     this.root.className = 'modal-backdrop hidden';
     this.root.innerHTML = `
@@ -571,6 +573,7 @@ export class LobbyModal {
           </div>
         </div>
       </div>
+      <div class="build-stamp lobby-build-stamp" title="${escapeHtml(buildInfo.title)}">${escapeHtml(buildInfo.label)}</div>
     `;
 
     parent.appendChild(this.root);

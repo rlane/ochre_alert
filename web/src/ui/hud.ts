@@ -22,6 +22,7 @@ import type { InputController, ToastLevel } from '../input/inputController';
 import type { ConnectionPhase } from '../net/netClient';
 import type { ReplayPlayer } from '../net/replayPlayer';
 import type { PingKind } from '../renderer/vfx/teamMarks';
+import { getBuildInfo } from '../buildInfo';
 import { BotThoughtFeed } from './botThoughts';
 import { spectatorViewOptions } from './matchInfo';
 import { collectSelectionEffects } from './selectionEffects';
@@ -131,6 +132,7 @@ export class HudOverlay {
     this.replay = replay;
     this.callbacks = callbacks;
 
+    const buildInfo = getBuildInfo();
     root.innerHTML = `
       <div class="hud-top-region">
         <div class="hud-top">
@@ -239,6 +241,7 @@ export class HudOverlay {
             <button class="cmd-btn" id="help-close">Close</button>
           </div>
           <div class="help-grid"></div>
+          <div class="build-stamp help-build-stamp" title="${escapeHtml(buildInfo.title)}">${escapeHtml(buildInfo.label)}</div>
         </div>
       </div>
 

@@ -32,6 +32,7 @@ function resolveGitCommit(): string {
 }
 
 const GIT_COMMIT = resolveGitCommit();
+const BUILD_TIME = process.env.OA_BUILD_TIME?.trim() || new Date().toISOString();
 
 function crossOriginIsolationPlugin(): Plugin {
   return {
@@ -62,6 +63,7 @@ export default defineConfig({
     __HAS_WASM_PKG__: JSON.stringify(HAS_WASM_PKG),
     __HAS_WASM_SINGLE_PKG__: JSON.stringify(HAS_WASM_SINGLE_PKG),
     __GIT_COMMIT__: JSON.stringify(GIT_COMMIT),
+    __BUILD_TIME__: JSON.stringify(BUILD_TIME),
   },
   server: {
     headers: COOP_COEP_HEADERS,
