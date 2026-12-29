@@ -177,11 +177,15 @@ pub fn adjudicate_with_ledger(
         let decision = match *req {
             SupportRequest::Artillery { x, z, urgency, estimated_damage_value, reason, .. } => {
                 let min_val = ctx.params.arty_min_value * arty_value_mult;
+                let midgame_override = ctx.obs.tick >= 200 * 20
+                    && !ctx.reserve_reason.ends_with("_1")
+                    && estimated_damage_value >= min_val.max(480.0)
+                    && ctx.available_credits >= arty_cost + 200.0;
                 if approved_arty || ctx.obs.economy.artillery_cooldown_sec > 0.1 || ctx.obs.fow_at(x, z) == FowState::Unexplored {
                     SupportDecision::DeclinedCooldownOrInvalid
                 } else if estimated_damage_value < min_val && urgency < 0.94 {
                     SupportDecision::DeclinedLowValue
-                } else if free_credits < arty_cost && !(urgency >= 0.95 && ctx.available_credits >= arty_cost) {
+                } else if free_credits < arty_cost && !midgame_override && !(urgency >= 0.95 && ctx.available_credits >= arty_cost) {
                     SupportDecision::DeclinedCreditsReserved { needed_for: ctx.reserve_reason }
                 } else {
                     approved_arty = true;

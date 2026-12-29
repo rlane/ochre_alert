@@ -88,7 +88,7 @@ impl Lieutenant for TrenchSiegeLieutenant {
                 });
             }
         }
-        if obs.economy.artillery_cooldown_sec <= 0.1 {
+        if obs.economy.artillery_cooldown_sec <= 0.1 && (obs.tick >= 165 * 20 || obs.economy.credits >= 2200.0) {
             if let Some((cx, cz, cnt)) = intel.threat.densest_enemy_inf_cluster() {
                 if cnt >= 5 && (cx - cent.0).hypot(cz - cent.1) < 62.0 {
                     requests.push(SupportRequest::Artillery {
@@ -99,22 +99,23 @@ impl Lieutenant for TrenchSiegeLieutenant {
             }
         }
 
-        // 3. Partition fortified/garrisoned vs mobile; unfortify idle dug-in squads if target is in Shroud!
+        // 3. Partition fortified/garrisoned vs mobile with hysteresis (prevents Fortify toggle churn!).
         let (mut to_fort, mut to_unfort, mut mobile, mut dug) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
-        let fort_range = if target_visible { 26.0 } else { 15.0 };
+        let (fort_in, fort_out) = (if target_visible { 26.0 } else { 15.0 }, 36.0);
         for u in &units {
             if u.is_garrisoned() { dug.push(*u); continue; }
             let near_tank = intel.threat.nearest_enemy_tank_dist(u.x, u.z).is_some_and(|(d, _)| d < 24.0);
-            let near_er = obs.enemy_units.iter().filter(|e| (e.x - u.x).hypot(e.z - u.z) < 28.0).count();
-            let in_range = (u.x - target_x).hypot(u.z - target_z) <= fort_range;
+            let near_er = obs.enemy_units.iter().filter(|e| (e.x - u.x).hypot(e.z - u.z) < 32.0).count();
+            let d_tgt = (u.x - target_x).hypot(u.z - target_z);
+            let in_range = d_tgt <= fort_in;
             if near_tank && !u.is_fortified() && !u.is_fortifying() {
                 to_fort.push(u.id);
-            } else if u.is_fortified() && !near_tank && near_er == 0 && !holding_sync
-                && ((obs.enemy_units.is_empty() && !vis_bldg_close) || !in_range)
+            } else if u.is_fortified() && !u.is_fortifying() && !near_tank && near_er == 0 && !holding_sync
+                && ((obs.enemy_units.is_empty() && !vis_bldg_close) || d_tgt > fort_out)
             {
                 to_unfort.push(u.id);
                 mobile.push(*u);
-            } else if u.is_fortified() && (near_tank || near_er >= 2 || in_range || holding_sync) {
+            } else if (u.is_fortified() || u.is_fortifying()) && (near_tank || near_er >= 1 || d_tgt <= fort_out || holding_sync) {
                 dug.push(*u);
             } else if in_range && target_visible && !u.is_fortified() && !u.is_fortifying() {
                 to_fort.push(u.id);

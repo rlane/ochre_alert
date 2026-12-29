@@ -44,7 +44,7 @@ impl Lieutenant for GunshipWingLieutenant {
         let pack_bonus = (helis.len().saturating_sub(1) as f32 * 0.45).min(1.35);
         let aa_limit = 1.35 + pack_bonus + if defend_mode { 0.5 } else { 0.0 };
 
-        if obs.economy.artillery_cooldown_sec <= 0.1 {
+        if obs.economy.artillery_cooldown_sec <= 0.1 && (obs.tick >= 165 * 20 || obs.economy.credits >= 2200.0) {
             if let Some((cx, cz, cnt)) = intel.threat.densest_enemy_inf_cluster() {
                 if cnt >= 4 && (cx - cent.0).hypot(cz - cent.1) < 58.0 {
                     requests.push(SupportRequest::Artillery {

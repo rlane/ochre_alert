@@ -66,9 +66,9 @@ impl General for StormfrontGeneral {
 
         if n_brk == 0 {
             push_mandate(obs, home, enemy_home, BuildingKind::Barracks, 1, true, true, &mut mandates, ctx.reserved_credits, ctx.reserve_reason, "barracks_1");
-        } else if n_brk == 1 && (n_inf >= 9 || sec >= 68.0) {
-            push_mandate(obs, home, enemy_home, BuildingKind::Barracks, 2, obs.economy.credits >= 850.0, true, &mut mandates, ctx.reserved_credits, ctx.reserve_reason, "barracks_2");
-        } else if n_fac == 0 && (sec >= ctx.params.stormfront_factory_sec || obs.economy.credits >= 2300.0) {
+        } else if n_brk == 1 && (sec >= 110.0 || obs.economy.credits >= 1050.0) {
+            push_mandate(obs, home, enemy_home, BuildingKind::Barracks, 2, obs.economy.credits >= 950.0, false, &mut mandates, ctx.reserved_credits, ctx.reserve_reason, "barracks_2");
+        } else if n_fac == 0 && (sec >= ctx.params.stormfront_factory_sec.max(230.0) || obs.economy.credits >= 2300.0) {
             push_mandate(obs, home, enemy_home, BuildingKind::Factory, 2, false, false, &mut mandates, ctx.reserved_credits, ctx.reserve_reason, "factory_transition");
         } else if n_fac >= 1 && n_brk < 3 && intel.derricks_mine >= 3 && sec > 360.0 {
             push_mandate(obs, home, enemy_home, BuildingKind::Barracks, 1, false, false, &mut mandates, ctx.reserved_credits, ctx.reserve_reason, "barracks_3");
@@ -76,24 +76,24 @@ impl General for StormfrontGeneral {
 
         let brk_q = brk_queue_len(obs);
         let saving_res = *ctx.reserved_credits;
-        let target_eng = if sec > 210.0 { 4 } else { ctx.params.opening_engineers };
+        let home_danger = intel.threat.local_enemy_danger(obs, home.0, home.1, 48.0);
+        let target_eng = if sec > 180.0 && home_danger > 160.0 { 1 } else if sec > 150.0 && intel.derricks_mine >= 2 { 4 } else { 3 };
 
         if !queue_opening_or_engineers(obs, pid, n_brk, n_eng, n_inf, target_eng, brk_q, saving_res, ctx.macro_intents) && n_brk > 0 {
-            let inf_cap = if n_fac == 0 { 54 } else { 40 };
+            let inf_cap = if n_fac == 0 { 56 } else { 42 };
             let saving_brk2 = n_brk == 1 && *ctx.reserve_reason == "barracks_2";
-            let saving_fac_hard = n_brk >= 2 && n_fac == 0 && *ctx.reserve_reason == "factory_transition" && sec >= ctx.params.stormfront_factory_sec + 10.0;
-            let saving_fac_soft = n_brk >= 2 && n_fac == 0 && *ctx.reserve_reason == "factory_transition";
+            let saving_fac = n_brk >= 2 && n_fac == 0 && *ctx.reserve_reason == "factory_transition";
             let can_q = if saving_brk2 {
-                credits_allow_queue(obs.economy.credits, saving_res, UnitKind::Infantry, n_inf < 6)
-            } else if saving_fac_hard {
-                credits_allow_queue(obs.economy.credits, saving_res, UnitKind::Infantry, n_inf < 10)
-            } else if saving_fac_soft {
-                credits_allow_queue_after(obs.economy.credits, 1400.0, saving_res, UnitKind::Infantry, n_inf < 10)
+                credits_allow_queue_after(obs.economy.credits, 920.0, saving_res, UnitKind::Infantry, n_inf < 10)
+            } else if saving_fac && sec >= ctx.params.stormfront_factory_sec.max(230.0) + 15.0 {
+                credits_allow_queue(obs.economy.credits, saving_res, UnitKind::Infantry, n_inf < 12)
+            } else if saving_fac {
+                credits_allow_queue_after(obs.economy.credits, 1450.0, saving_res, UnitKind::Infantry, n_inf < 12)
             } else {
                 credits_allow_queue(obs.economy.credits, saving_res, UnitKind::Infantry, n_inf < 6)
             };
             if n_inf < inf_cap && obs.remaining_supply() >= 1 && can_q {
-                let (loops, max_q) = if saving_fac_soft { (1, 1) } else { (n_brk.min(2), 4) };
+                let (loops, max_q) = if saving_fac { (1, 1) } else { (n_brk.min(2), 4) };
                 for _ in 0..loops {
                     queue_at_best_building(obs, pid, BuildingKind::Barracks, UnitKind::Infantry, max_q, OrderPriority::MacroCritical, ctx.macro_intents, "sf_q_inf");
                 }
@@ -113,9 +113,10 @@ impl General for StormfrontGeneral {
         );
         ctx.roster.assign_many(&ctx.roster.unassigned_of_kind(obs, UnitKind::Engineer), pioneer_id, obs.tick);
         ctx.roster.assign_many(&ctx.roster.unassigned_of_kind(obs, UnitKind::Tank), line_id, obs.tick);
-        let qrf_want = if crisis.is_some() || intel.rush_alert_level > 0.35 { 8 } else if n_inf >= 10 { 4 } else { 0 };
+        let qrf_want = if crisis.is_some() { 6 } else if n_inf >= 18 { 3 } else { 0 };
         for uid in ctx.roster.unassigned_of_kind(obs, UnitKind::Infantry) {
-            if ctx.roster.count_kind(obs, recon_id, UnitKind::Infantry) < 2 {
+            let want_recon = if crisis.is_some() { 0 } else if n_inf >= 14 { 2 } else { 1 };
+            if ctx.roster.count_kind(obs, recon_id, UnitKind::Infantry) < want_recon {
                 ctx.roster.assign(uid, recon_id, obs.tick);
             } else if ctx.roster.count_kind(obs, qrf_id, UnitKind::Infantry) < qrf_want {
                 ctx.roster.assign(uid, qrf_id, obs.tick);
@@ -141,7 +142,7 @@ impl General for StormfrontGeneral {
 
         let main_prog = ctx.roster.report(siege_main).and_then(|r| r.centroid).map_or(0.0, |(x, z)| intel.map.progress_of(x, z));
         let (main_obj, main_posture) = match crisis {
-            Some(cpos) if n_brk <= 1 || main_prog < 0.58 => (Objective::DefendBase { anchor: cpos, radius: 56.0 }, Posture::MethodicalHold),
+            Some(cpos) if main_prog < 0.45 => (Objective::DefendBase { anchor: cpos, radius: 56.0 }, Posture::MethodicalHold),
             _ => (Objective::AssaultTarget { pos: if launch_wave { target_base } else { intel.map.axis_point(0.45, 0.0) }, focus_buildings: true }, if launch_wave { Posture::AllOutSiege } else { Posture::MethodicalHold }),
         };
         let (flank_obj, flank_posture) = match crisis {
@@ -150,7 +151,7 @@ impl General for StormfrontGeneral {
         };
 
         ctx.roster.set_directive(pioneer_id, Directive {
-            objective: Objective::Logistics { build_tasks: mandates, max_derrick_risk: 420.0, salvage_zone: Some((target_base.0 * 0.5 + home.0 * 0.5, target_base.1 * 0.5 + home.1 * 0.5, 48.0)), priority_derricks: Vec::new() },
+            objective: Objective::Logistics { build_tasks: mandates, max_derrick_risk: 120.0, salvage_zone: Some((target_base.0 * 0.5 + home.0 * 0.5, target_base.1 * 0.5 + home.1 * 0.5, 48.0)), priority_derricks: Vec::new() },
             posture: Posture::MethodicalHold, sync_commit_tick: None,
         });
         ctx.roster.set_directive(recon_id, Directive { objective: Objective::ScoutFog { origin: home, dir_rad: intel.map.forward_heading(), half_arc_rad: 1.0 }, posture: Posture::StealthHold, sync_commit_tick: None });

@@ -55,6 +55,33 @@ impl Lieutenant for PioneerLieutenant {
             }, "eng_auto"));
         }
 
+        // 0.5. Evacuate ANY threatened Engineer FIRST (before build/repair/derrick claim!).
+        let safe_refuge = obs.my_buildings.iter().filter(|b| b.kind.is_production())
+            .min_by(|a, b| intel.threat.local_enemy_danger(obs, a.x, a.z, 28.0).total_cmp(&intel.threat.local_enemy_danger(obs, b.x, b.z, 28.0)))
+            .map(|b| (b.x, b.z))
+            .filter(|&(bx, bz)| intel.threat.local_enemy_danger(obs, bx, bz, 28.0) < 80.0)
+            .unwrap_or_else(|| {
+                let (dx, dz) = (hx - intel.map.enemy_home.0, hz - intel.map.enemy_home.1);
+                let l = dx.hypot(dz).max(1.0);
+                clamp_map(obs, hx + (dx / l) * 24.0, hz + (dz / l) * 24.0, 8.0)
+            });
+        if obs.tick > 15 * 20 {
+            for eng in &free_engs {
+                let under_fire = obs.enemy_units.iter().any(|e| {
+                    let d = (e.x - eng.x).hypot(e.z - eng.z);
+                    (e.kind == UnitKind::Tank && d <= 46.0)
+                        || (e.kind == UnitKind::Helicopter && d <= 32.0)
+                        || (e.kind == UnitKind::Infantry && d <= 22.0)
+                });
+                if under_fire {
+                    if (eng.x - safe_refuge.0).hypot(eng.z - safe_refuge.1) > 6.0 {
+                        intents.push(lt_move(ctx.id, OrderPriority::EmergencySurvival, pid, vec![eng.id], safe_refuge.0, safe_refuge.1, "eng_evac"));
+                    }
+                    used.insert(eng.id);
+                }
+            }
+        }
+
         // 1. Cooperative assist on unfinished own production buildings (3 Eng = 2.4x speed!).
         for b in obs.my_buildings.iter().filter(|b| b.kind.is_production() && !b.is_complete()) {
             let cap = if obs.tick < 240 * 20 { 3 } else { 2 };
@@ -105,7 +132,27 @@ impl Lieutenant for PioneerLieutenant {
             }
         }
 
-        // 4. Safe Oil Derrick captures (strict 48t Tank envelope check).
+        // 4. Safe scrap salvage (boosted priority: grab nearby battlefield scrap early for +1,200 cr/match!).
+        let _ = salvage_zone;
+        let safe_scrap: Vec<_> = obs.visible_scrap.iter().filter(|s| {
+            (s.x - hx).hypot(s.z - hz) <= 160.0
+                && intel.threat.local_enemy_danger(obs, s.x, s.z, 32.0) < 120.0
+                && intel.threat.tank_danger_at(s.x, s.z) < 0.35
+        }).collect();
+        if free_engs.len() >= 3 && !safe_scrap.is_empty() && obs.tick > 150 * 20 {
+            let max_scav = if safe_scrap.len() >= 2 && free_engs.len() >= 4 { 2 } else { 1 };
+            let mut scav_sent = 0usize;
+            for eng in &free_engs {
+                if used.contains(&eng.id) || scav_sent >= max_scav { continue; }
+                if let Some(s) = safe_scrap.iter().min_by(|a, b| (a.x - eng.x).hypot(a.z - eng.z).total_cmp(&(b.x - eng.x).hypot(b.z - eng.z))) {
+                    intents.push(lt_scrap(ctx.id, OrderPriority::LogisticsAndDerricks, pid, vec![eng.id], s.x, s.z, 32.0, "area_scrap"));
+                    used.insert(eng.id);
+                    scav_sent += 1;
+                }
+            }
+        }
+
+        // 5. Safe Oil Derrick captures (strict 48t Tank envelope check).
         let mut target_derricks: Vec<_> = obs.oil_derricks.iter()
             .filter(|d| d.team != obs.team_id)
             .filter(|d| {
@@ -151,37 +198,19 @@ impl Lieutenant for PioneerLieutenant {
             }
         }
 
-        // 6. Safe scrap salvage (area reclaim scrap_id=0).
-        let safe_scrap: Vec<_> = obs.visible_scrap.iter().filter(|s| {
-            salvage_zone.is_none_or(|(sx, sz, sr)| (s.x - sx).hypot(s.z - sz) <= sr + 48.0)
-                && intel.threat.local_enemy_danger(obs, s.x, s.z, 24.0) < 220.0
-        }).collect();
+        // 6. Remaining idle Engineers salvage any safe scrap pile.
         for eng in &free_engs {
             if used.contains(&eng.id) { continue; }
             if let Some(s) = safe_scrap.iter().min_by(|a, b| (a.x - eng.x).hypot(a.z - eng.z).total_cmp(&(b.x - eng.x).hypot(b.z - eng.z))) {
-                intents.push(lt_scrap(ctx.id, OrderPriority::LogisticsAndDerricks, pid, vec![eng.id], s.x, s.z, 28.0, "area_scrap"));
+                intents.push(lt_scrap(ctx.id, OrderPriority::LogisticsAndDerricks, pid, vec![eng.id], s.x, s.z, 32.0, "area_scrap"));
                 used.insert(eng.id);
             }
         }
 
-        // 7. Evacuate unsafe Engineers toward safest own building or rear corner; early lateral fog sweep.
-        let safe_refuge = obs.my_buildings.iter().filter(|b| b.kind.is_production())
-            .min_by(|a, b| intel.threat.local_enemy_danger(obs, a.x, a.z, 28.0).total_cmp(&intel.threat.local_enemy_danger(obs, b.x, b.z, 28.0)))
-            .map(|b| (b.x, b.z))
-            .filter(|&(bx, bz)| intel.threat.local_enemy_danger(obs, bx, bz, 28.0) < 80.0)
-            .unwrap_or_else(|| {
-                let (dx, dz) = (hx - intel.map.enemy_home.0, hz - intel.map.enemy_home.1);
-                let l = dx.hypot(dz).max(1.0);
-                clamp_map(obs, hx + (dx / l) * 20.0, hz + (dz / l) * 20.0, 8.0)
-            });
+        // 7. Early lateral fog sweep for idle Engineers.
         for (idx, eng) in free_engs.iter().enumerate() {
             if used.contains(&eng.id) { continue; }
-            if intel.threat.local_enemy_danger(obs, eng.x, eng.z, 24.0) >= 80.0 {
-                if (eng.x - safe_refuge.0).hypot(eng.z - safe_refuge.1) > 8.0 {
-                    intents.push(lt_move(ctx.id, OrderPriority::EmergencySurvival, pid, vec![eng.id], safe_refuge.0, safe_refuge.1, "eng_evac"));
-                    used.insert(eng.id);
-                }
-            } else if obs.tick < 120 * 20 && !eng.is_moving() {
+            if obs.tick < 120 * 20 && !eng.is_moving() {
                 let dir = intel.map.forward_heading() + if idx.is_multiple_of(2) { 1.3 } else { -1.3 };
                 if let Some((sx, sz)) = nearest_unexplored_in_sector(obs, hx, hz, dir, 0.65, 24.0, 85.0) {
                     intents.push(lt_move(ctx.id, OrderPriority::LogisticsAndDerricks, pid, vec![eng.id], sx, sz, "eng_find_derrick"));

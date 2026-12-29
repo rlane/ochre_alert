@@ -43,7 +43,7 @@ impl Lieutenant for QrfDefenseLieutenant {
         threats.sort_by(|a, b| (a.x - anchor.0).hypot(a.z - anchor.1).total_cmp(&(b.x - anchor.0).hypot(b.z - anchor.1)));
         let threat_val: f32 = threats.iter().map(|e| e.kind.credit_cost() as f32).sum();
 
-        if obs.economy.artillery_cooldown_sec <= 0.1 {
+        if obs.economy.artillery_cooldown_sec <= 0.1 && (obs.tick >= 165 * 20 || obs.economy.credits >= 2200.0) {
             let st: Vec<_> = threats.iter().filter(|e| e.is_fortified() || e.is_garrisoned() || !e.is_moving()).collect();
             if st.len() >= 6 {
                 let n = st.len() as f32;
@@ -79,7 +79,7 @@ impl Lieutenant for QrfDefenseLieutenant {
             .min_by(|a, b| (a.x - anchor.0).hypot(a.z - anchor.1).total_cmp(&(b.x - anchor.0).hypot(b.z - anchor.1)))
         {
             let free = (b.kind.garrison_capacity() as usize).saturating_sub(b.garrison_count as usize);
-            let cands: Vec<u32> = inf.iter().filter(|u| !u.is_garrisoned() && (u.x - b.x).hypot(u.z - b.z) < 34.0).take(free).map(|u| u.id).collect();
+            let cands: Vec<u32> = inf.iter().filter(|u| !u.is_garrisoned() && (u.x - b.x).hypot(u.z - b.z) < 22.0).take(free).map(|u| u.id).collect();
             if !cands.is_empty() {
                 gar_ids = cands.clone();
                 intents.push(lt_garrison(ctx.id, OrderPriority::CombatPositioning, pid, cands, b.id, "qrf_garrison"));
@@ -88,7 +88,7 @@ impl Lieutenant for QrfDefenseLieutenant {
         let open_inf: Vec<_> = inf.iter().filter(|u| !u.is_garrisoned() && !gar_ids.contains(&u.id)).copied().collect();
 
         if let Some(ft) = threats.first() {
-            let fort: Vec<u32> = open_inf.iter().filter(|u| !u.is_fortified() && !u.is_fortifying() && (u.x - ft.x).hypot(u.z - ft.z) < 28.0).map(|u| u.id).collect();
+            let fort: Vec<u32> = open_inf.iter().filter(|u| !u.is_fortified() && !u.is_fortifying() && (u.x - ft.x).hypot(u.z - ft.z) < 31.0).map(|u| u.id).collect();
             if !fort.is_empty() {
                 intents.push(lt_fortify(ctx.id, OrderPriority::EmergencySurvival, pid, fort, true, "qrf_fortify"));
             }
