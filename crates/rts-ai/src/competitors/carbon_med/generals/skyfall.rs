@@ -1,0 +1,200 @@
+//! `SkyfallGeneral` (Plan `"skyfall"`): Fast Helipad air cavalry consolidated in a strike
+//! pack, timed Helipad #2 + Factory follow-up, airlift raids, and home defense recall.
+
+use rts_sim::types::{BuildingKind, MapPingKind, UnitKind, NEUTRAL_ID};
+
+use crate::competitors::carbon_med::generals::credit_ledger::{
+    adjudicate_with_ledger, brk_queue_len, count_live_units, count_my_buildings,
+    credits_allow_queue, credits_allow_queue_after, home_defense_crisis, maybe_emit_team_ping,
+    push_mandate, queue_at_best_building, queue_opening_or_engineers, set_production_rallies,
+};
+use crate::competitors::carbon_med::interface::{
+    Directive, General, GeneralContext, LieutenantId, Objective, OrderPriority, Posture,
+    SupportAdjudicationContext, SupportDecision, SupportRequest,
+};
+use crate::competitors::carbon_med::lieutenants::{
+    airlift_drop::AirliftDropLieutenant, armored_line::ArmoredLineLieutenant,
+    gunship_wing::GunshipWingLieutenant, pioneer::PioneerLieutenant,
+    qrf_defense::QrfDefenseLieutenant, recon_ambush::ReconAmbushLieutenant,
+};
+
+#[derive(Debug, Default)]
+pub struct SkyfallGeneral {
+    pioneer_id: Option<LieutenantId>,
+    recon_id: Option<LieutenantId>,
+    qrf_id: Option<LieutenantId>,
+    wing_l_id: Option<LieutenantId>,
+    wing_r_id: Option<LieutenantId>,
+    airlift_id: Option<LieutenantId>,
+    line_id: Option<LieutenantId>,
+    side_sign: f32,
+}
+
+impl SkyfallGeneral {
+    pub fn new() -> Self {
+        Self { side_sign: 1.0, ..Default::default() }
+    }
+
+    fn ensure_staff(&mut self, ctx: &mut GeneralContext<'_>) {
+        if self.pioneer_id.is_some() { return; }
+        self.side_sign = if ctx.player_id.is_multiple_of(2) { 1.0 } else { -1.0 };
+        self.pioneer_id = Some(ctx.roster.spawn(Box::new(PioneerLieutenant::new()), Directive::default()));
+        self.recon_id = Some(ctx.roster.spawn(Box::new(ReconAmbushLieutenant::new()), Directive::default()));
+        self.qrf_id = Some(ctx.roster.spawn(Box::new(QrfDefenseLieutenant::new()), Directive::default()));
+        self.wing_l_id = Some(ctx.roster.spawn(Box::new(GunshipWingLieutenant::new()), Directive::default()));
+        self.wing_r_id = Some(ctx.roster.spawn(Box::new(GunshipWingLieutenant::new()), Directive::default()));
+        self.airlift_id = Some(ctx.roster.spawn(Box::new(AirliftDropLieutenant::new()), Directive::default()));
+        self.line_id = Some(ctx.roster.spawn(Box::new(ArmoredLineLieutenant::new()), Directive::default()));
+    }
+}
+
+impl General for SkyfallGeneral {
+    fn name(&self) -> &'static str { "SkyfallGeneral" }
+    fn plan_name(&self) -> &'static str { "skyfall" }
+
+    fn update_strategy(&mut self, ctx: &mut GeneralContext<'_>) {
+        self.ensure_staff(ctx);
+        let (obs, intel, pid) = (ctx.obs, ctx.intel, ctx.player_id);
+        let (home, enemy_home) = (intel.map.home, intel.map.enemy_home);
+        let (n_brk, n_pad, n_fac) = (
+            count_my_buildings(obs, BuildingKind::Barracks),
+            count_my_buildings(obs, BuildingKind::Helipad),
+            count_my_buildings(obs, BuildingKind::Factory),
+        );
+        let (n_eng, n_inf, n_heli) = (
+            count_live_units(obs, UnitKind::Engineer),
+            count_live_units(obs, UnitKind::Infantry),
+            count_live_units(obs, UnitKind::Helicopter),
+        );
+        let sec = obs.tick as f32 / 20.0;
+        let rush_hot = intel.rush_alert_level > 0.35;
+        let crisis = home_defense_crisis(obs);
+
+        let mut mandates = Vec::new();
+        *ctx.reserved_credits = 0.0;
+        *ctx.reserve_reason = "";
+
+        if n_brk == 0 {
+            push_mandate(obs, home, enemy_home, BuildingKind::Barracks, 1, true, true, &mut mandates, ctx.reserved_credits, ctx.reserve_reason, "barracks_1");
+        } else if n_pad == 0 {
+            let min_inf = if rush_hot { ctx.params.skyfall_early_inf + 4 } else { ctx.params.skyfall_early_inf };
+            if n_inf >= min_inf.saturating_sub(1) || obs.economy.credits >= 1350.0 {
+                push_mandate(obs, home, enemy_home, BuildingKind::Helipad, 3, obs.economy.credits >= 1000.0, true, &mut mandates, ctx.reserved_credits, ctx.reserve_reason, "helipad_1");
+            }
+        } else if n_heli == 0 {
+            *ctx.reserved_credits = 550.0;
+            *ctx.reserve_reason = "first_heli";
+        } else if n_pad == 1 && (n_heli >= 2 || obs.economy.credits >= 1850.0) {
+            push_mandate(obs, home, enemy_home, BuildingKind::Helipad, 2, false, false, &mut mandates, ctx.reserved_credits, ctx.reserve_reason, "helipad_2");
+        } else if n_fac == 0 && sec >= 225.0 && (n_pad >= 2 || n_heli >= 3 || obs.economy.credits >= 2200.0) {
+            push_mandate(obs, home, enemy_home, BuildingKind::Factory, 2, false, false, &mut mandates, ctx.reserved_credits, ctx.reserve_reason, "factory_pincer");
+        }
+
+        let brk_q = brk_queue_len(obs);
+        let saving_res = *ctx.reserved_credits;
+        let target_eng = if sec > 210.0 { 4 } else { ctx.params.opening_engineers };
+        let eng_cap = if sec > 300.0 && intel.threat.local_enemy_danger(obs, home.0, home.1, 48.0) > 350.0 { 2 } else { target_eng };
+        let inf_in_flight = n_inf + brk_q;
+
+        if !queue_opening_or_engineers(obs, pid, n_brk, n_eng, n_inf, eng_cap, brk_q, saving_res, ctx.macro_intents) && n_brk > 0 {
+            let want_inf = if rush_hot { 18 } else if n_pad == 0 { ctx.params.skyfall_early_inf } else { 12 };
+            let saving_pad = n_pad == 0 && inf_in_flight >= ctx.params.skyfall_early_inf && obs.economy.credits < 1400.0 && !rush_hot;
+            let saving_h1 = n_pad >= 1 && n_heli == 0 && obs.economy.credits < 630.0;
+            if inf_in_flight < want_inf && !saving_pad && !saving_h1 && obs.remaining_supply() >= 1
+                && credits_allow_queue(obs.economy.credits, saving_res, UnitKind::Infantry, n_inf < 3)
+            {
+                let prio = if rush_hot || n_inf < 4 { OrderPriority::MacroCritical } else { OrderPriority::MacroStandard };
+                queue_at_best_building(obs, pid, BuildingKind::Barracks, UnitKind::Infantry, 3, prio, ctx.macro_intents, "sky_q_inf");
+            }
+        }
+        if n_pad > 0 && obs.remaining_supply() >= 4
+            && credits_allow_queue_after(obs.economy.credits, 1100.0, saving_res, UnitKind::Helicopter, n_heli < 2)
+        {
+            queue_at_best_building(obs, pid, BuildingKind::Helipad, UnitKind::Helicopter, 3, OrderPriority::MacroCritical, ctx.macro_intents, "sky_q_heli");
+            if *ctx.reserved_credits < 550.0 {
+                *ctx.reserved_credits = 550.0;
+                *ctx.reserve_reason = "heli_production";
+            }
+        }
+        if n_fac > 0 && obs.remaining_supply() >= 3 {
+            queue_at_best_building(obs, pid, BuildingKind::Factory, UnitKind::Tank, 3, OrderPriority::MacroStandard, ctx.macro_intents, "sky_q_tank");
+        }
+
+        let stage = intel.map.axis_point(0.24, 0.0);
+        set_production_rallies(obs, pid, BuildingKind::Barracks, stage.0, stage.1, ctx.macro_intents);
+        set_production_rallies(obs, pid, BuildingKind::Factory, stage.0, stage.1, ctx.macro_intents);
+
+        let (pioneer_id, recon_id, qrf_id, wing_l, wing_r, airlift, line_id) = (
+            self.pioneer_id.unwrap(), self.recon_id.unwrap(), self.qrf_id.unwrap(),
+            self.wing_l_id.unwrap(), self.wing_r_id.unwrap(), self.airlift_id.unwrap(), self.line_id.unwrap(),
+        );
+        let airlift_needs_crew = n_heli >= 4 && ctx.roster.units_of(airlift).is_empty() && !intel.enemy_has_air;
+        for uid in ctx.roster.unassigned_of_kind(obs, UnitKind::Engineer) {
+            let to_air = airlift_needs_crew && n_eng >= 3 && ctx.roster.count_kind(obs, airlift, UnitKind::Engineer) == 0;
+            ctx.roster.assign(uid, if to_air { airlift } else { pioneer_id }, obs.tick);
+        }
+        for uid in ctx.roster.unassigned_of_kind(obs, UnitKind::Infantry) {
+            if airlift_needs_crew && ctx.roster.count_kind(obs, airlift, UnitKind::Infantry) < 3 {
+                ctx.roster.assign(uid, airlift, obs.tick);
+            } else if ctx.roster.count_kind(obs, recon_id, UnitKind::Infantry) < 2 {
+                ctx.roster.assign(uid, recon_id, obs.tick);
+            } else {
+                ctx.roster.assign(uid, qrf_id, obs.tick);
+            }
+        }
+        for uid in ctx.roster.unassigned_of_kind(obs, UnitKind::Helicopter) {
+            if airlift_needs_crew && ctx.roster.count_kind(obs, airlift, UnitKind::Helicopter) == 0 {
+                ctx.roster.assign(uid, airlift, obs.tick);
+            } else if n_heli < 5 || ctx.roster.count_kind(obs, wing_l, UnitKind::Helicopter) <= ctx.roster.count_kind(obs, wing_r, UnitKind::Helicopter) {
+                ctx.roster.assign(uid, wing_l, obs.tick);
+            } else {
+                ctx.roster.assign(uid, wing_r, obs.tick);
+            }
+        }
+        ctx.roster.assign_many(&ctx.roster.unassigned_of_kind(obs, UnitKind::Tank), line_id, obs.tick);
+
+        let target_base = intel.primary_enemy_target(obs);
+        let far_derrick = obs.oil_derricks.iter()
+            .filter(|d| d.team != obs.team_id)
+            .max_by(|a, b| (a.x - home.0).hypot(a.z - home.1).total_cmp(&(b.x - home.0).hypot(b.z - home.1)))
+            .filter(|d| d.team == NEUTRAL_ID || intel.threat.air_danger_at(d.x, d.z) < 1.8)
+            .map(|d| (d.id, (d.x, d.z)));
+        let (drop_pos, derr_id) = match far_derrick {
+            Some((id, pos)) => (pos, Some(id)),
+            None => (intel.map.axis_point(0.92, self.side_sign * 32.0), None),
+        };
+        let (wing_l_obj, wing_l_posture) = match crisis {
+            Some(cpos) => (Objective::AssaultTarget { pos: cpos, focus_buildings: false }, Posture::SynchronizedCommit),
+            None => (Objective::FlankArc { target: target_base, side: self.side_sign, standoff: 36.0 }, Posture::HarassAndKite),
+        };
+
+        ctx.roster.set_directive(pioneer_id, Directive {
+            objective: Objective::Logistics { build_tasks: mandates, max_derrick_risk: 140.0, salvage_zone: Some((home.0, home.1, 64.0)), priority_derricks: Vec::new() },
+            posture: Posture::MethodicalHold, sync_commit_tick: None,
+        });
+        ctx.roster.set_directive(recon_id, Directive { objective: Objective::ScoutFog { origin: home, dir_rad: intel.map.forward_heading(), half_arc_rad: 1.05 }, posture: Posture::StealthHold, sync_commit_tick: None });
+        ctx.roster.set_directive(qrf_id, Directive { objective: Objective::DefendBase { anchor: crisis.unwrap_or(home), radius: 58.0 }, posture: Posture::MethodicalHold, sync_commit_tick: None });
+        ctx.roster.set_directive(wing_l, Directive { objective: wing_l_obj, posture: wing_l_posture, sync_commit_tick: None });
+        ctx.roster.set_directive(wing_r, Directive { objective: Objective::FlankArc { target: target_base, side: -self.side_sign, standoff: 36.0 }, posture: Posture::HarassAndKite, sync_commit_tick: None });
+        ctx.roster.set_directive(airlift, Directive { objective: Objective::AirliftRaid { pickup_near: home, drop_zone: drop_pos, target_derrick_id: derr_id }, posture: Posture::HarassAndKite, sync_commit_tick: None });
+        ctx.roster.set_directive(line_id, Directive { objective: Objective::AssaultTarget { pos: crisis.unwrap_or(target_base), focus_buildings: crisis.is_none() }, posture: Posture::SynchronizedCommit, sync_commit_tick: None });
+
+        if crisis.is_some() || rush_hot {
+            maybe_emit_team_ping(obs, pid, MapPingKind::Defend, home.0, home.1, ctx.macro_intents);
+            if crisis.is_some() {
+                *ctx.phase_note = Some(("home_defense", "gunship pack sweeping attackers off base".into()));
+            }
+        } else if n_heli >= 2 {
+            maybe_emit_team_ping(obs, pid, MapPingKind::Attack, target_base.0, target_base.1, ctx.macro_intents);
+            if obs.tick.is_multiple_of(300) {
+                *ctx.phase_note = Some(("skyfall_raid", format!("{n_heli} gunships raiding flanks & avoiding AA nests")));
+            }
+        }
+    }
+
+    fn adjudicate_support_requests(
+        &mut self, ctx: &mut SupportAdjudicationContext<'_>, requests: &[SupportRequest],
+    ) -> Vec<(SupportRequest, SupportDecision)> {
+        adjudicate_with_ledger(ctx, requests, false, 0.85)
+    }
+}

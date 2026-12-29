@@ -1,29 +1,30 @@
-//! Tunable genetic parameters for **Gemini Carbon Medium** (`carbon_med`).
-//!
-//! Evolved automatically between submission integration and official tournaments
-//! by `scripts/evolve-round.sh`. Keep every value in every `[min, max]` range playable.
+//! Tunable gene table for `carbon_med` v2 (clean-sheet General/Lieutenant architecture).
 
 crate::gene::genes! {
     pub struct Params {
-        /// Minimum Tanks required before launching a main ground offensive wave.
-        wave_min_tanks: usize = 10, 6..=15;
-        /// Extra army power margin over estimated enemy force required to launch a wave.
-        wave_power_lead: usize = 9, 2..=18;
-        /// Local enemy-to-friendly power ratio that triggers a tactical regroup pullback.
-        retreat_power_ratio: f32 = 1.02, 0.88..=1.35;
-        /// Healthy-Tank retention fraction of wave peak below which an outgunned wave retreats.
-        wave_keep_frac: f32 = 0.60, 0.44..=0.76;
-        /// Cooldown ticks spent consolidating with reinforcements after breaking off a push.
-        regroup_ticks: u32 = 240, 160..=380;
-        /// Midfield hold offset back from map center as fraction of home-to-center distance.
-        midfield_hold_frac: f32 = 0.18, 0.04..=0.32;
-        /// HP fraction below which an out-of-combat Tank docks at a nearby free Factory.
-        combat_dock_hp: f32 = 0.56, 0.32..=0.66;
-        /// Post-T2 combined-arms Infantry screen cap in ground armor wars.
-        infantry_screen_cap: usize = 8, 5..=14;
-        /// HP fraction below which an unfocused Tank steps behind healthier allied Tanks.
-        wounded_kite_hp: f32 = 0.52, 0.35..=0.68;
-        /// Target post-T2 Engineer count when unclaimed Derricks, scrap, or 2+ Factories exist.
-        field_engineer_cap: usize = 4, 2..=5;
+        /// Early infantry count trained before Ironclad General saves for Factory #1.
+        ironclad_early_inf: usize = 8, 3..=12;
+        /// Minimum tanks before Ironclad releases a flanking detachment.
+        ironclad_flank_min_tanks: usize = 5, 3..=9;
+        /// Initial wave size before Stormfront launches its first siege march.
+        stormfront_wave_size: usize = 9, 5..=16;
+        /// HP fraction at which a damaged Tank reverses/pulls back for repair.
+        tank_retreat_hp: f32 = 0.44, 0.28..=0.62;
+        /// Distance (tiles) forward of the Tank line where stealth spotters hold.
+        spotter_screen_depth: f32 = 16.0, 10.0..=24.0;
+        /// Minimum infantry count before Skyfall saves for Helipad #1.
+        skyfall_early_inf: usize = 5, 2..=10;
+        /// HP fraction at which a Helicopter immediately retreats to Helipad.
+        heli_retreat_hp: f32 = 0.48, 0.30..=0.68;
+        /// Minimum estimated enemy value in an 8t radius to approve Artillery.
+        arty_min_value: f32 = 340.0, 180.0..=700.0;
+        /// Maximum target HP fraction before evacuating a friendly garrisoned building.
+        garrison_evac_hp: f32 = 0.30, 0.26..=0.45;
+        /// Seconds before Stormfront builds its follow-up Factory transition.
+        stormfront_factory_sec: f32 = 210.0, 150.0..=320.0;
+        /// Maximum Engineers trained in opening economy phase.
+        opening_engineers: usize = 3, 2..=5;
+        /// Minimum tank count required before Ironclad commits a frontal assault.
+        ironclad_commit_tanks: usize = 4, 2..=8;
     }
 }

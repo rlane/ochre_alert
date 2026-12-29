@@ -1,0 +1,174 @@
+//! `StormfrontGeneral` (Plan `"stormfront"`): Fast dual-Barracks Infantry trench/garrison
+//! siege with Smoke cover, disciplined home QRF, and a timed Factory transition.
+
+use rts_sim::types::{BuildingKind, MapPingKind, UnitKind};
+
+use crate::competitors::carbon_med::generals::credit_ledger::{
+    adjudicate_with_ledger, ally_recent_attack_ping, brk_queue_len, count_live_units,
+    count_my_buildings, credits_allow_queue, credits_allow_queue_after, home_defense_crisis,
+    maybe_emit_team_ping, push_mandate, queue_at_best_building, queue_opening_or_engineers,
+    set_production_rallies,
+};
+use crate::competitors::carbon_med::interface::{
+    Directive, General, GeneralContext, LieutenantId, Objective, OrderPriority, Posture,
+    SupportAdjudicationContext, SupportDecision, SupportRequest,
+};
+use crate::competitors::carbon_med::lieutenants::{
+    armored_line::ArmoredLineLieutenant, pioneer::PioneerLieutenant,
+    qrf_defense::QrfDefenseLieutenant, recon_ambush::ReconAmbushLieutenant,
+    trench_siege::TrenchSiegeLieutenant,
+};
+
+#[derive(Debug, Default)]
+pub struct StormfrontGeneral {
+    pioneer_id: Option<LieutenantId>,
+    recon_id: Option<LieutenantId>,
+    qrf_id: Option<LieutenantId>,
+    siege_main_id: Option<LieutenantId>,
+    siege_flank_id: Option<LieutenantId>,
+    line_id: Option<LieutenantId>,
+    side_sign: f32,
+}
+
+impl StormfrontGeneral {
+    pub fn new() -> Self {
+        Self { side_sign: 1.0, ..Default::default() }
+    }
+
+    fn ensure_staff(&mut self, ctx: &mut GeneralContext<'_>) {
+        if self.pioneer_id.is_some() { return; }
+        self.side_sign = if ctx.player_id.is_multiple_of(2) { 1.0 } else { -1.0 };
+        self.pioneer_id = Some(ctx.roster.spawn(Box::new(PioneerLieutenant::new()), Directive::default()));
+        self.recon_id = Some(ctx.roster.spawn(Box::new(ReconAmbushLieutenant::new()), Directive::default()));
+        self.qrf_id = Some(ctx.roster.spawn(Box::new(QrfDefenseLieutenant::new()), Directive::default()));
+        self.siege_main_id = Some(ctx.roster.spawn(Box::new(TrenchSiegeLieutenant::new()), Directive::default()));
+        self.siege_flank_id = Some(ctx.roster.spawn(Box::new(TrenchSiegeLieutenant::new()), Directive::default()));
+        self.line_id = Some(ctx.roster.spawn(Box::new(ArmoredLineLieutenant::new()), Directive::default()));
+    }
+}
+
+impl General for StormfrontGeneral {
+    fn name(&self) -> &'static str { "StormfrontGeneral" }
+    fn plan_name(&self) -> &'static str { "stormfront" }
+
+    fn update_strategy(&mut self, ctx: &mut GeneralContext<'_>) {
+        self.ensure_staff(ctx);
+        let (obs, intel, pid) = (ctx.obs, ctx.intel, ctx.player_id);
+        let (home, enemy_home) = (intel.map.home, intel.map.enemy_home);
+        let (n_brk, n_fac) = (count_my_buildings(obs, BuildingKind::Barracks), count_my_buildings(obs, BuildingKind::Factory));
+        let (n_eng, n_inf) = (count_live_units(obs, UnitKind::Engineer), count_live_units(obs, UnitKind::Infantry));
+        let sec = obs.tick as f32 / 20.0;
+        let crisis = home_defense_crisis(obs);
+
+        let mut mandates = Vec::new();
+        *ctx.reserved_credits = 0.0;
+        *ctx.reserve_reason = "";
+
+        if n_brk == 0 {
+            push_mandate(obs, home, enemy_home, BuildingKind::Barracks, 1, true, true, &mut mandates, ctx.reserved_credits, ctx.reserve_reason, "barracks_1");
+        } else if n_brk == 1 && (n_inf >= 9 || sec >= 68.0) {
+            push_mandate(obs, home, enemy_home, BuildingKind::Barracks, 2, obs.economy.credits >= 850.0, true, &mut mandates, ctx.reserved_credits, ctx.reserve_reason, "barracks_2");
+        } else if n_fac == 0 && (sec >= ctx.params.stormfront_factory_sec || obs.economy.credits >= 2300.0) {
+            push_mandate(obs, home, enemy_home, BuildingKind::Factory, 2, false, false, &mut mandates, ctx.reserved_credits, ctx.reserve_reason, "factory_transition");
+        } else if n_fac >= 1 && n_brk < 3 && intel.derricks_mine >= 3 && sec > 360.0 {
+            push_mandate(obs, home, enemy_home, BuildingKind::Barracks, 1, false, false, &mut mandates, ctx.reserved_credits, ctx.reserve_reason, "barracks_3");
+        }
+
+        let brk_q = brk_queue_len(obs);
+        let saving_res = *ctx.reserved_credits;
+        let target_eng = if sec > 210.0 { 4 } else { ctx.params.opening_engineers };
+
+        if !queue_opening_or_engineers(obs, pid, n_brk, n_eng, n_inf, target_eng, brk_q, saving_res, ctx.macro_intents) && n_brk > 0 {
+            let inf_cap = if n_fac == 0 { 54 } else { 40 };
+            let saving_brk2 = n_brk == 1 && *ctx.reserve_reason == "barracks_2";
+            let saving_fac_hard = n_brk >= 2 && n_fac == 0 && *ctx.reserve_reason == "factory_transition" && sec >= ctx.params.stormfront_factory_sec + 10.0;
+            let saving_fac_soft = n_brk >= 2 && n_fac == 0 && *ctx.reserve_reason == "factory_transition";
+            let can_q = if saving_brk2 {
+                credits_allow_queue(obs.economy.credits, saving_res, UnitKind::Infantry, n_inf < 6)
+            } else if saving_fac_hard {
+                credits_allow_queue(obs.economy.credits, saving_res, UnitKind::Infantry, n_inf < 10)
+            } else if saving_fac_soft {
+                credits_allow_queue_after(obs.economy.credits, 1400.0, saving_res, UnitKind::Infantry, n_inf < 10)
+            } else {
+                credits_allow_queue(obs.economy.credits, saving_res, UnitKind::Infantry, n_inf < 6)
+            };
+            if n_inf < inf_cap && obs.remaining_supply() >= 1 && can_q {
+                let (loops, max_q) = if saving_fac_soft { (1, 1) } else { (n_brk.min(2), 4) };
+                for _ in 0..loops {
+                    queue_at_best_building(obs, pid, BuildingKind::Barracks, UnitKind::Infantry, max_q, OrderPriority::MacroCritical, ctx.macro_intents, "sf_q_inf");
+                }
+            }
+        }
+        if n_fac > 0 && obs.remaining_supply() >= 3 {
+            queue_at_best_building(obs, pid, BuildingKind::Factory, UnitKind::Tank, 3, OrderPriority::MacroStandard, ctx.macro_intents, "sf_q_tank");
+        }
+
+        let rally = intel.map.axis_point(0.38, 0.0);
+        set_production_rallies(obs, pid, BuildingKind::Barracks, rally.0, rally.1, ctx.macro_intents);
+        set_production_rallies(obs, pid, BuildingKind::Factory, rally.0, rally.1, ctx.macro_intents);
+
+        let (pioneer_id, recon_id, qrf_id, siege_main, siege_flank, line_id) = (
+            self.pioneer_id.unwrap(), self.recon_id.unwrap(), self.qrf_id.unwrap(),
+            self.siege_main_id.unwrap(), self.siege_flank_id.unwrap(), self.line_id.unwrap(),
+        );
+        ctx.roster.assign_many(&ctx.roster.unassigned_of_kind(obs, UnitKind::Engineer), pioneer_id, obs.tick);
+        ctx.roster.assign_many(&ctx.roster.unassigned_of_kind(obs, UnitKind::Tank), line_id, obs.tick);
+        let qrf_want = if crisis.is_some() || intel.rush_alert_level > 0.35 { 8 } else if n_inf >= 10 { 4 } else { 0 };
+        for uid in ctx.roster.unassigned_of_kind(obs, UnitKind::Infantry) {
+            if ctx.roster.count_kind(obs, recon_id, UnitKind::Infantry) < 2 {
+                ctx.roster.assign(uid, recon_id, obs.tick);
+            } else if ctx.roster.count_kind(obs, qrf_id, UnitKind::Infantry) < qrf_want {
+                ctx.roster.assign(uid, qrf_id, obs.tick);
+            } else if ctx.roster.count_kind(obs, siege_flank, UnitKind::Infantry) * 2
+                < ctx.roster.count_kind(obs, siege_main, UnitKind::Infantry) && n_inf >= 12
+            {
+                ctx.roster.assign(uid, siege_flank, obs.tick);
+            } else {
+                ctx.roster.assign(uid, siege_main, obs.tick);
+            }
+        }
+
+        let raw_target = intel.primary_enemy_target(obs);
+        let ally_ping = ally_recent_attack_ping(obs, pid);
+        let main_count = ctx.roster.count_kind(obs, siege_main, UnitKind::Infantry);
+        let launch_wave = main_count >= 10 || sec >= 85.0 || (ally_ping.is_some() && main_count >= 6);
+        let target_base = ally_ping.filter(|_| launch_wave).unwrap_or(raw_target);
+        if crisis.is_some() {
+            maybe_emit_team_ping(obs, pid, MapPingKind::Defend, home.0, home.1, ctx.macro_intents);
+        } else if launch_wave {
+            maybe_emit_team_ping(obs, pid, MapPingKind::Attack, target_base.0, target_base.1, ctx.macro_intents);
+        }
+
+        let main_prog = ctx.roster.report(siege_main).and_then(|r| r.centroid).map_or(0.0, |(x, z)| intel.map.progress_of(x, z));
+        let (main_obj, main_posture) = match crisis {
+            Some(cpos) if n_brk <= 1 || main_prog < 0.58 => (Objective::DefendBase { anchor: cpos, radius: 56.0 }, Posture::MethodicalHold),
+            _ => (Objective::AssaultTarget { pos: if launch_wave { target_base } else { intel.map.axis_point(0.45, 0.0) }, focus_buildings: true }, if launch_wave { Posture::AllOutSiege } else { Posture::MethodicalHold }),
+        };
+        let (flank_obj, flank_posture) = match crisis {
+            Some(cpos) => (Objective::DefendBase { anchor: cpos, radius: 56.0 }, Posture::MethodicalHold),
+            None => (Objective::FlankArc { target: target_base, side: self.side_sign, standoff: 22.0 }, Posture::AllOutSiege),
+        };
+
+        ctx.roster.set_directive(pioneer_id, Directive {
+            objective: Objective::Logistics { build_tasks: mandates, max_derrick_risk: 420.0, salvage_zone: Some((target_base.0 * 0.5 + home.0 * 0.5, target_base.1 * 0.5 + home.1 * 0.5, 48.0)), priority_derricks: Vec::new() },
+            posture: Posture::MethodicalHold, sync_commit_tick: None,
+        });
+        ctx.roster.set_directive(recon_id, Directive { objective: Objective::ScoutFog { origin: home, dir_rad: intel.map.forward_heading(), half_arc_rad: 1.0 }, posture: Posture::StealthHold, sync_commit_tick: None });
+        ctx.roster.set_directive(qrf_id, Directive { objective: Objective::DefendBase { anchor: crisis.unwrap_or(home), radius: 56.0 }, posture: Posture::MethodicalHold, sync_commit_tick: None });
+        ctx.roster.set_directive(siege_main, Directive { objective: main_obj, posture: main_posture, sync_commit_tick: None });
+        ctx.roster.set_directive(siege_flank, Directive { objective: flank_obj, posture: flank_posture, sync_commit_tick: None });
+        ctx.roster.set_directive(line_id, Directive { objective: Objective::AssaultTarget { pos: crisis.unwrap_or(target_base), focus_buildings: crisis.is_none() }, posture: Posture::SynchronizedCommit, sync_commit_tick: None });
+
+        if crisis.is_some() {
+            *ctx.phase_note = Some(("home_defense", "redirecting infantry to defend production".into()));
+        } else if launch_wave && obs.tick.is_multiple_of(300) {
+            *ctx.phase_note = Some(("stormfront_siege", format!("{n_inf} infantry marching to fortify around enemy base")));
+        }
+    }
+
+    fn adjudicate_support_requests(
+        &mut self, ctx: &mut SupportAdjudicationContext<'_>, requests: &[SupportRequest],
+    ) -> Vec<(SupportRequest, SupportDecision)> {
+        adjudicate_with_ledger(ctx, requests, true, 0.90)
+    }
+}

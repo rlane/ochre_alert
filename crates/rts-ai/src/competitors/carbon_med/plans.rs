@@ -1,49 +1,46 @@
-//! Game plans of `carbon_med`. The match or arena draws one at start; see `crate::plan`.
-//! `Ledger` is our Round 27 play and must keep the exact same orders.
+//! Game plans of `carbon_med` v2, mapped 1-to-1 to distinct [`General`](crate::competitors::carbon_med::interface::General) classes.
 
 use crate::plan::Plan;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Playbook {
-    /// Balanced books: fast Factory, stealth spotters, midfield hold, and a massed armor wave.
+    /// Combined-arms Tank concave behind stealth spotters with wide flanking detachments.
     #[default]
-    Ledger,
-    /// Foreclosure protocol: early flank raiders and the very first Tanks hunt Derricks and Engineers.
-    Foreclose,
-    /// Airborne acquisition: fast Factory into early Helipads, gunship raids and airlifted Derrick crews.
-    Skybaron,
+    Ironclad,
+    /// Multi-Barracks forward Infantry siege seizing ground & garrisons with Smoke cover.
+    Stormfront,
+    /// Fast dual-Helipad gunship wings raiding flanks with perimeter airlift drops.
+    Skyfall,
 }
 
 pub const PLANS: &[Plan] = &[
     Plan {
-        name: "ledger",
-        summary: "Fast Factory, hidden spotters on a midfield line, and a massed combined-arms wave",
+        name: "ironclad",
+        summary: "Balanced opening into fast Factories, stealth spotters, single-rank tank line and flank raiders",
     },
     Plan {
-        name: "foreclose",
-        summary: "Flank raiders and the very first tanks sweep wide to seize enemy derricks and engineers",
+        name: "stormfront",
+        summary: "Dual-Barracks infantry siege using garrisons, trenches, and smoke before a Factory transition",
     },
     Plan {
-        name: "skybaron",
-        summary: "Fast Factory into early Helipads: gunship packs and airlifted crews strike with armor",
+        name: "skyfall",
+        summary: "Fast dual-Helipad gunship wings raiding engineers and flanks with perimeter airlift drops",
     },
 ];
 
 impl Playbook {
-    /// Maps an index in [`PLANS`] to its [`Playbook`], defaulting to [`Self::Ledger`].
     pub fn from_index(plan: usize) -> Self {
-        [Self::Ledger, Self::Foreclose, Self::Skybaron]
+        [Self::Ironclad, Self::Stormfront, Self::Skyfall]
             .get(plan)
             .copied()
             .unwrap_or_default()
     }
 
-    /// Tag emitted in the very first thought of the match (`plan_<name>`).
     pub fn thought_tag(self) -> &'static str {
         match self {
-            Self::Ledger => "plan_ledger",
-            Self::Foreclose => "plan_foreclose",
-            Self::Skybaron => "plan_skybaron",
+            Self::Ironclad => "plan_ironclad",
+            Self::Stormfront => "plan_stormfront",
+            Self::Skyfall => "plan_skyfall",
         }
     }
 }
