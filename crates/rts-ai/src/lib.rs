@@ -70,17 +70,17 @@ impl BotDifficulty {
 /// The round of `ai_arena/tournaments` that the order of [`BotProfile::ALL`], the ratings and the
 /// taglines are based on. A test fails when there is a newer round: read its report, then update all
 /// of them (`docs/WORKER_PLAYBOOK.md`, section 4).
-pub const TOURNAMENT_ROUND: u32 = 31;
+pub const TOURNAMENT_ROUND: u32 = 32;
 
 /// An AI that players can choose, offline (`rts-wasm`) and on a server (`rts-server`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, serde::Serialize, serde::Deserialize)]
 pub enum BotProfile {
     #[default]
+    CarbonMed,
     OpusMed,
     NeonHigh,
-    CarbonMed,
-    SonnetHigh,
     HeliumHigh,
+    SonnetHigh,
 }
 
 #[derive(serde::Serialize)]
@@ -103,11 +103,11 @@ impl BotProfile {
     /// Best first, by the league score of [`TOURNAMENT_ROUND`]. Weak plans lower it, so a higher
     /// Elo rating may come later.
     pub const ALL: &'static [BotProfile] = &[
+        Self::CarbonMed,
         Self::OpusMed,
         Self::NeonHigh,
-        Self::CarbonMed,
-        Self::SonnetHigh,
         Self::HeliumHigh,
+        Self::SonnetHigh,
     ];
 
     /// The profiles that are compiled into this build.
@@ -148,11 +148,11 @@ impl BotProfile {
     /// Where it is strong and how it plays, from the report of [`TOURNAMENT_ROUND`].
     fn style(self) -> &'static str {
         match self {
-            Self::OpusMed => "Best in 1v1 and 2v2 · Fewest Losses",
-            Self::NeonHigh => "Second in 1v1 and 2v2 · Fewest Units Lost",
-            Self::CarbonMed => "Third in 1v1 and 2v2 · Fastest Factory",
-            Self::SonnetHigh => "Fourth in 1v1 and 2v2 · Fewest Timeouts",
-            Self::HeliumHigh => "Fifth in 1v1 and 2v2 · Late Factory, Low Oil",
+            Self::CarbonMed => "Best in 1v1 and 2v2 · Most Derricks",
+            Self::OpusMed => "Second in 1v1 · Highest 1v1 Oil Income",
+            Self::NeonHigh => "Second in 2v2 · Fewest Units Lost",
+            Self::HeliumHigh => "Third in 2v2 · Fast Factory, Few Derricks",
+            Self::SonnetHigh => "Third in 1v1 · Fastest 1v1 Factory",
         }
     }
 
@@ -165,11 +165,11 @@ impl BotProfile {
     /// Mean of the 1v1 and 2v2 ratings of [`TOURNAMENT_ROUND`].
     pub fn elo(self) -> u32 {
         match self {
-            Self::OpusMed => 1958,
-            Self::NeonHigh => 1869,
-            Self::CarbonMed => 1853,
-            Self::SonnetHigh => 1743,
-            Self::HeliumHigh => 1674,
+            Self::CarbonMed => 1864,
+            Self::OpusMed => 1823,
+            Self::NeonHigh => 1790,
+            Self::HeliumHigh => 1775,
+            Self::SonnetHigh => 1732,
         }
     }
 
