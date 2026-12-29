@@ -118,7 +118,7 @@ impl Lieutenant for TrenchSiegeLieutenant {
                 to_fort.push(u.id);
             } else if u.is_fortified() && !u.is_fortifying()
                 && (recall_home || (!near_tank && near_er == 0 && !holding_sync
-                    && ((obs.enemy_units.is_empty() && !vis_bldg_close) || d_tgt > fort_out)))
+                    && (!vis_bldg_close || d_tgt > fort_out)))
             {
                 to_unfort.push(u.id);
                 mobile.push(*u);
@@ -162,9 +162,20 @@ impl Lieutenant for TrenchSiegeLieutenant {
         }
         mobile.retain(|u| !gar_used.contains(&u.id));
 
-        // 5. Focus fire from dug-in / garrisoned troops.
+        // 5. Focus fire from dug-in / garrisoned troops (Round 32: never force 100% Bazookas onto a
+        //    building while enemy Infantry are inside Rifle range and no enemy Armor/Air is nearby).
         if !dug.is_empty() {
-            if let Some(tid) = pick_focus_target(obs, cent.0, cent.1, 35.0, focus_bldgs) {
+            let armor_air_near = obs.enemy_units.iter().any(|e| {
+                !e.is_docked() && matches!(e.kind, UnitKind::Tank | UnitKind::Helicopter)
+                    && (e.x - cent.0).hypot(e.z - cent.1) <= 33.0
+            });
+            let rifle_threat = !armor_air_near && obs.enemy_units.iter().any(|e| {
+                !e.is_docked() && matches!(e.kind, UnitKind::Infantry | UnitKind::Engineer)
+                    && (e.x - cent.0).hypot(e.z - cent.1) <= 17.5
+            });
+            let prefer_bldg = focus_bldgs && !rifle_threat;
+            let rng = if rifle_threat { 19.0 } else { 35.0 };
+            if let Some(tid) = pick_focus_target(obs, cent.0, cent.1, rng, prefer_bldg) {
                 intents.push(lt_attack(ctx.id, OrderPriority::LethalTactical, pid, dug.iter().map(|u| u.id).collect(), tid, "siege_focus"));
             }
         }

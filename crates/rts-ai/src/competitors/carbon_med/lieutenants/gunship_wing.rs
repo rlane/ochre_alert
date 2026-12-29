@@ -129,6 +129,13 @@ impl Lieutenant for GunshipWingLieutenant {
                     intents.push(lt_attack(ctx.id, OrderPriority::LethalTactical, pid, ids, b.id, "heli_hit_bldg"));
                 } else if pocket_d < b_lim {
                     intents.push(lt_move(ctx.id, OrderPriority::Maneuver, pid, ids, best_sx, best_sz, "heli_rear_angle"));
+                } else if let Some(d) = obs.oil_derricks.iter()
+                    .filter(|d| d.team != obs.team_id && d.team != rts_sim::types::NEUTRAL_ID && intel.threat.air_danger_at(d.x, d.z) < aa_limit)
+                    .min_by(|a, b| (a.x - rc.0).hypot(a.z - rc.1).total_cmp(&(b.x - rc.0).hypot(b.z - rc.1)))
+                {
+                    if (rc.0 - d.x).hypot(rc.1 - d.z) > 10.0 {
+                        intents.push(lt_move(ctx.id, OrderPriority::Maneuver, pid, ids, d.x, d.z, "heli_flank_sweep"));
+                    }
                 }
             } else {
                 let wp = if defend_mode {

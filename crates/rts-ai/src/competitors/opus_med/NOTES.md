@@ -6,7 +6,7 @@
 - `plans.rs` — the three plans; `Playbook` (`mem.playbook`), `PLANS`
 - `openings.rs` — buildings and queues of `siege` and `airstrike` until their Factory stands; `next_building`, `queue_opening`, `flies`
 - `rush.rs` — shared defence of `gunline` and `airstrike` against early Infantry; `watch_rush`, `guards_wanted`, `guard_post`
-- `siege.rs` — marches, trenches, storm and houses of both new plans; `micro_siege`, `besiege`, `repelled`, `guarded`
+- `siege.rs` — marches, trenches, storm and houses of both new plans; `micro_siege`, `besiege`, `draw_rifles`, `lands_again`
 - `targets.rs` — group objectives; `pick_ground_combat_target`, `pick_exploration_target`, `drop_settled`
 - `planner.rs` — buildings and queues; `desired_next_building`, `find_build_site`, `plan_production`, `flies_first`, `queue_helicopters`, `queue_heavy`, `queue_barracks`
 - `engineers.rs` — Engineer jobs; `micro_engineers`, `construct`, `flee`, `flee_air`, `capture_derrick`, `salvage`
@@ -25,6 +25,19 @@
 - `geom.rs` — distances, filters, `siege_arc_point`, `blast_zone`
 - `thoughts.rs` — what the bot says about its strategy (reads state only, playbook 2c); `Mind::reflect`, `LINES`
 
+## Round 32: rifles in the trenches; Tanks for the flyer's partner
+- **`siege`:** near a building soldiers take out Bazookas and cannot hit Infantry. `draw_rifles` (siege.rs) orders 2+ of them
+  to shoot a soldier in rifle range: rifles are back in 0.45s and nobody leaves the trench.
+  1v1, `screen`, prev1, neon, sonnet: 51.2 -> 59.5 (+8.3 +/- 5.0).
+- **`airstrike`, 1v1 and 2v2 against prev1, neon, carbon (`ironclad` etc.): 23.4 -> 25.1 (+1.7 +/- 4.1), level.**
+  1v1 33.8 -> 31.3 (+/- 6.8), 2v2 13.1 -> 18.9 (+/- 4.6; prev1 +17.5 +/- 10.1); timeouts 23 -> 16 of 96. **Still the worst plan.**
+  - 2v2: the flyer's partner builds a Factory, not a second Helipad (once it had no Tank at t=1254s).
+  - A rush alarm delays the Factory only while it is active and before `RUSH_OVER` (it came at 484s on seed 105).
+  - `escort_power`: Helicopters and soldiers in houses count for our launch, as `enemy_army_prior` always counted them.
+  - `lands_again`: 12+ idle soldiers march behind the Helicopters at 1.5x the estimated enemy.
+- `final-check`: 42.6 -> 44.3 (+1.6 +/- 4.7, level). Plans 40 / 46 / 34.5. Average Factory of `airstrike` still 6:08.
+- **Seen in traces:** the first landing (13 soldiers, ~1000 cr) was thrown back in nearly every 1v1 trace.
+
 ## Round 31 (new scoring): artillery on dug-in Infantry
 - **Why waves failed:** 14 Tanks and 8 Helicopters could not enter a base with 48 dug-in soldiers (`sonnet_high#line`), and
   one lone barrage at t=1436s killed 23 of them. `shell_trenches` now shells any visible crowd of 8+ standing soldiers,
@@ -33,12 +46,8 @@
 - **`LAST_CALL` (1050s):** from then on a wave leaves at even strength and is not recalled as "depleted".
 - Paired `ab`, 1v1 `screen`, prev1 and sonnet_high: airstrike 24 -> 45 (+21.4 +/- 7.1), gunline 37 -> 45 (+8.4 +/- 7.7).
   2v2: gunline 34 -> 53 (+18.1 +/- 7.6; also `team_hold_sec` 720 instead of 1150), airstrike 23 -> 25 (+2.3 +/- 5.2, level).
-- `final-check` (whole bot, prev1 and neon_high): 46 -> 48 (+1.4 +/- 4.5, level). Plans there: 44 / 49 / 49, each ~37% timeouts.
-- **Tried and reverted:** `hold_sec` 660 with `strike_edge` 14 (prev1 -6.7 +/- 6.2); airstrike on foot after a broken rush,
-  14+ soldiers (-6.7 +/- 4.6); no recall of a "depleted" wave where few enemies are near
-  (prev1 -12 +/- 8 instead of -6 +/- 10: within noise, but no help); saving for nests of 8 already (prev1 -6 +/- 10).
-- **Airstrike behind its shells:** all 14+ soldiers march once a barrage has thinned the defenders: 42 instead of 45, not kept.
-  Its Helicopters stay out of flak reach, so they hardly ever see the enemy base itself; most soldiers at home sit in houses.
+- **Tried and reverted:** `hold_sec` 660 with `strike_edge` 14; airstrike on foot after a broken rush;
+  no recall of a "depleted" wave; saving for nests of 8 already (prev1 -6 +/- 10).
 
 ## Round 30: `airstrike` answers fleets and gets Tanks (1v1); two attempts to finish matches failed
 - **Bazooka march (`siege.flood`):** a lone flyer that sees 2+ enemy Helicopters, more than its own, before its Factory
@@ -68,15 +77,6 @@
   | airstrike 1v1 | 33 -> 43 (+9.7 +/- 7.0) | 0 -> 47 | 0 -> 67 | 14 -> 12 | **100 -> 42** | 53 -> 48 |
   | airstrike 2v2 | 66 -> 66 (+0.4 +/- 4.8) | 22 -> 29 | 80 -> 70 | - | 96 -> 100 | - |
 
-## Round 28: three plans
-- **`siege`:** one Barracks, 3 Engineers, 13 Infantry leave at ~90s, dig in 28 tiles from the nearest enemy building and
-  storm once few defenders are left. Factory only at 22 Infantry, or after a beaten march (`repelled`).
-- **`airstrike`:** Helicopters hunt Engineers and the Barracks, 9 Infantry land. In teams every other player flies, the
-  others march at once. `guarded` (5 soldiers seen) calls off the landing (1v1) and dives at the base.
-
-## Round 27: seven variants of the 1v1 opening measured, all worse
-- Helipad first, later or at 5 Tanks: -11 to -15; smoke over waiting Tanks -18.7; Armorer in 2v2 -5.6 to +2.3.
-
 ## Round 26: Factory first in 1v1, Tanks before Infantry
 - **1v1 opening:** Barracks, Factory (~135s start since Round 29), Helipad only at 7 Tanks (`SOLO_PAD_TANKS`).
 - **`queue_heavy` reserves the next Tank's price even while one is in training** (both modes). Before, Infantry took
@@ -85,16 +85,16 @@
   gives the rival. On seed 109 a 7 vs 7 army charged "2 guns" at t=291s and lost 5 Tanks for none.
 
 ## Carried over from Rounds 16-23
-- Tanks wait for a Helicopter at 3 Tanks per living one (`TANKS_PER_HELI`): a Factory that never stops eats all income.
 - **Identity:** three Engineers (1v1) that find Derricks themselves, Factory ~140s, small Infantry
   screen, Tanks that win the first fight near home, then one superior wave straight at the base.
 - **Why outposts:** the territory score is our share of BOTH sides' presence, so while both armies wait at
   home a few Infantry at the midline take most of it (320 vs 92 cr in traces; it was 0 vs 95). The old
   pickets stand at ~25% of the way, which scores nothing. Outposts hide in forest or crops on HoldFire.
-- `screen` alone misleads (8 seeds): replicate a gain on `round_fast:<N>` before keeping it.
 
 ## Ideas for Next Round
-- **`airstrike` in 2v2 is now the weakest cell** (prev1 19, sonnet_high 32; 13 of 32 time out): its Factory and Tanks come late.
+- **First: `airstrike` as a siege with Helicopters. Written in Round 32, never measured (time ran out), not in the code.**
+  Barracks first, 13 march at once as in `siege`, Helipad at 15 soldiers, Factory at 22 or once `repelled`; no rush alarm
+  until then. Its Helicopters should beat the early Tanks that beat `siege`. Check that the plans stay different.
 - `airstrike` against massed Helicopters: Engineers still die to chin guns (17 on seed 101), then the Derricks go.
 - 28 soldiers of `airstrike` idle at home from 300s to 780s (seed 105 vs `siege`) while the enemy has 2: find a use for them.
 - Not tried: hunt the forward spotters (Helicopter chin guns, a Tank pair).

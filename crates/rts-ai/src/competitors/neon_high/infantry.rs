@@ -488,9 +488,9 @@ fn micro_combat_screen(
         }
     }
 
-    // Dedicated Anti-Air Bazooka Volley: fortify immediately & focus-fire Helicopters (5 hits = kill)!
+    // Dedicated Anti-Air Bazooka Volley: immediately lock & focus-fire Helicopters (5 hits = kill)!
     let aa_busy = micro_aa_bazookas(
-        obs, mem, &combat_inf_refs, &combat_gar_refs, tank_anchor, fortify_batch, cmds,
+        obs, mem, &combat_inf_refs, &combat_gar_refs, tank_anchor, cmds,
     );
     let combat_inf_refs: Vec<&ObservedUnit> = combat_inf_refs
         .into_iter()
@@ -593,15 +593,20 @@ fn micro_combat_screen(
             }
         }
 
-        // Against mass gunships (4+ Helis, or 2+ Helis in `air`), anchor rear AA Bazookas right behind Tanks!
-        let air_umbrella = mem.enemy_air_active(tick) && mem.base_threat.is_none()
-            && (mem.enemy_air_peak >= 4 || (mem.playbook == super::plans::Playbook::Air && mem.enemy_air_peak >= 2));
-        let rear_aa_pt = clamp_map(obs, tank_anchor.0 - fwd.0 * 5.0, tank_anchor.1 - fwd.1 * 5.0, 8.0);
+        // Whenever enemy air is active, keep half of combat Infantry as a Bazooka AA umbrella right with our Tanks!
+        let air_umbrella = mem.enemy_air_active(tick) && mem.base_threat.is_none();
+        let rear_aa_pt = clamp_map(obs, tank_anchor.0 - fwd.0 * 4.0, tank_anchor.1 - fwd.1 * 4.0, 8.0);
         let rear_aa_safe = obs.find_nearest_fair_passable(UnitKind::Infantry, rear_aa_pt.0, rear_aa_pt.1, 6);
-        let rear_aa_quota = if air_umbrella { ((combat_inf_refs.len() + 1) / 2).min(5) } else { 0 };
-        let (mut need_move, mut rear_move) = (Vec::new(), Vec::new());
+        let rear_aa_quota = if air_umbrella { ((combat_inf_refs.len() + 1) / 2).min(6) } else { 0 };
+        let (mut need_move, mut rear_move, mut rifle_swap) = (Vec::new(), Vec::new(), Vec::new());
         for (idx, inf) in combat_inf_refs.iter().enumerate() {
             if garrisoning_ids.contains(&inf.id) { continue; }
+            if inf.is_bazooka_mode() && enemy_scout.is_some_and(|sc| dist_sq(inf.x, inf.z, sc.x, sc.z) <= 17.5 * 17.5)
+                && mem.can_order(inf.id, tick, 16)
+            {
+                rifle_swap.push(inf.id);
+                continue;
+            }
             let is_rear = idx < rear_aa_quota;
             let anchor_pt = if is_rear { rear_aa_safe } else { screen_pos };
             let d2 = dist_sq(inf.x, inf.z, anchor_pt.0, anchor_pt.1);
@@ -614,6 +619,12 @@ fn micro_combat_screen(
             } else if !inf.is_fortified() && !inf.is_fortifying() && !inf.is_moving() && (is_rear || enemy_scout.is_none()) && mem.can_order(inf.id, tick, 40) {
                 fortify_batch.push(inf.id);
             }
+        }
+        if let (Some(sc), false) = (enemy_scout, rifle_swap.is_empty()) {
+            mem.mark_ordered(&rifle_swap, tick);
+            cmds.push((CommandPriority::TacticalMicro, PlayerCommand::AttackEntity {
+                player_id: pid, unit_ids: rifle_swap, target_id: sc.id, shift_queue: false,
+            }));
         }
         if !rear_move.is_empty() {
             mem.mark_ordered(&rear_move, tick);

@@ -34,12 +34,16 @@ pub fn opening_base_threat(obs: &BotObservation<'_>, mem: &Memory) -> Option<((f
         }
     }
     for eng in obs.my_units.iter().filter(|u| u.kind == UnitKind::Engineer && !u.is_docked()) {
-        if dist_sq(eng.x, eng.z, home.0, home.1) > 55.0 * 55.0 { continue; }
+        if dist_sq(eng.x, eng.z, home.0, home.1) > 46.0 * 46.0 { continue; }
         if let Some(raider) = obs.enemy_units.iter()
-            .filter(|e| e.kind != UnitKind::Engineer && dist_sq(e.x, e.z, eng.x, eng.z) <= 26.0 * 26.0)
+            .filter(|e| e.kind != UnitKind::Engineer && dist_sq(e.x, e.z, eng.x, eng.z) <= 24.0 * 24.0)
             .min_by(|a, b| dist_sq(a.x, a.z, eng.x, eng.z).total_cmp(&dist_sq(b.x, b.z, eng.x, eng.z)))
         {
-            return Some(((raider.x, raider.z), obs.tick >= 2400));
+            let pack = obs.enemy_units.iter()
+                .filter(|e| e.kind != UnitKind::Engineer && dist_sq(e.x, e.z, raider.x, raider.z) <= 32.0 * 32.0)
+                .count();
+            // Never trickle 2 guards into a multi-unit enemy pack; hold the base together!
+            return Some(((raider.x, raider.z), pack >= 2 || obs.tick >= 2400));
         }
     }
     None
@@ -74,6 +78,10 @@ pub fn micro_opening_base_defense(
         .map_or(home, |b| (b.x, b.z));
     let arc_pt = step_toward(anchor_bldg, threat, 12.0);
     let rush_active = mem.rush_defense_active(obs);
+    let enemies_near_threat = obs.enemy_units.iter()
+        .filter(|e| e.kind != UnitKind::Engineer && dist_sq(e.x, e.z, threat.0, threat.1) <= 34.0 * 34.0)
+        .count();
+    let hold_home_line = rush_active || enemies_near_threat >= 3;
     let target = obs.enemy_units.iter()
         .filter(|e| e.kind != UnitKind::Engineer && dist_sq(e.x, e.z, anchor_bldg.0, anchor_bldg.1) <= 68.0 * 68.0)
         .min_by(|a, b| {
@@ -90,13 +98,12 @@ pub fn micro_opening_base_defense(
             let eng_r = if tgt.kind.is_air() || tgt.kind == UnitKind::Tank { 30.5 } else { 15.8 };
             let d_tgt = dist_sq(inf.x, inf.z, tgt.x, tgt.z).sqrt();
             if d_tgt <= eng_r {
-                // NEVER start a 3.5s dig-in when an enemy rifle is already shooting us! Shoot back!
-                if (tgt.kind.is_air() || tgt.kind == UnitKind::Tank) && !is_dug && mem.can_order(inf.id, tick, 24) {
-                    fort.push(inf.id);
-                } else if mem.can_order(inf.id, tick, 24) {
+                // Force immediate weapon match (0.45s back to rifle if bazooka_mode vs Infantry; never 3.5s dig-in vs Heli/Tank in range!).
+                let need_rifle = tgt.kind == UnitKind::Infantry && inf.is_bazooka_mode();
+                if mem.can_order(inf.id, tick, if need_rifle { 12 } else { 32 }) {
                     shooters.push(inf.id);
                 }
-            } else if rush_active && d_arc <= 15.0 {
+            } else if hold_home_line && d_arc <= 15.0 {
                 // Pre-fortify BEFORE enemy Infantry get within 18t rifle range!
                 if !is_dug && d_tgt > 18.0 && !inf.is_moving() && mem.can_order(inf.id, tick, 24) {
                     fort.push(inf.id);
@@ -105,12 +112,12 @@ pub fn micro_opening_base_defense(
                 } else if is_dug && d_tgt > 22.0 && dist_sq(tgt.x, tgt.z, anchor_bldg.0, anchor_bldg.1) <= 22.0 * 22.0 && mem.can_order(inf.id, tick, 40) {
                     movers.push(inf.id);
                 }
-            } else if (!is_dug || d_tgt > 22.0) && mem.can_order(inf.id, tick, 28) {
+            } else if (!is_dug || (d_arc > 16.0 && hold_home_line) || (!hold_home_line && d_tgt > 22.0)) && mem.can_order(inf.id, tick, 28) {
                 movers.push(inf.id);
             }
         } else if d_arc > 14.0 && !inf.is_moving() && mem.can_order(inf.id, tick, 32) {
             movers.push(inf.id);
-        } else if rush_active && d_arc <= 14.0 && !is_dug && !inf.is_moving() && mem.can_order(inf.id, tick, 28) {
+        } else if hold_home_line && d_arc <= 14.0 && !is_dug && !inf.is_moving() && mem.can_order(inf.id, tick, 28) {
             fort.push(inf.id);
         }
     }
@@ -124,11 +131,11 @@ pub fn micro_opening_base_defense(
     }
     if !movers.is_empty() {
         mem.mark_ordered(&movers, tick);
-        if rush_active {
+        if hold_home_line {
             let dest = obs.find_nearest_fair_passable(UnitKind::Infantry, arc_pt.0, arc_pt.1, 6);
             let facing = (threat.1 - dest.1).atan2(threat.0 - dest.0);
             cmds.push((CommandPriority::CriticalSurvival, PlayerCommand::FormationMove {
-                player_id: pid, unit_ids: movers, center_x: dest.0, center_z: dest.1, facing_rad: facing, spacing: 2.6, shift_queue: false,
+                player_id: pid, unit_ids: movers, center_x: dest.0, center_z: dest.1, facing_rad: facing, spacing: 2.8, shift_queue: false,
             }));
         } else {
             let dest = target.map_or(arc_pt, |t| step_toward((t.x, t.z), home, 10.0));
@@ -147,7 +154,6 @@ pub fn micro_aa_bazookas(
     combat_inf: &[&ObservedUnit],
     combat_gar: &[&ObservedUnit],
     tank_anchor: (f32, f32),
-    fortify_batch: &mut Vec<u32>,
     cmds: &mut CmdList,
 ) -> BTreeSet<u32> {
     let mut busy = BTreeSet::new();
@@ -164,9 +170,9 @@ pub fn micro_aa_bazookas(
         let range = if inf.is_garrisoned() { 33.5 } else { 31.0 };
         if let Some(h) = helis.iter().copied().filter(|h| dist_sq(inf.x, inf.z, h.x, h.z) <= range * range).min_by(|a, b| a.hp.total_cmp(&b.hp)) {
             busy.insert(inf.id);
-            if !inf.is_garrisoned() && !inf.is_fortified() && !inf.is_fortifying() {
-                if mem.can_order(inf.id, tick, 24) { fortify_batch.push(inf.id); }
-            } else if (!inf.is_moving() || inf.is_garrisoned()) && mem.can_order(inf.id, tick, 20) {
+            // Fire immediately (never 3.5s Fortify stun while a Helicopter is in 31t range!); preserve active laser lock!
+            let already_locked = inf.is_bazooka_mode() && !inf.is_moving() && inf.is_shooting();
+            if !already_locked && !inf.is_fortifying() && mem.can_order(inf.id, tick, 48) {
                 focus_groups.entry(h.id).or_default().push(inf.id);
             }
         } else if !inf.is_garrisoned() && !inf.is_fortified() && !inf.is_fortifying() {

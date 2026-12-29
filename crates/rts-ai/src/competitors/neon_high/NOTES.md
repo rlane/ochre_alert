@@ -1,47 +1,46 @@
 ## Module Map
 - `mod.rs` — public `Competitor` entrypoint; `EvolvableBot`, `CompetitorBot::{hear, think_observation, take_thought}`; dispatches `air::micro_air_pack` or `helis::micro_helis`
 - `plans.rs` — `Playbook::{Ambush, Rush, Air}` and `PLANS` table (`ambush` default Tank line, `rush` opening Infantry storm, `air` early-Helipad gunship wing)
-- `rush.rs` — infantry rush waves (`micro_rush`) with one-way `Rush::finished` latch and home-hold during `rush_defense_active`
-- `air.rs` — early-Helipad Air Cavalry (`desired_air_building`, `air_credit_reserve`, `plan_air_production`, `micro_air_pack`): unified 1v1/2v2 Barracks -> 8 Infantry -> Helipad -> Gunships + Factory opening with rush cancel/pivot (`rush_occurred`) and midgame Barracks rebuild
+- `rush.rs` — infantry rush waves (`micro_rush`) with one-way `Rush::finished` latch, home-hold during `rush_defense_active`, and instant bazooka->rifle `AttackEntity` swap when enemy soldiers arrive
+- `air.rs` — early-Helipad Air Cavalry (`desired_air_building`, `air_credit_reserve`, `plan_air_production`, `micro_air_pack`): Barracks -> 6 Infantry -> Helipad -> 1 pre-Factory Gunship + 2000 cr Factory + 4-Infantry floor, bazooka-mode-aware AA threat, and rush pivot
 - `genes.rs` — 12-gene `Params` table (`genes!` macro) used by `ambush` and shared combat modules
 - `genome.json` — shipped evolved genome file (never hand-edit)
 - `geom.rs` — deterministic geometry, river-safe `best_dry_staging_ground`, `crate::geo`-backed `best_tank_ground` & stealth cover, HoldFire-discounted `local_power`, footprint build-site search
-- `state.rs` — `Memory`, `StrategyMode`, precision `rush_defense_active`, `enemy_air_peak`, air/infantry-discounted FoW Tank estimator, battle ledger, `PincerAssault` launch triggers (`broken_wave_push`, `battle_won_push`, `late_decisive`, `max_army_push`)
-- `macro_plan.rs` — 8-Inf (1v1) / 9-Inf (2v2) opening before Factory, shared `rush_inf_target`, `plan_post_factory_barracks`, midgame Barracks rebuild when destroyed, reactive Helipad
-- `engineers.rs` — Factory & `air` Helipad pre-staging (1v1+2v2), Infantry-aware evasion, rush-clamped Derrick capture, safe scrap collection, field repair
-- `infantry.rs` — opening recon (first 2 scouts + 3rd+ dug-in home defense squad across all plans), shared rush/pre-Tank defense dispatch, `HoldFire` stealth spotters, rear AA Bazooka umbrella behind Tanks
-- `infantry_aa.rs` — shared fortified rush-defense concave (`opening_base_threat`, `micro_opening_base_defense`, tight 2.6t spacing, no opening house-splitting), AA Bazooka volley control (`micro_aa_bazookas`), Factory AA guard
+- `state.rs` — `Memory`, `StrategyMode`, precision `rush_defense_active`, `enemy_air_peak`, air/infantry-discounted FoW Tank estimator, battle ledger, `PincerAssault` launch triggers
+- `macro_plan.rs` — 8-Inf (1v1) / 9-Inf (2v2) opening before 2000 cr Factory, shared `rush_inf_target`, `plan_post_factory_barracks`, midgame Barracks rebuild, reactive Helipad
+- `engineers.rs` — 2000 cr Factory & `air` Helipad pre-staging, Infantry-aware evasion, rush-clamped Derrick capture, safe scrap collection, field repair
+- `infantry.rs` — opening recon (2 scouts + dug-in home defense squad), shared rush/pre-Tank defense dispatch, `HoldFire` stealth spotters, rear AA Bazooka umbrella whenever enemy air is active, bazooka->rifle swap vs nearby enemy scouts
+- `infantry_aa.rs` — shared cohesive fortified rush-defense concave (`opening_base_threat` holds home line vs multi-unit packs, never trickling pairs out), instant no-stun AA Bazooka volley control (`micro_aa_bazookas` preserving 1.1s laser locks), Factory AA guard
 - `tanks.rs` — Factory docking & short-range reverse, 38t BaseDefense standoff vs Infantry rushes, mass-infantry reverse, spotter/ratio-gated staging, fast LOF-blocked unsticking
 - `tank_combat.rs` — wide-concave `FormationMove`, `issue_short_reverse`, Tank-first & damaged-production-locking `issue_focus_fire`, river-safe `PincerAssault`, Derrick raid squad
-- `helis.rs` — reactive air-superiority Helicopter wing for `ambush`/`rush` with outnumbered fleet avoidance
-- `support.rs` — counter-trench `ArtilleryCall` (`find_trench_artillery_target`), midgame Artillery, defensive Smoke, 2v2 `MapPing`
+- `helis.rs` — reactive air-superiority Helicopter wing for `ambush`/`rush` with outnumbered umbrella hold over our Tanks/AA
+- `support.rs` — post-Factory counter-trench & cluster `ArtilleryCall` (no pre-Factory cash theft), defensive Smoke, 2v2 `MapPing`
 - `thoughts.rs` — live hype-man sports commentator persona (`plan_ambush`, `plan_rush`, `plan_air`, `air_raid`, `rush_defense` shifts)
 
-## Round 31 Game Plans (new timeout scoring; R30 baseline marked)
-1. **`ambush`** (R30 new rule: 48% [17% TO]; R30 threats: 3% `siege`, 3% `rush`, 8% `exp:gunship`; R31 10-Inf screen A/B vs threats: `8.9% -> 27.5%`, `+18.6%` [`1v1 rush 37.6%`, `2v2 rush 69.2%`, `1v1 siege 25.6%`, `2v2 siege 19.5%`]):
-   - *Enemy sees (0–8 min):* Fast Factory, no early Helipad, late Tank pincer.
+## Round 32 Game Plans (new Rifle/Bazooka & 2000 cr Factory rules; R31 numbers were under old rules)
+1. **`ambush`** (R31 old rules: 34.2% [19% TO]; R32 `final-check` vs `hof_r31_opus`+`opus_med`: **`38.9 ± 8.0%`** [`51.9% ahead`, 16/64 TO], `different` 4.7/1.1 vs `rush`):
+   - *Enemy sees (0–8 min):* Fast 2000 cr Factory (~3:34), no early Helipad (~7:53), late Tank pincer (~6:27).
    - *Soldiers at 2:00:* 8 living Infantry in 1v1 (2 scouts + 6 dug-in home guards), 18 per team in 2v2.
-   - *Final attack trigger:* `PincerAssault` launches on `strong_enough` (`>= 11` 1v1 / `20` 2v2 Tanks & ratio >= `strike_advantage`), `broken_wave_push` (after holding a rush with `seen_et == 0` & `>= 8/14` Tanks), `battle_won_push`, 2v2 ally Attack ping, `late_decisive` (`t >= 12:00`), or `max_army_push`; holds empty-base siege down to 3 healthy Tanks and locks focus fire onto damaged production buildings.
-   - *What beats it:* Massed `exp:gunship` (6–8 Helis + Artillery) and sustained `+20%` income (`hof:boss`).
-2. **`rush`** (R30 new rule: 52% [14% TO]; R30 threats: 7% `siege`, 22% `exp:gunship`; R31 `final-check` pre-fix 11.4% vs `hof:prev1`+`opus_med`):
-   - *Enemy sees (0–8 min):* Barracks -> 16–18 Infantry (`12` Wave 1 at `~1:32`, `6+` Wave 2 right behind, `~78%` inf@5:00), immediate base storm at `~1:50–2:05`, late Factory (`~4:55`), no early Helipad.
-   - *Soldiers at 2:00:* 12–18 Infantry (Wave 1 already hitting enemy base at `~2:08`; holds home if counter-rushed by a larger swarm).
-   - *Final attack trigger:* Immediate 12-Infantry Wave 1 + 6-Infantry Wave 2 storm (`micro_rush`), followed by shared Tank `PincerAssault` triggers after `Rush::finished`.
+   - *What beats it:* Massed `exp:gunship` and sustained `+20%` income (`hof:boss`).
+2. **`rush`** (R31 old rules: 51.7% [17% TO]; R32 `final-check` vs `hof_r31_opus`+`opus_med`: **`36.0 ± 6.9%`** [`46.0% ahead`, 12/64 TO], `different` 4.7/1.1 vs `ambush`):
+   - *Enemy sees (0–8 min):* Barracks -> 16–18 Infantry immediate base storm (~2:37, 36% base attack), Factory (~3:58), no Helipad.
    - *What beats it:* Larger early Infantry swarms (`opus_med#siege`) and massed `exp:gunship`.
-3. **`air`** (R30 new rule: 41% worst plan [11% TO]; R30 threats: 4% `siege`, 9% `rush`, 26% `exp:gunship`; R31 `final-check` vs `hof:prev1`+`opus_med`: `20.0 ± 6.9%` [8/64 TO], `different` on 3 aspects `2.9/1.1/1.2`; R31 screen A/B vs threats: `11.6% -> 19.1%`, `+7.5% ± 5.2%`, `z=+1.46`, `11/96` TO [`2v2 rush 37.5%->75.3%`, `2v2 siege 0.2%->25.3%`, `1v1 rush 0.1%->12.5%`, `2v2 exp:gunship 31.2%->0.8%`]):
-   - *Enemy sees (0–8 min):* Early Helipad (~2:00) before Factory, 2+ Gunships raiding flanks before 5:00, then Tanks + Gunships.
-   - *Soldiers at 2:00:* 8 living Infantry in 1v1 (2 scouts + 6 dug-in home guards), 16–17 per team in 2v2 (teammate 0 now opens Barracks -> 8 Inf -> Helipad instead of 0-Barracks Helipad).
-   - *Final attack trigger:* Continuous Gunship flank raids on Engineers/Derricks, followed by shared ground+air `PincerAssault` (`broken_wave_push` / `strong_enough` / `battle_won_push` / `late_decisive` / `max_army_push`).
-   - *What beats it:* Dedicated mass-air `exp:gunship` (8 Helis + Artillery before we push) and fast 1v1 `rush` if Helipad cancels right at contact.
+3. **`air`** (R31 old rules: 26.0% worst plan [18% TO]; R32 `final-check` vs `hof_r31_opus`+`opus_med`: **`20.7 ± 6.1%`** [`35.6% ahead`, 18/64 TO], `different` 3.1/1.1 vs `ambush`, `3 of 3` different plans):
+   - *Enemy sees (0–8 min):* Early Helipad (~4:23) before Factory (~5:03), 1–2 Gunships raiding flanks (~5:16, 23% off-center), then Tanks + Gunships.
+   - *What beats it:* Fast Factory Tank timings (`gunline`) and early `siege` rushes when Helipad delays Factory.
 
-## Round 31 Changes & Verification (`ARENA_ROUND=31`)
-- **2:00 soldier readiness in `air` (1v1 + 2v2) and `ambush` (`air.rs`, `macro_plan.rs`, `infantry.rs`, `infantry_aa.rs`, `engineers.rs`):** Unified 1v1 & 2v2 `air` onto Barracks -> 8 Infantry -> Helipad -> Factory (fixing 2v2 `air`'s 0-Barracks Helipad death at `t=360s` with 5 Infantry & 2946 cr unspent), raised `ambush` opening Infantry from `3` to `8` (1v1) / `9` (2v2), kept `idx >= 2` weapons-free and dug in together in front of our forward building across all plans, removed opening house-splitting garrisons (`2.6t` tight concave), and enabled midgame Barracks rebuild when destroyed. Net `-16` lines (`5,204` non-`thoughts.rs` lines, `296` headroom).
-- **Match finishing & Heli safety (`state.rs`, `tank_combat.rs`, `helis.rs`):** Added `broken_wave_push` counter-strike trigger after holding an early rush, extended empty-base siege hold down to 3 healthy Tanks, boosted damaged-production focus-fire lock (`45 -> 75`), and blocked outnumbered Heli dives in `helis.rs`.
-- **Reverted over-aggressive midgame tweaks:** Dropping spotters/watchers under air and adding a `ratio >= 1.02` `closing_push` regressed default `opus_med` A/B (`17.0% -> 8.3%`); reverting those and dialing opening Infantry `10 -> 8` swung default 64g A/B (`hof:prev1,bot:opus_med`) to **`17.0% -> 26.1%` (`+9.1% ± 6.4%`, `z=+1.41`, `+6` wins, Timeouts `12 -> 10`, Ahead `27.3% -> 34.6%`, 2v2 `+17.2%`)**.
-- **Restored `rush` distinctiveness & punch (`macro_plan.rs`, `rush.rs`):** `final-check 1/2` showed `ambush` jumped to **`36.3%` (`50.0% ahead`)** and `air` was cleanly distinct (`20.0%`, `2.9/1.1/1.2` vs `ambush`), but `ambush` and old 12-Inf `rush` became lookalikes (`buildings 0.2`, `army 0.6`, `where 1.0`). Raised `rush` to a continuous 1-Barracks `12`+`6` wave storm (`18` Inf 1v1 / `16` Inf 2v2 before Factory), preserving the `~1:32` Wave 1 launch while separating `rush` from `ambush` on Factory timing, 5:00 army mix, attack time, and base pressure.
-- **`test`:** 8/8 passed, **0 warnings**.
+## Round 32 Changes & Verification (`ARENA_ROUND=32`)
+- **2000 cr Factory update (`air.rs`, `macro_plan.rs`, `engineers.rs`, `support.rs`):** Updated all hardcoded `2200` Factory costs and `2300` 2nd-Factory thresholds to `2000` / `2100`, lowered Engineer pre-stage thresholds (`1720/1920 -> 1550/1750`), and removed `air`'s pre-Factory Artillery call that stole 850 cr right at 2000 cr in `siege` games.
+- **Round 32 Rifle/Bazooka & AA umbrella fixes (`infantry_aa.rs`, `infantry.rs`, `rush.rs`, `helis.rs`):**
+  - Removed the 3.5s `Fortify` stun in `micro_aa_bazookas` when a Helicopter is already in 31t range and increased reorder cooldown (`20 -> 48` ticks) while skipping already-locked Bazookas so we never reset the 1.1s laser lock.
+  - Enabled the rear Tank AA Bazooka umbrella whenever `enemy_air_active` (was gated on `enemy_air_peak >= 4`) and held outnumbered reactive Helis over our Tank+AA umbrella instead of feeding 1v3.
+  - Added immediate `AttackEntity` bazooka->rifle switching (0.45s) in `rush.rs`, `infantry_aa.rs`, and `infantry.rs` whenever enemy soldiers enter rifle range of bazooka-mode Infantry.
+  - Fixed `opening_base_threat` / `micro_opening_base_defense` so home guards hold together instead of trickling out 2-by-2 into larger enemy Infantry packs.
+- **`air` improvements (`air.rs`):** Lowered opening Infantry `8 -> 6` and pre-Factory Helis `2 -> 1`, added a 4-Infantry replenishment floor before Factory (`credits < 1650`), weighted `is_bazooka_mode()` at `1.50` in `aa_threat` with 11s fog memory and stricter AA evasion (`tolerance = n*0.60+0.25`), and restored post-rush Helipad saving.
+- **Reverted experiment:** Tested Factory-before-Helipad in `air` (`plans` 96g vs `opus_med`: `26.6%` without pause = 1/3 plans, `20.5%` with pause = 2/3 plans lookalike vs `ambush`); reverted to early-Helipad `air` to preserve **3 of 3 distinct plans**.
+- **Verification:** `final-check` confirmed 3/3 distinct plans (`ambush` 38.9% / 51.9% ahead, `rush` 36.0% / 46.0% ahead, `air` 20.7% / 35.6% ahead vs `opus_med`, though `air` was below the 28.9% gap gate vs `ambush`). `test` passes 8/8 with **0 warnings**.
 
-## Hypotheses for Round 32
-1. **Beat `exp:gunship` with an early Tank+Bazooka timing push:** When `enemy_helipad_seen && seen_et <= 2` around `t=5:30–6:30`, push `exp:gunship`'s base with 6+ Tanks + 10+ Bazookas before it snowballs to 8 Helis + 8 Tanks + Artillery.
-2. **Test `9` vs `8` opening Infantry in 1v1 `air`:** `10` Infantry gave `1v1 rush 32.1%` & `1v1 siege 12.5%` vs `8` Infantry's `12.5%` & `0.6%`; `9` in 1v1 `air` (keeping `8` in `ambush`) may capture most of the 1v1 rush/siege hold without hurting `gunline`.
-3. **2v2 `air` vs `exp:gunship`:** Let teammate 0 build Helipad after `5` Infantry in 2v2 ONLY when teammate 1 is already anchoring `10` Infantry (15 team Inf at 2:00 + faster Helis vs `exp:gunship`).
+## Hypotheses for Round 33
+1. **Replace `air` with a genuinely strong 3rd distinct plan (or airborne-drop / dual-Factory raid doctrine):** Even with 1 pre-Factory Heli and 2000 cr Factory, early-Helipad `air` still pays a ~90s Factory delay (`5:03` vs `3:34`), capping it ~18 pts behind `ambush` (`20.7%` vs `38.9%`). Replacing `air` with either an **early airborne drop** (Helipad -> 1 transport Helicopter dropping 6 Infantry onto enemy Derricks/Engineers + fast Factory) or a **fast-Factory + dual-wing early Tank flank raid** (attacking off-center at ~3:45 with first 2-3 Tanks + Engineer oil steals) could push the 3rd plan above 35% while staying 3/3 distinct.
+2. **Fix `air`'s `Helipad` timing on `2000 cr` Factory-first:** If keeping `air` as Factory-first -> Helipad, it needs `2` Helipads or `4+` Gunships by 6:00 AND an early `4:30` Gunship attack so `army` and `first attack` both clear `1.0` vs `ambush`.
+3. **Counter `opus_med#siege` 3-5 Heli transitions:** Trace post-R32 `ambush` vs `opus_med#siege` to verify our new AA umbrella and laser-lock preservation cut Tank losses to `HeliRocket`.

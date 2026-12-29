@@ -36,6 +36,11 @@ pub const GUARDED: usize = 5;
 const TRENCH_R: f32 = 28.5;
 /// Enemy Tanks this close make everybody dig in at once.
 const ARMOR_R: f32 = 33.0;
+/// Soldiers of a second landing, and its strength per enemy.
+const SECOND_LANDING: usize = 12;
+const LANDING_EDGE: f32 = 1.5;
+/// Rifles reach 16 tiles.
+const RIFLE_R: f32 = 15.5;
 /// Soldiers further ahead of the others than this wait for them.
 const AHEAD: f32 = 12.0;
 /// Most soldiers per player in one house.
@@ -92,6 +97,12 @@ pub fn micro_siege(obs: &BotObservation<'_>, mem: &mut TacticalMemory, out: &mut
         mem.siege.repelled = false;
         mem.siege.marches = 0;
     }
+    if lands_again(obs, mem, &waiting) {
+        mem.siege.crew.extend(waiting.iter().map(|u| u.id));
+        mem.siege.marches += 1;
+        mem.siege.marched = waiting.len();
+        mem.siege.repelled = false;
+    }
     let lands = mem.playbook == Playbook::Siege
         || mem.siege.flood
         || (covered && !mem.rush.active(obs.tick) && (has_team(obs) || !mem.siege.guarded));
@@ -119,6 +130,18 @@ pub fn micro_siege(obs: &BotObservation<'_>, mem: &mut TacticalMemory, out: &mut
     if !crew.is_empty() {
         besiege(obs, mem, &crew, out);
     }
+}
+
+/// Whether the soldiers of a lone flyer who wait at home follow its Helicopters to an enemy whose army is
+/// broken. Without that edge such marches were thrown back.
+fn lands_again(obs: &BotObservation<'_>, mem: &TacticalMemory, waiting: &[ObservedUnit]) -> bool {
+    if mem.playbook != Playbook::Airstrike || has_team(obs) || mem.siege.flood || mem.siege.crew.len() >= BEATEN {
+        return false;
+    }
+    let helis = of_kind(&obs.my_units, UnitKind::Helicopter).count();
+    let calm = !mem.rush.active(obs.tick) && !base_raided(obs) && mem.committed_attackers.is_empty();
+    let foes = mem.enemy_power_est(obs.tick).max(mem.enemy_army_prior(obs));
+    calm && helis >= 1 && waiting.len() >= SECOND_LANDING && waiting.len() as f32 + helis as f32 * 2.0 >= foes * LANDING_EDGE
 }
 
 /// Waits a short way in front of our base.
@@ -161,9 +184,10 @@ fn besiege(obs: &BotObservation<'_>, mem: &mut TacticalMemory, crew: &[ObservedU
     }
     let target = nearest(production(&obs.enemy_buildings), center).filter(|b| within(*b, at, 6.0));
 
+    let swapped = draw_rifles(obs, mem, crew, out);
     let mean = crew.iter().map(|u| dist(u, at)).sum::<f32>() / crew.len() as f32;
     let (mut dig, mut plant, mut fire, mut march) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
-    for u in crew.iter().filter(|u| !u.is_fortifying()) {
+    for u in crew.iter().filter(|u| !u.is_fortifying() && !swapped.contains(&u.id)) {
         let since = mem.since(obs, u.id);
         let armor = obs.enemy_units.iter().any(|e| match e.kind {
             UnitKind::Tank => within(u, e, ARMOR_R),
@@ -218,6 +242,29 @@ fn besiege(obs: &BotObservation<'_>, mem: &mut TacticalMemory, crew: &[ObservedU
         };
         mem.issue(obs, out, order);
     }
+}
+
+/// Near a building soldiers take out their Bazookas, which cannot hit Infantry, and keep them for up to
+/// 14 seconds. An order to shoot a soldier in rifle range brings the rifles back at once, also in a trench.
+/// Returns those who got it.
+fn draw_rifles(
+    obs: &BotObservation<'_>, mem: &mut TacticalMemory, crew: &[ObservedUnit], out: &mut Vec<PlayerCommand>,
+) -> Vec<u32> {
+    let armored = |u: &ObservedUnit| enemy_fighters(obs).any(|e| e.kind != UnitKind::Infantry && within(u, e, ARMOR_R));
+    let helpless: Vec<&ObservedUnit> = crew
+        .iter()
+        .filter(|u| u.is_bazooka_mode() && !u.is_fortifying() && mem.since(obs, u.id) >= 40 && !armored(u))
+        .collect();
+    let reach = |e: &ObservedUnit| helpless.iter().filter(|u| within(**u, e, RIFLE_R)).map(|u| u.id).collect::<Vec<u32>>();
+    let foes = of_kind(&obs.enemy_units, UnitKind::Infantry).filter(|e| !e.is_garrisoned());
+    let Some(foe) = best(foes, |e| -(reach(e).len() as f32)) else { return Vec::new() };
+    let ids = reach(foe);
+    // One soldier is not worth an order.
+    if ids.len() < 2 {
+        return Vec::new();
+    }
+    mem.issue(obs, out, attack(obs, ids.clone(), foe.id));
+    ids
 }
 
 /// Soldiers about to dig in beside a free house in reach of the enemy building go inside instead: there

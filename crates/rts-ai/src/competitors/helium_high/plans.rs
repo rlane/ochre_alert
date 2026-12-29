@@ -22,7 +22,7 @@ pub const PLANS: &[Plan] = &[
     },
     Plan {
         name: "bastion",
-        summary: "Mass barracks, fortified bazookas, and early artillery break waves before pushing",
+        summary: "Fortified infantry, early Factory tanks, and artillery counter-attacks",
     },
     Plan {
         name: "spearhead",

@@ -121,10 +121,16 @@ fn storm(obs: &BotObservation<'_>, mem: &mut Memory, squad: &[&ObservedUnit], cm
             }
             continue;
         }
-        let soldier_near = obs.enemy_units.iter().any(|e| {
-            matches!(e.kind, UnitKind::Infantry | UnitKind::Engineer) && near(u, (e.x, e.z), 17.0)
-        });
-        if soldier_near && u.is_shooting() {
+        let near_soldier = obs.enemy_units.iter()
+            .filter(|e| matches!(e.kind, UnitKind::Infantry | UnitKind::Engineer) && near(u, (e.x, e.z), 17.5))
+            .min_by(|a, b| dist_sq(u.x, u.z, a.x, a.z).total_cmp(&dist_sq(u.x, u.z, b.x, b.z)));
+        if let Some(es) = near_soldier {
+            // Force immediate 0.45s bazooka->rifle switch when enemy Infantry arrive near a building!
+            if u.is_bazooka_mode() || !u.is_shooting() {
+                if mem.can_order(u.id, tick, 20) {
+                    shoot.push((es.id, u.id));
+                }
+            }
             continue;
         }
         let building = obs
@@ -132,7 +138,7 @@ fn storm(obs: &BotObservation<'_>, mem: &mut Memory, squad: &[&ObservedUnit], cm
             .iter()
             .filter(|b| b.kind.is_production() && near(u, (b.x, b.z), 30.0))
             .min_by(|a, b| a.hp.total_cmp(&b.hp).then(a.id.cmp(&b.id)));
-        if let (Some(b), false) = (building, soldier_near) {
+        if let Some(b) = building {
             if mem.can_order(u.id, tick, 120) {
                 shoot.push((b.id, u.id));
             }

@@ -276,6 +276,9 @@ pub fn pick_defense_target(obs: &BotObservation<'_>, inf: ObservedUnit) -> Optio
             UnitKind::Infantry => {
                 if e.is_fortified() || e.is_garrisoned() {
                     12.0
+                } else if d <= 16.5 {
+                    // Prefer nearby open Infantry so AttackEntity switches back to rifles (0.45s).
+                    32.0
                 } else {
                     18.0
                 }

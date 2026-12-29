@@ -45,7 +45,7 @@ pub fn desired_building(obs: &BotObservation<'_>, mem: &Memory) -> Option<Buildi
         return Some(BuildingKind::Helipad);
     }
     // Second Factory ONLY when genuinely floating cash with solid army & supply headroom!
-    if factories_n == 1 && my_tanks >= 6 && obs.economy.credits >= 2300.0 && obs.remaining_supply() >= 18 {
+    if factories_n == 1 && my_tanks >= 6 && obs.economy.credits >= 2100.0 && obs.remaining_supply() >= 18 {
         return Some(BuildingKind::Factory);
     }
     None
@@ -83,10 +83,10 @@ pub fn building_credit_reserve(obs: &BotObservation<'_>, mem: &Memory) -> f32 {
         let live_inf = obs.my_units.iter().filter(|u| u.kind == UnitKind::Infantry).count();
         if mem.opening_eng_queued >= want_extra_eng && mem.opening_inf_queued >= want_open_inf {
             let want_def = rush_inf_target(obs, mem);
-            if want_def > 0 && live_inf < want_def && !(obs.economy.credits >= 2200.0 && live_inf >= 5) {
+            if want_def > 0 && live_inf < want_def && !(obs.economy.credits >= 2000.0 && live_inf >= 5) {
                 return 0.0;
             }
-            return 2200.0;
+            return 2000.0;
         }
     }
     0.0
@@ -206,7 +206,7 @@ fn plan_opening_barracks(
         cmds.push((CommandPriority::CriticalSurvival, PlayerCommand::QueueUnit { player_id: pid, building_id: brk.id, kind: UnitKind::Engineer }));
         return;
     }
-    if want_def > 0 && inf_total < want_def && !(credits >= 2200.0 && live_inf >= 5) && credits >= 80.0 && tank_budget_rem >= 1 {
+    if want_def > 0 && inf_total < want_def && !(credits >= 2000.0 && live_inf >= 5) && credits >= 80.0 && tank_budget_rem >= 1 {
         cmds.push((CommandPriority::CriticalSurvival, PlayerCommand::QueueUnit { player_id: pid, building_id: brk.id, kind: UnitKind::Infantry }));
         return;
     }

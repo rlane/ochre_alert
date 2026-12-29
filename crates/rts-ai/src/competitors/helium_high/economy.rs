@@ -17,7 +17,7 @@ use super::intel::{assess_forces, best_artillery_target, safe_staging_point};
 use super::memory::{PendingBuild, StrategicMode, TacticalMemory};
 
 const COST_BARRACKS: f32 = 1200.0;
-const COST_FACTORY: f32 = 2200.0;
+const COST_FACTORY: f32 = 2000.0;
 const COST_HELIPAD: f32 = 1400.0;
 const COST_ENG: f32 = 100.0;
 const COST_INF: f32 = 80.0;

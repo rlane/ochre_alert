@@ -147,7 +147,7 @@ impl General for IroncladGeneral {
             } else {
                 16
             };
-            let saving_for_fac = n_fac == 0 && self.started_fac1_save && obs.economy.credits < 2200.0;
+            let saving_for_fac = n_fac == 0 && self.started_fac1_save && obs.economy.credits < 2000.0;
             let emergency_inf = (rush_hot || crisis.is_some()) && inf_in_flight < 20;
             let inf_ok = if saving_for_fac && !emergency_inf {
                 obs.economy.credits < 850.0 && inf_in_flight < 14

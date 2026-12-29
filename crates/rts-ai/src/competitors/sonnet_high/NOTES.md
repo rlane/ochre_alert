@@ -17,6 +17,15 @@
 - `siting.rs` — build placement; `engineers.rs` — Engineer jobs (all plans)
 - `thoughts.rs` — spoken lines; `Mind::follow` gives the plan away
 
+## Round 32 (new bazooka rules): no code change
+1v1 screen vs opus/neon/carbon (16 games each): `line` 35.4, `storm` 39.6, `thicket` 47.9; line
+timeouts 12% (was 55%). `line` is 12.5 vs opus and neon, 81 vs carbon.
+A/B `line`, all within noise and NOT kept: hammer wave at 8 Tanks + 18 rifles (29.2); rifle column
+on `assault()` with mob 28 / 5 Tanks (37.7) or mob 36 / 3 Tanks (31.2). The column's rifles die to
+8 early Tanks (neon `ambush`), and its Factory comes at 200 s instead of 150 s.
+Untried: Tank-lead strike with scouting; early Tanks raiding Engineers and Derricks.
+Runs queue on a shared compute lock: budget wall time for it.
+
 ## Round 31: `line` finishes the match
 Timeouts now score at most 0.25. A strike from `GREAT_STRIKE_TICK` (900 s), on a spent wave or
 against gunships takes ALL rifles but `HOME_GUARD`, lays smoke, fights on until 70% of its Tanks
