@@ -1,8 +1,13 @@
 import * as THREE from 'three';
 import { TerrainKind } from '../bridge/abi';
 import { computeFallbackRiverSdf, emptyMapFeatures, type MapFeatures } from '../bridge/mapFeatures';
-import { GroundDecor } from './decor/groundDecor';
-import { buildFoliagePropsVisuals, type FoliagePropsVisuals, type Footprint } from './foliageProps';
+import { GroundDecor, type GroundDecorSnapshot } from './decor/groundDecor';
+import {
+  buildFoliagePropsVisuals,
+  type FoliageCrushedSnapshot,
+  type FoliagePropsVisuals,
+  type Footprint,
+} from './foliageProps';
 import type { BiomePalette, Rgb } from './biomes';
 import type { ProceduralTextureSuite } from './proceduralTextures';
 import { buildRoadBridgeVisuals } from './roadBridgeMesh';
@@ -20,6 +25,11 @@ const GRASS_FADE_END = 90;
 const GRASS_FADE_MAX = 0.85;
 const SDF_ENCODE_RANGE = 10.0; // maps [-10..+10] -> [0..1] in splatMap.R
 
+export interface DecorVisualState {
+  foliageCrushed: FoliageCrushedSnapshot;
+  groundDecor: GroundDecorSnapshot;
+}
+
 export interface TerrainVisuals {
   group: THREE.Group;
   terrainMesh: THREE.Mesh;
@@ -31,6 +41,11 @@ export interface TerrainVisuals {
   decor: GroundDecor;
   clearUnder: FoliagePropsVisuals['clearUnder'];
   crushUnder: FoliagePropsVisuals['crushUnder'];
+  setCurrentSimTick: (tick: number) => void;
+  invalidateFoliage: () => void;
+  rewindDecor: (maxTick: number) => void;
+  exportDecorState: () => DecorVisualState;
+  restoreDecorState: (state: DecorVisualState | undefined) => void;
   updateWaterTime: (elapsedSec: number) => void;
   dispose: () => void;
 }
@@ -628,9 +643,29 @@ vec3 tTriW = vec3(0.0);
       foliage.clearUnder(footprints);
       decor.clearUnder(footprints);
     },
-    crushUnder: (x, z, heading) => {
-      foliage.crushUnder(x, z, heading);
-      decor.crushUnder(x, z, heading);
+    crushUnder: (x, z, heading, simTick) => {
+      const t = simTick ?? decor.currentSimTick;
+      foliage.crushUnder(x, z, heading, t);
+      decor.crushUnder(x, z, heading, t);
+    },
+    setCurrentSimTick: (tick) => {
+      decor.currentSimTick = tick;
+    },
+    invalidateFoliage: () => {
+      foliage.invalidateFoliage();
+    },
+    rewindDecor: (maxTick) => {
+      foliage.rewindCrushed(maxTick);
+      decor.rewindToTick(maxTick);
+      foliage.invalidateFoliage();
+    },
+    exportDecorState: () => ({
+      foliageCrushed: foliage.exportCrushed(),
+      groundDecor: decor.exportState(),
+    }),
+    restoreDecorState: (state) => {
+      foliage.restoreCrushed(state?.foliageCrushed);
+      decor.restoreState(state?.groundDecor);
     },
     updateWaterTime: (elapsedSec: number) => {
       waterUniforms.uTime.value = elapsedSec;

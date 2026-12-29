@@ -150,7 +150,7 @@ const SCRIPT: Script = &[
     ]),
 ];
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Mind {
     stream: ThoughtStream,
     watch: FieldWatch,
@@ -164,6 +164,10 @@ impl Mind {
             watch: FieldWatch::default(),
             announced_plan: false,
         }
+    }
+
+    pub fn attach_script(&mut self) {
+        self.stream.attach_script(SCRIPT);
     }
 
     pub fn update(

@@ -6,7 +6,7 @@ use crate::geo::{clamp_map, nearest_bridge_between};
 use crate::observe::BotObservation;
 
 /// Pre-computed map axes, landmarks, bridges, and anchor coordinates.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct MapAnalysis {
     pub width: f32,
     pub height: f32,

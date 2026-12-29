@@ -23,7 +23,7 @@ const QUIET: u32 = 1200;
 /// it, and rifles reach 16.
 const LINE: f32 = 14.0;
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct Rush {
     /// When the crowd was first noticed.
     pub since: Option<u32>,

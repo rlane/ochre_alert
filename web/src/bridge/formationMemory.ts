@@ -42,6 +42,12 @@ export function selectedFormationBounds(sim: SimBridge): FormationBounds {
   return { maxGroup, numGroups: 1, defaultDepth: defaultFormationDepth(maxGroup, 1) };
 }
 
+export interface FormationMemorySnapshot {
+  nextGroupId: number;
+  byUnitId: Array<[number, RememberedFormation]>;
+  lastQueuedDest: Array<[number, { x: number; z: number }]>;
+}
+
 /**
  * Remembers the last explicit formation move per unit ID so simple right-click moves and
  * subsequent formation drags preserve the group's formation across casualties, sub-selections,
@@ -118,5 +124,25 @@ export class FormationMemory {
   public clear(): void {
     this.byUnitId.clear();
     this.lastQueuedDest.clear();
+  }
+
+  public exportState(): FormationMemorySnapshot {
+    return {
+      nextGroupId: this.nextGroupId,
+      byUnitId: Array.from(this.byUnitId.entries(), ([id, f]) => [id, { ...f }]),
+      lastQueuedDest: Array.from(this.lastQueuedDest.entries(), ([id, p]) => [id, { ...p }]),
+    };
+  }
+
+  public restoreState(snap: FormationMemorySnapshot | undefined): void {
+    this.byUnitId.clear();
+    this.lastQueuedDest.clear();
+    if (!snap) {
+      this.nextGroupId = 1;
+      return;
+    }
+    this.nextGroupId = Math.max(1, snap.nextGroupId | 0);
+    for (const [id, f] of snap.byUnitId) this.byUnitId.set(id, { ...f });
+    for (const [id, p] of snap.lastQueuedDest) this.lastQueuedDest.set(id, { ...p });
   }
 }

@@ -44,12 +44,40 @@ export class ThoughtQueue {
     this.lastShownMs = -Infinity;
     this.shownMs.clear();
   }
+
+  public truncateAfterTick(maxTick: number): void {
+    this.waiting = this.waiting.filter((w) => w.thought.tick <= maxTick);
+  }
+
+  public exportState(): { waiting: BotThought[]; shownTexts: string[] } {
+    return {
+      waiting: this.waiting.map((w) => ({ ...w.thought })),
+      shownTexts: Array.from(this.shownMs.keys()),
+    };
+  }
+
+  public restoreState(
+    state: { waiting: BotThought[]; shownTexts: string[] } | undefined,
+    nowMs: number
+  ): void {
+    this.clear();
+    if (!state) return;
+    for (const text of state.shownTexts) this.shownMs.set(text, nowMs);
+    for (const thought of state.waiting) this.waiting.push({ thought: { ...thought }, sinceMs: nowMs });
+  }
 }
 
 interface Line {
   playerId: number;
+  thought: BotThought;
   element: HTMLElement;
   ageMs: number;
+}
+
+export interface SavedBotThoughtsState {
+  lines: Array<{ thought: BotThought; ageMs: number }>;
+  waiting: BotThought[];
+  shownTexts: string[];
 }
 
 /** The latest thoughts of the AI players, at most one line each, with a button that hides them. */
@@ -72,13 +100,15 @@ export class BotThoughtFeed {
     this.queue.offer(thought, performance.now());
   }
 
-  private show({ playerId, teamId, name, text }: BotThought): void {
+  private show(thought: BotThought, ageMs = 0): void {
+    const { playerId, teamId, name, text } = thought;
     const previous = this.lines.findIndex((line) => line.playerId === playerId);
     if (previous >= 0) this.remove(previous);
     while (this.lines.length >= MAX_SHOWN) this.remove(0);
 
     const element = document.createElement('div');
     element.className = 'bot-thought';
+    if (ageMs >= SHOWN_MS - FADE_MS) element.classList.add('bot-thought-old');
     const color = getTeamPrimaryHex(teamId).toString(16).padStart(6, '0');
     element.style.borderLeftColor = `#${color}`;
     const nameElement = document.createElement('b');
@@ -87,13 +117,41 @@ export class BotThoughtFeed {
     // Never as HTML: the text comes from a bot, possibly through a server.
     element.append(nameElement, ` ${text}`);
     this.list.append(element);
-    this.lines.push({ playerId, element, ageMs: 0 });
+    this.lines.push({ playerId, thought: { ...thought }, element, ageMs });
   }
 
   /** Forgets the thoughts of the last match. */
   public clear(): void {
     this.queue.clear();
     while (this.lines.length > 0) this.remove(0);
+  }
+
+  public truncateAfterTick(maxTick: number): void {
+    this.queue.truncateAfterTick(maxTick);
+    for (let i = this.lines.length - 1; i >= 0; i--) {
+      if (this.lines[i].thought.tick > maxTick) this.remove(i);
+    }
+  }
+
+  public exportState(): SavedBotThoughtsState {
+    const q = this.queue.exportState();
+    return {
+      lines: this.lines.map((l) => ({ thought: { ...l.thought }, ageMs: l.ageMs })),
+      waiting: q.waiting,
+      shownTexts: q.shownTexts,
+    };
+  }
+
+  public restoreState(state: SavedBotThoughtsState | undefined): void {
+    this.clear();
+    if (!state) return;
+    const nowMs = performance.now();
+    this.lastUpdateMs = nowMs;
+    this.queue.restoreState({ waiting: state.waiting, shownTexts: state.shownTexts }, nowMs);
+    for (const line of state.lines.slice(-MAX_SHOWN)) {
+      if (line.ageMs >= SHOWN_MS) continue;
+      this.show(line.thought, Math.max(0, line.ageMs));
+    }
   }
 
   /** Call regularly. Lines don't age while the match is paused, so that they can be read. */

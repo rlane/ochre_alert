@@ -13,7 +13,7 @@ use crate::competitors::carbon_med::lieutenants::{
 };
 use crate::geo::{clamp_map, flank_waypoint};
 
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct FlankRaiderLieutenant;
 
 impl FlankRaiderLieutenant {
@@ -23,6 +23,9 @@ impl FlankRaiderLieutenant {
 impl Lieutenant for FlankRaiderLieutenant {
     fn role_name(&self) -> &'static str { "flank_raider" }
     fn preferred_unit_kinds(&self) -> &'static [UnitKind] { &[UnitKind::Tank] }
+    fn to_state(&self) -> crate::competitors::carbon_med::lieutenants::LieutenantState {
+        crate::competitors::carbon_med::lieutenants::LieutenantState::FlankRaider(self.clone())
+    }
 
     fn step(&mut self, ctx: &LieutenantContext<'_>) -> LieutenantOutput {
         let (obs, intel, pid) = (ctx.obs, ctx.intel, ctx.player_id);

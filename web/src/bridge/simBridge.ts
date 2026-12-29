@@ -82,6 +82,48 @@ interface ExternalMatch {
   step: (dt: number) => void;
 }
 
+export interface ActiveFlareSync {
+  x: number;
+  y: number;
+  z: number;
+  scatterRadius: number;
+  totalSec: number;
+  elapsedSec: number;
+  isSmoke: boolean;
+  team: number;
+  wasVisible: boolean;
+}
+
+export interface ActivePingSync {
+  x: number;
+  y: number;
+  z: number;
+  playerId: number;
+  team: number;
+  kind: number;
+  ageSec: number;
+}
+
+export interface RecentNoiseSync {
+  x: number;
+  y: number;
+  z: number;
+  kind: number;
+  ageSec: number;
+}
+
+export interface SimUiSync {
+  tick: number;
+  winnerTeam: number | null;
+  paused: boolean;
+  canRewind: boolean;
+  buildingQueues: Array<{ buildingId: number; items: number[]; progress: number }>;
+  buildingRallyPoints: Array<{ buildingId: number; x: number; z: number }>;
+  activeFlares: ActiveFlareSync[];
+  activePings: ActivePingSync[];
+  recentNoises: RecentNoiseSync[];
+}
+
 export interface PlayerHudTelemetry {
   credits: number;
   incomePerSec: number;
@@ -174,6 +216,8 @@ export class SimBridge extends SnapshotReader {
   private cachedAiCatalog: AiProfileInfo[] = [...DEFAULT_AI_CATALOG];
   private cachedActiveBotProfiles: ActiveBotProfileInfo[] = [];
   private cachedCheatsAllowed = false;
+  private cachedIsSkirmish = false;
+  private cachedCanRewind = false;
   private cachedPlayerIncomes: number[] | null = null;
   private cachedGitCommit: string | null =
     typeof __GIT_COMMIT__ === 'string' && __GIT_COMMIT__.trim().length > 0
@@ -277,6 +321,8 @@ export class SimBridge extends SnapshotReader {
     this.external = null;
     this.pausedState = false;
     this.cachedCheatsAllowed = false;
+    this.cachedIsSkirmish = false;
+    this.cachedCanRewind = false;
     setGameVars();
     this.viewCache = [null, null];
     this.cachedPlayerIncomes = null;
@@ -316,6 +362,8 @@ export class SimBridge extends SnapshotReader {
     }
     this.views = views;
     this.cachedPlayerIncomes = playerIncomes;
+    this.cachedIsSkirmish = update.isSkirmish;
+    this.cachedCanRewind = update.canRewind;
     if (world) {
       this.cachedMapFeatures = parseMapFeaturesJson(world.mapFeaturesJson) ?? emptyMapFeatures();
       this.cachedMapBuildings = parseMapBuildingsJson(world.mapBuildingsJson);
@@ -329,6 +377,16 @@ export class SimBridge extends SnapshotReader {
   /** Whether scenarios and checkpoints can be loaded without calling `init` first. */
   public get hasLocalSim(): boolean {
     return this.host !== null;
+  }
+
+  /** Whether the active match is an offline skirmish (supports rewind). */
+  public get isSkirmish(): boolean {
+    return this.host !== null && this.cachedIsSkirmish;
+  }
+
+  /** Whether rewinding is available right now. */
+  public get canRewind(): boolean {
+    return this.host !== null && this.cachedCanRewind;
   }
 
   /** Whether the user is a player, and not only watching. */
@@ -456,6 +514,58 @@ export class SimBridge extends SnapshotReader {
 
   public async saveCheckpoint(): Promise<Uint8Array | null> {
     return this.host ? this.host.request('save_checkpoint', {}) : null;
+  }
+
+  public async saveGame(uiStateJson: string): Promise<Uint8Array | null> {
+    return this.host ? this.host.request('save_game', { uiStateJson }) : null;
+  }
+
+  public async loadGame(
+    bytes: Uint8Array
+  ): Promise<{ uiStateJson: string; simUiSync: SimUiSync } | null> {
+    if (!this.host) return null;
+    this.host.setIgnoreTicks(true);
+    try {
+      const raw = await this.host.request('load_game', { bytes });
+      const parsed = JSON.parse(raw) as { uiStateJson: string; simUiSync: SimUiSync };
+      this.applySimUiSync(parsed.simUiSync);
+      return parsed;
+    } finally {
+      this.host.setIgnoreTicks(false);
+    }
+  }
+
+  public async rewindTicks(ticksBack: number, pauseAfter = true): Promise<SimUiSync | null> {
+    if (!this.host) return null;
+    this.host.setIgnoreTicks(true);
+    try {
+      const raw = await this.host.request('rewind_ticks', { ticksBack, pauseAfter });
+      const simUiSync = JSON.parse(raw) as SimUiSync;
+      this.applySimUiSync(simUiSync);
+      return simUiSync;
+    } finally {
+      this.host.setIgnoreTicks(false);
+    }
+  }
+
+  private applySimUiSync(sync: SimUiSync): void {
+    this.resetMatchState();
+    this.tallBuildings.reset();
+    this.commands.resetRoundRobin();
+    for (const q of sync.buildingQueues) {
+      this.buildingQueues.set(
+        q.buildingId,
+        q.items.map((unitKind, i) => ({ unitKind, progress: i === 0 ? q.progress : 0 }))
+      );
+    }
+    for (const r of sync.buildingRallyPoints) {
+      this.buildingRallyPoints.set(r.buildingId, { x: r.x, z: r.z });
+    }
+    this.pausedState = sync.paused;
+    this.cachedCanRewind = sync.canRewind;
+    this.host?.syncPaused(sync.paused);
+    this.syncHud();
+    this.selection.syncFromSnapshot();
   }
 
   /** Null without a local simulation, or if the report could not be made. */

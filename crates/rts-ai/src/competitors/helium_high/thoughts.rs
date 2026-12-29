@@ -296,7 +296,7 @@ const SCRIPT: Script = &[
 ];
 
 /// Tracks narrative state without affecting gameplay or APM.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Mind {
     watch: FieldWatch,
     stream: ThoughtStream,
@@ -313,6 +313,10 @@ impl Mind {
             last_mode: StrategicMode::Opening,
             started: false,
         }
+    }
+
+    pub fn attach_script(&mut self) {
+        self.stream.attach_script(SCRIPT);
     }
 
     /// Observes the latest tick state and emits shifts or periodic musings.

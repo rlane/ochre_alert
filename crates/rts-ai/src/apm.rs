@@ -10,6 +10,7 @@
 use std::collections::VecDeque;
 
 use rts_sim::PlayerCommand;
+use serde::{Deserialize, Serialize};
 
 /// Hard default APM ceiling mandated for all fair self-play & skirmish bots.
 pub const MAX_APM: u32 = 80;
@@ -24,7 +25,7 @@ pub const BURST_WINDOW_TICKS: u32 = 20;
 pub const MAX_BURST_PER_SEC: usize = 6;
 
 /// Relative importance of an AI-generated command when competing for finite APM budget.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum CommandPriority {
     /// Immediate survival & critical state transitions (empty Heli reload, anti-crush fortify).
     CriticalSurvival = 0,
@@ -39,7 +40,7 @@ pub enum CommandPriority {
 }
 
 /// Sliding-window APM limiter enforcing `<= max_apm` per 60s and `<= max_burst_per_sec` per 1s.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ApmLimiter {
     pub max_apm: u32,
     pub max_burst_per_sec: usize,

@@ -17,7 +17,7 @@ use crate::competitors::carbon_med::lieutenants::{
 };
 use crate::geo::{clamp_map, nearest_unexplored_in_sector};
 
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct PioneerLieutenant {
     prev_eng_pos: BTreeMap<u32, (f32, f32)>,
     death_zones: Vec<(f32, f32, u32)>,
@@ -30,6 +30,9 @@ impl PioneerLieutenant {
 impl Lieutenant for PioneerLieutenant {
     fn role_name(&self) -> &'static str { "pioneer" }
     fn preferred_unit_kinds(&self) -> &'static [UnitKind] { &[UnitKind::Engineer] }
+    fn to_state(&self) -> crate::competitors::carbon_med::lieutenants::LieutenantState {
+        crate::competitors::carbon_med::lieutenants::LieutenantState::Pioneer(self.clone())
+    }
 
     fn step(&mut self, ctx: &LieutenantContext<'_>) -> LieutenantOutput {
         let (obs, intel, pid) = (ctx.obs, ctx.intel, ctx.player_id);

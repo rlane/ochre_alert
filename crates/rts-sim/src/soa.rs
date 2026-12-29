@@ -427,6 +427,7 @@ soa_store! {
             progress_sec: 0.0,
             rally_x: default_rally_x,
             rally_z: pos_z,
+            has_custom_rally: false,
         };
         pub garrison_units: Vec<u32> = Vec::new();
         pub reloading_heli_id: u32 = 0;

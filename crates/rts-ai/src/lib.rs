@@ -36,7 +36,7 @@ use rts_sim::{PlayerCommand, World};
 
 /// Bot tactical difficulty tier (controls decision cadence and AI base-income multiplier).
 #[repr(u8)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum BotDifficulty {
     Easy = 0,
     Normal = 1,
@@ -209,6 +209,58 @@ impl BotProfile {
     }
 }
 
+/// Lossless serializable representation of [`BotThought`] (retaining `tag` and `why`).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct SavedBotThought {
+    pub player_id: u8,
+    pub team_id: u8,
+    pub name: String,
+    pub tick: u32,
+    pub thought: Thought,
+}
+
+impl From<&BotThought> for SavedBotThought {
+    fn from(bt: &BotThought) -> Self {
+        Self {
+            player_id: bt.player_id,
+            team_id: bt.team_id,
+            name: bt.name.clone(),
+            tick: bt.tick,
+            thought: bt.thought.clone(),
+        }
+    }
+}
+
+impl From<SavedBotThought> for BotThought {
+    fn from(s: SavedBotThought) -> Self {
+        Self {
+            player_id: s.player_id,
+            team_id: s.team_id,
+            name: s.name,
+            tick: s.tick,
+            thought: s.thought,
+        }
+    }
+}
+
+/// Serializable snapshot of a single [`ManagedBot`].
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct ManagedBotState {
+    pub player_id: u8,
+    pub team_id: u8,
+    pub profile: BotProfile,
+    pub plan: usize,
+    pub state: serde_json::Value,
+    pub thought_filter: ThoughtFilter,
+    pub thought: Option<SavedBotThought>,
+}
+
+/// Serializable snapshot of a [`BotManager`].
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+pub struct BotManagerState {
+    pub bots: Vec<ManagedBotState>,
+}
+
 /// A bot in a match, run by [`BotManager`] or `rts-server`.
 pub struct ManagedBot {
     pub player_id: u8,
@@ -321,6 +373,31 @@ impl ManagedBot {
     pub fn take_thought(&mut self) -> Option<BotThought> {
         self.thought.take()
     }
+
+    pub fn to_state(&self) -> Result<ManagedBotState, String> {
+        Ok(ManagedBotState {
+            player_id: self.player_id,
+            team_id: self.team_id,
+            profile: self.profile,
+            plan: self.plan,
+            state: self.bot.snapshot_state()?,
+            thought_filter: self.thought_filter.clone(),
+            thought: self.thought.as_ref().map(SavedBotThought::from),
+        })
+    }
+
+    pub fn from_state(s: ManagedBotState) -> Result<Self, String> {
+        let bot = s.profile.competitor_id().restore_state(s.state)?;
+        Ok(Self {
+            player_id: s.player_id,
+            team_id: s.team_id,
+            profile: s.profile,
+            plan: s.plan,
+            bot,
+            thought_filter: s.thought_filter,
+            thought: s.thought.map(BotThought::from),
+        })
+    }
 }
 
 /// Convenience manager for running multiple (potentially heterogeneous) AI bots in
@@ -421,6 +498,24 @@ impl BotManager {
             world.apply_player_command(cmd);
         }
         count
+    }
+
+    pub fn to_state(&self) -> Result<BotManagerState, String> {
+        let bots = self
+            .bots
+            .iter()
+            .map(ManagedBot::to_state)
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(BotManagerState { bots })
+    }
+
+    pub fn from_state(state: BotManagerState) -> Result<Self, String> {
+        let bots = state
+            .bots
+            .into_iter()
+            .map(ManagedBot::from_state)
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(Self { bots })
     }
 }
 
@@ -1307,6 +1402,300 @@ mod tests {
             !obs0.enemy_units.iter().any(|u| u.id == enemy_tank),
             "Enemy docked Tank must NEVER be leaked to enemy BotObservation"
         );
+    }
+
+    #[test]
+    fn all_competitors_save_restore_determinism() {
+        fn gameplay_digest(w: &World) -> Vec<(&'static str, u64)> {
+            w.state_digest()
+                .into_iter()
+                .filter(|(k, _)| *k != "telemetry")
+                .collect()
+        }
+
+        // 1. Test every enabled CompetitorId (including HydrogenHigh) and up to 2 plans each.
+        for &cid in CompetitorId::ENABLED {
+            let plan_count = cid.plans().len().clamp(1, 2);
+            for plan_idx in 0..plan_count {
+                let mut cfg = MatchConfig::skirmish_1v1(101);
+                cfg.passive_income_per_sec = 30.0;
+                let mut w1 = World::new_match(cfg);
+                let mut b1 = [0u8, 1u8].map(|p| {
+                    let mut bot = cid.create(p, p, BotDifficulty::Hard);
+                    if !cid.plans().is_empty() {
+                        bot.follow_plan(plan_idx);
+                    }
+                    bot
+                });
+                for _ in 0..1000 {
+                    for bot in &mut b1 {
+                        let obs = BotObservation::from_world(&w1, bot.player_id(), bot.team_id());
+                        bot.hear(&ObservedNoise::all_from_world(&w1, bot.team_id()));
+                        let cmds = bot.think_observation(&obs);
+                        let _ = bot.take_thought();
+                        for cmd in cmds {
+                            w1.apply_player_command(cmd);
+                        }
+                    }
+                    w1.step();
+                }
+
+                let cp = w1.to_checkpoint_bytes().expect("checkpoint");
+                let mut w2 = World::from_checkpoint_bytes(&cp).expect("restore world");
+                let b1_json: Vec<Vec<u8>> = b1
+                    .iter()
+                    .map(|bot| serde_json::to_vec(&bot.snapshot_state().expect("snap")).unwrap())
+                    .collect();
+                let mut b2: [Box<dyn CompetitorBot>; 2] = [
+                    cid.restore_state(serde_json::from_slice(&b1_json[0]).unwrap())
+                        .expect("restore bot 0"),
+                    cid.restore_state(serde_json::from_slice(&b1_json[1]).unwrap())
+                        .expect("restore bot 1"),
+                ];
+
+                for step_i in 0..200 {
+                    for (bot_a, bot_b) in b1.iter_mut().zip(&mut b2) {
+                        let noises1 = ObservedNoise::all_from_world(&w1, bot_a.team_id());
+                        let noises2 = ObservedNoise::all_from_world(&w2, bot_b.team_id());
+                        bot_a.hear(&noises1);
+                        bot_b.hear(&noises2);
+                        let obs1 = BotObservation::from_world(&w1, bot_a.player_id(), bot_a.team_id());
+                        let obs2 = BotObservation::from_world(&w2, bot_b.player_id(), bot_b.team_id());
+                        let c1 = bot_a.think_observation(&obs1);
+                        let c2 = bot_b.think_observation(&obs2);
+                        assert_eq!(c1, c2, "{cid:?} plan={plan_idx} tick={} step={step_i} cmds", w1.tick);
+                        assert_eq!(
+                            bot_a.take_thought(),
+                            bot_b.take_thought(),
+                            "{cid:?} plan={plan_idx} tick={} thoughts",
+                            w1.tick
+                        );
+                        for cmd in c1 {
+                            w1.apply_player_command(cmd);
+                        }
+                        for cmd in c2 {
+                            w2.apply_player_command(cmd);
+                        }
+                    }
+                    w1.step();
+                    w2.step();
+                    assert_eq!(
+                        w1.fx_digest(),
+                        w2.fx_digest(),
+                        "{cid:?} plan={plan_idx} tick={} fx",
+                        w1.tick
+                    );
+                }
+                assert_eq!(
+                    gameplay_digest(&w1),
+                    gameplay_digest(&w2),
+                    "{cid:?} plan={plan_idx} state_digest"
+                );
+            }
+        }
+
+        // 2. Test BotManager::to_state() -> JSON -> from_state() across all BotProfile::ALL.
+        for &profile in BotProfile::ALL {
+            let mut cfg = MatchConfig::skirmish_1v1(202);
+            cfg.passive_income_per_sec = 25.0;
+            let mut w1 = World::new_match(cfg);
+            let mut m1 = BotManager::for_world_players_with_profiles(
+                &[(0, 0, true, profile), (1, 1, true, profile)],
+                BotDifficulty::Hard,
+                true,
+            );
+            for _ in 0..800 {
+                m1.step_world(&mut w1);
+                w1.step();
+                // Intentionally leave some thoughts untaken near checkpoint to test SavedBotThought!
+                if w1.tick < 760 {
+                    let _ = m1.take_thoughts();
+                }
+            }
+            let cp = w1.to_checkpoint_bytes().expect("checkpoint");
+            let state_json = serde_json::to_vec(&m1.to_state().expect("bot mgr state")).unwrap();
+            let mut w2 = World::from_checkpoint_bytes(&cp).expect("restore world");
+            let mut m2 = BotManager::from_state(serde_json::from_slice(&state_json).unwrap())
+                .expect("restore bot mgr");
+            assert_eq!(m1.take_thoughts(), m2.take_thoughts(), "{profile:?} pending thoughts");
+            for _ in 0..160 {
+                m1.step_world(&mut w1);
+                m2.step_world(&mut w2);
+                w1.step();
+                w2.step();
+                assert_eq!(w1.fx_digest(), w2.fx_digest(), "{profile:?} fx tick={}", w1.tick);
+                assert_eq!(
+                    m1.take_thoughts(),
+                    m2.take_thoughts(),
+                    "{profile:?} thoughts tick={}",
+                    w1.tick
+                );
+            }
+            assert_eq!(gameplay_digest(&w1), gameplay_digest(&w2), "{profile:?} state_digest");
+        }
+    }
+
+    #[test]
+    fn all_competitors_all_plans_2v2_and_late_game_restore() {
+        fn gameplay_digest(w: &World) -> Vec<(&'static str, u64)> {
+            w.state_digest()
+                .into_iter()
+                .filter(|(k, _)| *k != "telemetry")
+                .collect()
+        }
+
+        // 1. ApmLimiter mid-burst save/restore preserves exact sliding-window budget.
+        let mut apm = ApmLimiter::default();
+        for _ in 0..MAX_BURST_PER_SEC {
+            assert!(apm.try_consume(100));
+        }
+        assert!(!apm.try_consume(100));
+        let apm_json = serde_json::to_vec(&apm).unwrap();
+        let mut apm2: ApmLimiter = serde_json::from_slice(&apm_json).unwrap();
+        assert_eq!(apm.available_budget(110), 0);
+        assert_eq!(apm2.available_budget(110), 0);
+        assert_eq!(apm.available_budget(120), apm2.available_budget(120));
+        assert_eq!(apm.total_dropped, apm2.total_dropped);
+        assert_eq!(apm.peak_burst_count, apm2.peak_burst_count);
+
+        // 2. Remaining plans (plan_idx >= 2) for every enabled CompetitorId (incl. all 3 carbon_med Generals).
+        for &cid in CompetitorId::ENABLED {
+            for plan_idx in 2..cid.plans().len() {
+                let mut cfg = MatchConfig::skirmish_1v1(404 + plan_idx as u64);
+                cfg.passive_income_per_sec = 32.0;
+                let mut w1 = World::new_match(cfg);
+                let mut b1 = [0u8, 1u8].map(|p| {
+                    let mut bot = cid.create(p, p, BotDifficulty::Hard);
+                    bot.follow_plan(plan_idx);
+                    bot
+                });
+                for _ in 0..700 {
+                    for bot in &mut b1 {
+                        let obs = BotObservation::from_world(&w1, bot.player_id(), bot.team_id());
+                        bot.hear(&ObservedNoise::all_from_world(&w1, bot.team_id()));
+                        let cmds = bot.think_observation(&obs);
+                        let _ = bot.take_thought();
+                        for cmd in cmds {
+                            w1.apply_player_command(cmd);
+                        }
+                    }
+                    w1.step();
+                }
+                let cp = w1.to_checkpoint_bytes().expect("cp");
+                let snaps: Vec<serde_json::Value> = b1
+                    .iter()
+                    .map(|bot| {
+                        let val = bot.snapshot_state().expect("snap");
+                        if cid == CompetitorId::CarbonMed {
+                            let entries = val["roster"]["entries"].as_array().expect("roster entries");
+                            assert!(!entries.is_empty(), "carbon_med plan {plan_idx} should have active lieutenants");
+                        }
+                        serde_json::from_slice(&serde_json::to_vec(&val).unwrap()).unwrap()
+                    })
+                    .collect();
+                let mut w2 = World::from_checkpoint_bytes(&cp).expect("restore world");
+                let mut b2 = [
+                    cid.restore_state(snaps[0].clone()).expect("restore 0"),
+                    cid.restore_state(snaps[1].clone()).expect("restore 1"),
+                ];
+                for _ in 0..160 {
+                    for (ba, bb) in b1.iter_mut().zip(&mut b2) {
+                        ba.hear(&ObservedNoise::all_from_world(&w1, ba.team_id()));
+                        bb.hear(&ObservedNoise::all_from_world(&w2, bb.team_id()));
+                        let oa = BotObservation::from_world(&w1, ba.player_id(), ba.team_id());
+                        let ob = BotObservation::from_world(&w2, bb.player_id(), bb.team_id());
+                        let ca = ba.think_observation(&oa);
+                        let cb = bb.think_observation(&ob);
+                        assert_eq!(ca, cb, "{cid:?} plan={plan_idx} tick={} cmds", w1.tick);
+                        assert_eq!(ba.take_thought(), bb.take_thought(), "{cid:?} plan={plan_idx} thought");
+                        for c in ca { w1.apply_player_command(c); }
+                        for c in cb { w2.apply_player_command(c); }
+                    }
+                    w1.step();
+                    w2.step();
+                    assert_eq!(w1.fx_digest(), w2.fx_digest(), "{cid:?} plan={plan_idx} fx");
+                }
+                assert_eq!(gameplay_digest(&w1), gameplay_digest(&w2), "{cid:?} plan={plan_idx} digest");
+            }
+        }
+
+        // 3. Heterogeneous 2v2 late-game (~3000 ticks) across all 4 BotDifficulty tiers.
+        let diffs = [
+            BotDifficulty::Easy,
+            BotDifficulty::Normal,
+            BotDifficulty::Hard,
+            BotDifficulty::Brutal,
+        ];
+        let teams_setups = [
+            (
+                diffs[0],
+                [
+                    (0, 0, true, BotProfile::CarbonMed),
+                    (1, 1, true, BotProfile::NeonHigh),
+                    (2, 0, true, BotProfile::OpusMed),
+                    (3, 1, true, BotProfile::SonnetHigh),
+                ],
+                1200u32,
+            ),
+            (
+                diffs[1],
+                [
+                    (0, 0, true, BotProfile::HeliumHigh),
+                    (1, 1, true, BotProfile::CarbonMed),
+                    (2, 0, true, BotProfile::OpusMed),
+                    (3, 1, true, BotProfile::NeonHigh),
+                ],
+                1200u32,
+            ),
+            (
+                diffs[2],
+                [
+                    (0, 0, true, BotProfile::CarbonMed),
+                    (1, 1, true, BotProfile::OpusMed),
+                    (2, 0, true, BotProfile::NeonHigh),
+                    (3, 1, true, BotProfile::SonnetHigh),
+                ],
+                3000u32,
+            ),
+            (
+                diffs[3],
+                [
+                    (0, 0, true, BotProfile::SonnetHigh),
+                    (1, 1, true, BotProfile::HeliumHigh),
+                    (2, 0, true, BotProfile::CarbonMed),
+                    (3, 1, true, BotProfile::OpusMed),
+                ],
+                1200u32,
+            ),
+        ];
+        for (idx, (diff, slots, ticks)) in teams_setups.into_iter().enumerate() {
+            let mut cfg = MatchConfig::symmetric(500 + idx as u64, 4, 2);
+            cfg.passive_income_per_sec = 35.0;
+            let mut w1 = World::new_match(cfg);
+            let mut m1 = BotManager::for_world_players_with_profiles(&slots, diff, true);
+            for _ in 0..ticks {
+                m1.step_world(&mut w1);
+                w1.step();
+                if w1.tick + 40 < ticks {
+                    let _ = m1.take_thoughts();
+                }
+            }
+            let cp = w1.to_checkpoint_bytes().expect("cp");
+            let state_json = serde_json::to_vec(&m1.to_state().expect("to_state")).unwrap();
+            let mut w2 = World::from_checkpoint_bytes(&cp).expect("restore world");
+            let mut m2 = BotManager::from_state(serde_json::from_slice(&state_json).unwrap())
+                .expect("from_state");
+            assert_eq!(m1.take_thoughts(), m2.take_thoughts(), "{diff:?} pending thoughts");
+            for _ in 0..200 {
+                m1.step_world(&mut w1);
+                m2.step_world(&mut w2);
+                w1.step();
+                w2.step();
+                assert_eq!(w1.fx_digest(), w2.fx_digest(), "{diff:?} fx tick={}", w1.tick);
+                assert_eq!(m1.take_thoughts(), m2.take_thoughts(), "{diff:?} thoughts tick={}", w1.tick);
+            }
+            assert_eq!(gameplay_digest(&w1), gameplay_digest(&w2), "{diff:?} digest");
+        }
     }
 
     #[test]

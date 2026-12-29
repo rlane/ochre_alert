@@ -2,7 +2,7 @@
 
 use crate::plan::Plan;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub enum Playbook {
     /// Combined-arms Tank concave behind stealth spotters with wide flanking detachments.
     #[default]

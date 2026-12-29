@@ -124,7 +124,7 @@ export class VfxLayer {
   }
 
   /** Ends all effects that would end by themselves. Marks of the team stay, and traces of war. */
-  public clearTransientVfx(): void {
+  public clearTransientVfx(clearFlares = true): void {
     this.blasts.clear();
     this.flashes.clear();
     this.smoke.clear();
@@ -134,8 +134,10 @@ export class VfxLayer {
     this.noises.clear();
     this.ripples.clear();
     this.credits.clear();
-    this.flares.clear();
-    this.smokeClouds.clear();
+    if (clearFlares) {
+      this.flares.clear();
+      this.smokeClouds.clear();
+    }
   }
 
   /** Removes everything that belongs to a match. */

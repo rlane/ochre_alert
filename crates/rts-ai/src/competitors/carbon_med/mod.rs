@@ -25,6 +25,7 @@ use crate::thoughts::Thought;
 use crate::BotDifficulty;
 
 use arbiter::OrderArbiter;
+use generals::GeneralState;
 use genes::Params;
 use intel::BattlefieldIntel;
 use interface::{
@@ -32,7 +33,25 @@ use interface::{
     SupportDecision, SupportRequest,
 };
 use plans::Playbook;
-use roster::LieutenantRoster;
+use roster::{LieutenantRoster, RosterSnapshot};
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct CompetitorSnapshot {
+    player_id: u8,
+    team_id: u8,
+    difficulty: BotDifficulty,
+    params: Params,
+    playbook: Playbook,
+    general: GeneralState,
+    roster: RosterSnapshot,
+    intel: BattlefieldIntel,
+    arbiter: OrderArbiter,
+    mind: thoughts::Mind,
+    pending_noises: Vec<ObservedNoise>,
+    decision_interval_ticks: u32,
+    last_decision_tick: u32,
+    initialized: bool,
+}
 
 pub struct Competitor {
     pub player_id: u8,
@@ -54,6 +73,32 @@ pub struct Competitor {
 impl Competitor {
     pub fn new(player_id: u8, team_id: u8, difficulty: BotDifficulty) -> Self {
         Self::from_genome(player_id, team_id, difficulty, &shipped_genome::<Self>())
+    }
+
+    pub fn attach_script(&mut self) {
+        self.mind.attach_script();
+    }
+
+    pub fn restore_state(val: serde_json::Value) -> Result<Self, String> {
+        let mut s: CompetitorSnapshot = serde_json::from_value(val)
+            .map_err(|e| format!("failed to deserialize carbon_med: {e}"))?;
+        s.mind.attach_script();
+        Ok(Self {
+            player_id: s.player_id,
+            team_id: s.team_id,
+            difficulty: s.difficulty,
+            params: s.params,
+            playbook: s.playbook,
+            general: s.general.into_boxed(),
+            roster: LieutenantRoster::from_snapshot(s.roster),
+            intel: s.intel,
+            arbiter: s.arbiter,
+            mind: s.mind,
+            pending_noises: s.pending_noises,
+            decision_interval_ticks: s.decision_interval_ticks,
+            last_decision_tick: s.last_decision_tick,
+            initialized: s.initialized,
+        })
     }
 }
 
@@ -94,6 +139,26 @@ impl CompetitorBot for Competitor {
     fn player_id(&self) -> u8 { self.player_id }
     fn team_id(&self) -> u8 { self.team_id }
     fn plans(&self) -> &'static [Plan] { plans::PLANS }
+
+    fn snapshot_state(&self) -> Result<serde_json::Value, String> {
+        let s = CompetitorSnapshot {
+            player_id: self.player_id,
+            team_id: self.team_id,
+            difficulty: self.difficulty,
+            params: self.params.clone(),
+            playbook: self.playbook,
+            general: self.general.to_state(),
+            roster: self.roster.to_snapshot(),
+            intel: self.intel.clone(),
+            arbiter: self.arbiter.clone(),
+            mind: self.mind.clone(),
+            pending_noises: self.pending_noises.clone(),
+            decision_interval_ticks: self.decision_interval_ticks,
+            last_decision_tick: self.last_decision_tick,
+            initialized: self.initialized,
+        };
+        serde_json::to_value(s).map_err(|e| format!("failed to serialize carbon_med: {e}"))
+    }
 
     fn follow_plan(&mut self, plan: usize) {
         self.playbook = Playbook::from_index(plan);

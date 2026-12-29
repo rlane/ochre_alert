@@ -30,7 +30,7 @@ const MAX_TRIES: u8 = 14;
 /// Routes keep this far from where earlier lookouts fell.
 const GRAVE_R: f32 = 24.0;
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct Spy {
     pub unit: Option<u32>,
     /// Remaining waypoints, the next one last.

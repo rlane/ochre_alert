@@ -3,7 +3,7 @@
 
 use crate::plan::Plan;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub enum Playbook {
     /// Factory first, a waiting Tank line with hidden lookouts, one late superior wave.
     #[default]

@@ -17,7 +17,7 @@ use super::plans::Playbook;
 /// Combat power (Infantry = 1) destroyed beyond our own losses that counts as clearly ahead.
 const CLEAR_LEAD: f32 = 12.0;
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Mind {
     stream: ThoughtStream,
     field: FieldWatch,
@@ -52,6 +52,10 @@ pub struct Mind {
 }
 
 impl Mind {
+    pub fn attach_script(&mut self) {
+        self.stream.attach_script(LINES);
+    }
+
     pub fn new(player_id: u8) -> Self {
         Self {
             stream: ThoughtStream::new(LINES, player_id),

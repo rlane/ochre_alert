@@ -8,7 +8,7 @@ use rts_sim::types::{BuildingKind, MapPingKind, PlayerCommand, UnitKind};
 use crate::apm::{ApmLimiter, CommandPriority};
 use crate::observe::{BotObservation, ObservedUnit};
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Intent {
     Move(f32, f32),
     Attack(u32),
@@ -24,10 +24,11 @@ enum Effect {
     Train(u32, UnitKind),
 }
 
-#[derive(Default)]
+#[derive(Default, serde::Serialize, serde::Deserialize)]
 pub struct Orders {
     ledger: BTreeMap<u32, (Intent, u32)>,
     training: BTreeMap<u32, VecDeque<UnitKind>>,
+    #[serde(skip)]
     queue: Vec<(CommandPriority, PlayerCommand, Effect)>,
 }
 

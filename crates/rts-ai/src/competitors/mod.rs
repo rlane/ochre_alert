@@ -67,6 +67,10 @@ pub trait CompetitorBot: Send {
     fn take_thought(&mut self) -> Option<Thought> {
         None
     }
+
+    fn snapshot_state(&self) -> Result<serde_json::Value, String> {
+        Err(format!("bot '{}' does not support state serialization", self.id()))
+    }
 }
 
 /// A bot built from a genome: one value in `[0, 1]` per entry of [`EvolvableBot::genes`].
@@ -265,5 +269,52 @@ impl CompetitorId {
 
     pub fn default_genome(self) -> Vec<f32> {
         default_genome(self.genes())
+    }
+
+    /// Rebuilds a competitor bot from a value returned by [`CompetitorBot::snapshot_state`].
+    pub fn restore_state(self, state: serde_json::Value) -> Result<Box<dyn CompetitorBot>, String> {
+        #[allow(unreachable_patterns)]
+        match self {
+            #[cfg(feature = "bot_neon_high")]
+            Self::NeonHigh => {
+                let mut bot: neon_high::Competitor = serde_json::from_value(state)
+                    .map_err(|e| format!("failed to deserialize neon_high: {e}"))?;
+                bot.attach_script();
+                Ok(Box::new(bot))
+            }
+            #[cfg(feature = "bot_carbon_med")]
+            Self::CarbonMed => Ok(Box::new(carbon_med::Competitor::restore_state(state)?)),
+            #[cfg(feature = "bot_helium_high")]
+            Self::HeliumHigh => {
+                let mut bot: helium_high::Competitor = serde_json::from_value(state)
+                    .map_err(|e| format!("failed to deserialize helium_high: {e}"))?;
+                bot.attach_script();
+                Ok(Box::new(bot))
+            }
+            #[cfg(feature = "bot_hydrogen_high")]
+            Self::HydrogenHigh => {
+                let bot: hydrogen_high::Competitor = serde_json::from_value(state)
+                    .map_err(|e| format!("failed to deserialize hydrogen_high: {e}"))?;
+                Ok(Box::new(bot))
+            }
+            #[cfg(feature = "bot_opus_med")]
+            Self::OpusMed => {
+                let mut bot: opus_med::Competitor = serde_json::from_value(state)
+                    .map_err(|e| format!("failed to deserialize opus_med: {e}"))?;
+                bot.attach_script();
+                Ok(Box::new(bot))
+            }
+            #[cfg(feature = "bot_sonnet_high")]
+            Self::SonnetHigh => {
+                let mut bot: sonnet_high::Competitor = serde_json::from_value(state)
+                    .map_err(|e| format!("failed to deserialize sonnet_high: {e}"))?;
+                bot.attach_script();
+                Ok(Box::new(bot))
+            }
+            other => Err(format!(
+                "Competitor '{}' is not compiled into this binary",
+                other.as_str()
+            )),
+        }
     }
 }

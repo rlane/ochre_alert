@@ -9,7 +9,7 @@ use rts_sim::types::{BuildingKind, ProjectileKind, UnitKind};
 use crate::observe::{BotObservation, ObservedNoise};
 
 /// High-level strategic posture used for hysteresis and narration.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub enum StrategicMode {
     #[default]
     Opening,
@@ -21,7 +21,7 @@ pub enum StrategicMode {
 }
 
 /// Active assignment of an Engineer.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum EngRole {
     Build,
     Repair,
@@ -33,7 +33,7 @@ pub enum EngRole {
 }
 
 /// Active assignment of a Tank.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum TankRole {
     MainLine,
     FlankLeft,
@@ -44,7 +44,7 @@ pub enum TankRole {
 }
 
 /// Pending `BuildOrder` awaiting arrival / start of construction.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub struct PendingBuild {
     pub kind: BuildingKind,
     pub x: f32,
@@ -54,7 +54,7 @@ pub struct PendingBuild {
 }
 
 /// Remembered enemy building position (from direct sight under FoW).
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub struct RememberedBuilding {
     pub id: u32,
     pub kind: BuildingKind,
@@ -64,7 +64,7 @@ pub struct RememberedBuilding {
 }
 
 /// Recent enemy gunfire contact learned via `hear()`.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub struct NoiseContact {
     pub kind: ProjectileKind,
     pub x: f32,
@@ -73,7 +73,7 @@ pub struct NoiseContact {
 }
 
 /// Complete cross-tick memory for one `helium_high` bot slot.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct TacticalMemory {
     pub mode: StrategicMode,
     pub mode_since_tick: u32,

@@ -31,7 +31,7 @@ use genes::Params;
 use macro_plan::CmdList;
 use state::Memory;
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Competitor {
     pub player_id: u8,
     pub team_id: u8,
@@ -48,6 +48,10 @@ pub struct Competitor {
 impl Competitor {
     pub fn new(player_id: u8, team_id: u8, difficulty: BotDifficulty) -> Self {
         Self::from_genome(player_id, team_id, difficulty, &shipped_genome::<Self>())
+    }
+
+    pub fn attach_script(&mut self) {
+        self.mind.attach_script();
     }
 }
 
@@ -88,6 +92,10 @@ impl CompetitorBot for Competitor {
 
     fn display_name(&self) -> &'static str {
         "Gemini Neon High"
+    }
+
+    fn snapshot_state(&self) -> Result<serde_json::Value, String> {
+        serde_json::to_value(self).map_err(|e| format!("failed to serialize neon_high: {e}"))
     }
 
     fn player_id(&self) -> u8 {

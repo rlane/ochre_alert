@@ -45,6 +45,7 @@ const FINISH_LOSS: f32 = 0.7;
 /// `WaveCall` reason for calling a strike off to save the base.
 pub const BASE_RECALL: &str = "base cannot hold alone";
 
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Army {
     pub(super) params: Params,
     /// No teammate: hold the midfield and only strike from strength.

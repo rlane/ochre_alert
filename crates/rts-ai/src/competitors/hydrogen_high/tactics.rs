@@ -19,7 +19,7 @@ use super::planner::{
 };
 
 /// Tracks an in-flight `BuildOrder` (remember: site is NOT reserved until Engineer arrives!).
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub struct PendingBuild {
     pub engineer_id: u32,
     pub kind: BuildingKind,
@@ -29,7 +29,7 @@ pub struct PendingBuild {
 }
 
 /// Persistent tactical memory for a single bot across decision ticks.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct TacticalMemory {
     pub home_pos: Option<(f32, f32)>,
     pub pending_build: Option<PendingBuild>,

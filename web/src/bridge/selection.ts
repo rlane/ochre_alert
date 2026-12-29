@@ -292,6 +292,26 @@ export class Selection {
     if (this.buildingIds.length > 0) this.dropLostBuildings();
   }
 
+  /** Rebuilds BOTH unit and building selection strictly from snapshot flags (after save/rewind). */
+  public syncFromSnapshot(): void {
+    this.buildingIds.length = 0;
+    this.buildingIdSet.clear();
+    const bu32 = this.sim.views.buildingsU32;
+    const bldgCount = this.sim.getBuildingCount();
+    for (let i = 0; i < bldgCount; i++) {
+      const b = i * BUILDING_STRIDE_WORDS;
+      const flags = bu32[b + BuildingWord.FlagsSize];
+      if ((flags & (BuildingFlags.Alive | BuildingFlags.Selected)) === (BuildingFlags.Alive | BuildingFlags.Selected)) {
+        const id = bu32[b + BuildingWord.EntityId];
+        if (id > 0) {
+          this.buildingIds.push(id);
+          this.buildingIdSet.add(id);
+        }
+      }
+    }
+    this.refresh();
+  }
+
   private dropLostBuildings(): void {
     const u32 = this.sim.views.buildingsU32;
     this.liveBuildingIds.clear();

@@ -14,7 +14,7 @@ use crate::competitors::carbon_med::lieutenants::{
 };
 use crate::geo::{clamp_map, find_nearest_stealth_cover, flank_waypoint};
 
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct TrenchSiegeLieutenant;
 
 impl TrenchSiegeLieutenant {
@@ -24,6 +24,9 @@ impl TrenchSiegeLieutenant {
 impl Lieutenant for TrenchSiegeLieutenant {
     fn role_name(&self) -> &'static str { "trench_siege" }
     fn preferred_unit_kinds(&self) -> &'static [UnitKind] { &[UnitKind::Infantry] }
+    fn to_state(&self) -> crate::competitors::carbon_med::lieutenants::LieutenantState {
+        crate::competitors::carbon_med::lieutenants::LieutenantState::TrenchSiege(self.clone())
+    }
 
     fn step(&mut self, ctx: &LieutenantContext<'_>) -> LieutenantOutput {
         let (obs, intel, pid) = (ctx.obs, ctx.intel, ctx.player_id);

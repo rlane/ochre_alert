@@ -15,7 +15,7 @@ const FRONT_R: f32 = 150.0;
 /// Health share below which they leave the front.
 const FRONT_HP: f32 = 0.5;
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct SupportState {
     /// Tanks heading to / docked inside a Factory for repair (`id -> tick sent`).
     pub docking: BTreeMap<u32, u32>,

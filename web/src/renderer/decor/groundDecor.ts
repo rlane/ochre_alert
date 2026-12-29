@@ -52,6 +52,12 @@ interface Standing extends DecorItem {
   size: number;
   /** For a tree that lies on the ground. */
   fall?: readonly [number, number];
+  fallTick?: number;
+}
+
+export interface GroundDecorSnapshot {
+  wearPresses: Array<{ x: number; z: number; tick: number }>;
+  fallenTrees: Array<{ layerIdx: number; itemIdx: number; dirX: number; dirZ: number; tick: number }>;
 }
 
 /**
@@ -62,7 +68,9 @@ interface Standing extends DecorItem {
 export class GroundDecor {
   public readonly group = new THREE.Group();
   public items: readonly DecorItem[] = [];
+  public currentSimTick = 0;
   private readonly wear: WearMap;
+  private readonly wearPressLog: Array<{ x: number; z: number; tick: number }> = [];
   private readonly heights: THREE.DataTexture;
   private readonly layers: Layer[] = [];
   private readonly geometries: THREE.BufferGeometry[] = [];
@@ -136,15 +144,90 @@ export class GroundDecor {
   }
 
   /** Call for each tank that the player sees. */
-  public crushUnder(x: number, z: number, heading: number): void {
+  public crushUnder(x: number, z: number, heading: number, simTick = this.currentSimTick): void {
     if (!this.wear.press(x, z)) return;
+    this.wearPressLog.push({ x, z, tick: simTick });
     for (const layer of this.layers) {
       if (!layer.isTree) continue;
       for (const item of layer.items) {
         if (item.fall || Math.hypot(item.x - x, item.z - z) > TRUNK_REACH) continue;
         item.fall = [Math.cos(heading), Math.sin(heading)];
+        item.fallTick = simTick;
         layer.isOutdated = true;
       }
+    }
+  }
+
+  public rewindToTick(maxTick: number): void {
+    let wearChanged = false;
+    for (let i = this.wearPressLog.length - 1; i >= 0; i--) {
+      if (this.wearPressLog[i].tick > maxTick) {
+        this.wearPressLog.splice(i, 1);
+        wearChanged = true;
+      }
+    }
+    if (wearChanged) {
+      this.wear.clearPressed();
+      for (const p of this.wearPressLog) this.wear.press(p.x, p.z);
+    }
+    for (const layer of this.layers) {
+      if (!layer.isTree) continue;
+      for (const item of layer.items) {
+        if (item.fall && (item.fallTick ?? 0) > maxTick) {
+          item.fall = undefined;
+          item.fallTick = undefined;
+          layer.isOutdated = true;
+        }
+      }
+    }
+  }
+
+  public exportState(): GroundDecorSnapshot {
+    const fallenTrees: GroundDecorSnapshot['fallenTrees'] = [];
+    this.layers.forEach((layer, layerIdx) => {
+      if (!layer.isTree) return;
+      layer.items.forEach((item, itemIdx) => {
+        if (item.fall) {
+          fallenTrees.push({
+            layerIdx,
+            itemIdx,
+            dirX: item.fall[0],
+            dirZ: item.fall[1],
+            tick: item.fallTick ?? 0,
+          });
+        }
+      });
+    });
+    return {
+      wearPresses: this.wearPressLog.map((p) => ({ ...p })),
+      fallenTrees,
+    };
+  }
+
+  public restoreState(snap: GroundDecorSnapshot | undefined): void {
+    this.wear.clearPressed();
+    this.wearPressLog.length = 0;
+    for (const layer of this.layers) {
+      if (!layer.isTree) continue;
+      for (const item of layer.items) {
+        if (item.fall) {
+          item.fall = undefined;
+          item.fallTick = undefined;
+          layer.isOutdated = true;
+        }
+      }
+    }
+    if (!snap) return;
+    for (const p of snap.wearPresses) {
+      if (this.wear.press(p.x, p.z)) this.wearPressLog.push({ ...p });
+    }
+    for (const f of snap.fallenTrees) {
+      const layer = this.layers[f.layerIdx];
+      const item = layer?.items[f.itemIdx];
+      if (!layer || !item) continue;
+      item.fall = [f.dirX, f.dirZ];
+      item.fallTick = f.tick;
+      layer.isOutdated = true;
     }
   }
 
@@ -298,6 +381,11 @@ export class WearMap {
 
   public clearBuilt(): void {
     for (let i = 1; i < this.data.length; i += 2) this.data[i] = 0;
+    this.texture.needsUpdate = true;
+  }
+
+  public clearPressed(): void {
+    for (let i = 0; i < this.data.length; i += 2) this.data[i] = 0;
     this.texture.needsUpdate = true;
   }
 

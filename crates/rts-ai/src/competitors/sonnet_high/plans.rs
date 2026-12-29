@@ -3,7 +3,7 @@
 
 use crate::plan::Plan;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub enum Playbook {
     /// A dug-in rifle line, Tanks massing behind it, and a late strike from strength.
     #[default]

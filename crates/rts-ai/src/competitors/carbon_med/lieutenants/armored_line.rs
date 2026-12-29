@@ -16,7 +16,7 @@ use crate::competitors::carbon_med::lieutenants::{
 };
 use crate::geo::{best_tank_ground, clamp_map};
 
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct ArmoredLineLieutenant {
     last_facing: BTreeMap<u32, f32>,
 }
@@ -28,6 +28,9 @@ impl ArmoredLineLieutenant {
 impl Lieutenant for ArmoredLineLieutenant {
     fn role_name(&self) -> &'static str { "armored_line" }
     fn preferred_unit_kinds(&self) -> &'static [UnitKind] { &[UnitKind::Tank] }
+    fn to_state(&self) -> crate::competitors::carbon_med::lieutenants::LieutenantState {
+        crate::competitors::carbon_med::lieutenants::LieutenantState::ArmoredLine(self.clone())
+    }
 
     fn step(&mut self, ctx: &LieutenantContext<'_>) -> LieutenantOutput {
         let (obs, intel, pid) = (ctx.obs, ctx.intel, ctx.player_id);

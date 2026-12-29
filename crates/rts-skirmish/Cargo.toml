@@ -8,6 +8,8 @@ license.workspace = true
 rts-ai = { path = "../rts-ai" }
 rts-proto = { path = "../rts-proto" }
 rts-sim = { path = "../rts-sim", default-features = false }
+serde = { workspace = true }
+serde_json = { workspace = true }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 libm = "0.2"

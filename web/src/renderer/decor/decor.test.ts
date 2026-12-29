@@ -265,4 +265,27 @@ describe('ground decorations', () => {
       expect(wear.at(corner.x, corner.z).isBuilt).toBe(false);
     }
   });
+
+  it('rewinds wear tracks and restores fallen trees without losing building masks', () => {
+    const { decor, wear } = build();
+    const fence = decor.items.find(({ design }) => design.id === 'split-fence')!;
+    const tree = decor.items.find(({ design }) => design.isTree)!;
+    const [ux, uz] = [Math.cos(fence.angle), -Math.sin(fence.angle)];
+    decor.clearUnder([{ x: 40, z: 40, halfX: 2, halfZ: 2 }]);
+    decor.crushUnder(fence.x + ux, fence.z + uz, 0, 100);
+    decor.crushUnder(tree.x, tree.z, 0.5, 500);
+    expect(wear.at(fence.x + ux, fence.z + uz).pressed).toBeGreaterThan(0.6);
+    expect(wear.at(tree.x, tree.z).pressed).toBeGreaterThan(0.6);
+
+    const saved = decor.exportState();
+    expect(saved.wearPresses.length).toBeGreaterThanOrEqual(2);
+
+    decor.rewindToTick(200);
+    expect(wear.at(fence.x + ux, fence.z + uz).pressed).toBeGreaterThan(0.6);
+    expect(wear.at(tree.x, tree.z).pressed).toBe(0);
+    expect(wear.at(40, 40).isBuilt).toBe(true);
+
+    decor.restoreState(saved);
+    expect(wear.at(tree.x, tree.z).pressed).toBeGreaterThan(0.6);
+  });
 });

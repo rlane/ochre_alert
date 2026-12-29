@@ -172,7 +172,7 @@ pub struct ObservedMapPing {
 }
 
 /// Gunfire of an enemy that the bot's team heard within the last 1.5 seconds, but could not see.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ObservedNoise {
     pub kind: ProjectileKind,
     /// Exactly where the shooter was.

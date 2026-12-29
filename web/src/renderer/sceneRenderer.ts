@@ -1,16 +1,18 @@
 import * as THREE from 'three';
 import type { SfxEngine } from '../audio/sfxEngine';
-import type { SimBridge } from '../bridge/simBridge';
+import type { SimBridge, SimUiSync } from '../bridge/simBridge';
 import { biomePalette, type BiomePalette } from './biomes';
 import { StrategicIsoCamera } from './camera';
-import type { FowGhostTracker } from './fowGhosts';
+import type { FowGhostTracker, FowGhostTrackerSnapshot } from './fowGhosts';
 import { FowOverlay } from './fowOverlay';
 import { createLowPolyGeometries, type LowPolyGeometrySet } from './geometries';
 import { GpuFrameTimer, type GpuPassName } from './gpuTimer';
 import { createProceduralTextureSuite, type ProceduralTextureSuite } from './proceduralTextures';
-import { buildTerrainVisuals, type TerrainVisuals } from './terrainMesh';
+import { buildTerrainVisuals, type DecorVisualState, type TerrainVisuals } from './terrainMesh';
 import type { ArtilleryTargetState } from './vfx/artilleryReticle';
+import type { DecalsSnapshot } from './vfx/decals';
 import type { BuildGhostState, RallyLineState } from './vfx/placementOverlays';
+import type { PingKind, TeamMarksSnapshot } from './vfx/teamMarks';
 import { VfxLayer } from './vfxLayer';
 import { BuildingRenderer } from './world/buildings';
 import { BattleEffects } from './world/effects';
@@ -28,6 +30,17 @@ import { ScrapRenderer } from './world/scrap';
 import { drawStrikeIcons } from './world/strikeIcons';
 import { VisibleSurface } from './world/surface';
 import { UnitRenderer } from './world/units';
+
+export interface SavedVisualState {
+  decals: DecalsSnapshot;
+  fowGhosts: FowGhostTrackerSnapshot;
+  teamMarks: TeamMarksSnapshot;
+  decor: DecorVisualState;
+  fowEnabled: boolean;
+  omniscientView: boolean;
+}
+
+const PING_KINDS: readonly PingKind[] = ['attack', 'defend', 'scrap', 'repair'];
 
 /** What the player is doing that shows in the world. */
 export interface PlayerOverlays {
@@ -200,7 +213,7 @@ export class SceneRenderer {
    * effects of what happened meanwhile are not shown, or they would all come at once.
    */
   public discardAccumulatedVfx(): void {
-    this.vfx.clearTransientVfx();
+    this.vfx.clearTransientVfx(false);
     this.units.clear();
     this.buildings.watch.restart(this.sim, this.frame.number);
     this.effects.skipTick();
@@ -213,6 +226,74 @@ export class SceneRenderer {
    */
   public forgetTrackedBuildings(): void {
     this.buildings.watch.forget();
+  }
+
+  public exportVisualState(): SavedVisualState {
+    return {
+      decals: this.vfx.decals.exportState(),
+      fowGhosts: this.ghosts.tracker.exportState(),
+      teamMarks: this.vfx.marks.exportState(),
+      decor: this.terrainVisuals.exportDecorState(),
+      fowEnabled: this.fowOverlay.enabled,
+      omniscientView: this.omniscientView,
+    };
+  }
+
+  /**
+   * Synchronizes every renderer-owned layer cleanly after `loadGame` or `rewindTicks`.
+   */
+  public syncAfterRestore(
+    simUiSync: SimUiSync,
+    savedVisuals: SavedVisualState | undefined,
+    opts: { isRewind: boolean; targetTick: number }
+  ): void {
+    this.vfx.clearTransientVfx();
+    this.units.clear();
+    this.effects.skipTick();
+    this.mutedFrames = 2;
+
+    if (opts.isRewind) {
+      this.vfx.decals.rewindToTick(opts.targetTick);
+      this.vfx.marks.rewindToTick(opts.targetTick);
+      this.terrainVisuals.rewindDecor(opts.targetTick);
+      this.ghosts.tracker.clear();
+    } else {
+      this.vfx.decals.restoreState(savedVisuals?.decals);
+      this.vfx.marks.restoreState(savedVisuals?.teamMarks);
+      this.terrainVisuals.restoreDecorState(savedVisuals?.decor);
+      this.ghosts.tracker.restoreState(savedVisuals?.fowGhosts);
+      this.terrainVisuals.invalidateFoliage();
+      if (savedVisuals) {
+        this.fowOverlay.enabled = savedVisuals.fowEnabled;
+        this.omniscientView = savedVisuals.omniscientView;
+      }
+    }
+
+    for (const flare of simUiSync.activeFlares) {
+      this.vfx.flares.spawnAtAge(
+        flare.x,
+        flare.y,
+        flare.z,
+        flare.totalSec,
+        flare.elapsedSec,
+        flare.isSmoke
+      );
+    }
+    for (const ping of simUiSync.activePings) {
+      const kind = PING_KINDS[ping.kind] ?? 'attack';
+      this.vfx.marks.addPingAtAge(ping.x, ping.z, kind, ping.ageSec);
+    }
+    for (const noise of simUiSync.recentNoises) {
+      this.vfx.noises.spawnAtAge(noise.x, noise.z, noise.kind, noise.ageSec);
+    }
+
+    this.vfx.decals.currentSimTick = opts.targetTick;
+    this.vfx.marks.currentSimTick = opts.targetTick;
+    this.terrainVisuals.setCurrentSimTick(opts.targetTick);
+    this.buildings.syncAfterRestore(this.sim, this.frame.number);
+    this.groundClearedFor = -1;
+    this.fowOverlay.invalidate();
+    this.lighting.invalidate();
   }
 
   public resize(width: number, height: number): void {
@@ -241,6 +322,10 @@ export class SceneRenderer {
     );
 
     this.surface.startFrame();
+    const simTick = sim.getTick();
+    vfx.decals.currentSimTick = simTick;
+    vfx.marks.currentSimTick = simTick;
+    terrainVisuals.setCurrentSimTick(simTick);
     if (this.lighting.update(frame.worldOpacity, frame.seconds)) {
       this.renderer.shadowMap.needsUpdate = true;
     }

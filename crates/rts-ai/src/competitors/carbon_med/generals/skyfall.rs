@@ -21,7 +21,7 @@ use crate::competitors::carbon_med::lieutenants::{
     trench_siege::TrenchSiegeLieutenant,
 };
 
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct SkyfallGeneral {
     pioneer_id: Option<LieutenantId>,
     recon_id: Option<LieutenantId>,
@@ -57,6 +57,9 @@ impl SkyfallGeneral {
 impl General for SkyfallGeneral {
     fn name(&self) -> &'static str { "SkyfallGeneral" }
     fn plan_name(&self) -> &'static str { "skyfall" }
+    fn to_state(&self) -> crate::competitors::carbon_med::generals::GeneralState {
+        crate::competitors::carbon_med::generals::GeneralState::Skyfall(self.clone())
+    }
 
     fn update_strategy(&mut self, ctx: &mut GeneralContext<'_>) {
         self.ensure_staff(ctx);

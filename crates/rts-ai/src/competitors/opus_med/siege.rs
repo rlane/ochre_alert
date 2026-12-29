@@ -46,7 +46,7 @@ const AHEAD: f32 = 12.0;
 /// Most soldiers per player in one house.
 const HOUSE_CREW: u8 = 4;
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct Siege {
     /// Soldiers who have left for the enemy base.
     pub crew: BTreeSet<u32>,

@@ -28,7 +28,7 @@ const OUTPOST_AT: f32 = 0.53;
 /// How far from its post an outpost looks for a hiding place.
 const COVER_R: i32 = 18;
 
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy, Default, serde::Serialize, serde::Deserialize)]
 pub struct Picket {
     pub unit: Option<u32>,
     pub lost_at: u32,

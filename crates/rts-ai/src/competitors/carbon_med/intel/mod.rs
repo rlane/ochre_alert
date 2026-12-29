@@ -12,7 +12,7 @@ use map_analysis::MapAnalysis;
 use threat_grid::ThreatGrid;
 
 /// Complete shared situational awareness consumed by Generals and Lieutenants.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct BattlefieldIntel {
     pub map: MapAnalysis,
     pub enemy: EnemyTracker,

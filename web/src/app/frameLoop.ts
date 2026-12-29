@@ -47,6 +47,11 @@ export class FrameLoop {
     this.lastDrawMs = 0;
   }
 
+  public syncAfterRestore(): void {
+    this.prevUnitCapUsed = this.game.sim.telemetry.unitCapUsed;
+    this.drawSoon();
+  }
+
   /** Whether to draw at the full rate although the match is paused. */
   public isUserActive(now = performance.now()): boolean {
     return now - this.lastUserActionMs < USER_ACTIVE_MS || this.game.input.isCameraInteracting();
@@ -79,6 +84,7 @@ export class FrameLoop {
     this.renderedCount++;
     this.advance(dt);
     session.pauseIfGameOver();
+    session.recordClientRewindPoint();
     this.playUnitReady();
     this.draw(dt);
     this.updateHud(dt, now);

@@ -28,6 +28,7 @@ export abstract class SimHost {
   /** Seconds since the last tick, for interpolation. At most one tick. */
   public subTickSec = 0;
   protected paused = false;
+  protected ignoreTicks = false;
 
   protected constructor(
     public readonly info: SimInfo,
@@ -48,6 +49,15 @@ export abstract class SimHost {
   public setPaused(paused: boolean): Promise<void> {
     this.paused = paused;
     return this.request('set_paused', { paused });
+  }
+
+  public syncPaused(paused: boolean): void {
+    this.paused = paused;
+    if (paused) this.subTickSec = SIM_TICK_DT;
+  }
+
+  public setIgnoreTicks(ignore: boolean): void {
+    this.ignoreTicks = ignore;
   }
 
   /** Shows a snapshot that a request led to. */
@@ -174,6 +184,7 @@ class WorkerHost extends SimHost {
   private receive(message: WorkerOutboundMessage): void {
     switch (message.type) {
       case 'ticked':
+        if (this.ignoreTicks) return;
         if (!this.paused) this.subTickSec = 0;
         this.onUpdate(message.update);
         break;

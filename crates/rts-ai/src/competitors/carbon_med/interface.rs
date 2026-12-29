@@ -9,7 +9,7 @@ use crate::observe::BotObservation;
 use crate::BotDifficulty;
 
 /// Unique opaque handle identifying a spawned Lieutenant instance.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize)]
 pub struct LieutenantId(pub u32);
 
 /// Origin of a queued [`OrderIntent`], used to route execution feedback.
@@ -79,7 +79,7 @@ impl OrderIntent {
 }
 
 /// A construction task issued by the General to a logistics/pioneer Lieutenant.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct BuildMandate {
     pub kind: BuildingKind,
     pub x: f32,
@@ -92,7 +92,7 @@ pub struct BuildMandate {
 }
 
 /// Tactical stance controlling risk tolerance and engagement behavior.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub enum Posture {
     /// Maximize stealth and vision; suppress auto-fire unless high-value kill or damaged.
     StealthHold,
@@ -110,7 +110,7 @@ pub enum Posture {
 }
 
 /// Mission objective assigned by a General to a Lieutenant.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Objective {
     /// Secure and hold a geographic sector (used by infantry, spotters, raiders).
     SectorControl { anchor: (f32, f32), radius: f32 },
@@ -158,7 +158,7 @@ pub enum Objective {
 }
 
 /// Complete directive handed from a General to a Lieutenant.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Directive {
     pub objective: Objective,
     pub posture: Posture,
@@ -227,15 +227,16 @@ pub enum SupportDecision {
 }
 
 /// Feedback delivered to a Lieutenant on the following tick summarizing execution & support outcomes.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct OrderFeedback {
     pub executed_cmds: usize,
     pub deferred_apm_cmds: usize,
+    #[serde(skip)]
     pub support_outcomes: Vec<(SupportRequest, SupportDecision)>,
 }
 
 /// High-level mission status reported upward by each Lieutenant.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub enum MissionStatus {
     #[default]
     Idle,
@@ -247,10 +248,15 @@ pub enum MissionStatus {
     Blocked,
 }
 
+fn empty_role() -> &'static str {
+    ""
+}
+
 /// Summary report emitted by a Lieutenant to its General every tick.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct LieutenantReport {
     pub id: LieutenantId,
+    #[serde(skip, default = "empty_role")]
     pub role: &'static str,
     pub assigned_count: usize,
     pub combat_ready_value: f32,
@@ -289,6 +295,7 @@ pub trait Lieutenant: Send {
     fn on_units_assigned(&mut self, _unit_ids: &[u32], _tick: u32) {}
     fn on_units_removed(&mut self, _unit_ids: &[u32], _tick: u32) {}
     fn step(&mut self, ctx: &LieutenantContext<'_>) -> LieutenantOutput;
+    fn to_state(&self) -> crate::competitors::carbon_med::lieutenants::LieutenantState;
 }
 
 /// Context provided to [`General::update_strategy`] each decision tick.
@@ -331,4 +338,5 @@ pub trait General: Send {
         ctx: &mut SupportAdjudicationContext<'_>,
         requests: &[SupportRequest],
     ) -> Vec<(SupportRequest, SupportDecision)>;
+    fn to_state(&self) -> crate::competitors::carbon_med::generals::GeneralState;
 }

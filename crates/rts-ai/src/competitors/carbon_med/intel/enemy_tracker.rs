@@ -7,7 +7,7 @@ use rts_sim::types::{BuildingKind, FowState, ProjectileKind, UnitKind};
 use crate::observe::{BotObservation, ObservedNoise};
 
 /// Remembered enemy production building persisted in Shroud until checked visually.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub struct RememberedBuilding {
     pub id: u32,
     pub kind: BuildingKind,
@@ -17,7 +17,7 @@ pub struct RememberedBuilding {
 }
 
 /// Recent enemy unit sighting for short-term ambush/evasion reasoning.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub struct UnitSighting {
     pub id: u32,
     pub kind: UnitKind,
@@ -30,7 +30,7 @@ pub struct UnitSighting {
 }
 
 /// Recent heard gunfire contact (position known, shooter identity unknown).
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub struct NoiseContact {
     pub kind: ProjectileKind,
     pub x: f32,
@@ -38,7 +38,7 @@ pub struct NoiseContact {
     pub last_tick: u32,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct EnemyTracker {
     pub remembered_buildings: BTreeMap<u32, RememberedBuilding>,
     pub recent_units: BTreeMap<u32, UnitSighting>,

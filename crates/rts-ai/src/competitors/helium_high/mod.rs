@@ -47,7 +47,7 @@ use spearhead::run_spearhead;
 use thoughts::Mind;
 
 /// Clean-slate Gemini Helium High bot instance.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Competitor {
     pub player_id: u8,
     pub team_id: u8,
@@ -67,6 +67,10 @@ impl Competitor {
     /// Creates a new `helium_high` bot using its shipped evolved genome.
     pub fn new(player_id: u8, team_id: u8, difficulty: BotDifficulty) -> Self {
         Self::from_genome(player_id, team_id, difficulty, &shipped_genome::<Self>())
+    }
+
+    pub fn attach_script(&mut self) {
+        self.mind.attach_script();
     }
 }
 
@@ -114,6 +118,10 @@ impl CompetitorBot for Competitor {
 
     fn display_name(&self) -> &'static str {
         "Gemini Helium High"
+    }
+
+    fn snapshot_state(&self) -> Result<serde_json::Value, String> {
+        serde_json::to_value(self).map_err(|e| format!("failed to serialize helium_high: {e}"))
     }
 
     fn player_id(&self) -> u8 {

@@ -28,11 +28,17 @@ export interface Drawing {
   points: Float32Array;
   color: number;
   age: number;
+  simTick?: number;
+}
+
+export interface TeamMarksSnapshot {
+  drawings: Array<{ points: number[]; color: number; age: number; simTick: number }>;
 }
 
 /** What team members show each other on the map: pings and freehand drawings. */
 export class TeamMarks {
   public readonly meshes: readonly THREE.Object3D[];
+  public currentSimTick = 0;
   /** Oldest first. */
   public readonly pings: Ping[] = [];
   public readonly drawings: Drawing[] = [];
@@ -80,11 +86,62 @@ export class TeamMarks {
     if (this.pings.length > MAX_PINGS) this.pings.shift();
   }
 
+  public addPingAtAge(
+    x: number,
+    z: number,
+    kind: PingKind,
+    ageSec: number,
+    color = PING_COLORS[kind]
+  ): void {
+    if (ageSec >= PING_SECONDS) return;
+    this.pings.push({ x, z, kind, color, age: Math.max(0, ageSec) });
+    if (this.pings.length > MAX_PINGS) this.pings.shift();
+  }
+
   /** `coords` has `x, z` of each point. */
   public addDrawing(coords: number[], color: number): void {
     if (coords.length < 4) return;
-    this.drawings.push({ points: new Float32Array(coords), color, age: 0 });
+    this.drawings.push({
+      points: new Float32Array(coords),
+      color,
+      age: 0,
+      simTick: this.currentSimTick,
+    });
     if (this.drawings.length > MAX_DRAWINGS) this.drawings.shift();
+  }
+
+  public rewindToTick(maxTick: number): void {
+    this.pings.length = 0;
+    this.rings.clear();
+    this.cores.clear();
+    for (let i = this.drawings.length - 1; i >= 0; i--) {
+      if ((this.drawings[i].simTick ?? 0) > maxTick) this.drawings.splice(i, 1);
+    }
+  }
+
+  public exportState(): TeamMarksSnapshot {
+    return {
+      drawings: this.drawings.map((d) => ({
+        points: Array.from(d.points),
+        color: d.color,
+        age: d.age,
+        simTick: d.simTick ?? 0,
+      })),
+    };
+  }
+
+  public restoreState(snap: TeamMarksSnapshot | undefined): void {
+    this.clear();
+    if (!snap) return;
+    for (const d of snap.drawings.slice(-MAX_DRAWINGS)) {
+      if (d.points.length < 4 || d.age >= DRAWING_SECONDS) continue;
+      this.drawings.push({
+        points: new Float32Array(d.points),
+        color: d.color,
+        age: Math.max(0, d.age),
+        simTick: d.simTick ?? 0,
+      });
+    }
   }
 
   public update(

@@ -44,7 +44,7 @@ pub fn assist(obs: &BotObservation<'_>, engineer: u32, building_id: u32) -> Play
 }
 
 /// Last admitted unit order: (kind tag, target x/z or entity id, tick).
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
 struct LastOrder {
     tag: u8,
     x: f32,
@@ -54,7 +54,7 @@ struct LastOrder {
 
 /// Command-churn filter: re-issuing an identical move/attack/fortify to units that are already
 /// executing it costs APM and does nothing.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct OrderDedupe {
     last: BTreeMap<u32, LastOrder>,
 }

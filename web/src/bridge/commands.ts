@@ -28,6 +28,10 @@ export class Commands {
 
   constructor(private readonly sim: SimBridge) {}
 
+  public resetRoundRobin(): void {
+    this.queueRoundRobin = 0;
+  }
+
   // --- Units ---
 
   public move(x: number, z: number, shiftQueue = false): void {

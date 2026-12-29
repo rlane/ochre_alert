@@ -7,7 +7,25 @@ use rts_sim::types::UnitKind;
 use crate::competitors::carbon_med::interface::{
     Directive, Lieutenant, LieutenantId, LieutenantReport, OrderFeedback,
 };
+use crate::competitors::carbon_med::lieutenants::LieutenantState;
 use crate::observe::BotObservation;
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct RosterEntrySnapshot {
+    pub id: LieutenantId,
+    pub lt: LieutenantState,
+    pub directive: Directive,
+    pub assigned_units: Vec<u32>,
+    pub feedback: OrderFeedback,
+    pub last_report: Option<LieutenantReport>,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct RosterSnapshot {
+    pub next_id: u32,
+    pub entries: Vec<RosterEntrySnapshot>,
+    pub owner_map: BTreeMap<u32, LieutenantId>,
+}
 
 /// Entry stored for each active spawned Lieutenant.
 pub struct RosterEntry {
@@ -197,6 +215,57 @@ impl LieutenantRoster {
     pub fn push_feedback(&mut self, id: LieutenantId, feedback: OrderFeedback) {
         if let Some(entry) = self.entries.get_mut(&id) {
             entry.feedback = feedback;
+        }
+    }
+
+    pub fn to_snapshot(&self) -> RosterSnapshot {
+        RosterSnapshot {
+            next_id: self.next_id,
+            entries: self
+                .entries
+                .values()
+                .map(|e| RosterEntrySnapshot {
+                    id: e.id,
+                    lt: e.lt.to_state(),
+                    directive: e.directive.clone(),
+                    assigned_units: e.assigned_units.clone(),
+                    feedback: e.feedback.clone(),
+                    last_report: e.last_report.clone(),
+                })
+                .collect(),
+            owner_map: self.owner_map.clone(),
+        }
+    }
+
+    pub fn from_snapshot(snap: RosterSnapshot) -> Self {
+        let entries = snap
+            .entries
+            .into_iter()
+            .map(|e| {
+                let lt = e.lt.into_boxed();
+                let role = lt.role_name();
+                let mut last_report = e.last_report;
+                if let Some(ref mut r) = last_report {
+                    r.role = role;
+                }
+                (
+                    e.id,
+                    RosterEntry {
+                        id: e.id,
+                        role,
+                        lt,
+                        directive: e.directive,
+                        assigned_units: e.assigned_units,
+                        feedback: e.feedback,
+                        last_report,
+                    },
+                )
+            })
+            .collect();
+        Self {
+            next_id: snap.next_id,
+            entries,
+            owner_map: snap.owner_map,
         }
     }
 

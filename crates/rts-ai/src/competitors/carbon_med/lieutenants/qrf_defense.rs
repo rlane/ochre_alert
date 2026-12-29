@@ -14,7 +14,7 @@ use crate::competitors::carbon_med::lieutenants::{
 };
 use crate::geo::clamp_map;
 
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct QrfDefenseLieutenant;
 
 impl QrfDefenseLieutenant {
@@ -24,6 +24,9 @@ impl QrfDefenseLieutenant {
 impl Lieutenant for QrfDefenseLieutenant {
     fn role_name(&self) -> &'static str { "qrf_defense" }
     fn preferred_unit_kinds(&self) -> &'static [UnitKind] { &[UnitKind::Infantry, UnitKind::Tank] }
+    fn to_state(&self) -> crate::competitors::carbon_med::lieutenants::LieutenantState {
+        crate::competitors::carbon_med::lieutenants::LieutenantState::QrfDefense(self.clone())
+    }
 
     fn step(&mut self, ctx: &LieutenantContext<'_>) -> LieutenantOutput {
         let (obs, intel, pid) = (ctx.obs, ctx.intel, ctx.player_id);

@@ -23,8 +23,8 @@ use crate::sim::{FlattenedCrops, LastSeenCivState, World};
 use crate::soa::{BuildingStore, ProjectileStore, ScrapStore, UnitStore};
 use crate::terrain::{MapMetadata, TerrainGrid};
 use crate::types::{
-    ActiveMapPing, MatchStatus, MechanicsCounters, Noise, PendingArtilleryStrike, PlayerState,
-    SmokeCloud,
+    ActiveMapPing, MapPingFxEvent, MatchStatus, MechanicsCounters, Noise, PendingArtilleryStrike,
+    PlayerState, SmokeCloud,
 };
 use crate::vars::{defaults, GameVars};
 
@@ -78,12 +78,110 @@ pub struct WorldCheckpoint {
     /// Where each team's units are dug in, as far as the flow fields know.
     #[serde(default)]
     pub dug_in: Vec<[DugIn; 2]>,
+    /// Per-player tactical under-attack alert & map-ping throttle timestamps.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub last_bldg_alert_tick: Vec<u32>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub last_unit_alert_tick: Vec<u32>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub last_map_ping_tick: Vec<Option<u32>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pending_map_ping_fx: Vec<MapPingFxEvent>,
+}
+
+/// Wraps serialized JSON bytes in the binary envelope using fast compression
+/// (`zstd` level 1 on native, `deflate` level 1 on `wasm32`).
+pub fn compress_envelope_fast(
+    magic: &[u8; 4],
+    version: u16,
+    raw: &[u8],
+) -> Result<Vec<u8>, String> {
+    compress_envelope_with_level(magic, version, raw, true)
+}
+
+/// Decompresses a binary envelope produced by `compress_envelope_*` (supports `raw`, `deflate`, `zstd`).
+pub fn decompress_envelope(
+    bytes: &[u8],
+    expected_magic: &[u8; 4],
+    expected_version: u16,
+) -> Result<Vec<u8>, String> {
+    if bytes.len() < 12 {
+        return Err(format!(
+            "envelope too short ({} bytes, expected >= 12)",
+            bytes.len()
+        ));
+    }
+    if &bytes[0..4] != expected_magic {
+        return Err(format!(
+            "invalid magic header (expected '{}')",
+            String::from_utf8_lossy(expected_magic)
+        ));
+    }
+    let version = u16::from_le_bytes([bytes[4], bytes[5]]);
+    if version != expected_version {
+        return Err(format!(
+            "unsupported envelope version {version} (expected {expected_version})"
+        ));
+    }
+    let codec = u16::from_le_bytes([bytes[6], bytes[7]]);
+    let uncompressed_len =
+        u32::from_le_bytes([bytes[8], bytes[9], bytes[10], bytes[11]]) as usize;
+    // Sanity cap at 256 MiB uncompressed JSON
+    if uncompressed_len > 256 * 1024 * 1024 {
+        return Err(format!(
+            "envelope uncompressed_len {uncompressed_len} exceeds safety limit"
+        ));
+    }
+    let payload = &bytes[12..];
+
+    match codec {
+        CODEC_RAW => Ok(payload.to_vec()),
+        CODEC_DEFLATE => miniz_oxide::inflate::decompress_to_vec(payload)
+            .map_err(|e| format!("deflate decompress failed: {e:?}")),
+        CODEC_ZSTD => decode_zstd(payload, uncompressed_len),
+        other => Err(format!("unknown envelope compression codec {other}")),
+    }
+}
+
+fn compress_envelope_with_level(
+    magic: &[u8; 4],
+    version: u16,
+    raw: &[u8],
+    fast: bool,
+) -> Result<Vec<u8>, String> {
+    let uncompressed_len =
+        u32::try_from(raw.len()).map_err(|_| "envelope exceeds 4 GiB limit".to_string())?;
+
+    #[cfg(not(target_arch = "wasm32"))]
+    let (codec, payload) = {
+        let level = if fast { 1 } else { 3 };
+        let compressed =
+            zstd::bulk::compress(raw, level).map_err(|e| format!("zstd compress failed: {e}"))?;
+        (CODEC_ZSTD, compressed)
+    };
+
+    #[cfg(target_arch = "wasm32")]
+    let (codec, payload) = {
+        let level = if fast { 1 } else { 6 };
+        let compressed = miniz_oxide::deflate::compress_to_vec(raw, level);
+        (CODEC_DEFLATE, compressed)
+    };
+
+    let mut out = Vec::with_capacity(12 + payload.len());
+    out.extend_from_slice(magic);
+    out.extend_from_slice(&version.to_le_bytes());
+    out.extend_from_slice(&codec.to_le_bytes());
+    out.extend_from_slice(&uncompressed_len.to_le_bytes());
+    out.extend_from_slice(&payload);
+    Ok(out)
 }
 
 impl World {
-    /// Serializes the full authoritative [`World`] into versioned compressed `.oastate` bytes.
-    pub fn to_checkpoint_bytes(&self) -> Result<Vec<u8>, String> {
-        let cp = WorldCheckpoint {
+    /// Captures the full authoritative [`World`] into a serializable [`WorldCheckpoint`].
+    pub fn to_checkpoint_struct(&self) -> WorldCheckpoint {
+        let (last_bldg_alert_tick, last_unit_alert_tick, last_map_ping_tick) =
+            self.alert_throttle_snapshot();
+        WorldCheckpoint {
             vars: (&self.vars != defaults()).then(|| self.vars.clone()),
             cheats_allowed: self.cheats_allowed,
             tick: self.tick,
@@ -112,33 +210,19 @@ impl World {
             map_pings: self.map_pings.clone(),
             noises: self.noises.clone(),
             dug_in: self.flow_fields.dug_in(),
-        };
+            last_bldg_alert_tick,
+            last_unit_alert_tick,
+            last_map_ping_tick,
+            pending_map_ping_fx: self.pending_map_ping_fx.clone(),
+        }
+    }
 
+    /// Serializes the full authoritative [`World`] into versioned compressed `.oastate` bytes.
+    pub fn to_checkpoint_bytes(&self) -> Result<Vec<u8>, String> {
+        let cp = self.to_checkpoint_struct();
         let raw = serde_json::to_vec(&cp)
             .map_err(|e| format!("failed to serialize WorldCheckpoint JSON: {e}"))?;
-        let uncompressed_len =
-            u32::try_from(raw.len()).map_err(|_| "checkpoint exceeds 4 GiB limit".to_string())?;
-
-        #[cfg(not(target_arch = "wasm32"))]
-        let (codec, payload) = {
-            let compressed =
-                zstd::bulk::compress(&raw, 3).map_err(|e| format!("zstd compress failed: {e}"))?;
-            (CODEC_ZSTD, compressed)
-        };
-
-        #[cfg(target_arch = "wasm32")]
-        let (codec, payload) = {
-            let compressed = miniz_oxide::deflate::compress_to_vec(&raw, 6);
-            (CODEC_DEFLATE, compressed)
-        };
-
-        let mut out = Vec::with_capacity(12 + payload.len());
-        out.extend_from_slice(CHECKPOINT_MAGIC);
-        out.extend_from_slice(&CHECKPOINT_VERSION.to_le_bytes());
-        out.extend_from_slice(&codec.to_le_bytes());
-        out.extend_from_slice(&uncompressed_len.to_le_bytes());
-        out.extend_from_slice(&payload);
-        Ok(out)
+        compress_envelope_with_level(CHECKPOINT_MAGIC, CHECKPOINT_VERSION, &raw, false)
     }
 
     /// A hash of everything in the match that matters, to tell whether two simulations of it agree.
@@ -190,48 +274,9 @@ impl World {
 
     /// Restores a live forkable [`World`] from `.oastate` bytes (supports `zstd`, `deflate`, `raw`).
     pub fn from_checkpoint_bytes(bytes: &[u8]) -> Result<Self, String> {
-        if bytes.len() < 12 {
-            return Err(format!(
-                "checkpoint too short ({} bytes, expected >= 12)",
-                bytes.len()
-            ));
-        }
-        if &bytes[0..4] != CHECKPOINT_MAGIC {
-            return Err("invalid .oastate magic header (expected 'OAST')".to_string());
-        }
-        let version = u16::from_le_bytes([bytes[4], bytes[5]]);
-        if version != CHECKPOINT_VERSION {
-            return Err(format!(
-                "unsupported checkpoint version {version} (expected {CHECKPOINT_VERSION})"
-            ));
-        }
-        let codec = u16::from_le_bytes([bytes[6], bytes[7]]);
-        let uncompressed_len =
-            u32::from_le_bytes([bytes[8], bytes[9], bytes[10], bytes[11]]) as usize;
-        // Sanity cap at 256 MiB uncompressed JSON
-        if uncompressed_len > 256 * 1024 * 1024 {
-            return Err(format!(
-                "checkpoint uncompressed_len {uncompressed_len} exceeds safety limit"
-            ));
-        }
-        let payload = &bytes[12..];
-
-        let raw: Vec<u8> = match codec {
-            CODEC_RAW => payload.to_vec(),
-            CODEC_DEFLATE => miniz_oxide::inflate::decompress_to_vec(payload)
-                .map_err(|e| format!("deflate decompress failed: {e:?}"))?,
-            CODEC_ZSTD => decode_zstd(payload, uncompressed_len)?,
-            other => return Err(format!("unknown checkpoint compression codec {other}")),
-        };
-
-        let mut cp: WorldCheckpoint = serde_json::from_slice(&raw)
+        let raw = decompress_envelope(bytes, CHECKPOINT_MAGIC, CHECKPOINT_VERSION)?;
+        let cp: WorldCheckpoint = serde_json::from_slice(&raw)
             .map_err(|e| format!("failed to deserialize WorldCheckpoint JSON: {e}"))?;
-
-        cp.units.rebuild_index();
-        cp.buildings.rebuild_index();
-        cp.scrap.rebuild_index();
-        cp.projectiles.fill_missing_columns();
-
         Ok(World::from_checkpoint_struct(cp))
     }
 }
@@ -252,4 +297,41 @@ fn decode_zstd(payload: &[u8], _uncompressed_len: usize) -> Result<Vec<u8>, Stri
         .read_to_end(&mut out)
         .map_err(|e| format!("ruzstd decompress failed: {e}"))?;
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn wrap(magic: &[u8; 4], version: u16, codec: u16, uncompressed_len: usize, payload: &[u8]) -> Vec<u8> {
+        let mut out = Vec::with_capacity(12 + payload.len());
+        out.extend_from_slice(magic);
+        out.extend_from_slice(&version.to_le_bytes());
+        out.extend_from_slice(&codec.to_le_bytes());
+        out.extend_from_slice(&(uncompressed_len as u32).to_le_bytes());
+        out.extend_from_slice(payload);
+        out
+    }
+
+    #[test]
+    fn cross_codec_raw_deflate_zstd_roundtrip() {
+        let raw = br#"{"hello":"ochre-alert","n":42}"#;
+        let magic = b"OASV";
+        let version = 1u16;
+
+        let env_raw = wrap(magic, version, CODEC_RAW, raw.len(), raw);
+        let deflated = miniz_oxide::deflate::compress_to_vec(raw, 1);
+        let env_deflate = wrap(magic, version, CODEC_DEFLATE, raw.len(), &deflated);
+        let env_fast = compress_envelope_fast(magic, version, raw).expect("compress fast");
+
+        assert_eq!(decompress_envelope(&env_raw, magic, version).unwrap(), raw);
+        assert_eq!(decompress_envelope(&env_deflate, magic, version).unwrap(), raw);
+        assert_eq!(decompress_envelope(&env_fast, magic, version).unwrap(), raw);
+        assert!(decompress_envelope(&env_raw, b"OAST", version).is_err());
+        assert!(decompress_envelope(&env_raw, magic, version + 1).is_err());
+        let oversized = wrap(magic, version, CODEC_RAW, 300 * 1024 * 1024, raw);
+        assert!(decompress_envelope(&oversized, magic, version).is_err());
+        let bad_codec = wrap(magic, version, 99, raw.len(), raw);
+        assert!(decompress_envelope(&bad_codec, magic, version).is_err());
+    }
 }

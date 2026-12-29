@@ -861,6 +861,9 @@ pub struct ProductionQueue {
     pub progress_sec: f32,
     pub rally_x: f32,
     pub rally_z: f32,
+    /// True once a player has explicitly assigned a rally point via `SetRally`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub has_custom_rally: bool,
 }
 
 /// Individual order stored in a unit's shift-queue.

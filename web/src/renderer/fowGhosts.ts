@@ -45,6 +45,13 @@ export function computeGhostOpacity(ageSec: number): number {
  *   4. `simTimeSec - lastSeenSimTimeSec >= 60.0` seconds
  *   5. Match reset / map reload (`simTimeSec < lastSeenSimTimeSec`) or team/mode switch
  */
+export interface FowGhostTrackerSnapshot {
+  lastSimTimeSec: number;
+  lastLocalTeam: number;
+  liveVisibleEnemies: FowGhostRecord[];
+  ghosts: FowGhostRecord[];
+}
+
 export class FowGhostTracker {
   private readonly liveVisibleEnemies = new Map<number, FowGhostRecord>();
   private readonly ghosts = new Map<number, FowGhostRecord>();
@@ -93,6 +100,24 @@ export class FowGhostTracker {
 
   public getGhosts(): ReadonlyMap<number, FowGhostRecord> {
     return this.ghosts;
+  }
+
+  public exportState(): FowGhostTrackerSnapshot {
+    return {
+      lastSimTimeSec: this.lastSimTimeSec,
+      lastLocalTeam: this.lastLocalTeam,
+      liveVisibleEnemies: Array.from(this.liveVisibleEnemies.values(), (r) => ({ ...r })),
+      ghosts: Array.from(this.ghosts.values(), (r) => ({ ...r })),
+    };
+  }
+
+  public restoreState(snap: FowGhostTrackerSnapshot | undefined): void {
+    this.clear();
+    if (!snap) return;
+    this.lastSimTimeSec = snap.lastSimTimeSec;
+    this.lastLocalTeam = snap.lastLocalTeam;
+    for (const r of snap.liveVisibleEnemies) this.liveVisibleEnemies.set(r.unitId, { ...r });
+    for (const r of snap.ghosts) this.ghosts.set(r.unitId, { ...r });
   }
 
   /**

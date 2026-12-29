@@ -50,7 +50,7 @@ fn serialize_spoken<S: serde::Serializer>(thought: &Thought, s: S) -> Result<S::
 }
 
 /// Enforces the limits on the thoughts of one bot.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ThoughtFilter {
     last: Option<(u32, String)>,
 }

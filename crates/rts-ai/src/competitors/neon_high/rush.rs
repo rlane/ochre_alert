@@ -20,7 +20,7 @@ const NEXT_WAVE: usize = 6;
 /// With this many Tanks, Infantry go back to screening them.
 const TANKS_TAKE_OVER: usize = 4;
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct Rush {
     /// Those who wait in front of our base.
     pub gathering: BTreeSet<u32>,

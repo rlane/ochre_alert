@@ -7,7 +7,7 @@ use crate::observe::{BotObservation, ObservedUnit};
 use super::intel::strength;
 use super::orders::dist;
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub(super) struct Job {
     pub(super) kind: BuildingKind,
     pub(super) x: f32,
@@ -15,6 +15,7 @@ pub(super) struct Job {
     pub(super) builder: u32,
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct Economy {
     pub(super) job: Option<Job>,
     pub(super) failed_sites: Vec<(f32, f32)>,

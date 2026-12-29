@@ -37,3 +37,16 @@ test('does not repeat a line that another bot just said', () => {
   queue.offer(thought('a'), 61000);
   expect(queue.next(61000)?.text).toBe('a');
 });
+
+test('exports, restores, and truncates queued thoughts by tick', () => {
+  const queue = new ThoughtQueue();
+  queue.offer({ ...thought('early'), tick: 100 }, 0);
+  queue.offer({ ...thought('late'), tick: 800 }, 0);
+  queue.truncateAfterTick(500);
+  const saved = queue.exportState();
+  expect(saved.waiting.map((t) => t.text)).toEqual(['early']);
+  const restored = new ThoughtQueue();
+  restored.restoreState(saved, 1000);
+  expect(restored.next(1000)?.text).toBe('early');
+  expect(restored.next(6000)).toBeNull();
+});

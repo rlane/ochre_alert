@@ -17,7 +17,7 @@ const CLOSE_IN: f32 = 22.0;
 const CHARGE_EDGE: f32 = 1.2;
 
 /// An enemy cannon that was heard but not seen.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub struct Gun {
     pub at: (f32, f32),
     pub tick: u32,

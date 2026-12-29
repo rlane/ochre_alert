@@ -31,7 +31,7 @@ const OUTMATCHED: f32 = 1.4;
 const CONTEST_UNTIL: u32 = 7200;
 
 /// An in-flight `BuildOrder` (the site is not reserved until the Engineer arrives).
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub struct PendingBuild {
     pub engineer_id: u32,
     pub kind: BuildingKind,
@@ -41,7 +41,7 @@ pub struct PendingBuild {
 }
 
 /// Last-known sighting of an enemy unit (strictly from `obs.enemy_units`).
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub struct SeenEnemy {
     pub kind: UnitKind,
     pub x: f32,
@@ -51,7 +51,7 @@ pub struct SeenEnemy {
     pub fortified: bool,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct TacticalMemory {
     /// Tunable constants (see `genes.rs`).
     pub params: super::genes::Params,

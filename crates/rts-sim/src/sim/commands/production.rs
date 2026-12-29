@@ -99,6 +99,7 @@ impl World {
             if self.buildings.owner[bi] == player_id {
                 self.buildings.queue[bi].rally_x = x.clamp(2.5, self.terrain.width as f32 - 2.5);
                 self.buildings.queue[bi].rally_z = z.clamp(2.5, self.terrain.height as f32 - 2.5);
+                self.buildings.queue[bi].has_custom_rally = true;
             }
         }
     }

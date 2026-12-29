@@ -8,7 +8,7 @@ use crate::observe::{BotObservation, ObservedUnit};
 
 use super::orders::dist;
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub struct Sighting {
     pub x: f32,
     pub z: f32,
@@ -17,13 +17,13 @@ pub struct Sighting {
     pub tick: u32,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub struct Site {
     pub x: f32,
     pub z: f32,
 }
 
-#[derive(Default)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct Intel {
     home: Option<(f32, f32)>,
     pub seen: BTreeMap<u32, Sighting>,

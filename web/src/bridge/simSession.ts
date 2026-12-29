@@ -21,6 +21,9 @@ export interface SimRequests {
   load_checkpoint: { args: { bytes: Uint8Array }; result: void };
   load_bug_report: { args: { json: string }; result: void };
   save_checkpoint: { args: Record<string, never>; result: Uint8Array };
+  save_game: { args: { uiStateJson: string }; result: Uint8Array };
+  load_game: { args: { bytes: Uint8Array }; result: string };
+  rewind_ticks: { args: { ticksBack: number; pauseAfter: boolean }; result: string };
   /** The skirmish so far, for the server. Empty if there is none worth sending. */
   export_recording: { args: Record<string, never>; result: Uint8Array };
   export_bug_report: {
@@ -77,6 +80,8 @@ export interface SimUpdate {
   playerIncomes: number[];
   /** What the bots thought since the last update. */
   botThoughts: BotThought[];
+  isSkirmish: boolean;
+  canRewind: boolean;
   /** Set when the match or map was replaced. */
   world?: {
     mapFeaturesJson: string;
@@ -103,6 +108,22 @@ const HANDLERS: Handlers = {
   load_checkpoint: ({ sim }, { bytes }) => sim.load_checkpoint(bytes),
   load_bug_report: ({ sim }, { json }) => sim.load_bug_report_state(json),
   save_checkpoint: ({ sim }) => sim.save_checkpoint(),
+  save_game: ({ sim }, { uiStateJson }) => sim.save_game(uiStateJson),
+  load_game: (session, { bytes }) => {
+    const raw = session.sim.load_game(bytes);
+    try {
+      const parsed = JSON.parse(raw) as { simUiSync?: { paused?: boolean } };
+      session.paused = Boolean(parsed.simUiSync?.paused);
+    } catch {
+      session.paused = false;
+    }
+    return raw;
+  },
+  rewind_ticks: (session, { ticksBack, pauseAfter }) => {
+    const raw = session.sim.rewind_ticks(ticksBack, pauseAfter);
+    session.paused = pauseAfter;
+    return raw;
+  },
   export_recording: ({ sim }) => sim.export_recording(),
   export_bug_report: ({ sim }, { clientMetaJson, description, screenshotPngB64 }) =>
     sim.export_bug_report_with_details_json(description, screenshotPngB64, clientMetaJson),
@@ -145,6 +166,8 @@ const REPLACES_WORLD: ReadonlySet<SimRequestKind> = new Set<SimRequestKind>([
   'load_scenario',
   'load_checkpoint',
   'load_bug_report',
+  'load_game',
+  'rewind_ticks',
   'init_multiplayer_terrain',
 ]);
 
@@ -212,6 +235,8 @@ export class SimSession {
       ptrs: readBufferPointers(this.sim, buffer),
       playerIncomes: Array.from({ length: 32 }, (_, p) => this.sim.player_income_per_sec(p)),
       botThoughts: thoughtsJson ? (JSON.parse(thoughtsJson) as BotThought[]) : [],
+      isSkirmish: this.sim.is_skirmish(),
+      canRewind: this.sim.can_rewind(),
       world,
     };
   }

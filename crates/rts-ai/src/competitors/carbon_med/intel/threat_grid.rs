@@ -6,7 +6,7 @@ use rts_sim::vars::DefaultStats;
 use crate::competitors::carbon_med::intel::enemy_tracker::EnemyTracker;
 use crate::observe::BotObservation;
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
 struct ThreatSource {
     x: f32,
     z: f32,
@@ -15,7 +15,7 @@ struct ThreatSource {
 }
 
 /// Exact + coarse spatial threat evaluator built from live enemy sightings & gunfire noises.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct ThreatGrid {
     air_threats: Vec<ThreatSource>,
     tank_threats: Vec<ThreatSource>,

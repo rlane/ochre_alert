@@ -10,7 +10,7 @@ use crate::thoughts::Thought;
 use super::plans::Playbook;
 use super::state::{Memory, StrategyMode};
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Mind {
     stream: ThoughtStream,
     field: FieldWatch,
@@ -40,6 +40,10 @@ impl Mind {
             ally_pushing: false,
             rush_defending: false,
         }
+    }
+
+    pub fn attach_script(&mut self) {
+        self.stream.attach_script(LINES);
     }
 
     pub fn reflect(&mut self, obs: &BotObservation<'_>, mem: &Memory, issued: &[PlayerCommand]) {

@@ -32,6 +32,7 @@ export interface HudCallbacks {
   onSpectatorViewChange: (teamView: number | 'omniscient') => void;
   onExitReplay: () => void;
   onRematch: () => void;
+  onRewind?: () => void;
   onToggleMute: () => boolean;
   onLeaveReconnectingMatch?: () => void;
 }
@@ -95,6 +96,8 @@ export class HudOverlay {
   private readonly victoryOverlay: HTMLElement;
   private readonly victoryTitle: HTMLElement;
   private readonly victorySub: HTMLElement;
+  private readonly victoryRewindBtn: HTMLButtonElement;
+  private readonly rewindBtn: HTMLButtonElement;
   private readonly helpModal: HTMLElement;
   private readonly muteBtn: HTMLButtonElement;
   private readonly drawBtn: HTMLButtonElement;
@@ -226,6 +229,7 @@ export class HudOverlay {
           <div id="victory-title" class="victory-title">VICTORY</div>
           <div id="victory-sub" class="victory-sub">All enemy production structures neutralized.</div>
           <div style="display:flex;gap:10px;justify-content:center;margin-top:16px;">
+            <button class="cmd-btn hidden" id="btn-victory-rewind" title="Rewind 30 seconds">Rewind 30s</button>
             <button class="cmd-btn cmd-primary" id="btn-rematch">Play Again</button>
             <button class="cmd-btn" id="btn-victory-lobby">Open Lobby</button>
           </div>
@@ -256,6 +260,7 @@ export class HudOverlay {
         </div>
 
         <div class="hud-corner-tools">
+          <button class="hud-help-btn hud-rewind-btn hidden" id="btn-rewind" title="Rewind 30 seconds" aria-label="Rewind 30 seconds"><svg class="hud-ico" viewBox="0 0 16 16"><path d="M2.5 4.5v3.5h3.5"/><path d="M3.2 8a5 5 0 1 0 1.4-3.5L2.5 8"/><path d="M8 5.2v3l2 1.2"/></svg><span>-30s</span></button>
           <button class="hud-help-btn hud-lobby-btn" id="btn-lobby" title="Open Lobby &amp; Match Menu"><svg class="hud-ico" viewBox="0 0 16 16"><path d="M2 4h12M2 8h12M2 12h12"/></svg>Lobby</button>
           <button class="hud-help-btn" id="btn-thoughts"><svg class="hud-ico" viewBox="0 0 16 16"><path d="M2.5 3h11v7.5H8L4.8 13.5v-3H2.5z"/><path d="M5.2 6.8h.1M8 6.8h.1M10.8 6.8h.1"/></svg></button>
           <button class="hud-help-btn" id="btn-mute" title="Toggle Audio Mute" aria-label="Toggle Audio Mute"><svg class="hud-ico" viewBox="0 0 16 16"><polygon points="2.5,6 5.8,6 9.5,3 9.5,13 5.8,10 2.5,10"/><path d="M11.8 5.2a3.8 3.8 0 0 1 0 5.6"/><path d="M13.6 3.5a6.2 6.2 0 0 1 0 9"/></svg></button>
@@ -287,6 +292,8 @@ export class HudOverlay {
     this.victoryOverlay = root.querySelector('#victory-overlay')!;
     this.victoryTitle = root.querySelector('#victory-title')!;
     this.victorySub = root.querySelector('#victory-sub')!;
+    this.victoryRewindBtn = root.querySelector('#btn-victory-rewind') as HTMLButtonElement;
+    this.rewindBtn = root.querySelector('#btn-rewind') as HTMLButtonElement;
     this.helpModal = root.querySelector('#help-modal')!;
     this.muteBtn = root.querySelector('#btn-mute') as HTMLButtonElement;
     this.drawBtn = root.querySelector('#btn-draw') as HTMLButtonElement;
@@ -307,6 +314,11 @@ export class HudOverlay {
 
   private bindStaticButtons(root: HTMLElement): void {
     root.querySelector('#btn-lobby')!.addEventListener('click', () => this.callbacks.onOpenLobby());
+    this.rewindBtn.addEventListener('click', () => this.callbacks.onRewind?.());
+    this.victoryRewindBtn.addEventListener('click', () => {
+      this.victoryOverlay.classList.add('hidden');
+      this.callbacks.onRewind?.();
+    });
     this.muteBtn.addEventListener('click', () => {
       const muted = this.callbacks.onToggleMute();
       this.setMuteVisual(muted);
@@ -402,6 +414,10 @@ export class HudOverlay {
     return this.displayedFps;
   }
 
+  public forceRefresh(): void {
+    this.lastHudUpdate = 0;
+  }
+
   public showToast(message: string, level: ToastLevel = 'info'): void {
     this.toastBanner.textContent = message;
     this.toastBanner.className = `toast-banner toast-${level}`;
@@ -444,7 +460,13 @@ export class HudOverlay {
       }
     }
 
-    // Always sync pause badge & Victory/Defeat overlay immediately (even on 10 FPS paused frame cadence)
+    // Always sync pause badge, rewind availability & Victory/Defeat overlay immediately
+    const showRewind = this.sim.isSkirmish && this.sim.hasLocalSim && this.sim.isPlaying;
+    this.rewindBtn.classList.toggle('hidden', !showRewind);
+    this.rewindBtn.disabled = !this.sim.canRewind;
+    this.victoryRewindBtn.classList.toggle('hidden', !showRewind || !this.sim.canRewind);
+    this.victoryRewindBtn.disabled = !this.sim.canRewind;
+
     const winnerTeam = this.sim.telemetry.winnerTeam;
     const showPaused =
       this.sim.isPaused &&

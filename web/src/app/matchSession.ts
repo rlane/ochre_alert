@@ -6,6 +6,20 @@ import type { NetClientCallbacks } from '../net/netClient';
 import { showLoadFailure } from '../ui/loadFailure';
 import { MatchLoadingCover } from '../ui/matchLoading';
 import type { Game } from './game';
+import {
+  ClientRewindHistory,
+  SAVED_UI_STATE_VERSION,
+  type SavedUiState,
+} from './savedUiState';
+
+const SIM_TICK_HZ = 20;
+
+function formatMatchClock(tick: number): string {
+  const totalSec = Math.max(0, Math.floor(tick / SIM_TICK_HZ));
+  const mins = Math.floor(totalSec / 60);
+  const secs = totalSec % 60;
+  return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+}
 
 type MatchStart = Parameters<NonNullable<NetClientCallbacks['onMatchStart']>>[0];
 
@@ -57,6 +71,8 @@ export class MatchSession {
   /** Changes at every start of a match on a server, so that a slow one can tell it is outdated. */
   private serverMatchVersion = 0;
   private pausedForGameOver = false;
+  private restoring = false;
+  private readonly clientRewindHistory = new ClientRewindHistory();
   private readonly loadingCover: MatchLoadingCover;
 
   constructor(private readonly game: Game) {
@@ -96,6 +112,7 @@ export class MatchSession {
     lobby.setAiCatalog(sim.getAiCatalog());
     sceneRenderer.rebuildTerrain();
     this.lookAtHomeBase();
+    this.seedClientRewindAnchor();
   }
 
   /** Runs `load`, which leaves the new match paused, and resumes it when the player can see it. */
@@ -185,6 +202,169 @@ export class MatchSession {
   /** Restores the match, the player and the camera. Doesn't pause or resume. */
   public loadBugReport(json: string): Promise<boolean> {
     return this.loadingCover.during(() => this.showBugReport(json));
+  }
+
+  public exportUiState(): SavedUiState {
+    const { sceneRenderer, input, sim, hud } = this.game;
+    const cam = sceneRenderer.isoCamera;
+    return {
+      version: SAVED_UI_STATE_VERSION,
+      camera: {
+        targetX: cam.targetX,
+        targetZ: cam.targetZ,
+        frustumHalfH: cam.frustumHalfH,
+      },
+      controlGroups: input.exportControlGroups(),
+      lastAlertPos: input.getLastAlertPos(),
+      formationMemory: sim.commands.formationMemory.exportState(),
+      botThoughts: hud.botThoughts.exportState(),
+      visuals: sceneRenderer.exportVisualState(),
+    };
+  }
+
+  public async saveGame(): Promise<Uint8Array | null> {
+    const { sim } = this.game;
+    if (!sim.hasLocalSim) return null;
+    return sim.saveGame(JSON.stringify(this.exportUiState()));
+  }
+
+  public async loadGame(bytes: Uint8Array): Promise<boolean> {
+    if (this.restoring) return false;
+    this.restoring = true;
+    try {
+      const { sim, input, sceneRenderer, hud, sfx, frames, replay } = this.game;
+      await this.game.skirmishReplays.share();
+      if (!sim.hasLocalSim) {
+        await sim.init(1337, 0, 2, 2);
+      }
+      sfx.stopWorldVoices();
+      input.resetTransientState();
+      const loaded = await sim.loadGame(bytes);
+      if (!loaded) return false;
+
+      let ui: Partial<SavedUiState> | null = null;
+      if (loaded.uiStateJson) {
+        try {
+          ui = JSON.parse(loaded.uiStateJson) as Partial<SavedUiState>;
+        } catch {
+          ui = null;
+        }
+      }
+
+      this.isBenchmark = false;
+      this.pausedForGameOver = false;
+      sceneRenderer.rebuildTerrain();
+      if (
+        ui?.camera &&
+        typeof ui.camera.frustumHalfH === 'number' &&
+        typeof ui.camera.targetX === 'number' &&
+        typeof ui.camera.targetZ === 'number'
+      ) {
+        sceneRenderer.isoCamera.setZoomImmediate(
+          ui.camera.frustumHalfH,
+          ui.camera.targetX,
+          ui.camera.targetZ
+        );
+      } else {
+        input.jumpToHomeBase(true);
+      }
+
+      input.restoreControlGroups(ui?.controlGroups);
+      input.setLastAlertPos(ui?.lastAlertPos);
+      sim.commands.formationMemory.restoreState(ui?.formationMemory);
+      hud.botThoughts.restoreState(ui?.botThoughts);
+      replay.truncateAfterTick(loaded.simUiSync.tick);
+      sceneRenderer.syncAfterRestore(loaded.simUiSync, ui?.visuals, {
+        isRewind: false,
+        targetTick: loaded.simUiSync.tick,
+      });
+      this.seedClientRewindAnchor();
+      sfx.setPaused(loaded.simUiSync.paused);
+      frames.syncAfterRestore();
+      hud.forceRefresh();
+      return true;
+    } finally {
+      this.restoring = false;
+    }
+  }
+
+  public async rewindTicks(ticksBack = 600): Promise<boolean> {
+    if (this.restoring) return false;
+    const { sim, input, sceneRenderer, hud, sfx, frames, replay } = this.game;
+    if (!sim.isSkirmish || !sim.hasLocalSim || !sim.isPlaying) return false;
+    this.restoring = true;
+    try {
+      const beforeTick = sim.getTick();
+      sfx.stopWorldVoices();
+      input.resetTransientState();
+      const sync = await sim.rewindTicks(ticksBack, true);
+      if (!sync) return false;
+
+      const targetTick = sync.tick;
+      const clientSnap = this.clientRewindHistory.bestAtOrBefore(targetTick);
+      if (clientSnap) {
+        input.restoreControlGroups(clientSnap.controlGroups);
+        input.setLastAlertPos(clientSnap.lastAlertPos);
+        sim.commands.formationMemory.restoreState(clientSnap.formationMemory);
+        hud.botThoughts.restoreState(clientSnap.botThoughts);
+      } else {
+        input.clearControlGroups();
+        sim.commands.formationMemory.clear();
+        hud.botThoughts.truncateAfterTick(targetTick);
+      }
+      this.clientRewindHistory.truncateAfter(targetTick);
+      replay.truncateAfterTick(targetTick);
+      this.pausedForGameOver = false;
+
+      sceneRenderer.syncAfterRestore(sync, undefined, { isRewind: true, targetTick });
+      sfx.setPaused(true);
+      sfx.playUi('rewind');
+
+      const clock = formatMatchClock(targetTick);
+      const jumpedSec = Math.round(Math.max(0, beforeTick - targetTick) / SIM_TICK_HZ);
+      const label =
+        targetTick === 0
+          ? `Rewound to start → ${clock} (Paused · press P to resume)`
+          : `Rewound ${jumpedSec}s → ${clock} (Paused · press P to resume)`;
+      hud.showToast(label, 'info');
+      frames.syncAfterRestore();
+      hud.forceRefresh();
+      return true;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      hud.showToast(`Rewind failed: ${msg}`, 'warn');
+      return false;
+    } finally {
+      this.restoring = false;
+    }
+  }
+
+  public recordClientRewindPoint(): void {
+    const { sim } = this.game;
+    if (!sim.isSkirmish || !sim.hasLocalSim || sim.isPaused) return;
+    const tick = sim.getTick();
+    if (!this.clientRewindHistory.shouldCapture(tick)) return;
+    this.clientRewindHistory.push(this.captureClientRewindEntry(tick));
+  }
+
+  private captureClientRewindEntry(tick: number) {
+    const { input, sim, hud } = this.game;
+    return {
+      tick,
+      controlGroups: input.exportControlGroups(),
+      lastAlertPos: input.getLastAlertPos(),
+      formationMemory: sim.commands.formationMemory.exportState(),
+      botThoughts: hud.botThoughts.exportState(),
+    };
+  }
+
+  private seedClientRewindAnchor(): void {
+    const { sim } = this.game;
+    if (sim.isSkirmish && sim.hasLocalSim) {
+      this.clientRewindHistory.seedAnchor(this.captureClientRewindEntry(sim.getTick()));
+    } else {
+      this.clientRewindHistory.clear();
+    }
   }
 
   private async showBugReport(json: string): Promise<boolean> {
@@ -405,8 +585,10 @@ export class MatchSession {
 
   private resetMatchState(): void {
     this.isBenchmark = false;
+    this.game.replay.playing = false;
     this.game.sim.telemetry.winnerTeam = null;
     this.pausedForGameOver = false;
+    this.clientRewindHistory.clear();
     this.game.input.clearControlGroups();
     this.game.hud.botThoughts.clear();
   }

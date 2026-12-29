@@ -35,6 +35,11 @@ export class TallBuildings {
 
   constructor(private readonly sim: SimBridge) {}
 
+  public reset(): void {
+    this.buildings.clear();
+    this.refreshedAt = -Infinity;
+  }
+
   /** The height at which to draw a unit. Only differs from `y` for helicopters. */
   public drawnY(kind: UnitKind, x: number, y: number, z: number): number {
     return kind === UnitKind.Helicopter ? y + this.lift(x, y, z) : y;

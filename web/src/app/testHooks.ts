@@ -100,6 +100,78 @@ export function createTestHooks(game: Game) {
       const b = await sim.saveCheckpoint();
       return b ? Array.from(b) : null;
     },
+    saveGame: async () => {
+      const b = await session.saveGame();
+      return b ? Array.from(b) : null;
+    },
+    loadGame: (bytes: Uint8Array | number[]) =>
+      session.loadGame(bytes instanceof Uint8Array ? bytes : Uint8Array.from(bytes)),
+    rewind30s: () => session.rewindTicks(600),
+    rewindTicks: (ticks: number) => session.rewindTicks(ticks),
+    exportUiState: () => session.exportUiState(),
+    isSkirmish: () => sim.isSkirmish,
+    canRewind: () => sim.canRewind,
+    getDecalCounts: () => ({
+      craters: sceneRenderer.vfx.decals.craterCount,
+      rubble: sceneRenderer.vfx.decals.rubbleCount,
+    }),
+    getFlareCount: () => sceneRenderer.vfx.flares.all.filter((f) => f.active).length,
+    getBuildingQueues: () =>
+      Array.from(sim.buildingQueues.entries(), ([buildingId, items]) => ({
+        buildingId,
+        items: items.map((it) => ({ ...it })),
+      })),
+    getBuildingRallyPoints: () =>
+      Array.from(sim.buildingRallyPoints.entries(), ([buildingId, pos]) => ({
+        buildingId,
+        x: pos.x,
+        z: pos.z,
+      })),
+    setBuildingRally: (buildingId: number, x: number, z: number) =>
+      sim.commands.setRally(buildingId, x, z),
+    queueUnit: (buildingId: number, kind: number) => sim.commands.queueUnit(buildingId, kind),
+    runConsoleCommand: (input: string) => sim.runConsoleCommand(input),
+    selectBuilding: (buildingId: number, additive = false) =>
+      sim.selection.selectBuilding(buildingId, additive),
+    setPingMode: (kind: PingKind | null) => input.setPingMode(kind),
+    getActiveToolMode: () => {
+      if (input.artilleryTarget.active) return input.artilleryTarget.mode;
+      if (input.buildGhost.active) return 'build';
+      if (input.activePingMode) return 'ping';
+      if (input.drawModeActive) return 'draw';
+      return 'none';
+    },
+    addDrawing: (coords: number[], color = 0x38bdf8) =>
+      sceneRenderer.vfx.marks.addDrawing(coords, color),
+    getDrawingCount: () => sceneRenderer.vfx.marks.drawings.length,
+    getBotThoughtTexts: () =>
+      Array.from(document.querySelectorAll('.bot-thought')).map((el) => el.textContent ?? ''),
+    getHudSummary: () => ({
+      credits: document.querySelector('#hud-credits')?.textContent?.trim() ?? '',
+      pausedBannerVisible: !document
+        .querySelector('#paused-banner')
+        ?.classList.contains('hidden'),
+      toastText: document.querySelector('#toast-banner')?.textContent?.trim() ?? '',
+      rewindHidden:
+        document.querySelector('#btn-rewind')?.classList.contains('hidden') ?? true,
+      rewindDisabled:
+        document.querySelector('#btn-rewind')?.hasAttribute('disabled') ?? true,
+    }),
+    startLocalReplay: () => {
+      if (game.replay.totalKeyframes === 0) {
+        game.replay.captureKeyframe(sim.views);
+      }
+      return session.playReplay();
+    },
+    bindControlGroup: (digit: number) => {
+      const unitIds = sim.selection.unitIds();
+      const buildingIds = [...sim.selection.buildingIds];
+      const existing = input.exportControlGroups().filter((g) => g.group !== digit);
+      if (unitIds.length > 0 || buildingIds.length > 0) {
+        existing.push({ group: digit, unitIds, buildingIds });
+      }
+      input.restoreControlGroups(existing);
+    },
     loadBugReportJson: (json: string) => session.loadBugReport(json),
     setPaused: (paused: boolean) => game.pause.set(paused),
     isPaused: () => sim.isPaused,
@@ -160,7 +232,11 @@ export function createTestHooks(game: Game) {
         lastSeenSimTimeSec: g.lastSeenSimTimeSec,
       })),
     getBandwidthKBps: () => netClient.getBandwidthKBps(),
-    issueArtilleryCall: (x: number, z: number) => sim.commands.callArtillery(x, z),
+    issueArtilleryCall: (x: number, z: number) => {
+      const ok = sim.commands.callArtillery(x, z);
+      if (ok) sceneRenderer.effects.playArtilleryFlare(x, sim.sampleHeight(x, z), z, false);
+      return ok;
+    },
     setArtilleryMode: (enabled: boolean) => input.setArtilleryMode(enabled),
     isArtilleryModeActive: () =>
       input.artilleryTarget.active && input.artilleryTarget.mode === 'artillery',
@@ -169,7 +245,11 @@ export function createTestHooks(game: Game) {
       cost: sim.getArtilleryCost(),
       active: input.artilleryTarget.active && input.artilleryTarget.mode === 'artillery',
     }),
-    issueSmokeCall: (x: number, z: number) => sim.commands.callSmoke(x, z),
+    issueSmokeCall: (x: number, z: number) => {
+      const ok = sim.commands.callSmoke(x, z);
+      if (ok) sceneRenderer.effects.playArtilleryFlare(x, sim.sampleHeight(x, z), z, true);
+      return ok;
+    },
     setSmokeMode: (enabled: boolean) => input.setSmokeMode(enabled),
     isSmokeModeActive: () =>
       input.artilleryTarget.active && input.artilleryTarget.mode === 'smoke',

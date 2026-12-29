@@ -6,10 +6,12 @@ mod inputs;
 #[cfg(not(target_arch = "wasm32"))]
 mod portable_math;
 mod recording;
+mod save;
 mod setup;
 
 pub use inputs::{InputQueue, Inputs};
 pub use recording::{RecordingError, SkirmishRecording, MAX_TICKS, MIN_TICKS};
+pub use save::{SaveGame, SaveMeta, SAVE_MAGIC, SAVE_VERSION};
 pub use setup::{follow_plans, make_bots, select_starting_engineer, skirmish_config};
 
 /// The player of a skirmish. All others are bots.

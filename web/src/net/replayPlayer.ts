@@ -60,6 +60,14 @@ export class ReplayPlayer {
     return this.keyframes[this.currentIndex]?.tick ?? 0;
   }
 
+  public truncateAfterTick(maxTick: number): void {
+    while (this.keyframes.length > 0 && this.keyframes[this.keyframes.length - 1].tick > maxTick) {
+      this.keyframes.pop();
+    }
+    this.newThoughts = this.newThoughts.filter((t) => t.tick <= maxTick);
+    this.currentIndex = Math.max(0, Math.min(this.currentIndex, this.keyframes.length - 1));
+  }
+
   /** Stores a thought with the next keyframe captured. */
   public recordThought(thought: BotThought): void {
     this.newThoughts.push(thought);

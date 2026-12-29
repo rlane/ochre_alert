@@ -158,6 +158,7 @@ export function hudHandlers(game: Game): HudCallbacks {
       void game.session.startSkirmish({ seed: 1337, playerCount: 2, teamCount: 2 });
     },
     onRematch: () => void game.session.rematch(),
+    onRewind: () => void game.session.rewindTicks(600),
     onToggleMute: () => sfx.toggleMute(),
     onLeaveReconnectingMatch: () => {
       game.session.leaveServerMatch();

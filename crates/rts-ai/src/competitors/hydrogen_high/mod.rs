@@ -18,7 +18,7 @@ use crate::BotDifficulty;
 use planner::{pick_exploration_target, plan_production, TechFocus, ThreatIntel};
 use tactics::{micro_engineers, micro_helicopters, micro_infantry, micro_tanks, TacticalMemory};
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Competitor {
     pub player_id: u8,
     pub team_id: u8,
@@ -80,6 +80,10 @@ impl CompetitorBot for Competitor {
 
     fn team_id(&self) -> u8 {
         self.team_id
+    }
+
+    fn snapshot_state(&self) -> Result<serde_json::Value, String> {
+        serde_json::to_value(self).map_err(|e| format!("failed to serialize hydrogen_high: {e}"))
     }
 
     fn think_observation(&mut self, obs: &BotObservation<'_>) -> Vec<PlayerCommand> {

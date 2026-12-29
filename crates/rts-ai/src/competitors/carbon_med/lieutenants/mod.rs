@@ -14,9 +14,38 @@ use rts_sim::vars::DefaultStats;
 use rts_sim::PlayerCommand;
 
 use crate::competitors::carbon_med::interface::{
-    LieutenantId, LieutenantOutput, LieutenantReport, MissionStatus, OrderIntent, OrderPriority,
+    Lieutenant, LieutenantId, LieutenantOutput, LieutenantReport, MissionStatus, OrderIntent,
+    OrderPriority,
 };
 use crate::observe::{BotObservation, ObservedUnit};
+
+/// Serializable snapshot of any concrete [`Lieutenant`].
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub enum LieutenantState {
+    Pioneer(pioneer::PioneerLieutenant),
+    FlankRaider(flank_raider::FlankRaiderLieutenant),
+    GunshipWing(gunship_wing::GunshipWingLieutenant),
+    ReconAmbush(recon_ambush::ReconAmbushLieutenant),
+    QrfDefense(qrf_defense::QrfDefenseLieutenant),
+    ArmoredLine(armored_line::ArmoredLineLieutenant),
+    AirliftDrop(airlift_drop::AirliftDropLieutenant),
+    TrenchSiege(trench_siege::TrenchSiegeLieutenant),
+}
+
+impl LieutenantState {
+    pub fn into_boxed(self) -> Box<dyn Lieutenant> {
+        match self {
+            Self::Pioneer(lt) => Box::new(lt),
+            Self::FlankRaider(lt) => Box::new(lt),
+            Self::GunshipWing(lt) => Box::new(lt),
+            Self::ReconAmbush(lt) => Box::new(lt),
+            Self::QrfDefense(lt) => Box::new(lt),
+            Self::ArmoredLine(lt) => Box::new(lt),
+            Self::AirliftDrop(lt) => Box::new(lt),
+            Self::TrenchSiege(lt) => Box::new(lt),
+        }
+    }
+}
 
 pub fn resolve_units(obs: &BotObservation<'_>, ids: &[u32]) -> Vec<ObservedUnit> {
     ids.iter().filter_map(|&id| obs.my_units.iter().find(|u| u.id == id).copied()).collect()

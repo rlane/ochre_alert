@@ -1,6 +1,7 @@
 import { expect, test, vi } from 'vitest';
 import {
   createLocalSnapshotViews,
+  HeaderWord,
   TerrainKind,
   UNIT_STRIDE_WORDS,
   UnitFlags,
@@ -90,4 +91,20 @@ test('crops stand again when rewinding to before they were flattened', () => {
   replay.scrubTo(0);
   expect(replay.views.terrainTypes[3]).toBe(TerrainKind.Crops);
   expect(replay.keyframes[2].flattenedCrops).toBe(replay.keyframes[1].flattenedCrops);
+});
+
+test('truncates keyframes and pending thoughts after rewind tick', () => {
+  const replay = new ReplayPlayer();
+  const live = createLocalSnapshotViews(true);
+  live.headerU32[0] = 0;
+  for (const tick of [0, 100, 200, 300]) {
+    live.headerU32[HeaderWord.Tick] = tick;
+    replay.captureKeyframe(live);
+  }
+  replay.recordThought({ playerId: 1, teamId: 1, name: 'Bot', tick: 250, isShift: false, text: 'future' });
+  replay.recordThought({ playerId: 1, teamId: 1, name: 'Bot', tick: 150, isShift: false, text: 'past' });
+  replay.currentIndex = 3;
+  replay.truncateAfterTick(180);
+  expect(replay.keyframes.map((k) => k.tick)).toEqual([0, 100]);
+  expect(replay.currentIndex).toBe(1);
 });

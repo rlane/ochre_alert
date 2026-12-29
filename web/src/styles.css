@@ -1131,6 +1131,27 @@ body,
   color: #fff3d1;
 }
 
+.hud-help-btn.hud-rewind-btn {
+  width: auto;
+  padding: 0 9px;
+  gap: 4px;
+  font-size: 11px;
+  font-weight: 700;
+  color: #c8e6ff;
+}
+
+.hud-help-btn.hud-rewind-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+  border-top-color: var(--border-steel);
+}
+
+.hud-help-btn.hud-rewind-btn:disabled:hover {
+  background: var(--bg-panel);
+  border-color: var(--border-steel);
+  color: #c8e6ff;
+}
+
 .help-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));

@@ -162,6 +162,10 @@ export class FowOverlay {
     this.mesh.frustumCulled = false;
   }
 
+  public invalidate(): void {
+    this.initialized = false;
+  }
+
   public sync(fowGrid: Uint8Array, omniscient = false): void {
     if (!this.enabled || omniscient) {
       this.mesh.visible = false;

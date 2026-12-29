@@ -111,7 +111,7 @@ pub struct World {
     /// Per-tick map ping FX events (cleared each tick alongside `self.fx`).
     pub fx_map_pings: Vec<MapPingFxEvent>,
     /// Map ping FX events queued between `step()` calls so `SimBridge::tick()` always publishes them.
-    pending_map_ping_fx: Vec<MapPingFxEvent>,
+    pub(crate) pending_map_ping_fx: Vec<MapPingFxEvent>,
 
     unit_step_scratch: Vec<UnitStepOut>,
     combat_aim_scratch: Vec<Option<PlannedCombat>>,
@@ -402,8 +402,20 @@ impl World {
         self.next_entity_id
     }
 
+    pub(crate) fn alert_throttle_snapshot(&self) -> (Vec<u32>, Vec<u32>, Vec<Option<u32>>) {
+        (
+            self.last_bldg_alert_tick.to_vec(),
+            self.last_unit_alert_tick.to_vec(),
+            self.last_map_ping_tick.to_vec(),
+        )
+    }
+
     /// Reconstructs a live [`World`] from a deserialized [`WorldCheckpoint`].
-    pub(crate) fn from_checkpoint_struct(mut cp: WorldCheckpoint) -> Self {
+    pub fn from_checkpoint_struct(mut cp: WorldCheckpoint) -> Self {
+        cp.units.rebuild_index();
+        cp.buildings.rebuild_index();
+        cp.scrap.rebuild_index();
+        cp.projectiles.fill_missing_columns();
         let w = cp.terrain.width;
         let h = cp.terrain.height;
         let cells_n = (w as usize) * (h as usize);
@@ -425,6 +437,7 @@ impl World {
         if cp.map_features.junctions.is_empty() && !cp.map_features.roads.is_empty() {
             cp.map_features.compute_road_junctions();
         }
+        let saved_obstacle_version = cp.terrain.obstacle_version;
         cp.terrain.building_occ = vec![0; cells_n];
         for bi in 0..cp.buildings.len() {
             if (cp.buildings.flags[bi] & BLDG_FLAG_ALIVE) != 0 {
@@ -438,13 +451,37 @@ impl World {
                 );
             }
         }
+        cp.terrain.obstacle_version = saved_obstacle_version;
+        let mut last_bldg_alert_tick = [0; MAX_PLAYERS];
+        for (dst, &src) in last_bldg_alert_tick
+            .iter_mut()
+            .zip(cp.last_bldg_alert_tick.iter())
+        {
+            *dst = src;
+        }
+        let mut last_unit_alert_tick = [0; MAX_PLAYERS];
+        for (dst, &src) in last_unit_alert_tick
+            .iter_mut()
+            .zip(cp.last_unit_alert_tick.iter())
+        {
+            *dst = src;
+        }
         let mut last_map_ping_tick = [None; MAX_PLAYERS];
-        for ping in &cp.map_pings {
-            let pid = ping.player_id as usize;
-            if pid < MAX_PLAYERS {
-                last_map_ping_tick[pid] = Some(
-                    last_map_ping_tick[pid].map_or(ping.tick, |prev: u32| prev.max(ping.tick)),
-                );
+        if !cp.last_map_ping_tick.is_empty() {
+            for (dst, &src) in last_map_ping_tick
+                .iter_mut()
+                .zip(cp.last_map_ping_tick.iter())
+            {
+                *dst = src;
+            }
+        } else {
+            for ping in &cp.map_pings {
+                let pid = ping.player_id as usize;
+                if pid < MAX_PLAYERS {
+                    last_map_ping_tick[pid] = Some(
+                        last_map_ping_tick[pid].map_or(ping.tick, |prev: u32| prev.max(ping.tick)),
+                    );
+                }
             }
         }
         let cap = cp.units.len().max(128);
@@ -490,15 +527,15 @@ impl World {
             map_pings: cp.map_pings,
             noises: cp.noises,
             fx_map_pings: Vec::new(),
-            pending_map_ping_fx: Vec::new(),
+            pending_map_ping_fx: cp.pending_map_ping_fx,
             unit_step_scratch: Vec::with_capacity(cap),
             combat_aim_scratch: Vec::with_capacity(cap),
             prev_pos_scratch: Vec::with_capacity(cap),
             sep_push_x: Vec::with_capacity(cap),
             sep_push_z: Vec::with_capacity(cap),
             sep_contacts: Vec::new(),
-            last_bldg_alert_tick: [0; MAX_PLAYERS],
-            last_unit_alert_tick: [0; MAX_PLAYERS],
+            last_bldg_alert_tick,
+            last_unit_alert_tick,
             last_map_ping_tick,
             motion_angular_thrash_events: 0,
             motion_stutter_ticks: 0,

@@ -12,7 +12,7 @@ use super::plans::Playbook;
 use super::rush::Rush;
 use super::geom::{axis_progress, clamp_map, dist_sq, lerp_pt, local_power, tank_centroid, Pt};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub enum StrategyMode {
     #[default]
     Opening,
@@ -22,7 +22,7 @@ pub enum StrategyMode {
     Regroup,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub struct EnemyUnitTrack {
     pub id: u32,
     pub kind: UnitKind,
@@ -36,7 +36,7 @@ pub struct EnemyUnitTrack {
     pub stationary_ticks: u32,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub struct EnemyBldgMemory {
     pub id: u32,
     pub kind: BuildingKind,
@@ -45,7 +45,7 @@ pub struct EnemyBldgMemory {
     pub last_seen_tick: u32,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub struct HeardContact {
     pub kind: ProjectileKind,
     pub x: f32,
@@ -53,7 +53,7 @@ pub struct HeardContact {
     pub tick: u32,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub struct RaidMission {
     pub derrick_id: u32,
     pub target_x: f32,
@@ -62,7 +62,7 @@ pub struct RaidMission {
     pub started_tick: u32,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct Memory {
     /// The plan for this match. It never changes during one.
     pub playbook: Playbook,

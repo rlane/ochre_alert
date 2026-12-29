@@ -3,7 +3,7 @@
 
 use crate::plan::Plan;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub enum Playbook {
     /// Fast Factory, hidden spotters, and a pincer attack with many Tanks.
     #[default]

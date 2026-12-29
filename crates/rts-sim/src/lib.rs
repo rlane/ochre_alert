@@ -40,7 +40,10 @@ pub use abi::{
     SMOKE_RADIUS, SMOKE_REMAINING_SEC,
 };
 pub use battle::DEFAULT_BATTLE_UNITS;
-pub use checkpoint::{WorldCheckpoint, CHECKPOINT_MAGIC, CHECKPOINT_VERSION};
+pub use checkpoint::{
+    compress_envelope_fast, decompress_envelope, WorldCheckpoint, CHECKPOINT_MAGIC,
+    CHECKPOINT_VERSION,
+};
 pub use console::ConsoleReply;
 pub use fow::FowSystem;
 pub use map_features::{

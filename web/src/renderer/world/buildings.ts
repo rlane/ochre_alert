@@ -214,6 +214,18 @@ export class BuildingRenderer {
     this.derrickOwners.clear();
   }
 
+  /** Re-seeds tracked buildings and derrick owners after save-load or rewind (no false explosions/chimes). */
+  public syncAfterRestore(sim: WorldContext['sim'], frameNumber: number): void {
+    this.watch.restart(sim, frameNumber);
+    this.derrickOwners.clear();
+    const count = sim.getBuildingCount();
+    for (let index = 0; index < count; index++) {
+      const building = this.building.read(sim.views, index);
+      if (!building.has(BuildingFlags.Alive) || building.kind !== BuildingKind.OilDerrick) continue;
+      this.derrickOwners.set(building.id, building.team);
+    }
+  }
+
   /** Prepares the models of a biome, unless they are there already. */
   private loadDesigns(palette: BiomePalette): void {
     const biome: CivilianBiome =

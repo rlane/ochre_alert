@@ -53,6 +53,12 @@ interface ControlGroupEntry {
   buildingIds: number[];
 }
 
+export interface ControlGroupSnapshot {
+  group: number;
+  unitIds: number[];
+  buildingIds: number[];
+}
+
 function unitVisualCenterOffsetY(kind: UnitKind): number {
   switch (kind) {
     case UnitKind.Tank:
@@ -344,6 +350,44 @@ export class InputController {
     this.lastGroupKeyDigit = -1;
     this.lastGroupKeyTime = 0;
     this.lastAlertPos = null;
+  }
+
+  public exportControlGroups(): ControlGroupSnapshot[] {
+    const out: ControlGroupSnapshot[] = [];
+    for (const [group, entry] of this.controlGroups.entries()) {
+      out.push({
+        group,
+        unitIds: [...entry.unitIds],
+        buildingIds: [...entry.buildingIds],
+      });
+    }
+    return out;
+  }
+
+  public restoreControlGroups(groups: readonly ControlGroupSnapshot[] | undefined): void {
+    this.controlGroups.clear();
+    this.entityToGroup.clear();
+    this.lastGroupKeyDigit = -1;
+    this.lastGroupKeyTime = 0;
+    if (!groups) return;
+    for (const g of groups) {
+      if (g.group < 1 || g.group > 9) continue;
+      if (g.unitIds.length === 0 && g.buildingIds.length === 0) continue;
+      this.controlGroups.set(g.group, {
+        unitIds: [...g.unitIds],
+        buildingIds: [...g.buildingIds],
+      });
+    }
+    this.rebuildEntityToGroupIndex();
+  }
+
+  public setLastAlertPos(pos: { x: number; z: number } | null | undefined): void {
+    this.lastAlertPos = pos ? { x: pos.x, z: pos.z } : null;
+  }
+
+  public resetTransientState(): void {
+    this.clearHeldKeys();
+    this.cancelToolModes();
   }
 
   public recordTacticalAlert(x: number, z: number): void {

@@ -12,7 +12,7 @@ use crate::genome::BotGenome;
 use crate::observe::BotObservation;
 
 /// Desired next building to construct, if any.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum TechFocus {
     ArmorFirst,
     AirFirst,

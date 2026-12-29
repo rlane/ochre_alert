@@ -14,7 +14,7 @@ use crate::competitors::carbon_med::lieutenants::{
 use crate::geo::{find_nearest_stealth_cover, nearest_unexplored_in_sector, StealthCover};
 use crate::observe::ObservedUnit;
 
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct ReconAmbushLieutenant {
     scout_toggle: u32,
 }
@@ -26,6 +26,9 @@ impl ReconAmbushLieutenant {
 impl Lieutenant for ReconAmbushLieutenant {
     fn role_name(&self) -> &'static str { "recon_ambush" }
     fn preferred_unit_kinds(&self) -> &'static [UnitKind] { &[UnitKind::Infantry] }
+    fn to_state(&self) -> crate::competitors::carbon_med::lieutenants::LieutenantState {
+        crate::competitors::carbon_med::lieutenants::LieutenantState::ReconAmbush(self.clone())
+    }
 
     fn step(&mut self, ctx: &LieutenantContext<'_>) -> LieutenantOutput {
         let (obs, intel, pid) = (ctx.obs, ctx.intel, ctx.player_id);

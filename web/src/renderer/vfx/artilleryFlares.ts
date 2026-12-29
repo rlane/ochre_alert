@@ -140,6 +140,35 @@ export class ArtilleryFlares {
     }
   }
 
+  /** Spawns a flare already in progress (after save-load or rewind), skipping past thump audio. */
+  public spawnAtAge(
+    x: number,
+    _y: number,
+    z: number,
+    totalSec: number,
+    elapsedSec: number,
+    isSmoke: boolean
+  ): void {
+    const maxAge = Math.max(1.0, totalSec || (isSmoke ? vars.smoke.delay : vars.artillery.delay));
+    if (elapsedSec >= maxAge) return;
+    const age = Math.max(0, elapsedSec);
+    const flare = this.slots.startFree(maxAge) ?? restart(this.oldest(), maxAge);
+    flare.x = x;
+    flare.z = z;
+    flare.isSmoke = isSmoke;
+    flare.age = age;
+    flare.sincePuff = 0;
+    const style = isSmoke ? SMOKE : EXPLOSIVE;
+    let thumps = 0;
+    while (
+      thumps < style.thumps &&
+      age >= style.firstThumpSec + thumps * THUMP_INTERVAL_SEC
+    ) {
+      thumps++;
+    }
+    flare.thumps = thumps;
+  }
+
   private oldest(): ArtilleryFlare {
     return this.slots.all.reduce((oldest, flare) => (flare.age > oldest.age ? flare : oldest));
   }

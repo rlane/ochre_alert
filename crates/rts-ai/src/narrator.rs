@@ -8,6 +8,7 @@
 use std::collections::{BTreeMap, VecDeque};
 
 use rts_sim::types::{BuildingKind, PlayerCommand, UnitKind, SIM_TICK_HZ};
+use serde::{Deserialize, Serialize};
 use crate::observe::{BotObservation, ObservedUnit};
 use crate::thoughts::Thought;
 
@@ -39,9 +40,14 @@ impl Draft {
 /// A persona: the lines a bot can say for each tag. Lines may use the [`FieldReport::fill`] fields.
 pub type Script = &'static [(&'static str, &'static [&'static str])];
 
+fn empty_script() -> Script {
+    &[]
+}
+
 /// Paces a bot's thoughts and words them from its [`Script`].
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ThoughtStream {
+    #[serde(skip, default = "empty_script")]
     script: Script,
     player_id: u8,
     /// Varies the first line of each tag by player and map; fixed at the first thought.
@@ -52,7 +58,7 @@ pub struct ThoughtStream {
     waiting: VecDeque<(u32, Thought)>,
     last_tick: u32,
     /// Per tag: when it was last used, and how often.
-    used: BTreeMap<&'static str, (u32, usize)>,
+    used: BTreeMap<String, (u32, usize)>,
 }
 
 impl ThoughtStream {
@@ -66,6 +72,11 @@ impl ThoughtStream {
             last_tick: 0,
             used: BTreeMap::new(),
         }
+    }
+
+    /// Re-attaches the static script slice after deserializing saved state.
+    pub fn attach_script(&mut self, script: Script) {
+        self.script = script;
     }
 
     /// Records this decision's strategy shifts, then a musing if the bot has been quiet.
@@ -122,7 +133,7 @@ impl ThoughtStream {
         let salt = *self
             .salt
             .get_or_insert(usize::from(self.player_id) + report.map_salt);
-        let uses = self.used.entry(draft.tag).or_default();
+        let uses = self.used.entry(draft.tag.to_string()).or_default();
         let lines = self.script.iter().find(|(tag, _)| *tag == draft.tag).map_or(&[][..], |s| s.1);
         debug_assert!(!lines.is_empty(), "no lines for tag '{}'", draft.tag);
         let line = lines
@@ -144,7 +155,7 @@ fn plural(n: usize, one: &str, many: &str) -> String {
 }
 
 /// Headcount of a group of units.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Forces {
     pub engineers: usize,
     pub infantry: usize,
@@ -339,7 +350,7 @@ const BASE_RADIUS: f32 = 38.0;
 const CLEAR_TICKS: u32 = 6 * SIM_TICK_HZ;
 
 /// Watches consecutive observations for [`FieldEvent`]s.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct FieldWatch {
     seen_first: bool,
     /// Own production buildings: id -> (kind, complete).
@@ -484,14 +495,48 @@ impl FieldWatch {
     }
 }
 
+fn map_wave_reason(s: &str) -> &'static str {
+    match s {
+        "wave ready" => "wave ready",
+        "pressing below target" => "pressing below target",
+        "outgunned at the front" => "outgunned at the front",
+        "wave depleted" => "wave depleted",
+        "base cannot hold alone" => "base cannot hold alone",
+        "joining ally push" => "joining ally push",
+        "their wave is spent" => "their wave is spent",
+        "near supply cap" => "near supply cap",
+        "losing too many" => "losing too many",
+        "bazookas to their nest" => "bazookas to their nest",
+        "time to end it" => "time to end it",
+        _ => "",
+    }
+}
+
 /// The numbers behind a bot's latest decision to attack or fall back.
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize)]
 pub struct WaveCall {
     pub reason: &'static str,
     /// Our strength on the bot's own scale.
     pub ours: f32,
     /// The strength it was weighed against, if the decision compared any.
     pub against: Option<f32>,
+}
+
+impl<'de> Deserialize<'de> for WaveCall {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        struct Wire {
+            reason: String,
+            ours: f32,
+            against: Option<f32>,
+        }
+        let w = Wire::deserialize(d)?;
+        Ok(Self {
+            reason: map_wave_reason(&w.reason),
+            ours: w.ours,
+            against: w.against,
+        })
+    }
 }
 
 impl std::fmt::Display for WaveCall {
@@ -514,7 +559,7 @@ pub enum WaveChange {
 }
 
 /// Tracks a bot's set of committed attackers from one decision to the next.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct WaveWatch {
     active: bool,
 }
@@ -627,5 +672,33 @@ mod tests {
             said.extend(s.take().map(|t| t.tag));
         }
         assert_eq!(said, ["calm", "other", "calm", "other"]);
+    }
+
+    #[test]
+    fn wave_call_all_known_reasons_roundtrip() {
+        const REASONS: &[&str] = &[
+            "wave ready",
+            "pressing below target",
+            "outgunned at the front",
+            "wave depleted",
+            "base cannot hold alone",
+            "joining ally push",
+            "their wave is spent",
+            "near supply cap",
+            "losing too many",
+            "bazookas to their nest",
+            "time to end it",
+        ];
+        for &reason in REASONS {
+            let wc = WaveCall {
+                reason,
+                ours: 12.5,
+                against: Some(9.25),
+            };
+            let json = serde_json::to_string(&wc).expect("serialize WaveCall");
+            let back: WaveCall = serde_json::from_str(&json).expect("deserialize WaveCall");
+            assert_eq!(back, wc, "reason {reason:?} did not round-trip");
+            assert!(!back.reason.is_empty());
+        }
     }
 }

@@ -13,7 +13,7 @@ use crate::competitors::carbon_med::lieutenants::{
 };
 use crate::geo::{clamp_map, flank_waypoint};
 
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct GunshipWingLieutenant;
 
 impl GunshipWingLieutenant {
@@ -23,6 +23,9 @@ impl GunshipWingLieutenant {
 impl Lieutenant for GunshipWingLieutenant {
     fn role_name(&self) -> &'static str { "gunship_wing" }
     fn preferred_unit_kinds(&self) -> &'static [UnitKind] { &[UnitKind::Helicopter] }
+    fn to_state(&self) -> crate::competitors::carbon_med::lieutenants::LieutenantState {
+        crate::competitors::carbon_med::lieutenants::LieutenantState::GunshipWing(self.clone())
+    }
 
     fn step(&mut self, ctx: &LieutenantContext<'_>) -> LieutenantOutput {
         let (obs, intel, pid) = (ctx.obs, ctx.intel, ctx.player_id);

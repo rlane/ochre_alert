@@ -26,7 +26,8 @@ export type SfxKind =
   | 'orderConfirm'
   | 'unitReady'
   | 'ping'
-  | 'derrickCapture';
+  | 'derrickCapture'
+  | 'rewind';
 
 export type SfxPriority = 0 | 1 | 2;
 
@@ -46,6 +47,7 @@ export const SFX_PRIORITY: Readonly<Record<SfxKind, SfxPriority>> = {
   derrickCapture: 1,
   unitReady: 1,
   orderConfirm: 1,
+  rewind: 2,
   // Priority 0 (Low): dense ambient / rapid-fire chatter
   rifle: 0,
   weld: 0,
@@ -78,6 +80,7 @@ const SFX_COOLDOWN_MS: Record<SfxKind, number> = {
   unitReady: 250,
   ping: 150,
   derrickCapture: 250,
+  rewind: 80,
 };
 
 function isCombatDuckableKind(kind: SfxKind): boolean {
@@ -131,6 +134,7 @@ export class SfxEngine {
     unitReady: 0,
     ping: 0,
     derrickCapture: 0,
+    rewind: 0,
   };
 
   private readonly onGesture = (): void => {
@@ -222,6 +226,25 @@ export class SfxEngine {
 
   public suppressBriefly(durationMs = 200): void {
     this.suppressUntilMs = Math.max(this.suppressUntilMs, performance.now() + durationMs);
+  }
+
+  /** Smoothly ramps down all currently playing world/combat voices (used on rewind / load). */
+  public stopWorldVoices(): void {
+    if (!this.ctx) return;
+    const now = this.ctx.currentTime;
+    for (let i = 0; i < TOTAL_VOICES; i++) {
+      const g = this.voiceGains[i];
+      if (!g || this.voiceEnds[i] <= now) continue;
+      try {
+        g.gain.cancelScheduledValues(now);
+        g.gain.setValueAtTime(Math.max(0.0001, g.gain.value), now);
+        g.gain.exponentialRampToValueAtTime(0.0001, now + 0.02);
+      } catch {
+        // ignore
+      }
+      this.voiceEnds[i] = now + 0.02;
+    }
+    this.combatDuckUntilAudioSec = now;
   }
 
   private syncAudioContextState(): void {
@@ -467,10 +490,10 @@ export class SfxEngine {
     return lp;
   }
 
-  public playUi(kind: 'orderConfirm' | 'unitReady' | 'ping'): void {
+  public playUi(kind: 'orderConfirm' | 'unitReady' | 'ping' | 'rewind'): void {
     if (
       this.muted ||
-      this.paused ||
+      (this.paused && kind !== 'rewind') ||
       this.tabHidden ||
       !this.ctx ||
       !this.masterGain ||
@@ -479,11 +502,11 @@ export class SfxEngine {
       return;
     }
     const nowMs = performance.now();
-    if (nowMs < this.suppressUntilMs) return;
+    if (kind !== 'rewind' && nowMs < this.suppressUntilMs) return;
     if (nowMs - this.lastPlayedMs[kind] < SFX_COOLDOWN_MS[kind]) return;
 
     const t = this.ctx.currentTime;
-    const voice = this.claimVoiceSlot(t, 0.2, SFX_PRIORITY[kind], this.masterGain);
+    const voice = this.claimVoiceSlot(t, 0.24, SFX_PRIORITY[kind], this.masterGain);
     if (!voice) return;
     this.lastPlayedMs[kind] = nowMs;
 
@@ -493,6 +516,9 @@ export class SfxEngine {
       } else if (kind === 'unitReady') {
         this.playTone(t, 587, 587, 0.075, 0.16, 'triangle', voice);
         this.playTone(t + 0.075, 880, 880, 0.11, 0.16, 'triangle', voice);
+      } else if (kind === 'rewind') {
+        this.playTone(t, 660, 440, 0.09, 0.16, 'triangle', voice);
+        this.playTone(t + 0.06, 440, 294, 0.14, 0.14, 'sine', voice);
       } else {
         this.playTone(t, 920, 620, 0.16, 0.18, 'sine', voice);
       }

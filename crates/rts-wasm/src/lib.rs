@@ -17,6 +17,9 @@ use rts_sim::abi::{
     DEFAULT_COMMAND_RING_CAPACITY,
 };
 use rts_sim::map_layout::{self, MapLayout};
+use rts_sim::types::{
+    FowState, ARTILLERY_FLIGHT_SEC, BLDG_FLAG_ALIVE, SIM_TICK_HZ,
+};
 use rts_sim::vars::defaults;
 use rts_sim::{
     BuildingKind, MapId, MatchConfig, World, DEFAULT_BATTLE_UNITS, NEUTRAL_ID, PARALLEL_ENABLED,
@@ -24,7 +27,7 @@ use rts_sim::{
 };
 use rts_skirmish::{
     follow_plans, make_bots, select_starting_engineer, skirmish_config, InputQueue, Inputs,
-    SkirmishRecording,
+    SaveGame, SaveMeta, SkirmishRecording,
 };
 
 #[cfg(all(target_arch = "wasm32", feature = "parallel"))]
@@ -38,6 +41,87 @@ struct RecordingState {
     initial_setup: BugReportInitialSetup,
     initial_state_bytes: Option<Vec<u8>>,
     inputs: Inputs,
+    was_rewound: bool,
+}
+
+const REWIND_TIER1_WINDOW: u32 = 1200; // 60s at 20 Hz
+const REWIND_TIER1_STEP: u32 = 100; // 5s
+const REWIND_TIER2A_WINDOW: u32 = 6000; // 5 min
+const REWIND_TIER2A_STEP: u32 = 600; // 30s
+const REWIND_TIER2B_WINDOW: u32 = 24_000; // 20 min
+const REWIND_TIER2B_STEP: u32 = 2400; // 2 min
+const REWIND_TIER2C_STEP: u32 = 6000; // 5 min
+
+#[derive(Clone)]
+struct RewindSnapshot {
+    tick: u32,
+    blob: Vec<u8>,
+    input_cursors: (usize, usize, usize),
+}
+
+#[derive(Clone, Default)]
+struct RewindHistory {
+    snapshots: Vec<RewindSnapshot>,
+}
+
+impl RewindHistory {
+    fn clear(&mut self) {
+        self.snapshots.clear();
+    }
+
+    fn seed_anchor(&mut self, snap: RewindSnapshot) {
+        self.snapshots.clear();
+        self.snapshots.push(snap);
+    }
+
+    fn should_capture(&self, tick: u32) -> bool {
+        tick > 0 && tick % REWIND_TIER1_STEP == 0
+    }
+
+    fn push(&mut self, snap: RewindSnapshot) {
+        let latest = snap.tick;
+        self.insert_cached(snap);
+        self.thin(latest);
+    }
+
+    fn insert_cached(&mut self, snap: RewindSnapshot) {
+        match self.snapshots.binary_search_by_key(&snap.tick, |s| s.tick) {
+            Ok(idx) => self.snapshots[idx] = snap,
+            Err(idx) => self.snapshots.insert(idx, snap),
+        }
+    }
+
+    fn thin(&mut self, latest_tick: u32) {
+        let anchor = self.snapshots.first().map(|s| s.tick).unwrap_or(0);
+        self.snapshots.retain(|s| {
+            if s.tick == anchor {
+                return true;
+            }
+            let age = latest_tick.saturating_sub(s.tick);
+            if age <= REWIND_TIER1_WINDOW {
+                s.tick % REWIND_TIER1_STEP == 0
+            } else if age <= REWIND_TIER2A_WINDOW {
+                s.tick % REWIND_TIER2A_STEP == 0
+            } else if age <= REWIND_TIER2B_WINDOW {
+                s.tick % REWIND_TIER2B_STEP == 0 || s.tick % REWIND_TIER2C_STEP == 0
+            } else {
+                s.tick % REWIND_TIER2C_STEP == 0
+            }
+        });
+    }
+
+    fn best_at_or_before(&self, target_tick: u32) -> Option<&RewindSnapshot> {
+        let idx = self.snapshots.partition_point(|s| s.tick <= target_tick);
+        idx.checked_sub(1).map(|i| &self.snapshots[i])
+    }
+
+    fn truncate_after(&mut self, tick: u32) {
+        self.snapshots.retain(|s| s.tick <= tick);
+    }
+
+    fn earliest_tick(&self) -> Option<u32> {
+        self.snapshots.first().map(|s| s.tick)
+    }
 }
 
 /// Zero-copy WASM bridge owning the simulation [`World`], embedded offline skirmish
@@ -51,6 +135,7 @@ pub struct SimBridge {
     command_ring: CommandRingBuffer,
     accum_ms: f32,
     recording: RecordingState,
+    rewind_history: RewindHistory,
 }
 
 fn bot_profile_ids(bots: &BotManager) -> Vec<String> {
@@ -222,7 +307,9 @@ impl SimBridge {
                 },
                 initial_state_bytes,
                 inputs: Inputs::default(),
+                was_rewound: false,
             },
+            rewind_history: RewindHistory::default(),
         }
     }
 
@@ -303,7 +390,9 @@ impl SimBridge {
             },
             initial_state_bytes: None,
             inputs: Inputs::default(),
+            was_rewound: false,
         };
+        self.rewind_history.clear();
         self.snapshots.publish(&self.world, 0.0);
     }
 
@@ -320,7 +409,7 @@ impl SimBridge {
         snapshots.publish(&world, 0.0);
 
         let map = world_map(&world);
-        Self {
+        let mut bridge = Self {
             world,
             bots,
             snapshots,
@@ -340,8 +429,12 @@ impl SimBridge {
                 },
                 initial_state_bytes: None,
                 inputs: Inputs::default(),
+                was_rewound: false,
             },
-        }
+            rewind_history: RewindHistory::default(),
+        };
+        bridge.seed_rewind_anchor();
+        bridge
     }
 
     /// Creates a playable offline skirmish match assigning specific `BotProfile` IDs from
@@ -424,7 +517,7 @@ impl SimBridge {
         snapshots.publish(&world, 0.0);
 
         let map = world_map(&world);
-        Self {
+        let mut bridge = Self {
             world,
             bots,
             snapshots,
@@ -445,8 +538,12 @@ impl SimBridge {
                 },
                 initial_state_bytes: None,
                 inputs: Inputs::default(),
+                was_rewound: false,
             },
-        }
+            rewind_history: RewindHistory::default(),
+        };
+        bridge.seed_rewind_anchor();
+        bridge
     }
 
     /// Switches the active world into a playable offline skirmish match with `rts-ai` opponents.
@@ -598,7 +695,9 @@ impl SimBridge {
             },
             initial_state_bytes: None,
             inputs: Inputs::default(),
+            was_rewound: false,
         };
+        self.rewind_history.clear();
         self.snapshots.publish(&self.world, 0.0);
         Ok(())
     }
@@ -648,7 +747,9 @@ impl SimBridge {
             },
             initial_state_bytes: Some(bytes.to_vec()),
             inputs: Inputs::default(),
+            was_rewound: false,
         };
+        self.rewind_history.clear();
         self.snapshots.publish(&self.world, 0.0);
         Ok(())
     }
@@ -668,7 +769,7 @@ impl SimBridge {
         let is_whole = self.recording.mode == "skirmish"
             && setup.kind == "skirmish"
             && self.recording.initial_state_bytes.is_none();
-        if !is_whole || self.world.cheats_allowed {
+        if !is_whole || self.world.cheats_allowed || self.recording.was_rewound {
             return Vec::new();
         }
         let recording = SkirmishRecording {
@@ -763,7 +864,9 @@ impl SimBridge {
             initial_setup: bundle.initial_setup,
             initial_state_bytes: Some(state_bytes),
             inputs: Inputs::default(),
+            was_rewound: false,
         };
+        self.rewind_history.clear();
         self.snapshots.publish(&self.world, 0.0);
         Ok(())
     }
@@ -870,7 +973,13 @@ impl SimBridge {
             initial_setup: bundle.initial_setup,
             initial_state_bytes: init_state,
             inputs,
+            was_rewound: false,
         };
+        if self.is_skirmish() {
+            self.seed_rewind_anchor();
+        } else {
+            self.rewind_history.clear();
+        }
         self.snapshots.publish(&self.world, 0.0);
         Ok(self.world.tick)
     }
@@ -1080,6 +1189,7 @@ impl SimBridge {
         #[cfg(not(target_arch = "wasm32"))]
         let start = std::time::Instant::now();
 
+        let tick_before = self.world.tick;
         if !self.world.paused {
             self.bots.step_world(&mut self.world);
         }
@@ -1091,6 +1201,14 @@ impl SimBridge {
         let last_tick_ms = 0.0_f32;
 
         self.snapshots.publish(&self.world, last_tick_ms);
+        if self.world.tick > tick_before
+            && self.is_skirmish()
+            && self.rewind_history.should_capture(self.world.tick)
+        {
+            if let Ok(snap) = self.capture_rewind_snapshot() {
+                self.rewind_history.push(snap);
+            }
+        }
     }
 
     /// Fixed-timestep accumulator helper (50 ms per 20 Hz tick, capped at `max_steps`).
@@ -1272,6 +1390,102 @@ impl SimBridge {
     pub fn parallel_enabled(&self) -> bool {
         PARALLEL_ENABLED
     }
+
+    /// Returns true when the current match is an offline skirmish (rewindable).
+    pub fn is_skirmish(&self) -> bool {
+        self.recording.mode == "skirmish"
+    }
+
+    /// Returns true when rewinding is available right now (offline skirmish with history past earliest tick).
+    pub fn can_rewind(&self) -> bool {
+        self.is_skirmish()
+            && self
+                .rewind_history
+                .earliest_tick()
+                .is_some_and(|t| self.world.tick > t)
+    }
+
+    /// Saves the complete runtime (world, AI bots, input log, metadata, and caller UI state JSON)
+    /// into a compressed binary `OASV` v1 save-game blob.
+    pub fn save_game(&self, ui_state_json: &str) -> Result<Vec<u8>, JsValue> {
+        let meta = self.current_save_meta();
+        let save = SaveGame::capture(
+            &self.world,
+            &self.bots,
+            self.recording.inputs.clone(),
+            meta,
+            ui_state_json.to_string(),
+        )
+        .map_err(|e| JsValue::from_str(&e))?;
+        save.to_bytes().map_err(|e| JsValue::from_str(&e))
+    }
+
+    /// Restores a complete runtime from an `OASV` v1 binary save-game blob.
+    /// Returns JSON `{ uiStateJson, simUiSync }`.
+    pub fn load_game(&mut self, bytes: &[u8]) -> Result<String, JsValue> {
+        let save = SaveGame::from_bytes(bytes).map_err(|e| JsValue::from_str(&e))?;
+        let (mut world, bots, inputs, meta, ui_state_json) =
+            save.into_runtime().map_err(|e| JsValue::from_str(&e))?;
+        world.fx.clear();
+        world.cheats_allowed = meta.cheats_allowed;
+        let initial_setup: BugReportInitialSetup = meta
+            .initial_setup_json
+            .as_deref()
+            .and_then(|s| serde_json::from_str(s).ok())
+            .unwrap_or_else(|| BugReportInitialSetup {
+                kind: meta.mode.clone(),
+                player_count: world.players.len().min(u8::MAX as usize) as u8,
+                team_count: world
+                    .players
+                    .iter()
+                    .map(|p| p.team_id)
+                    .max()
+                    .map(|m| m.saturating_add(1))
+                    .unwrap_or(2),
+                bot_profiles: bot_profile_ids(&bots),
+                ai_difficulty: meta.difficulty.as_u8(),
+                map: world_map(&world),
+                allow_cheats: meta.cheats_allowed,
+                ..BugReportInitialSetup::default()
+            });
+        let map_seed = world
+            .map_metadata
+            .as_ref()
+            .map(|m| m.seed)
+            .unwrap_or(0);
+        self.discard_pending_commands();
+        self.world = world;
+        self.bots = bots;
+        self.accum_ms = 0.0;
+        self.recording = RecordingState {
+            mode: meta.mode,
+            map_seed,
+            initial_setup,
+            initial_state_bytes: None,
+            inputs,
+            was_rewound: meta.was_rewound,
+        };
+        if self.is_skirmish() {
+            self.seed_rewind_anchor();
+        } else {
+            self.rewind_history.clear();
+        }
+        self.snapshots.publish(&self.world, 0.0);
+        let sync: serde_json::Value = self.build_sim_ui_sync_value();
+        Ok(serde_json::json!({
+            "uiStateJson": ui_state_json,
+            "simUiSync": sync,
+        })
+        .to_string())
+    }
+
+    /// Rewinds an offline skirmish back by `ticks` (clamped to tick `0`), optionally pausing.
+    /// Restores the nearest binary `OASV` snapshot `<= target_tick`, replays recorded inputs to the
+    /// exact target tick, truncates future history, and returns `simUiSync` JSON.
+    pub fn rewind_ticks(&mut self, ticks_back: u32, pause_after: bool) -> Result<String, JsValue> {
+        self.rewind_ticks_inner(ticks_back, pause_after)
+            .map_err(|e| JsValue::from_str(&e))
+    }
 }
 
 impl SimBridge {
@@ -1286,6 +1500,287 @@ impl SimBridge {
         let mut bots = make_bots(&config, &[], 1);
         assign_plans(&mut bots, &[]);
         self.begin_skirmish(config, bots, player_count, team_count, 1);
+    }
+
+    fn rewind_ticks_inner(&mut self, ticks_back: u32, pause_after: bool) -> Result<String, String> {
+        if !self.is_skirmish() {
+            return Err("rewind is only available in offline skirmish".to_string());
+        }
+        let earliest = self
+            .rewind_history
+            .earliest_tick()
+            .ok_or_else(|| "no rewind snapshot available".to_string())?;
+        let target_tick = self.world.tick.saturating_sub(ticks_back).max(earliest);
+        let snap = self
+            .rewind_history
+            .best_at_or_before(target_tick)
+            .cloned()
+            .ok_or_else(|| "no rewind snapshot available".to_string())?;
+
+        let save = SaveGame::from_bytes(&snap.blob)?;
+        let (mut world, mut bots, _, meta, _) = save.into_runtime()?;
+        world.cheats_allowed = meta.cheats_allowed || self.recording.initial_setup.allow_cheats;
+        world.paused = false;
+
+        let mut cached: Vec<RewindSnapshot> = Vec::new();
+        {
+            let total_cmds = self.recording.inputs.commands.len();
+            let total_sels = self.recording.inputs.selections.len();
+            let total_cheats = self.recording.inputs.cheats.len();
+            // Track exact input cursors while advancing so cached intermediates can be resumed cleanly.
+            let mut cmd_idx = snap.input_cursors.0;
+            let mut sel_idx = snap.input_cursors.1;
+            let mut cheat_idx = snap.input_cursors.2;
+            while world.tick < target_tick {
+                let t = world.tick;
+                while cheat_idx < total_cheats && self.recording.inputs.cheats[cheat_idx].tick <= t {
+                    world.run_console_command(&self.recording.inputs.cheats[cheat_idx].input)?;
+                    cheat_idx += 1;
+                }
+                while sel_idx < total_sels && self.recording.inputs.selections[sel_idx].tick <= t {
+                    let s = &self.recording.inputs.selections[sel_idx];
+                    if s.is_building {
+                        world.select_building_ids(world.local_player_id, &s.ids);
+                    } else {
+                        world.select_entity_ids(world.local_player_id, &s.ids);
+                    }
+                    sel_idx += 1;
+                }
+                while cmd_idx < total_cmds && self.recording.inputs.commands[cmd_idx].tick <= t {
+                    let c = &self.recording.inputs.commands[cmd_idx];
+                    let cmd = rts_sim::abi::SimCommand {
+                        cmd_type: CommandType::from_u32(c.cmd_type),
+                        player_id: c.player_id,
+                        team_id: c.team_id,
+                        flags: c.flags,
+                        target_entity_id: c.target_entity_id,
+                        param0: c.param0,
+                        arg0: c.args[0],
+                        arg1: c.args[1],
+                        arg2: c.args[2],
+                        arg3: c.args[3],
+                    };
+                    if cmd.cmd_type != CommandType::SetSimPaused {
+                        world.apply_command(cmd);
+                    }
+                    cmd_idx += 1;
+                }
+                bots.step_world(&mut world);
+                world.step();
+                if world.tick == t {
+                    break;
+                }
+                if world.tick < target_tick && world.tick % REWIND_TIER2A_STEP == 0 {
+                    let mid_meta = SaveMeta {
+                        tick: world.tick,
+                        was_rewound: true,
+                        cheats_allowed: world.cheats_allowed,
+                        ..meta.clone()
+                    };
+                    if let Ok(mid_save) =
+                        SaveGame::capture(&world, &bots, Inputs::default(), mid_meta, String::new())
+                    {
+                        if let Ok(blob) = mid_save.to_bytes() {
+                            cached.push(RewindSnapshot {
+                                tick: world.tick,
+                                blob,
+                                input_cursors: (cmd_idx, sel_idx, cheat_idx),
+                            });
+                        }
+                    }
+                }
+            }
+        }
+
+        bots.take_thoughts();
+        world.fx.clear();
+        world.paused = pause_after;
+        self.discard_pending_commands();
+        self.world = world;
+        self.bots = bots;
+        self.accum_ms = 0.0;
+        self.recording.was_rewound = true;
+        self.recording.inputs.truncate_from(target_tick);
+        self.rewind_history.truncate_after(target_tick);
+        for mid in cached {
+            self.rewind_history.insert_cached(mid);
+        }
+        self.snapshots.publish(&self.world, 0.0);
+        Ok(self.build_sim_ui_sync_value().to_string())
+    }
+
+    fn current_save_meta(&self) -> SaveMeta {
+        SaveMeta {
+            mode: self.recording.mode.clone(),
+            tick: self.world.tick,
+            human_player_id: self.world.local_player_id,
+            difficulty: BotDifficulty::from_u8(self.recording.initial_setup.ai_difficulty),
+            was_rewound: self.recording.was_rewound,
+            cheats_allowed: self.world.cheats_allowed,
+            initial_setup_json: serde_json::to_string(&self.recording.initial_setup).ok(),
+        }
+    }
+
+    fn capture_rewind_snapshot(&self) -> Result<RewindSnapshot, String> {
+        let meta = self.current_save_meta();
+        let save = SaveGame::capture(
+            &self.world,
+            &self.bots,
+            Inputs::default(),
+            meta,
+            String::new(),
+        )?;
+        Ok(RewindSnapshot {
+            tick: self.world.tick,
+            blob: save.to_bytes()?,
+            input_cursors: self.recording.inputs.len_cursors(),
+        })
+    }
+
+    fn seed_rewind_anchor(&mut self) {
+        if let Ok(snap) = self.capture_rewind_snapshot() {
+            self.rewind_history.seed_anchor(snap);
+        } else {
+            self.rewind_history.clear();
+        }
+    }
+
+    fn build_sim_ui_sync_value(&self) -> serde_json::Value {
+        let local_player = self.world.local_player_id;
+        let local_team = self.world.local_team_id;
+        let mut queues = Vec::new();
+        let mut rallies = Vec::new();
+
+        for i in 0..self.world.buildings.len() {
+            if self.world.buildings.flags[i] & BLDG_FLAG_ALIVE == 0 {
+                continue;
+            }
+            if self.world.buildings.owner[i] != local_player {
+                continue;
+            }
+            let id = self.world.buildings.ids[i];
+            let q = &self.world.buildings.queue[i];
+            if !q.items.is_empty() {
+                let first_bt = self.world.vars.unit(q.items[0]).build_time.max(0.1);
+                let prog = (q.progress_sec / first_bt).clamp(0.0, 1.0);
+                let items: Vec<u8> = q.items.iter().map(|k| *k as u8).collect();
+                queues.push(serde_json::json!({
+                    "buildingId": id,
+                    "items": items,
+                    "progress": prog,
+                }));
+            }
+            if q.has_custom_rally {
+                rallies.push(serde_json::json!({
+                    "buildingId": id,
+                    "x": q.rally_x,
+                    "z": q.rally_z,
+                }));
+            }
+        }
+
+        let mut active_flares = Vec::new();
+        for s in &self.world.pending_artillery {
+            let visible = local_team == NEUTRAL_ID
+                || s.team_id == local_team
+                || self.world.fow.state_at(local_team, s.target_x, s.target_z)
+                    == FowState::Visible;
+            if !visible {
+                continue;
+            }
+            let (total_delay, shell_count, interval_sec, scatter_vis, scatter_shroud) =
+                if s.is_smoke {
+                    let sm = &self.world.vars.smoke;
+                    (sm.delay, sm.shells, sm.shell_interval, sm.scatter_visible, sm.scatter_shroud)
+                } else {
+                    let a = &self.world.vars.artillery;
+                    (a.delay, a.shells, a.shell_interval, a.scatter_visible, a.scatter_shroud)
+                };
+            let pre_spawn_ticks = ((total_delay - ARTILLERY_FLIGHT_SEC).max(0.0)
+                * (SIM_TICK_HZ as f32))
+                .round();
+            let shell_interval_ticks =
+                (interval_sec.max(0.0) * (SIM_TICK_HZ as f32)).round().max(1.0);
+            let elapsed_ticks = if s.shells_remaining >= shell_count {
+                (pre_spawn_ticks - s.warning_ticks_remaining as f32).max(0.0)
+            } else {
+                let fired = shell_count.saturating_sub(s.shells_remaining) as f32;
+                let cur_wait =
+                    (shell_interval_ticks - s.next_shell_ticks as f32).clamp(0.0, shell_interval_ticks);
+                pre_spawn_ticks + (fired - 1.0) * shell_interval_ticks + cur_wait
+            };
+            let elapsed_sec = elapsed_ticks * SIM_TICK_DT;
+            if elapsed_sec >= total_delay {
+                continue;
+            }
+            let scatter = if s.was_visible {
+                scatter_vis
+            } else {
+                scatter_shroud
+            };
+            let ground_y = self.world.terrain.sample_height(s.target_x, s.target_z);
+            active_flares.push(serde_json::json!({
+                "x": s.target_x,
+                "y": ground_y,
+                "z": s.target_z,
+                "scatterRadius": scatter,
+                "totalSec": total_delay,
+                "elapsedSec": elapsed_sec,
+                "isSmoke": s.is_smoke,
+                "team": s.team_id,
+                "wasVisible": s.was_visible,
+            }));
+        }
+
+        let mut active_pings = Vec::new();
+        for p in &self.world.map_pings {
+            if local_team != NEUTRAL_ID && p.team_id != local_team {
+                continue;
+            }
+            let age_sec = self.world.tick.saturating_sub(p.tick) as f32 * SIM_TICK_DT;
+            if age_sec < 7.5 {
+                let ground_y = self.world.terrain.sample_height(p.x, p.z);
+                active_pings.push(serde_json::json!({
+                    "x": p.x,
+                    "y": ground_y,
+                    "z": p.z,
+                    "playerId": p.player_id,
+                    "team": p.team_id,
+                    "kind": p.kind as u8,
+                    "ageSec": age_sec,
+                }));
+            }
+        }
+
+        let mut recent_noises = Vec::new();
+        for n in &self.world.noises {
+            if local_team != NEUTRAL_ID && !n.is_heard_by(local_team) {
+                continue;
+            }
+            let age_sec = self.world.tick.saturating_sub(n.tick) as f32 * SIM_TICK_DT;
+            if age_sec < 2.0 {
+                let ground_y = self.world.terrain.sample_height(n.x, n.z);
+                recent_noises.push(serde_json::json!({
+                    "x": n.x,
+                    "y": ground_y,
+                    "z": n.z,
+                    "kind": n.kind as u8,
+                    "ageSec": age_sec,
+                }));
+            }
+        }
+
+        serde_json::json!({
+            "tick": self.world.tick,
+            "winnerTeam": self.world.winner_team(),
+            "paused": self.world.paused,
+            "canRewind": self.can_rewind(),
+            "buildingQueues": queues,
+            "buildingRallyPoints": rallies,
+            "activeFlares": active_flares,
+            "activePings": active_pings,
+            "recentNoises": recent_noises,
+        })
     }
 
     fn begin_skirmish(
@@ -1311,11 +1806,13 @@ impl SimBridge {
             },
             initial_state_bytes: None,
             inputs: Inputs::default(),
+            was_rewound: false,
         };
         self.bots = bots;
         self.world = World::new_match(config);
         select_starting_engineer(&mut self.world);
         self.accum_ms = 0.0;
+        self.seed_rewind_anchor();
         self.snapshots.publish(&self.world, 0.0);
     }
 }
@@ -2878,5 +3375,262 @@ mod tests {
             load(&mut bridge);
             assert!(bridge.command_ring.pop().is_none());
         }
+    }
+
+    fn gameplay_digest(w: &World) -> Vec<(&'static str, u64)> {
+        w.state_digest()
+            .into_iter()
+            .filter(|(k, _)| *k != "telemetry")
+            .collect()
+    }
+
+    #[test]
+    fn save_game_load_game_determinism_and_sim_ui_sync() {
+        let mut b1 = SimBridge::new_skirmish(303, 2, 2);
+        b1.allow_cheats();
+        b1.run_console_command("credits 6000").unwrap();
+        b1.run_console_command("fow visible").unwrap();
+
+        let eng = (0..b1.world.units.len())
+            .find(|&i| b1.world.units.owner[i] == 0)
+            .unwrap();
+        let (ex, ez) = (b1.world.units.pos_x[eng], b1.world.units.pos_z[eng]);
+        let bldg_id = b1
+            .world
+            .spawn_match_building(BuildingKind::Barracks, 0, 0, ex + 5.0, ez, 1.0);
+        b1.world.apply_player_command(rts_sim::PlayerCommand::QueueUnit {
+            player_id: 0,
+            building_id: bldg_id,
+            kind: rts_sim::types::UnitKind::Infantry,
+        });
+        b1.world.apply_player_command(rts_sim::PlayerCommand::SetRally {
+            player_id: 0,
+            building_id: bldg_id,
+            x: ex + 19.0,
+            z: ez + 8.0,
+        });
+        assert!(b1.world.call_artillery(0, ex + 26.0, ez + 10.0));
+        assert!(b1.world.call_smoke(0, ex + 14.0, ez + 5.0));
+        b1.world
+            .push_map_ping(0, rts_sim::types::MapPingKind::Attack, ex + 18.0, ez + 8.0);
+        b1.step_ticks(40);
+
+        let ui_json = r#"{"version":1,"camera":{"targetX":55,"targetZ":66,"frustumHalfH":20}}"#;
+        let t0 = std::time::Instant::now();
+        let bytes = b1.save_game(ui_json).expect("save_game");
+        let save_ms = t0.elapsed().as_secs_f64() * 1000.0;
+
+        let mut b2 = SimBridge::new(1, 16);
+        let t1 = std::time::Instant::now();
+        let raw = b2.load_game(&bytes).expect("load_game");
+        let load_ms = t1.elapsed().as_secs_f64() * 1000.0;
+        eprintln!(
+            "save_game size={}B save={save_ms:.2}ms load={load_ms:.2}ms",
+            bytes.len()
+        );
+
+        let parsed: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        assert_eq!(parsed["uiStateJson"].as_str(), Some(ui_json));
+        let sync = &parsed["simUiSync"];
+        assert_eq!(sync["tick"].as_u64(), Some(b1.world.tick as u64));
+        assert_eq!(sync["canRewind"].as_bool(), Some(false));
+        assert!(!sync["buildingQueues"].as_array().unwrap().is_empty());
+        assert!(!sync["buildingRallyPoints"].as_array().unwrap().is_empty());
+        assert_eq!(sync["activeFlares"].as_array().unwrap().len(), 2);
+        assert_eq!(sync["activePings"].as_array().unwrap().len(), 1);
+        assert!(!b2.can_rewind(), "cannot rewind behind the loaded save anchor");
+
+        for _ in 0..120 {
+            b1.step_ticks(1);
+            b2.step_ticks(1);
+            assert_eq!(b1.world.fx_digest(), b2.world.fx_digest(), "tick={}", b1.world.tick);
+            assert_eq!(b1.take_bot_thoughts_json(), b2.take_bot_thoughts_json());
+        }
+        assert_eq!(gameplay_digest(&b1.world), gameplay_digest(&b2.world));
+    }
+
+    #[test]
+    fn rewind_multi_minute_thinning_branch_and_bug_report_parity() {
+        let mut bridge = SimBridge::new_skirmish(101, 2, 2);
+        let fresh = SimBridge::new_skirmish(101, 2, 2);
+        assert!(bridge.is_skirmish());
+        assert!(!bridge.can_rewind());
+
+        bridge.step_ticks(6200);
+        assert!(bridge.can_rewind());
+        let snaps = bridge.rewind_history.snapshots.len();
+        eprintln!(
+            "after 6200 ticks: snapshots={snaps}, total_blob_bytes={}",
+            bridge
+                .rewind_history
+                .snapshots
+                .iter()
+                .map(|s| s.blob.len())
+                .sum::<usize>()
+        );
+        assert!(snaps < 30, "thinning should keep history compact, got {snaps}");
+
+        let t0 = std::time::Instant::now();
+        let sync_raw = bridge.rewind_ticks(600, true).expect("rewind 600");
+        let rewind_ms = t0.elapsed().as_secs_f64() * 1000.0;
+        eprintln!("rewind 6200->5600 took {rewind_ms:.2}ms");
+        let sync: serde_json::Value = serde_json::from_str(&sync_raw).unwrap();
+        assert_eq!(sync["tick"].as_u64(), Some(5600));
+        assert!(bridge.is_paused());
+        assert!(bridge.export_recording().is_empty(), "rewound match must not upload recording");
+
+        // Consecutive rewinds all the way back to tick 0.
+        while bridge.world.tick > 0 {
+            bridge.rewind_ticks(600, true).expect("multi rewind");
+        }
+        assert_eq!(bridge.world.tick, 0);
+        assert!(!bridge.can_rewind());
+        assert!(bridge.is_paused());
+        bridge.set_paused(false);
+        assert_eq!(gameplay_digest(&bridge.world), gameplay_digest(&fresh.world));
+
+        // Branching + bug report replay parity after rewind.
+        bridge.step_ticks(800);
+        let eng_id = bridge.world.units.ids[0];
+        bridge.select_entity_ids(&[eng_id]);
+        bridge.step_ticks(400);
+        bridge.rewind_ticks(600, false).expect("rewind to 600");
+        assert_eq!(bridge.world.tick, 600);
+        bridge.step_ticks(200);
+        let bug_json = bridge.export_bug_report_json("{}").expect("export bug report");
+        let mut replayed = SimBridge::new(1, 16);
+        replayed.replay_bug_report_json(&bug_json).expect("replay");
+        assert_eq!(gameplay_digest(&bridge.world), gameplay_digest(&replayed.world));
+    }
+
+    #[test]
+    fn rewind_history_is_cleared_for_non_skirmish() {
+        let mut bench = SimBridge::new(1, 16);
+        assert!(!bench.is_skirmish());
+        assert!(!bench.can_rewind());
+        assert!(bench.rewind_ticks_inner(600, true).is_err());
+
+        let mut scen = SimBridge::new_skirmish(10, 2, 2);
+        scen.step_ticks(120);
+        assert!(scen.can_rewind());
+        scen.load_scenario("opening_build").unwrap();
+        assert!(!scen.can_rewind());
+        assert!(scen.rewind_ticks_inner(600, true).is_err());
+
+        let mut mp = SimBridge::new_skirmish(10, 2, 2);
+        mp.step_ticks(120);
+        mp.init_multiplayer_map(10.0, 192, 192, 2, None, None);
+        assert!(!mp.can_rewind());
+        assert!(mp.rewind_ticks_inner(600, true).is_err());
+
+        let mut cp_bridge = SimBridge::new_skirmish(10, 2, 2);
+        cp_bridge.step_ticks(120);
+        let cp = cp_bridge.save_checkpoint().unwrap();
+        cp_bridge.load_checkpoint(&cp).unwrap();
+        assert!(!cp_bridge.can_rewind());
+        assert!(cp_bridge.rewind_ticks_inner(600, true).is_err());
+    }
+
+    #[test]
+    fn rewind_mid_match_tier2_exact_oracle_and_multi_branch() {
+        // Synthetic Tier-2c thinning check (> 24,000 ticks)
+        let mut hist = RewindHistory::default();
+        hist.seed_anchor(RewindSnapshot { tick: 0, blob: Vec::new(), input_cursors: (0, 0, 0) });
+        for t in (100..=30_000).step_by(100) {
+            hist.push(RewindSnapshot { tick: t, blob: Vec::new(), input_cursors: (0, 0, 0) });
+        }
+        assert_eq!(hist.snapshots.first().unwrap().tick, 0);
+        assert!(hist.snapshots.len() < 40, "got {} snapshots at tick 30k", hist.snapshots.len());
+        assert!(hist.snapshots.iter().any(|s| s.tick == 6000));
+
+        // Real match oracle digests at 600, 1800, 3600 during uninterrupted play to 7200.
+        let mut bridge = SimBridge::new_skirmish(707, 2, 2);
+        bridge.allow_cheats();
+        bridge.step_ticks(200);
+        bridge.run_console_command("credits 2000").unwrap();
+        bridge.step_ticks(400); // 600
+        let d600 = gameplay_digest(&bridge.world);
+        bridge.step_ticks(1200); // 1800
+        let d1800 = gameplay_digest(&bridge.world);
+        bridge.step_ticks(1800); // 3600
+        let d3600 = gameplay_digest(&bridge.world);
+        bridge.step_ticks(3600); // 7200
+        assert_eq!(bridge.world.tick, 7200);
+
+        bridge.rewind_ticks_inner(3600, false).expect("rewind to 3600");
+        assert_eq!(bridge.world.tick, 3600);
+        assert_eq!(bridge.take_bot_thoughts_json(), "", "stale thoughts drained on rewind");
+        assert_eq!(gameplay_digest(&bridge.world), d3600);
+
+        bridge.rewind_ticks_inner(1800, false).expect("rewind to 1800");
+        assert_eq!(bridge.world.tick, 1800);
+        assert_eq!(gameplay_digest(&bridge.world), d1800);
+
+        bridge.rewind_ticks_inner(1200, false).expect("rewind to 600");
+        assert_eq!(bridge.world.tick, 600);
+        assert_eq!(gameplay_digest(&bridge.world), d600);
+
+        // Multi-branch: diverge from 600 -> 1300, rewind to 700, then rewind BEFORE branch point (400).
+        bridge.run_console_command("credits 4444").unwrap();
+        bridge.step_ticks(700); // 1300
+        bridge.rewind_ticks_inner(600, false).expect("rewind to 700");
+        assert_eq!(bridge.world.tick, 700);
+        bridge.rewind_ticks_inner(300, false).expect("rewind before branch to 400");
+        assert_eq!(bridge.world.tick, 400);
+        bridge.step_ticks(400); // 800
+        let bug_json = bridge.export_bug_report_json("{}").expect("export bug");
+        let mut replayed = SimBridge::new(1, 16);
+        replayed.replay_bug_report_json(&bug_json).expect("replay");
+        assert_eq!(gameplay_digest(&bridge.world), gameplay_digest(&replayed.world));
+    }
+
+    #[test]
+    fn load_game_then_rewind_clamps_to_loaded_anchor_and_roundtrips() {
+        let mut b1 = SimBridge::new_skirmish(909, 2, 2);
+        b1.allow_cheats();
+        b1.run_console_command("credits 8000").unwrap();
+        let eng = (0..b1.world.units.len())
+            .find(|&i| b1.world.units.owner[i] == 0)
+            .unwrap();
+        let (ex, ez) = (b1.world.units.pos_x[eng], b1.world.units.pos_z[eng]);
+        b1.step_ticks(890);
+        let bldg_id = b1
+            .world
+            .spawn_match_building(BuildingKind::Barracks, 0, 0, ex + 5.0, ez, 1.0);
+        for _ in 0..10 {
+            b1.world.apply_player_command(rts_sim::PlayerCommand::QueueUnit {
+                player_id: 0,
+                building_id: bldg_id,
+                kind: rts_sim::types::UnitKind::Infantry,
+            });
+        }
+        b1.step_ticks(10);
+
+        let bytes1 = b1.save_game(r#"{"v":1}"#).expect("save1");
+        let mut b2 = SimBridge::new(1, 16);
+        let raw = b2.load_game(&bytes1).expect("load1");
+        let parsed: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        let queues = parsed["simUiSync"]["buildingQueues"].as_array().unwrap();
+        let q = queues
+            .iter()
+            .find(|q| q["buildingId"].as_u64() == Some(bldg_id as u64))
+            .expect("queued barracks present");
+        assert_eq!(q["items"].as_array().unwrap().len(), 10);
+        assert!(!b2.can_rewind());
+
+        // Advance 400 ticks and rewind 600 -> must clamp to loaded anchor tick 900.
+        b2.step_ticks(400);
+        assert!(b2.can_rewind());
+        let sync_raw = b2.rewind_ticks_inner(600, true).expect("clamped rewind");
+        let sync: serde_json::Value = serde_json::from_str(&sync_raw).unwrap();
+        assert_eq!(sync["tick"].as_u64(), Some(900));
+        assert!(!b2.can_rewind());
+
+        // Save -> load -> save -> load idempotency.
+        b2.set_paused(false);
+        let bytes2 = b2.save_game(r#"{"v":2}"#).expect("save2");
+        let mut b3 = SimBridge::new(1, 16);
+        b3.load_game(&bytes2).expect("load2");
+        assert_eq!(gameplay_digest(&b2.world), gameplay_digest(&b3.world));
     }
 }

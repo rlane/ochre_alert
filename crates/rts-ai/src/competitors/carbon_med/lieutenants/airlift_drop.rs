@@ -13,7 +13,7 @@ use crate::competitors::carbon_med::lieutenants::{
 };
 use crate::geo::clamp_map;
 
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct AirliftDropLieutenant {
     stage: u8,
 }
@@ -25,6 +25,9 @@ impl AirliftDropLieutenant {
 impl Lieutenant for AirliftDropLieutenant {
     fn role_name(&self) -> &'static str { "airlift_drop" }
     fn preferred_unit_kinds(&self) -> &'static [UnitKind] { &[UnitKind::Helicopter, UnitKind::Infantry, UnitKind::Engineer] }
+    fn to_state(&self) -> crate::competitors::carbon_med::lieutenants::LieutenantState {
+        crate::competitors::carbon_med::lieutenants::LieutenantState::AirliftDrop(self.clone())
+    }
 
     fn step(&mut self, ctx: &LieutenantContext<'_>) -> LieutenantOutput {
         let (obs, intel, pid) = (ctx.obs, ctx.intel, ctx.player_id);

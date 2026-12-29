@@ -94,6 +94,29 @@ describe('village decorations', () => {
     visuals.crushUnder(before[0].x, before[0].z, 0);
     expect(draw()).toEqual(after);
   });
+
+  it('restores crushed props on rewind and export/restore round-trip', () => {
+    const { visuals, draw } = build(SNOW_BIOME);
+    const before = draw();
+    visuals.crushUnder(before[0].x + 0.2, before[0].z, 0.5, 100);
+    visuals.crushUnder(before[1].x + 0.2, before[1].z, 1.0, 500);
+    const saved = visuals.exportCrushed();
+    expect(saved.items.length).toBeGreaterThanOrEqual(2);
+
+    visuals.rewindCrushed(200);
+    const afterRewind = draw();
+    expect(afterRewind[0].height).toBeLessThan(before[0].height * 0.6);
+    expect(afterRewind[1].height).toBeCloseTo(before[1].height, 3);
+
+    // Rewound prop can be crushed again.
+    visuals.crushUnder(before[1].x + 0.2, before[1].z, 0.2, 300);
+    expect(draw()[1].height).toBeLessThan(before[1].height * 0.6);
+
+    visuals.restoreCrushed(saved);
+    const restored = draw();
+    expect(restored[0].height).toBeLessThan(before[0].height * 0.6);
+    expect(restored[1].height).toBeLessThan(before[1].height * 0.6);
+  });
 });
 
 describe('crops', () => {
@@ -140,5 +163,20 @@ describe('crops', () => {
     const { draw } = build(TEMPERATE_BIOME, field, types);
     flatten(types);
     expect(build(TEMPERATE_BIOME, field, types).draw()).toEqual(draw());
+  });
+
+  it('stand back up after invalidateFoliage when terrain reverts', () => {
+    const types = new Uint8Array(SIZE * SIZE).fill(TerrainKind.Crops);
+    const { visuals, draw } = build(TEMPERATE_BIOME, field, types);
+    const before = draw();
+    expect(before.length).toBeGreaterThan(20);
+    flatten(types);
+    const flat = draw();
+    expect(flat.some(({ x, height }, i) => x < 31 && height < before[i].height * 0.3)).toBe(true);
+
+    types.fill(TerrainKind.Crops);
+    visuals.invalidateFoliage();
+    const restored = draw();
+    expect(restored).toEqual(before);
   });
 });

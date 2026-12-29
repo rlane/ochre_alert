@@ -30,7 +30,7 @@ const AT_POST: f32 = 20.0;
 const PATIENCE: u32 = 1500;
 
 /// A lone player's wave on its way to two posts around the target.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct Pincer {
     wing: BTreeSet<u32>,
     posts: [(f32, f32); 2],

@@ -18,14 +18,14 @@ const RESEND_TICKS: u32 = 900;
 /// Sweep cell size, a little under twice the Infantry vision radius.
 const CELL: f32 = 30.0;
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
 struct Goal {
     x: f32,
     z: f32,
     since: u32,
 }
 
-#[derive(Default)]
+#[derive(Default, serde::Serialize, serde::Deserialize)]
 pub struct Scouts {
     ids: [Option<u32>; 2],
     goals: [Option<Goal>; 2],

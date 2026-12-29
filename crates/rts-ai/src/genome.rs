@@ -2,7 +2,7 @@
 //! its `new()`. The genes that `rts-arena evolve` tunes are in [`crate::gene`] instead.
 
 /// Strategic, macro and micro parameters.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct BotGenome {
     /// Human-readable label for logging / Elo ledger.
     pub name: String,

@@ -18,7 +18,7 @@ use crate::planner::is_valid_build_site_with_spacing;
 const EMERGENCY_BURST_RESERVE: usize = 1;
 const EMERGENCY_WINDOW_RESERVE: usize = 6;
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
 struct SentRecord {
     tick: u32,
     kind: u8,
@@ -37,7 +37,7 @@ impl SentRecord {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct OrderArbiter {
     pub apm: ApmLimiter,
     sent_ticks: VecDeque<u32>,

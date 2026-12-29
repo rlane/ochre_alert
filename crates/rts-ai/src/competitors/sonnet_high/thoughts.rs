@@ -13,7 +13,7 @@ use super::army::{Army, BASE_RECALL};
 use super::intel::Intel;
 use super::plans::Playbook;
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Mind {
     stream: ThoughtStream,
     field: FieldWatch,
@@ -32,6 +32,10 @@ fn edge(state: &mut bool, now: bool) -> bool {
 }
 
 impl Mind {
+    pub fn attach_script(&mut self) {
+        self.stream.attach_script(LINES);
+    }
+
     pub fn new(player_id: u8) -> Self {
         Self {
             stream: ThoughtStream::new(LINES, player_id),

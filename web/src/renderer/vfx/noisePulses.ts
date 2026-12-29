@@ -106,6 +106,24 @@ export class NoisePulses {
     return true;
   }
 
+  public spawnAtAge(x: number, z: number, kind: ProjectileKind, ageSec: number): void {
+    if (ageSec >= SECONDS) return;
+    const loudness = loudnessOf(kind);
+    let oldest = this.slots.all[0];
+    for (const pulse of this.slots.all) {
+      if (!pulse.active) continue;
+      if (pulse.loudness === loudness && Math.hypot(pulse.x - x, pulse.z - z) < SAME_PLACE) {
+        return;
+      }
+      if (pulse.age > oldest.age) oldest = pulse;
+    }
+    const pulse = this.slots.startFree(SECONDS) ?? restart(oldest, SECONDS);
+    pulse.x = x;
+    pulse.z = z;
+    pulse.loudness = loudness;
+    pulse.age = Math.max(0, ageSec);
+  }
+
   public update(
     dt: number,
     frustumHalfH: number,

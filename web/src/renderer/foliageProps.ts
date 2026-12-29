@@ -389,6 +389,10 @@ const DECOR_MARGIN = 0.8;
 
 export type { Footprint } from './decor/placement';
 
+export interface FoliageCrushedSnapshot {
+  items: Array<{ layerIdx: number; index: number; kind: DecorKind; heading: number; tick: number }>;
+}
+
 export interface FoliagePropsVisuals {
   group: THREE.Group;
   /** What stands on open ground, or reaches over it. */
@@ -404,7 +408,11 @@ export interface FoliagePropsVisuals {
   /** Hides crops and decorations under the given building footprints; applied by the next `syncFow`. */
   clearUnder: (footprints: readonly Footprint[]) => void;
   /** Flattens the decorations that a tank at this place drives over. */
-  crushUnder: (x: number, z: number, heading: number) => void;
+  crushUnder: (x: number, z: number, heading: number, simTick?: number) => void;
+  invalidateFoliage: () => void;
+  rewindCrushed: (maxTick: number) => void;
+  exportCrushed: () => FoliageCrushedSnapshot;
+  restoreCrushed: (snap: FoliageCrushedSnapshot | undefined) => void;
   dispose: () => void;
 }
 
@@ -931,8 +939,36 @@ export function buildFoliagePropsVisuals(
   };
 
   const crushed = { matrix: new THREE.Matrix4(), step: new THREE.Matrix4(), axis: new THREE.Vector3() };
+  type CrushedItem = {
+    layer: InstancedPropLayer;
+    layerIdx: number;
+    index: number;
+    kind: DecorKind;
+    heading: number;
+    tick: number;
+    origMatrix: Float32Array;
+  };
+  const crushedLog: CrushedItem[] = [];
+  const allUncrushedEntries: Array<{
+    cell: number;
+    layer: InstancedPropLayer;
+    index: number;
+    kind: DecorKind;
+    radius: number;
+  }> = [];
+  for (const [cell, list] of uncrushed.entries()) {
+    for (const e of list) allUncrushedEntries.push({ cell, ...e });
+  }
+
   /** A tree falls over in the direction of the tank, and anything else is pressed into the ground. */
-  const crush = (layer: InstancedPropLayer, index: number, kind: DecorKind, heading: number): void => {
+  const crush = (
+    layer: InstancedPropLayer,
+    index: number,
+    kind: DecorKind,
+    heading: number,
+    tick: number
+  ): void => {
+    const origMatrix = layer.baseMatrices.slice(index * 16, index * 16 + 16);
     const { matrix, step, axis } = crushed;
     matrix.fromArray(layer.baseMatrices, index * 16);
     const [x, y, z] = [matrix.elements[12], matrix.elements[13], matrix.elements[14]];
@@ -947,10 +983,12 @@ export function buildFoliagePropsVisuals(
       matrix.premultiply(step.makeTranslation(x, y, z));
     }
     matrix.toArray(layer.baseMatrices, index * 16);
-    lastLayerSigs[layers.indexOf(layer)] = -1;
+    const layerIdx = layers.indexOf(layer);
+    lastLayerSigs[layerIdx] = -1;
+    crushedLog.push({ layer, layerIdx, index, kind, heading, tick, origMatrix });
   };
 
-  const crushUnder = (x: number, z: number, heading: number): void => {
+  const crushUnder = (x: number, z: number, heading: number, simTick = 0): void => {
     if (uncrushed.size === 0) return;
     for (let iz = Math.floor(z) - 2; iz <= Math.floor(z) + 2; iz++) {
       for (let ix = Math.floor(x) - 2; ix <= Math.floor(x) + 2; ix++) {
@@ -961,13 +999,71 @@ export function buildFoliagePropsVisuals(
           const dx = layer.baseMatrices[index * 16 + 12] - x;
           const dz = layer.baseMatrices[index * 16 + 14] - z;
           if (Math.hypot(dx, dz) > CRUSH_REACH + radius) return true;
-          crush(layer, index, kind, heading);
+          crush(layer, index, kind, heading, simTick);
           return false;
         });
         if (left.length > 0) uncrushed.set(cell, left);
         else uncrushed.delete(cell);
       }
     }
+  };
+
+  const invalidateFoliage = (): void => {
+    lastLayerSigs.fill(-1);
+  };
+
+  const rebuildUncrushed = (): void => {
+    const crushedKeys = new Set(crushedLog.map((c) => `${c.layerIdx}:${c.index}`));
+    uncrushed.clear();
+    for (const e of allUncrushedEntries) {
+      const layerIdx = layers.indexOf(e.layer);
+      if (crushedKeys.has(`${layerIdx}:${e.index}`)) continue;
+      const list = uncrushed.get(e.cell);
+      const entry = { layer: e.layer, index: e.index, kind: e.kind, radius: e.radius };
+      if (list) list.push(entry);
+      else uncrushed.set(e.cell, [entry]);
+    }
+  };
+
+  const rewindCrushed = (maxTick: number): void => {
+    let changed = false;
+    for (let i = crushedLog.length - 1; i >= 0; i--) {
+      const item = crushedLog[i];
+      if (item.tick <= maxTick) continue;
+      item.layer.baseMatrices.set(item.origMatrix, item.index * 16);
+      lastLayerSigs[item.layerIdx] = -1;
+      crushedLog.splice(i, 1);
+      changed = true;
+    }
+    if (changed) rebuildUncrushed();
+  };
+
+  const exportCrushed = (): FoliageCrushedSnapshot => ({
+    items: crushedLog.map((c) => ({
+      layerIdx: c.layerIdx,
+      index: c.index,
+      kind: c.kind,
+      heading: c.heading,
+      tick: c.tick,
+    })),
+  });
+
+  const restoreCrushed = (snap: FoliageCrushedSnapshot | undefined): void => {
+    for (let i = crushedLog.length - 1; i >= 0; i--) {
+      const item = crushedLog[i];
+      item.layer.baseMatrices.set(item.origMatrix, item.index * 16);
+      lastLayerSigs[item.layerIdx] = -1;
+    }
+    crushedLog.length = 0;
+    if (snap) {
+      for (const s of snap.items) {
+        const layer = layers[s.layerIdx];
+        if (!layer || s.index < 0 || s.index >= layer.count) continue;
+        crush(layer, s.index, s.kind, s.heading, s.tick);
+      }
+    }
+    rebuildUncrushed();
+    invalidateFoliage();
   };
 
   const clearUnder = (footprints: readonly Footprint[]): void => {
@@ -1011,6 +1107,10 @@ export function buildFoliagePropsVisuals(
     syncFow,
     clearUnder,
     crushUnder,
+    invalidateFoliage,
+    rewindCrushed,
+    exportCrushed,
+    restoreCrushed,
     dispose: () => {
       for (const g of ownedGeos) g.dispose();
       for (const m of ownedMats) m.dispose();

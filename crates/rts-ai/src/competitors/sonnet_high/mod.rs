@@ -43,6 +43,7 @@ use crate::plan::Plan;
 use crate::thoughts::Thought;
 use crate::BotDifficulty;
 
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct Competitor {
     player_id: u8,
     team_id: u8,
@@ -63,6 +64,10 @@ pub struct Competitor {
 impl Competitor {
     pub fn new(player_id: u8, team_id: u8, difficulty: BotDifficulty) -> Self {
         Self::from_genome(player_id, team_id, difficulty, &shipped_genome::<Self>())
+    }
+
+    pub fn attach_script(&mut self) {
+        self.mind.attach_script();
     }
 }
 
@@ -111,6 +116,10 @@ impl CompetitorBot for Competitor {
 
     fn display_name(&self) -> &'static str {
         "Claude Sonnet 5.5 High"
+    }
+
+    fn snapshot_state(&self) -> Result<serde_json::Value, String> {
+        serde_json::to_value(self).map_err(|e| format!("failed to serialize sonnet_high: {e}"))
     }
 
     fn player_id(&self) -> u8 {

@@ -5,11 +5,29 @@ use rts_sim::abi::{CommandType, SimCommand};
 use rts_sim::{PlayerCommand, World};
 
 /// Everything a player did, each list in order.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Inputs {
     pub commands: Vec<BugReportSimCommand>,
     pub selections: Vec<BugReportSelectionEvent>,
     pub cheats: Vec<BugReportCheat>,
+}
+
+impl Inputs {
+    pub fn len_cursors(&self) -> (usize, usize, usize) {
+        (self.commands.len(), self.selections.len(), self.cheats.len())
+    }
+
+    pub fn truncate_after(&mut self, max_tick: u32) {
+        self.commands.retain(|c| c.tick <= max_tick);
+        self.selections.retain(|s| s.tick <= max_tick);
+        self.cheats.retain(|c| c.tick <= max_tick);
+    }
+
+    pub fn truncate_from(&mut self, from_tick: u32) {
+        self.commands.retain(|c| c.tick < from_tick);
+        self.selections.retain(|s| s.tick < from_tick);
+        self.cheats.retain(|c| c.tick < from_tick);
+    }
 }
 
 /// Repeats [`Inputs`] at their ticks.
@@ -21,10 +39,14 @@ pub struct InputQueue<'a> {
 
 impl<'a> InputQueue<'a> {
     pub fn new(inputs: &'a Inputs) -> Self {
+        Self::from_cursors(inputs, (0, 0, 0))
+    }
+
+    pub fn from_cursors(inputs: &'a Inputs, cursors: (usize, usize, usize)) -> Self {
         Self {
-            commands: &inputs.commands,
-            selections: &inputs.selections,
-            cheats: &inputs.cheats,
+            commands: inputs.commands.get(cursors.0..).unwrap_or(&[]),
+            selections: inputs.selections.get(cursors.1..).unwrap_or(&[]),
+            cheats: inputs.cheats.get(cursors.2..).unwrap_or(&[]),
         }
     }
 

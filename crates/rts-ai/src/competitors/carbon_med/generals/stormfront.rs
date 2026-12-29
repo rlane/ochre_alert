@@ -20,7 +20,7 @@ use crate::competitors::carbon_med::lieutenants::{
 };
 use crate::geo::clamp_map;
 
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct StormfrontGeneral {
     pioneer_id: Option<LieutenantId>,
     recon_id: Option<LieutenantId>,
@@ -51,6 +51,9 @@ impl StormfrontGeneral {
 impl General for StormfrontGeneral {
     fn name(&self) -> &'static str { "StormfrontGeneral" }
     fn plan_name(&self) -> &'static str { "stormfront" }
+    fn to_state(&self) -> crate::competitors::carbon_med::generals::GeneralState {
+        crate::competitors::carbon_med::generals::GeneralState::Stormfront(self.clone())
+    }
 
     fn update_strategy(&mut self, ctx: &mut GeneralContext<'_>) {
         self.ensure_staff(ctx);

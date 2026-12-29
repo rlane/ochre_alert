@@ -86,7 +86,7 @@ macro_rules! genes {
         $($(#[$meta:meta])* $name:ident : $ty:ty = $default:literal, $min:literal ..= $max:literal;)*
     }) => {
         $(#[$struct_meta])*
-        #[derive(Debug, Clone, Copy, PartialEq)]
+        #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
         pub struct $params { $($(#[$meta])* pub $name: $ty,)* }
 
         pub const GENES: &[$crate::gene::Gene] = &[$($crate::gene::Gene {
