@@ -24,6 +24,7 @@ import {
   TANK_SHELL_GRAVITY,
   UNIT_STRIDE_WORDS,
   UnitFlags,
+  UnitKind,
   UnitWord,
   createLocalSnapshotViews,
   packBuildingFlagsSize,
@@ -78,6 +79,7 @@ import {
   type ServerInfoMessage,
   type MatchStartPayload,
   type NetArtilleryFlareEvent,
+  type NetBazookaLaserFxEvent,
   type NetBuildingState,
   type NetCreditPopupEvent,
   type NetFireBallisticEvent,
@@ -127,6 +129,8 @@ export interface NetClientCallbacks {
   onArtilleryFlare?: (flare: NetArtilleryFlareEvent) => void;
   /** Gunfire that the player's team hears but does not see. */
   onNoise?: (noise: NetNoiseEvent) => void;
+  /** Crimson laser aiming beams from bazooka-mode infantry. */
+  onBazookaLaserFx?: (fx: NetBazookaLaserFxEvent) => void;
   onTeamPing?: (ping: NetTeamPingEvent) => void;
   onTeamDraw?: (draw: NetTeamDrawEvent) => void;
   onBotThought?: (thought: BotThought) => void;
@@ -1751,6 +1755,22 @@ export class NetClient implements CommandSink {
         });
       }
     }
+    // 11. Optional trailing bazooka laser aiming beams (backwards-compatible)
+    if (r.remaining >= 2) {
+      const count = r.readU16();
+      for (let i = 0; i < count && r.remaining >= 14; i++) {
+        this.callbacks.onBazookaLaserFx?.({
+          teamId: r.readU8(),
+          progress: r.readU8() / 255,
+          x0: dequantizeWorldXZ(r.readU16()),
+          y0: dequantizeWorldY(r.readI16()),
+          z0: dequantizeWorldXZ(r.readU16()),
+          x1: dequantizeWorldXZ(r.readU16()),
+          y1: dequantizeWorldY(r.readI16()),
+          z1: dequantizeWorldXZ(r.readU16()),
+        });
+      }
+    }
 
     this.lastAckedTick = tick;
     this.deltaCount++;
@@ -1831,8 +1851,13 @@ export class NetClient implements CommandSink {
       uu32[base + UnitWord.MetaPacked] = packU8x4(u.kind, u.teamId, u.ownerId, u.rockets);
       const selBit = this.selectedIds.has(u.entityId) ? UnitFlags.Selected : 0;
       // Unpack MP wire suppression bit (`0x0100`) to canonical ABI v2 `UnitFlags.Suppressed` (`0x10000`)
+      // and Infantry-only wire bit (`0x0200`) to `UnitFlags.BazookaMode` (Helicopters keep `0x0200` as LowAmmo).
       const suppressedBit = (u.flags & 0x0100) !== 0 ? UnitFlags.Suppressed : 0;
-      uu32[base + UnitWord.Flags] = (u.flags & ~0x0100) | UnitFlags.Alive | selBit | suppressedBit;
+      const isInfBazooka = u.kind === UnitKind.Infantry && (u.flags & 0x0200) !== 0;
+      const bazookaBit = isInfBazooka ? UnitFlags.BazookaMode : 0;
+      const flagMask = u.kind === UnitKind.Infantry ? ~(0x0100 | 0x0200) : ~0x0100;
+      uu32[base + UnitWord.Flags] =
+        (u.flags & flagMask) | UnitFlags.Alive | selBit | suppressedBit | bazookaBit;
       uu32[base + UnitWord.HpPacked] = packU16x2(u.hp, u.maxHp);
       uIdx++;
     }

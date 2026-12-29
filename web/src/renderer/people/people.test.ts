@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { UNIT_SIZE_SCALE } from '../../bridge/abi';
-import { buildPerson, FOREMAN, TANK_HUNTER } from './index';
+import { buildPerson, FOREMAN, TANK_HUNTER, TANK_HUNTER_BAZOOKA } from './index';
 import { MUZZLE } from './outfit';
 
-const ALL = [TANK_HUNTER, FOREMAN];
+const ALL = [TANK_HUNTER, TANK_HUNTER_BAZOOKA, FOREMAN];
 /** Health bars are at 1.45. */
 const MAX_HEIGHT = 1.3;
 /** There can be thousands, and each is drawn twice because of its shadow. */

@@ -6,6 +6,7 @@ import { Blasts } from './vfx/blasts';
 import { CreditPopups } from './vfx/creditPopups';
 import { Decals, type CraterPlacement } from './vfx/decals';
 import { Flashes } from './vfx/flashes';
+import { LaserBeams } from './vfx/laserBeams';
 import { NoisePulses } from './vfx/noisePulses';
 import { OrderRipples } from './vfx/orderRipples';
 import {
@@ -51,6 +52,7 @@ export class VfxLayer {
   public readonly smoke: SmokePuffs;
   public readonly sparks: WeldSparks;
   public readonly tracers: Tracers;
+  public readonly lasers: LaserBeams;
   public readonly decals: Decals;
   public readonly noises: NoisePulses;
   public readonly ripples: OrderRipples;
@@ -70,6 +72,7 @@ export class VfxLayer {
     this.smoke = new SmokePuffs();
     this.sparks = new WeldSparks();
     this.tracers = new Tracers(geometries.bulletBolt);
+    this.lasers = new LaserBeams();
     this.decals = new Decals(geometries, craterTexture);
     this.noises = new NoisePulses();
     this.ripples = new OrderRipples();
@@ -87,6 +90,7 @@ export class VfxLayer {
       this.smoke.mesh,
       this.sparks.mesh,
       this.tracers.mesh,
+      ...this.lasers.meshes,
       ...this.decals.meshes,
       ...this.noises.meshes,
       this.ripples.mesh,
@@ -108,6 +112,7 @@ export class VfxLayer {
     this.smoke.update(dt);
     this.sparks.update(dt);
     this.tracers.update(dt);
+    this.lasers.update(dt);
     this.noises.update(dt, frustumHalfH, sampleHeight);
     this.ripples.update(dt, frustumHalfH, sampleHeight);
     this.credits.update(dt, frustumHalfH);
@@ -125,6 +130,7 @@ export class VfxLayer {
     this.smoke.clear();
     this.sparks.clear();
     this.tracers.clear();
+    this.lasers.clear();
     this.noises.clear();
     this.ripples.clear();
     this.credits.clear();

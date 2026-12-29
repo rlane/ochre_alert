@@ -5,7 +5,7 @@ import type { PersonDesign } from './designs';
 import { Figure } from './figure';
 
 export { FOREMAN } from './engineers';
-export { TANK_HUNTER } from './infantry';
+export { TANK_HUNTER, TANK_HUNTER_BAZOOKA } from './infantry';
 export type { PersonDesign } from './designs';
 export { createWalkMaterials, GAIT_ATTRIBUTE, type Gait } from './walk';
 

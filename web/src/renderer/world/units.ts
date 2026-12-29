@@ -13,7 +13,7 @@ import type { SimBridge } from '../../bridge/simBridge';
 import type { LowPolyGeometrySet } from '../geometries';
 import { InstancedPool } from '../instancing';
 import { getIconTeamColor, getTeamColor, getTeamPrimaryHex } from '../palette';
-import { FOREMAN, TANK_HUNTER } from '../people';
+import { FOREMAN, TANK_HUNTER, TANK_HUNTER_BAZOOKA } from '../people';
 import { placed, placedTilted } from '../transforms';
 import { BADGE_HOLD_FIRE, BADGE_LOF_BLOCKED, BADGE_SUPPRESSED } from '../vfx/badgeAtlas';
 import { BarStyle } from '../vfx/statusBars';
@@ -39,6 +39,7 @@ export class UnitRenderer {
   public readonly group = new THREE.Group();
   private readonly engineers: PeoplePool;
   private readonly infantry: PeoplePool;
+  private readonly bazookaInfantry: PeoplePool;
   private readonly sandbags: InstancedPool;
   private readonly tankHulls: InstancedPool;
   private readonly tankTurrets: InstancedPool;
@@ -66,6 +67,12 @@ export class UnitRenderer {
     const tanks = { colored, castShadow, receiveShadow };
     this.engineers = new PeoplePool(geometries.engineer, FOREMAN, materials, 1024);
     this.infantry = new PeoplePool(geometries.infantry, TANK_HUNTER, materials, 2500);
+    this.bazookaInfantry = new PeoplePool(
+      geometries.infantryBazooka,
+      TANK_HUNTER_BAZOOKA,
+      materials,
+      2500
+    );
     this.sandbags = new InstancedPool(geometries.sandbagRing, neutral, 2500, {
       castShadow,
       receiveShadow,
@@ -78,6 +85,7 @@ export class UnitRenderer {
     this.pools = [
       this.engineers,
       this.infantry,
+      this.bazookaInfantry,
       this.sandbags,
       this.tankHulls,
       this.tankTurrets,
@@ -93,6 +101,7 @@ export class UnitRenderer {
     this.recoil.clear();
     this.engineers.clear();
     this.infantry.clear();
+    this.bazookaInfantry.clear();
   }
 
   public update(): void {
@@ -209,7 +218,8 @@ export class UnitRenderer {
     } else if (isFortified) {
       bodyY = y - FORTIFIED_DEPTH;
     }
-    this.infantry.add(unit, placed(x, bodyY, z, -unit.hullHeading), this.color, frame);
+    const infPool = unit.has(UnitFlags.BazookaMode) ? this.bazookaInfantry : this.infantry;
+    infPool.add(unit, placed(x, bodyY, z, -unit.hullHeading), this.color, frame);
     if (progress > 0.02) {
       const width = 0.55 + 0.45 * progress;
       this.sandbags.add(placed(x, y, z, 0, width, Math.max(0.08, progress), width));
