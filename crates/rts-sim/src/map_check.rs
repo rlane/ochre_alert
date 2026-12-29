@@ -9,7 +9,7 @@ use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 
 use crate::map_features::RoadKind;
-use crate::map_layout::{self, MapLayout};
+use crate::map_layout::{self, MapLayout, Reachability};
 use crate::pathfind::NavLayer;
 use crate::placement_rule::placement_problem;
 use crate::terrain::{CivilianPlacement, MapMetadata, TerrainGrid};
@@ -122,7 +122,7 @@ pub fn measure(layout: &MapLayout) -> Result<MapReport, String> {
     let (mut grid, meta, _) = map_layout::build(layout);
     check_buildings(&mut grid, &meta)?;
     if layout.teams.is_multiple_of(2) {
-        check_symmetry(&grid, &meta)?;
+        check_symmetry(&grid, &meta, layout)?;
     }
     let open = grid
         .cells
@@ -139,12 +139,21 @@ pub fn measure(layout: &MapLayout) -> Result<MapReport, String> {
         .map(|s| (s.center_x, s.center_z))
         .collect();
     let tank = UnitKind::Tank.radius() + UnitKind::Tank.footprint_clearance_margin();
-    let ground = open_tiles(&grid, tank);
+    let ground = open_tiles_for(&grid, tank, NavLayer::Tank);
+    let needs_infantry = (0..meta.civilian_buildings.len())
+        .any(|bi| layout.reachability_of(bi) == Reachability::Infantry);
+    let inf_ground = needs_infantry.then(|| {
+        let inf = UnitKind::Infantry.radius() + UnitKind::Infantry.footprint_clearance_margin();
+        open_tiles_for(&grid, inf, NavLayer::Infantry)
+    });
     let mut routes: Vec<(u32, u32)> = Vec::new();
     let mut derricks: Vec<Vec<u32>> = Vec::new();
     report.factory_sites = usize::MAX;
     for (t, &from) in bases.iter().enumerate() {
         let dist = distances(&ground, side, tile(from.0, from.1));
+        let inf_dist = inf_ground
+            .as_deref()
+            .map(|g| distances(g, side, tile(from.0, from.1)));
         let to: Vec<u32> = bases
             .iter()
             .enumerate()
@@ -155,18 +164,28 @@ pub fn measure(layout: &MapLayout) -> Result<MapReport, String> {
             return Err(format!("team {t} cannot reach every base"));
         }
         routes.push((*to.iter().min().unwrap_or(&0), to.iter().sum()));
-        if let Some(b) = meta
-            .civilian_buildings
-            .iter()
-            .find(|b| nearest(&grid, &dist, b) == u32::MAX)
-        {
-            return Err(format!("no way to {:?} at {}, {}", b.kind, b.x, b.z));
+        for (bi, b) in meta.civilian_buildings.iter().enumerate() {
+            let reachable = match layout.reachability_of(bi) {
+                Reachability::Tank => nearest(&grid, &dist, b) != u32::MAX,
+                Reachability::Infantry => {
+                    nearest(&grid, inf_dist.as_deref().unwrap(), b) != u32::MAX
+                }
+                Reachability::Air => has_heli_landing_spot(&grid, &ground, b),
+            };
+            if !reachable {
+                return Err(format!("no way to {:?} at {}, {}", b.kind, b.x, b.z));
+            }
         }
         let mut to_derricks: Vec<u32> = meta
             .civilian_buildings
             .iter()
-            .filter(|b| b.kind.is_oil_derrick())
-            .map(|b| nearest(&grid, &dist, b))
+            .enumerate()
+            .filter(|(_, b)| b.kind.is_oil_derrick())
+            .map(|(bi, b)| match layout.reachability_of(bi) {
+                Reachability::Tank => nearest(&grid, &dist, b),
+                Reachability::Infantry => nearest(&grid, inf_dist.as_deref().unwrap(), b),
+                Reachability::Air => ((b.x - from.0).hypot(b.z - from.1) * 10.0).round() as u32,
+            })
             .collect();
         to_derricks.sort_unstable();
         to_derricks.truncate(3);
@@ -215,7 +234,11 @@ fn check_buildings(grid: &mut TerrainGrid, meta: &MapMetadata) -> Result<(), Str
 /// Every tile and building must have its opposite after a half turn, and after a quarter turn for four
 /// teams. Opposite buildings are of the same kind, but
 /// may be different models, so tiles under buildings are not compared.
-fn check_symmetry(grid: &TerrainGrid, meta: &MapMetadata) -> Result<(), String> {
+fn check_symmetry(
+    grid: &TerrainGrid,
+    meta: &MapMetadata,
+    layout: &MapLayout,
+) -> Result<(), String> {
     let n = grid.width as usize;
     let quarter = meta.team_count == 4;
     for z in 0..n {
@@ -236,24 +259,36 @@ fn check_symmetry(grid: &TerrainGrid, meta: &MapMetadata) -> Result<(), String> 
     }
     let side = grid.width as f32;
     let buildings = &meta.civilian_buildings;
-    for b in buildings {
+    for (bi, b) in buildings.iter().enumerate() {
         let (x, z) = if quarter {
             (side - b.z, b.x)
         } else {
             (side - b.x, side - b.z)
         };
-        if !buildings
+        let reach = layout.reachability_of(bi);
+        let Some((oi, _)) = buildings
             .iter()
-            .any(|o| o.kind == b.kind && (o.x - x).abs() < 0.01 && (o.z - z).abs() < 0.01)
-        {
+            .enumerate()
+            .find(|(_, o)| o.kind == b.kind && (o.x - x).abs() < 0.01 && (o.z - z).abs() < 0.01)
+        else {
             return Err(format!("{:?} at {}, {} has no opposite", b.kind, b.x, b.z));
+        };
+        if layout.reachability_of(oi) != reach {
+            return Err(format!(
+                "{:?} at {}, {} has asymmetric reachability ({:?} vs {:?})",
+                b.kind,
+                b.x,
+                b.z,
+                reach,
+                layout.reachability_of(oi)
+            ));
         }
     }
     Ok(())
 }
 
-/// Tiles where a round unit of this radius can stand.
-pub fn open_tiles(grid: &TerrainGrid, radius: f32) -> Vec<bool> {
+/// Tiles where a round unit of this radius can stand on `layer`.
+pub fn open_tiles_for(grid: &TerrainGrid, radius: f32, layer: NavLayer) -> Vec<bool> {
     let side = grid.width;
     (0..side * side)
         .map(|i| {
@@ -261,10 +296,47 @@ pub fn open_tiles(grid: &TerrainGrid, radius: f32) -> Vec<bool> {
                 (i % side) as f32 + 0.5,
                 (i / side) as f32 + 0.5,
                 radius,
-                NavLayer::Tank,
+                layer,
             )
         })
         .collect()
+}
+
+/// Tiles where a round Tank-layer unit of this radius can stand.
+pub fn open_tiles(grid: &TerrainGrid, radius: f32) -> Vec<bool> {
+    open_tiles_for(grid, radius, NavLayer::Tank)
+}
+
+/// Whether a Helicopter can land within 12 tiles of `b` using the engine's landing surface rules.
+fn has_heli_landing_spot(grid: &TerrainGrid, tank_ground: &[bool], b: &CivilianPlacement) -> bool {
+    const R: i32 = 12;
+    let cx = b.x as i32;
+    let cz = b.z as i32;
+    for dz in -R..=R {
+        for dx in -R..=R {
+            if dx * dx + dz * dz > R * R {
+                continue;
+            }
+            let (tx, tz) = (cx + dx, cz + dz);
+            if !grid.in_bounds(tx, tz) {
+                continue;
+            }
+            let idx = grid.index(tx as u32, tz as u32);
+            if !tank_ground[idx] {
+                continue;
+            }
+            if matches!(
+                TerrainCell::from_u8(grid.cells[idx]),
+                TerrainCell::Open
+                    | TerrainCell::Crops
+                    | TerrainCell::FlattenedCrops
+                    | TerrainCell::Road
+            ) {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 /// Shortest route lengths from `origin`, in tenths of a tile. Steps go in 16 directions: with only 8, a

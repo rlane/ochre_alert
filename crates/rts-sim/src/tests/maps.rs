@@ -541,3 +541,148 @@ fn destructible_bridge_collapse_drowning_repair_and_checkpoint() {
         .terrain
         .is_terrain_passable(UnitKind::Tank, 128.0, 128.0));
 }
+
+fn minimal_symmetric_layout(size: u32) -> crate::map_layout::MapLayout {
+    let s = size as f32;
+    crate::map_layout::MapLayout {
+        generator_version: 0,
+        map: MapId::Farmland,
+        seed: 0,
+        attempt: 0,
+        teams: 2,
+        size,
+        bases: vec![[44.0, s - 44.0], [s - 44.0, 44.0]],
+        hill_phase: 0.7,
+        rivers: Vec::new(),
+        bridges: Vec::new(),
+        roads: Vec::new(),
+        buildings: Vec::new(),
+        forest_runs: Vec::new(),
+        crop_runs: Default::default(),
+        fields: Vec::new(),
+        village: None,
+        cliffs: Vec::new(),
+        squares: Vec::new(),
+        fords: Vec::new(),
+        building_reach: Vec::new(),
+    }
+}
+
+fn circular_moat(cx: f32, cz: f32, radius: f32, half_width: f32) -> Vec<[f32; 3]> {
+    let steps = 32;
+    (0..=steps)
+        .map(|i| {
+            let a = (i as f32 / steps as f32) * std::f32::consts::TAU;
+            [cx + a.cos() * radius, cz + a.sin() * radius, half_width]
+        })
+        .collect()
+}
+
+fn forest_annulus_runs(size: u32, cx: f32, cz: f32, inner_r: f32, outer_r: f32) -> Vec<[u32; 3]> {
+    let mut runs = Vec::new();
+    for z in 0..size {
+        let mut x = 0;
+        while x < size {
+            let inside = |px: u32| {
+                let d = (px as f32 + 0.5 - cx).hypot(z as f32 + 0.5 - cz);
+                d >= inner_r && d <= outer_r
+            };
+            if inside(x) {
+                let start = x;
+                while x < size && inside(x) {
+                    x += 1;
+                }
+                runs.push([z, start, x - start]);
+            } else {
+                x += 1;
+            }
+        }
+    }
+    runs
+}
+
+#[test]
+fn map_check_infantry_and_air_reachability_overrides() {
+    use crate::map_layout::{BuildingEntry, MapLayout, Reachability};
+
+    // 1. Forest-locked derricks fail Tank reachability and pass Infantry reachability.
+    let mut forest_layout = minimal_symmetric_layout(256);
+    forest_layout.buildings = vec![
+        BuildingEntry::new(BuildingKind::OilDerrick, 128.0 - 40.0, 128.0 + 40.0),
+        BuildingEntry::new(BuildingKind::OilDerrick, 128.0 + 40.0, 128.0 - 40.0),
+    ];
+    forest_layout
+        .forest_runs
+        .extend(forest_annulus_runs(256, 88.0, 168.0, 8.0, 16.0));
+    forest_layout
+        .forest_runs
+        .extend(forest_annulus_runs(256, 168.0, 88.0, 8.0, 16.0));
+    assert!(
+        crate::map_check::measure(&forest_layout).is_err(),
+        "forest-locked derrick must fail default Tank reachability"
+    );
+    forest_layout.building_reach = vec![(0, Reachability::Infantry), (1, Reachability::Infantry)];
+    assert_eq!(
+        MapLayout::decode(&forest_layout.encode()).unwrap(),
+        forest_layout
+    );
+    assert!(
+        crate::map_check::measure(&forest_layout).is_ok(),
+        "forest-locked derrick must pass Infantry reachability: {:?}",
+        crate::map_check::measure(&forest_layout)
+    );
+
+    // 2. Asymmetric building_reach fails symmetry check.
+    let mut asym = forest_layout.clone();
+    asym.building_reach = vec![(0, Reachability::Infantry)];
+    let asym_err = crate::map_check::measure(&asym).unwrap_err();
+    assert!(
+        asym_err.contains("asymmetric reachability"),
+        "expected asymmetric reachability error, got: {asym_err}"
+    );
+
+    // 3. Moat-island derricks fail Tank/Infantry, pass Air with landing room, fail Air if cramped.
+    let mut air_layout = minimal_symmetric_layout(256);
+    air_layout.buildings = vec![
+        BuildingEntry::new(BuildingKind::OilDerrick, 42.0, 42.0),
+        BuildingEntry::new(BuildingKind::OilDerrick, 214.0, 214.0),
+    ];
+    air_layout.rivers = vec![
+        circular_moat(42.0, 42.0, 22.0, 5.5),
+        circular_moat(214.0, 214.0, 22.0, 5.5),
+    ];
+    assert!(crate::map_check::measure(&air_layout).is_err());
+    air_layout.building_reach = vec![(0, Reachability::Infantry), (1, Reachability::Infantry)];
+    assert!(crate::map_check::measure(&air_layout).is_err());
+    air_layout.building_reach = vec![(0, Reachability::Air), (1, Reachability::Air)];
+    assert!(
+        crate::map_check::measure(&air_layout).is_ok(),
+        "island derrick with landing room must pass Air reachability: {:?}",
+        crate::map_check::measure(&air_layout)
+    );
+
+    // Cramped island: moat hugs the derrick walls, leaving no Helicopter landing pad.
+    let mut cramped = minimal_symmetric_layout(256);
+    cramped.buildings = vec![
+        BuildingEntry::new(BuildingKind::OilDerrick, 42.0, 42.0),
+        BuildingEntry::new(BuildingKind::OilDerrick, 214.0, 214.0),
+    ];
+    cramped.rivers = vec![
+        circular_moat(42.0, 42.0, 14.0, 10.0),
+        circular_moat(214.0, 214.0, 14.0, 10.0),
+    ];
+    cramped.building_reach = vec![(0, Reachability::Air), (1, Reachability::Air)];
+    let cramped_err = crate::map_check::measure(&cramped).unwrap_err();
+    assert!(
+        cramped_err.contains("no way to OilDerrick"),
+        "cramped Air island must fail landing check, got: {cramped_err}"
+    );
+
+    // 4. validate() rejects out-of-bounds and duplicate building_reach indices.
+    let mut bad_idx = forest_layout.clone();
+    bad_idx.building_reach = vec![(9, Reachability::Air)];
+    assert!(MapLayout::decode(&bad_idx.encode()).is_err());
+    let mut dup_idx = forest_layout;
+    dup_idx.building_reach = vec![(0, Reachability::Infantry), (0, Reachability::Air)];
+    assert!(MapLayout::decode(&dup_idx.encode()).is_err());
+}

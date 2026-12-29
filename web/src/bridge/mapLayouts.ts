@@ -31,6 +31,7 @@ export interface MapLayoutData {
   fords?: { a: [number, number]; b: [number, number]; width: number }[];
   roads: { kind: string; width: number; points: [number, number][] }[];
   buildings: [kind: string, x: number, z: number, look?: number][];
+  building_reach?: [number, 'tank' | 'infantry' | 'air'][];
   forest_runs: [z: number, x: number, length: number][];
   crop_runs: { grain: [number, number, number][]; corn: [number, number, number][] };
   cliffs: {

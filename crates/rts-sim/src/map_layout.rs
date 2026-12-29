@@ -88,6 +88,19 @@ pub struct MapLayout {
     /// Shallow Infantry/Engineer-only river crossings.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub fords: Vec<FordEntry>,
+    /// Per-building reachability overrides indexed into `buildings`. Defaults to `Tank`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub building_reach: Vec<(usize, Reachability)>,
+}
+
+/// Which unit mobility layer must be able to reach a map building in [`map_check`](crate::map_check).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Reachability {
+    #[default]
+    Tank,
+    Infantry,
+    Air,
 }
 
 /// `[kind, x, z]`, or `[kind, x, z, look]` once it has a model.
@@ -326,6 +339,13 @@ impl MapLayout {
         self.generator_version == 0
     }
 
+    pub fn reachability_of(&self, building_idx: usize) -> Reachability {
+        self.building_reach
+            .iter()
+            .find(|&&(i, _)| i == building_idx)
+            .map_or(Reachability::Tank, |&(_, r)| r)
+    }
+
     /// Compressed form for the network and replays.
     pub fn encode(&self) -> Vec<u8> {
         let json = serde_json::to_vec(self).expect("a layout is plain data");
@@ -451,6 +471,18 @@ impl MapLayout {
         }
         if !self.village.iter().all(|v| small(v.square_radius)) {
             return bad("village");
+        }
+        if self.building_reach.len() > self.buildings.len() {
+            return bad("building_reach");
+        }
+        for (k, &(idx, _)) in self.building_reach.iter().enumerate() {
+            if idx >= self.buildings.len()
+                || self.building_reach[..k]
+                    .iter()
+                    .any(|&(prev, _)| prev == idx)
+            {
+                return bad("building_reach");
+            }
         }
         Ok(())
     }
