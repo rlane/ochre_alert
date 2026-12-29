@@ -529,9 +529,13 @@ impl World {
                 } else {
                     1.0
                 };
-            let hp_per_sec = self.vars.repair.building_per_sec
-                * engineer_building_repair_mult(engineers as usize)
-                * under_fire_mult;
+            let base_rate = if bkind.is_bridge() {
+                self.vars.repair.bridge_per_sec
+            } else {
+                self.vars.repair.building_per_sec
+            };
+            let hp_per_sec =
+                base_rate * engineer_building_repair_mult(engineers as usize) * under_fire_mult;
             let gain = crew_repair_hp(
                 &self.vars.repair,
                 &mut self.players,

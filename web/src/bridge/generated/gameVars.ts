@@ -107,7 +107,7 @@ export const DEFAULT_GAME_VARS = {
     },
     bridge: {
       max_hp: 2200.0,
-      cost: 600,
+      cost: 0,
       vision: 0.0,
     },
   },
@@ -307,6 +307,7 @@ export const DEFAULT_GAME_VARS = {
   },
   repair: {
     building_per_sec: 35.0,
+    bridge_per_sec: 60.0,
     tank_per_sec: 28.0,
     tank_max: 0.5,
     garrison_max: 0.6666667,
