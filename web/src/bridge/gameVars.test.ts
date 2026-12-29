@@ -31,7 +31,7 @@ test('kinds have the values that apply to them', () => {
   expect(weaponRange(UnitKind.Tank)).toBe(vars.weapons.tank_cannon.range);
   expect(buildingCost(BuildingKind.Barracks)).toBeGreaterThan(0);
   expect(buildingCost(BuildingKind.OilDerrick)).toBe(0);
-  for (let kind = BuildingKind.Barracks; kind <= BuildingKind.CivilianTower; kind++) {
+  for (let kind = BuildingKind.Barracks; kind <= BuildingKind.Bridge; kind++) {
     expect(garrisonCapacity(kind) > 0).toBe(isCivilian(kind));
   }
 });

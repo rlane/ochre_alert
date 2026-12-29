@@ -46,8 +46,9 @@ export class RoadLayout {
     const { roads } = this.wholeRoads;
     const createBridges = (network: RoadNetwork) =>
       features.bridges
-        .filter((b) => Math.hypot(b.x1 - b.x0, b.z1 - b.z0) >= 0.5)
-        .map((bridge) => new BridgeShape(bridge, network, ground));
+        .map((bridge, bridgeIndex) => ({ bridge, bridgeIndex }))
+        .filter(({ bridge: b }) => Math.hypot(b.x1 - b.x0, b.z1 - b.z0) >= 0.5)
+        .map(({ bridge, bridgeIndex }) => new BridgeShape(bridge, network, ground, bridgeIndex));
     this.isVillage = roads.some(({ kind }) => kind === 'BrickStreet');
     const bridges = createBridges(this.wholeRoads);
     this.junctions = createJunctions(features.junctions, bridges, roads);

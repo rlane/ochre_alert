@@ -415,3 +415,129 @@ fn infantry_only_footbridge_and_shallow_ford_block_tanks_and_allow_foot_units() 
     // Vehicle flank bridge (73, 73) remains passable to Tanks
     assert!(w.terrain.is_terrain_passable(UnitKind::Tank, 73.0, 73.0));
 }
+
+#[test]
+fn destructible_bridge_collapse_drowning_repair_and_checkpoint() {
+    let mut layout = crate::proving_ground::layout();
+    layout.bridges[0].destructible = true;
+    let mut config = MatchConfig::symmetric(0, 2, 2);
+    config.layout = Some(Arc::new(layout));
+    let mut w = World::new_match(config);
+
+    // Find the spawned BuildingKind::Bridge entity for bridge index 0
+    let bridge_bi = (0..w.buildings.len())
+        .find(|&i| w.buildings.kind[i] == BuildingKind::Bridge as u8)
+        .expect("destructible bridge entity must be spawned");
+    let bridge_id = w.buildings.ids[bridge_bi];
+    assert_eq!(w.buildings.look[bridge_bi], 0);
+    assert!(
+        w.terrain.building_occ.iter().all(|&id| id != bridge_id),
+        "bridge must never stamp solid building_occ"
+    );
+
+    // Place a Tank right on the center bridge (will drown when collapsed) and 4 Tanks SW to destroy it
+    let victim_id = w.spawn_match_unit(UnitKind::Tank, 1, 1, 128.0, 128.0, 0.0);
+    let attackers: Vec<u32> = (0..4)
+        .map(|k| {
+            let offset = (k as f32 - 1.5) * 3.5;
+            w.spawn_match_unit(
+                UnitKind::Tank,
+                0,
+                0,
+                104.0 + offset * 0.7,
+                152.0 + offset * 0.7,
+                -std::f32::consts::FRAC_PI_4,
+            )
+        })
+        .collect();
+    w.players[0].credits = 5000.0;
+    w.refresh_spatial_and_fow();
+
+    // Verify Tanks can cross before collapse
+    assert!(w.terrain.is_terrain_passable(UnitKind::Tank, 128.0, 128.0));
+
+    // Order Tanks to demolish the bridge
+    w.apply_player_command(PlayerCommand::AttackEntity {
+        player_id: 0,
+        unit_ids: attackers.clone(),
+        target_id: bridge_id,
+        shift_queue: false,
+    });
+    for _ in 0..450 {
+        w.step();
+        if w.terrain.bridges[0].destroyed {
+            break;
+        }
+    }
+    assert!(
+        w.terrain.bridges[0].destroyed,
+        "bridge should be destroyed after sustained tank fire"
+    );
+    let bi_now = w
+        .buildings
+        .index_of(bridge_id)
+        .expect("ruined bridge persists");
+    assert_ne!(
+        w.buildings.flags[bi_now] & crate::types::BLDG_FLAG_RUINED,
+        0
+    );
+    assert_eq!(w.terrain.cell_at_world(128.0, 128.0), TerrainCell::Water);
+    assert!(!w.terrain.is_terrain_passable(UnitKind::Tank, 128.0, 128.0));
+    assert!(
+        w.units.index_of(victim_id).is_none(),
+        "unit standing on collapsing bridge span must drown"
+    );
+
+    // Checkpoint round-trip must preserve ruined bridge state
+    let cp_bytes = w.to_checkpoint_bytes().unwrap();
+    let mut restored = World::from_checkpoint_bytes(&cp_bytes).unwrap();
+    assert!(restored.terrain.bridges[0].destroyed);
+    assert!(!restored
+        .terrain
+        .is_terrain_passable(UnitKind::Tank, 128.0, 128.0));
+
+    // Spawn an Engineer near the dry SW abutment and order it to reconstruct the ruined bridge
+    let (a0, _a1) = restored.terrain.bridges[0].abutments();
+    let (ex, ez) = restored.terrain.find_nearest_footprint_passable(
+        UnitKind::Engineer,
+        a0[0] - 4.0,
+        a0[1] + 4.0,
+        UnitKind::Engineer.footprint_clearance_margin(),
+        8,
+    );
+    let eng_id = restored.spawn_match_unit(UnitKind::Engineer, 0, 0, ex, ez, 0.0);
+    restored.apply_player_command(PlayerCommand::RepairOrAssist {
+        player_id: 0,
+        engineer_ids: vec![eng_id],
+        building_id: bridge_id,
+        shift_queue: false,
+    });
+    for _ in 0..1600 {
+        restored.step();
+        if !restored.terrain.bridges[0].destroyed {
+            break;
+        }
+    }
+    assert!(
+        !restored.terrain.bridges[0].destroyed,
+        "engineer must fully reconstruct ruined bridge from abutment (hp={}/{}, flags={:#x}, eng={:?}, credits={})",
+        restored.buildings.hp[restored.buildings.index_of(bridge_id).unwrap()],
+        restored.buildings.max_hp[restored.buildings.index_of(bridge_id).unwrap()],
+        restored.buildings.flags[restored.buildings.index_of(bridge_id).unwrap()],
+        restored.units.index_of(eng_id).map(|ui| (
+            restored.units.pos_x[ui],
+            restored.units.pos_z[ui],
+            restored.units.hp[ui],
+            restored.units.order_queue[ui].front().copied(),
+        )),
+        restored.players[0].credits,
+    );
+    let bi_repaired = restored.buildings.index_of(bridge_id).unwrap();
+    assert_eq!(
+        restored.buildings.flags[bi_repaired] & crate::types::BLDG_FLAG_RUINED,
+        0
+    );
+    assert!(restored
+        .terrain
+        .is_terrain_passable(UnitKind::Tank, 128.0, 128.0));
+}

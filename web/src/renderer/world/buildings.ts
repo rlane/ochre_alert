@@ -107,6 +107,16 @@ const LOOKS: Record<BuildingKind, BuildingLook> = {
     flagY: 7.7,
     garrisonBarWidth: 5.6,
   },
+  [BuildingKind.Bridge]: {
+    ...SMALL,
+    icon: IconIndex.Civilian,
+    size: 0.85,
+    selectionRing: 4.5,
+    barWidth: 4.6,
+    barY: 2.6,
+    roofY: 1.2,
+    ruinSize: 0.0,
+  },
 };
 
 const KIND_OF_SIZE: Record<SizeClass, BuildingKind> = {
@@ -147,6 +157,7 @@ const COLLAPSE_RADIUS = 4.2;
 export class BuildingRenderer {
   public readonly group = new THREE.Group();
   public readonly watch = new BuildingWatch();
+  public onBridgeState: ((bridgeIndex: number, destroyed: boolean) => void) | null = null;
   private civilianModels: CivilianModels;
   private readonly models: Record<BuildingKind, InstancedPool>;
   private readonly domes: InstancedPool;
@@ -182,6 +193,7 @@ export class BuildingRenderer {
       [BuildingKind.CivilianBlock]: new InstancedPool(block, civilian, 256, options),
       [BuildingKind.CivilianTower]: new InstancedPool(tower, civilian, 256, options),
       [BuildingKind.OilDerrick]: new InstancedPool(geometries.oilDerrick, team, 64, options),
+      [BuildingKind.Bridge]: new InstancedPool(NO_MODEL, neutral, 1, {}),
     };
     this.domes = new InstancedPool(this.civilianModels.dome ?? NO_MODEL, civilian, 512, options);
     this.pumpjacks = new InstancedPool(geometries.oilPumpjackBeam, team, 64, options);
@@ -292,11 +304,38 @@ export class BuildingRenderer {
       // Buildings stay on the map once they were seen.
       if (!isVisible && !frame.isExplored(x, z)) continue;
       if (building.kind === BuildingKind.OilDerrick) this.noticeCapture(building);
+      if (building.kind === BuildingKind.Bridge) {
+        this.onBridgeState?.(building.look, isRuined);
+      }
       if (!frame.isOnScreen(x, z, SCREEN_MARGIN)) continue;
 
       const isSelected =
         sim.selection.hasBuilding(building.id) || building.has(BuildingFlags.Selected);
       if (frame.showWorld) {
+        if (building.kind === BuildingKind.Bridge) {
+          if (isSelected) {
+            const { selectionRing } = this.lookOf(building);
+            this.context.rings.addSelection(x, building.y + 0.25, z, selectionRing);
+          }
+          if (frame.zoom < MAX_ZOOM.statusBars) {
+            if (!isRuined) this.burn(building, watched, isVisible, index);
+            if (isSelected || building.hpRatio < 0.99 || isRuined) {
+              const showRatio = isRuined ? building.progress : building.hpRatio;
+              if (isSelected || showRatio > 0.01 || !isRuined) {
+                this.context.vfx.bars.addBar(
+                  x,
+                  building.y + 2.6,
+                  z,
+                  Math.max(0, Math.min(1, showRatio)),
+                  4.6,
+                  0.38,
+                  isRuined ? BarStyle.Construction : BarStyle.Health
+                );
+              }
+            }
+          }
+          continue;
+        }
         if (isRuined) this.drawRuin(building);
         else this.drawModel(building, isVisible, index);
         if (isSelected) {

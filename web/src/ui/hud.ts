@@ -672,7 +672,14 @@ export class HudOverlay {
       }
 
       const pills: string[] = [];
-      if (isOilDerrickSingle) {
+      if (selectedBldgs.length === 1 && first.kind === BuildingKind.Bridge) {
+        const isRuined = (first.flags & BuildingFlags.Ruined) !== 0;
+        if (isRuined) {
+          pills.push(`<span class="unit-pill" style="border-color:#e5a93c;">Destroyed — send Engineer to repair</span>`);
+        } else {
+          pills.push(`<span class="unit-pill">Bridge — Ctrl+RMB with armed units to demolish</span>`);
+        }
+      } else if (isOilDerrickSingle) {
         if (first.team === 255) {
           pills.push(`<span class="unit-pill">Neutral — Capturable by Engineer</span>`);
         } else {

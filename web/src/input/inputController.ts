@@ -933,6 +933,20 @@ export class InputController {
         }
         return false;
       }
+      if (bHit.kind === BuildingKind.Bridge) {
+        const isRuined = (bHit.flags & BuildingFlags.Ruined) !== 0;
+        if (hasEngineer && (isRuined || bHit.hpRatio < 0.99)) {
+          this.sim.commands.repairOrAssist(bHit.entityId, bHit.x, bHit.z, shiftQueue);
+          this.callbacks.onOrderRipple?.(bHit.x, bHit.z, false);
+          return true;
+        }
+        if (ctrl && !isRuined && this.sim.selection.count > 0) {
+          this.sim.commands.attackEntity(bHit.entityId, bHit.x, bHit.z, shiftQueue);
+          this.callbacks.onOrderRipple?.(bHit.x, bHit.z, true);
+          return true;
+        }
+        return false;
+      }
       const hitCivilian = isCivilian(bHit.kind);
       if (bHit.team === localTeam) {
         if (
@@ -1185,10 +1199,10 @@ export class InputController {
       const b = i * BUILDING_STRIDE_WORDS;
       const flagsSize = bu32[b + BuildingWord.FlagsSize];
       const flags = flagsSize & 0xffff;
-      if ((flags & BuildingFlags.Alive) === 0 || (flags & BuildingFlags.Ruined) !== 0) continue;
-
       const meta = bu32[b + BuildingWord.MetaPacked];
       const kind = (meta & 0xff) as BuildingKind;
+      if ((flags & BuildingFlags.Alive) === 0) continue;
+      if ((flags & BuildingFlags.Ruined) !== 0 && kind !== BuildingKind.Bridge) continue;
       const bx = bf32[b + BuildingWord.PosX];
       const by = bf32[b + BuildingWord.PosY];
       const bz = bf32[b + BuildingWord.PosZ];

@@ -47,6 +47,7 @@ export interface TerrainVisuals {
   exportDecorState: () => DecorVisualState;
   restoreDecorState: (state: DecorVisualState | undefined) => void;
   updateWaterTime: (elapsedSec: number) => void;
+  setBridgeDestroyed: (bridgeIndex: number, destroyed: boolean) => void;
   dispose: () => void;
 }
 
@@ -687,6 +688,7 @@ vec3 tTriW = vec3(0.0);
     updateWaterTime: (elapsedSec: number) => {
       waterUniforms.uTime.value = elapsedSec;
     },
+    setBridgeDestroyed: roadBridge.setBridgeDestroyed,
     dispose: () => {
       roadBridge.dispose();
       foliage.dispose();

@@ -49,6 +49,14 @@ impl World {
         };
         if view.kind.is_oil_derrick() {
             self.derrick_view(i, view)
+        } else if view.kind.is_bridge() {
+            BuildingView {
+                team: NEUTRAL_ID,
+                owner: NEUTRAL_ID,
+                progress: (b.hp[i] / b.max_hp[i].max(1.0)).clamp(0.0, 1.0),
+                detail: 0,
+                ..view
+            }
         } else if view.kind.is_production() {
             self.production_building_view(i, view)
         } else {

@@ -105,6 +105,11 @@ export const DEFAULT_GAME_VARS = {
       max_hp: 10000.0,
       vision: 10.0,
     },
+    bridge: {
+      max_hp: 2200.0,
+      cost: 600,
+      vision: 0.0,
+    },
   },
   weapons: {
     rifle: {

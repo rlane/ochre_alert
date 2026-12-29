@@ -159,6 +159,12 @@ pub struct BridgeSpan {
     /// When `true`, only Infantry and Engineers may cross this footbridge (Tanks are blocked).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub infantry_only: bool,
+    /// When `true`, this bridge is spawned as a targetable, destructible, repairable `BuildingKind::Bridge`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub destructible: bool,
+    /// Runtime collapse state of a destructible bridge.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub destroyed: bool,
 }
 
 impl BridgeSpan {
@@ -187,7 +193,45 @@ impl BridgeSpan {
             ramp_len,
             screen_angle_deg,
             infantry_only: false,
+            destructible: false,
+            destroyed: false,
         }
+    }
+
+    /// World-space center of the bridge deck.
+    #[inline]
+    pub fn center(&self) -> [f32; 2] {
+        [(self.x0 + self.x1) * 0.5, (self.z0 + self.z1) * 0.5]
+    }
+
+    /// Two dry-shoreline approach points just outside each abutment of the bridge.
+    #[inline]
+    pub fn abutments(&self) -> ([f32; 2], [f32; 2]) {
+        let vx = self.x1 - self.x0;
+        let vz = self.z1 - self.z0;
+        let span_len = (vx * vx + vz * vz).sqrt().max(1e-4);
+        let ux = vx / span_len;
+        let uz = vz / span_len;
+        let out = self.ramp_len * 0.85;
+        (
+            [self.x0 - ux * out, self.z0 - uz * out],
+            [self.x1 + ux * out, self.z1 + uz * out],
+        )
+    }
+
+    /// Distance from `(x, z)` to the nearest point on the trafficable bridge deck (`0.0` on deck).
+    #[inline]
+    pub fn distance_to_deck(&self, x: f32, z: f32) -> f32 {
+        let (along, lat, span_len) = self.local_coords(x, z);
+        let da = if along < 0.0 {
+            -along
+        } else if along > span_len {
+            along - span_len
+        } else {
+            0.0
+        };
+        let dl = (lat - self.width * 0.5).max(0.0);
+        (da * da + dl * dl).sqrt()
     }
 
     /// Whether `(x, z)` is so far away that it is neither on the deck, up to half a tile past its

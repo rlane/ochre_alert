@@ -105,6 +105,8 @@ impl Battlefield<'_> {
             .for_each_building_aabb(min_x, max_x, min_z, max_z, |bi| {
                 if (buildings.flags[bi] & BLDG_FLAG_ALIVE) == 0
                     || buildings.garrison_units[bi].is_empty()
+                    || !crate::types::BuildingKind::from_u8(buildings.kind[bi])
+                        .is_some_and(crate::types::BuildingKind::is_solid)
                 {
                     return;
                 }

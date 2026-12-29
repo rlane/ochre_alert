@@ -141,6 +141,8 @@ export class SceneRenderer {
     );
     this.ghosts = new GhostRenderer(context, geometries);
     this.buildings = new BuildingRenderer(context, surface, geometries, materials, this.palette);
+    this.buildings.onBridgeState = (idx, destroyed) =>
+      this.terrainVisuals.setBridgeDestroyed(idx, destroyed);
     this.scrap = new ScrapRenderer(context, geometries, materials);
     this.projectiles = new ProjectileRenderer(context, geometries);
     this.orderPaths = new OrderPaths(context, surface);

@@ -32,6 +32,7 @@ export const BUILDING_FOOTPRINTS: Record<BuildingKind, readonly [number, number]
   [BuildingKind.OilDerrick]: [4, 4],
   [BuildingKind.CivilianBlock]: [6, 6],
   [BuildingKind.CivilianTower]: [8, 8],
+  [BuildingKind.Bridge]: [4, 4],
 };
 
 /** Models of civilian buildings, in the order in which a building's `look` counts them from 1:
@@ -130,4 +131,5 @@ export const BUILDING_PRODUCES: Record<BuildingKind, readonly UnitKind[]> = {
   [BuildingKind.OilDerrick]: [],
   [BuildingKind.CivilianBlock]: [],
   [BuildingKind.CivilianTower]: [],
+  [BuildingKind.Bridge]: [],
 };

@@ -88,10 +88,12 @@ var_structs! {
         civilian_block: CivilianVars,
         civilian_tower: CivilianVars,
         oil_derrick: DerrickVars,
+        bridge: BridgeVars,
     }
     ProductionVars { max_hp: f32, cost: u16, build_time: f32, vision: f32 }
     CivilianVars { max_hp: f32, garrison: u8, garrison_reach: f32, vision: f32 }
     DerrickVars { max_hp: f32, vision: f32 }
+    BridgeVars { max_hp: f32, cost: u16, vision: f32 }
     WeaponsVars {
         rifle: WeaponStats,
         bazooka: WeaponStats,
@@ -280,6 +282,13 @@ impl GameVars {
                 cost: 0,
                 build_time: 0.0,
                 vision: all.oil_derrick.vision,
+                garrison: 0,
+            },
+            BuildingKind::Bridge => BuildingStats {
+                max_hp: all.bridge.max_hp,
+                cost: all.bridge.cost,
+                build_time: 20.0,
+                vision: all.bridge.vision,
                 garrison: 0,
             },
         }

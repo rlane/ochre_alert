@@ -463,7 +463,8 @@ pub struct FlowFieldCache {
     width: usize,
     height: usize,
     obstacle_version: u32,
-    /// Where each layer's units fit, regardless of buildings. Terrain doesn't change in a match.
+    terrain_version: u32,
+    /// Where each layer's units fit, regardless of buildings. Rebuilt when `terrain_version` changes.
     terrain_costs: [Vec<u16>; 2],
     /// By team: since the last update of who is dug in, and before it.
     teams: Vec<[TeamCosts; 2]>,
@@ -480,6 +481,7 @@ impl FlowFieldCache {
             width: map_width.max(1) as usize,
             height: map_height.max(1) as usize,
             obstacle_version: 0,
+            terrain_version: 0,
             terrain_costs: Default::default(),
             teams: vec![Default::default(); MAX_TEAMS],
             plain_costs: Default::default(),
@@ -519,6 +521,18 @@ impl FlowFieldCache {
     }
 
     fn sync_obstacles(&mut self, terrain: &TerrainGrid) {
+        if self.terrain_version != terrain.terrain_version {
+            self.terrain_version = terrain.terrain_version;
+            self.obstacle_version = terrain.obstacle_version;
+            self.terrain_costs = Default::default();
+            self.plain_costs = Default::default();
+            for team in self.teams.iter_mut().flatten() {
+                team.costs = Default::default();
+            }
+            self.seeds.clear();
+            self.entries.clear();
+            return;
+        }
         if self.obstacle_version == terrain.obstacle_version {
             return;
         }

@@ -316,7 +316,10 @@ impl Battlefield<'_> {
             let (min_x, max_x, min_z, max_z) = ray.bounds(MAX_BUILDING_HALF_EXTENT);
             self.spatial
                 .for_each_building_aabb(min_x, max_x, min_z, max_z, |bi| {
-                    if (buildings.flags[bi] & BLDG_FLAG_ALIVE) == 0 {
+                    if (buildings.flags[bi] & BLDG_FLAG_ALIVE) == 0
+                        || !BuildingKind::from_u8(buildings.kind[bi])
+                            .is_some_and(BuildingKind::is_solid)
+                    {
                         return;
                     }
                     if let Some(t) = seg_building_hit_2d(buildings, bi, 0.0, [ox, oz], [dx, dz]) {
