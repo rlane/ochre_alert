@@ -88,6 +88,7 @@ export const SUPPORTED_MAPS: readonly MapSpec[] = [
   { id: 'alpine_village', label: 'Alpine Village' },
   { id: 'urban_desert', label: 'Urban Desert' },
   { id: 'farmland', label: 'Farmland' },
+  { id: 'timberline', label: 'Timberline' },
 ];
 
 export function getMapSpecByLabel(label: string): MapSpec {

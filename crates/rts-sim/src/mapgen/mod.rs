@@ -12,14 +12,15 @@ mod alpine;
 mod city;
 mod farm;
 mod kit;
+mod timberline;
 
 use crate::civilian;
 use crate::farm_roads;
 use crate::map_check;
 use crate::map_features::{CropKind, RoadKind};
 use crate::map_layout::{
-    standard_layout, BridgeEntry, BuildingEntry, CliffEntry, CropRuns, FieldEntry, MapLayout,
-    RoadEntry, SquareEntry, VillageEntry,
+    standard_layout, BridgeEntry, BuildingEntry, CliffEntry, CropRuns, FieldEntry, FordEntry,
+    MapLayout, RoadEntry, SquareEntry, VillageEntry,
 };
 use crate::types::{MapId, MAP_SIZES, MAP_TEAM_COUNTS};
 use kit::{Dice, Draft, Frame, Point, Rng, HILL_HEIGHT, HILL_RADIUS};
@@ -122,6 +123,7 @@ fn draft_attempt(
         MapId::AlpineVillage => alpine::recipe(&dice, teams, size)?,
         MapId::UrbanDesert => city::recipe(&dice, teams, size)?,
         MapId::Farmland => farm::recipe(&dice, teams, size)?,
+        MapId::Timberline => timberline::recipe(&dice, teams, size)?,
     };
     let frame = Frame {
         centre: f64::from(size) * 0.5,
@@ -150,7 +152,9 @@ fn finish(recipe: &Recipe, frame: Frame) -> MapLayout {
     let forest = tile_runs(d, frame, 1, |p| {
         let tree = recipe.forest.as_ref().is_some_and(|f| f(d, p))
             && d.base_distance(p) >= 26.0
-            && !derricks.iter().any(|&q| kit::dist(p, q) < 6.5);
+            && !derricks
+                .iter()
+                .any(|&q| kit::dist(p, q) < d.derrick_forest_clearance);
         usize::from(tree)
     });
     let crops = tile_runs(d, frame, 2, |p| {
@@ -191,8 +195,8 @@ fn finish(recipe: &Recipe, frame: Frame) -> MapLayout {
                 b: point(b.b),
                 width: b.width as f32,
                 ramp_len: 3.2,
-                infantry_only: false,
-                destructible: false,
+                infantry_only: b.infantry_only,
+                destructible: b.destructible,
             })
             .collect(),
         roads: joined_roads(d)
@@ -241,6 +245,30 @@ fn finish(recipe: &Recipe, frame: Frame) -> MapLayout {
                 ramp_portals: Vec::new(),
                 allow_spawn: false,
             })
+            .chain(d.cliffs.iter().map(|c| {
+                let mut ramps = c.ramps.iter().map(|&a| frame.angle(a));
+                let ramp_angle_rad = ramps.next();
+                let extra_ramps = ramps.collect();
+                CliffEntry {
+                    c: point(c.p),
+                    rx: c.rx as f32,
+                    rz: c.rz as f32,
+                    angle_rad: frame.angle(c.angle),
+                    top_height: c.top_height as f32,
+                    ramp_angle_rad,
+                    extra_ramps,
+                    polygon: c.polygon.iter().map(|&pt| point(pt)).collect(),
+                    ramp_portals: c
+                        .ramp_portals
+                        .iter()
+                        .map(|&[u, v, hw]| {
+                            let [x, z] = point([u, v]);
+                            [x, z, hw as f32]
+                        })
+                        .collect(),
+                    allow_spawn: c.allow_spawn,
+                }
+            }))
             .collect(),
         squares: d
             .squares
@@ -254,8 +282,16 @@ fn finish(recipe: &Recipe, frame: Frame) -> MapLayout {
                 SquareEntry::Turned([x, z, if a.abs() < 1e-3 { 0.0 } else { a as f32 }])
             })
             .collect(),
-        fords: Vec::new(),
-        building_reach: Vec::new(),
+        fords: d
+            .fords
+            .iter()
+            .map(|f| FordEntry {
+                a: point(f.a),
+                b: point(f.b),
+                width: f.width as f32,
+            })
+            .collect(),
+        building_reach: d.building_reach.clone(),
     }
 }
 
