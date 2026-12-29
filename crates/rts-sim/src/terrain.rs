@@ -104,6 +104,11 @@ pub struct TerrainGrid {
     pub building_occ: Vec<u32>,
     /// Incremented whenever building occupancy changes (invalidates cached flow fields).
     pub obstacle_version: u32,
+    /// Incremented whenever terrain passability changes dynamically (e.g. bridge collapse/repair).
+    /// Skipped in serde so existing serialized terrain digests stay identical; checkpoints always
+    /// construct a fresh `FlowFieldCache` with empty `terrain_costs`.
+    #[serde(skip)]
+    pub terrain_version: u32,
 }
 
 /// Inclusive tile range `(min_x, max_x, min_z, max_z)` covered by a `fp_x` x `fp_z` building
@@ -134,6 +139,7 @@ impl TerrainGrid {
             fow: vec![FowState::Visible as u8; len],
             building_occ: vec![0; len],
             obstacle_version: 1,
+            terrain_version: 0,
         }
     }
 
@@ -238,22 +244,80 @@ impl TerrainGrid {
         dx0 + (dx1 - dx0) * fz
     }
 
-    /// True when `(x, z)` lies inside any oriented 3D bridge deck footprint.
+    /// True when `(x, z)` lies inside any intact oriented 3D bridge deck footprint.
     #[inline]
     pub fn is_on_bridge_deck(&self, x: f32, z: f32) -> bool {
         self.bridges
             .iter()
-            .any(|b| !b.is_far_from(x, z) && b.contains_deck(x, z, 0.5, 0.0))
+            .any(|b| !b.destroyed && !b.is_far_from(x, z) && b.contains_deck(x, z, 0.5, 0.0))
     }
 
-    /// True when `(x, z)` lies inside a bridge deck passable to `unit_kind`.
+    /// True when `(x, z)` lies inside an intact bridge deck passable to `unit_kind`.
     #[inline]
     pub fn is_on_bridge_deck_for(&self, unit_kind: UnitKind, x: f32, z: f32) -> bool {
         self.bridges.iter().any(|b| {
-            !b.is_far_from(x, z)
+            !b.destroyed
+                && !b.is_far_from(x, z)
                 && b.contains_deck(x, z, 0.5, 0.0)
                 && (!b.infantry_only || unit_kind != UnitKind::Tank)
         })
+    }
+
+    /// Collapses or restores bridge `bridge_idx`, updating deck cells, heights, and nav versions.
+    /// Returns `true` if the bridge state actually changed.
+    pub fn set_bridge_destroyed(&mut self, bridge_idx: usize, destroyed: bool) -> bool {
+        let Some(bridge) = self.bridges.get_mut(bridge_idx) else {
+            return false;
+        };
+        if bridge.destroyed == destroyed {
+            return false;
+        }
+        bridge.destroyed = destroyed;
+        let bridge = *bridge;
+
+        let pad = bridge.width * 0.5 + 1.5;
+        let min_x = (bridge.x0.min(bridge.x1) - pad).floor().max(2.0) as u32;
+        let max_x = (bridge.x0.max(bridge.x1) + pad)
+            .ceil()
+            .min((self.width - 3) as f32) as u32;
+        let min_z = (bridge.z0.min(bridge.z1) - pad).floor().max(2.0) as u32;
+        let max_z = (bridge.z0.max(bridge.z1) + pad)
+            .ceil()
+            .min((self.height - 3) as f32) as u32;
+
+        for iz in min_z..=max_z {
+            let pz = iz as f32 + 0.5;
+            for ix in min_x..=max_x {
+                let px = ix as f32 + 0.5;
+                let (along, lat, span_len) = bridge.local_coords(px, pz);
+                if along < -0.4 || along > span_len + 0.4 || lat > bridge.width * 0.5 - 0.15 {
+                    continue;
+                }
+                let idx = self.index(ix, iz);
+                let sdf = if self.river_sdf.len() == self.cells.len() {
+                    self.river_sdf[idx]
+                } else {
+                    -2.0
+                };
+                if sdf >= 1.2 {
+                    continue;
+                }
+                if destroyed {
+                    if sdf < 0.0 {
+                        let depth = ((-sdf) / 4.8).clamp(0.0, 1.0);
+                        let bed_h = 0.18 - 1.55 * (depth * (2.0 - depth));
+                        self.set_cell(ix, iz, TerrainCell::Water, bed_h);
+                    } else {
+                        self.set_cell(ix, iz, TerrainCell::Water, 0.18);
+                    }
+                } else {
+                    self.set_cell(ix, iz, TerrainCell::Bridge, bridge.deck_height);
+                }
+            }
+        }
+        self.terrain_version = self.terrain_version.wrapping_add(1).max(1);
+        self.obstacle_version = self.obstacle_version.wrapping_add(1).max(1);
+        true
     }
 
     /// Rebuilds the continuous `river_sdf` grid deterministically from [`MapFeatures::rivers`].
@@ -325,7 +389,7 @@ impl TerrainGrid {
             let mut best_blend = 0.0_f32;
             let mut best_deck = BRIDGE_DECK_HEIGHT;
             for b in &self.bridges {
-                if b.is_far_from(x, z) {
+                if b.destroyed || b.is_far_from(x, z) {
                     continue;
                 }
                 if let Some(blend) = b.elevation_blend(x, z) {
@@ -364,7 +428,9 @@ impl TerrainGrid {
                 TerrainCell::Forest => unit_kind != UnitKind::Tank,
                 TerrainCell::Bridge if unit_kind == UnitKind::Tank => {
                     !self.bridges.iter().any(|b| {
-                        b.infantry_only && !b.is_far_from(x, z) && b.contains_deck(x, z, 0.5, 0.0)
+                        (b.infantry_only || b.destroyed)
+                            && !b.is_far_from(x, z)
+                            && b.contains_deck(x, z, 0.5, 0.0)
                     })
                 }
                 _ => true,

@@ -21,7 +21,13 @@ export interface MapLayoutData {
   size: number;
   bases: [number, number][];
   rivers: [x: number, z: number, halfWidth: number][][];
-  bridges: { a: [number, number]; b: [number, number]; width: number; infantry_only?: boolean }[];
+  bridges: {
+    a: [number, number];
+    b: [number, number];
+    width: number;
+    infantry_only?: boolean;
+    destructible?: boolean;
+  }[];
   fords?: { a: [number, number]; b: [number, number]; width: number }[];
   roads: { kind: string; width: number; points: [number, number][] }[];
   buildings: [kind: string, x: number, z: number, look?: number][];

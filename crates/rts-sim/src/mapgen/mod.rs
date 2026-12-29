@@ -192,6 +192,7 @@ fn finish(recipe: &Recipe, frame: Frame) -> MapLayout {
                 width: b.width as f32,
                 ramp_len: 3.2,
                 infantry_only: false,
+                destructible: false,
             })
             .collect(),
         roads: joined_roads(d)

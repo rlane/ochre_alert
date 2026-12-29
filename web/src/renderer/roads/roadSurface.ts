@@ -35,6 +35,7 @@ export class RoadSurface {
   public sample(p: Vec2): SurfaceSample | null {
     const { ground, bridges, plazas, network } = this.layout;
     for (const bridge of bridges) {
+      if (bridge.destroyed) continue;
       const asphalt = bridge.asphaltAt(p, 0, BRIDGE_EDGE);
       if (asphalt) {
         return { y: asphalt.y, bridgeEdgeClearance: Math.max(0, asphalt.edgeClearance) };

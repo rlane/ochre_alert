@@ -68,6 +68,8 @@ export interface BridgeSpan {
   ramp_len: number;
   screen_angle_deg: number;
   infantry_only?: boolean;
+  destructible?: boolean;
+  destroyed?: boolean;
 }
 
 export interface FordSpan {

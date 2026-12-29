@@ -34,7 +34,7 @@ impl World {
     fn is_building_selectable(&self, player_id: u8, bi: usize) -> bool {
         self.buildings.owner[bi] == player_id
             || BuildingKind::from_u8(self.buildings.kind[bi])
-                .is_some_and(|k| k.is_civilian() || k.is_oil_derrick())
+                .is_some_and(|k| k.is_civilian() || k.is_oil_derrick() || k.is_bridge())
     }
 
     fn select_building_index(&mut self, bi: usize) {

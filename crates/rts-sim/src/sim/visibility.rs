@@ -183,7 +183,7 @@ impl World {
             }
             let bkind =
                 BuildingKind::from_u8(self.buildings.kind[bi]).unwrap_or(BuildingKind::Barracks);
-            if !bkind.is_civilian() {
+            if !bkind.is_civilian() && !bkind.is_bridge() {
                 continue;
             }
             let bid = self.buildings.ids[bi];

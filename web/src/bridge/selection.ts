@@ -211,7 +211,7 @@ export class Selection {
       const kind = (meta & 0xff) as BuildingKind;
       const canSelect = this.sim.canSelect((meta >>> 16) & 0xff);
       const isInspectable =
-        isCivilian(kind) || kind === BuildingKind.OilDerrick;
+        isCivilian(kind) || kind === BuildingKind.OilDerrick || kind === BuildingKind.Bridge;
       if (!canSelect && !isInspectable) continue;
 
       this.selectBuilding(entityId, survivingIds.length > 0);

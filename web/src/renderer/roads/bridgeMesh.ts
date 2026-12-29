@@ -71,6 +71,77 @@ export function addBridge(
   addRails(bridge, builders.rails);
 }
 
+/** Static approach ramps for a destructible bridge (always rendered). */
+export function addBridgeAbutments(
+  bridge: BridgeShape,
+  builders: RoadBuilders,
+  isCobbled = false
+): void {
+  const [rampStart, deckStart, deckEnd, rampEnd] = bridge.sections;
+  const timberOrCobbled = isCobbled || bridge.infantryOnly;
+  const deckTint = bridge.infantryOnly ? TIMBER_COLOR : COBBLE_COLOR;
+  addRampOrDeck(bridge, rampStart, deckStart, builders, timberOrCobbled, deckTint);
+  addRampOrDeck(bridge, deckEnd, rampEnd, builders, timberOrCobbled, deckTint);
+}
+
+/** Collapsible center span (deck, piers, rails) for a destructible bridge. */
+export function addBridgeDeckSpan(
+  bridge: BridgeShape,
+  builders: RoadBuilders,
+  isCobbled = false
+): void {
+  const [, deckStart, deckEnd] = bridge.sections;
+  const timberOrCobbled = isCobbled || bridge.infantryOnly;
+  const deckTint = bridge.infantryOnly ? TIMBER_COLOR : COBBLE_COLOR;
+  addRampOrDeck(bridge, deckStart, deckEnd, builders, timberOrCobbled, deckTint);
+  addPiers(bridge, builders);
+  addRails(bridge, builders.rails);
+}
+
+/** Short broken deck stubs plunging into the water at each end of a collapsed bridge. */
+export function addRuinedBridgeStubs(bridge: BridgeShape, builders: RoadBuilders): void {
+  const stubLen = Math.min(2.6, bridge.length * 0.22);
+  const hw = bridge.halfWidth;
+  const dropY = 0.08;
+  const topY = bridge.deckY;
+  const wallTint: Rgb = [0.48, 0.46, 0.43];
+  const deckTint: Rgb = [0.38, 0.36, 0.33];
+
+  for (const [startAlong, dir] of [
+    [0, 1],
+    [bridge.length, -1],
+  ] as const) {
+    const endAlong = startAlong + dir * stubLen;
+    const aL = bridge.at(startAlong, hw);
+    const aR = bridge.at(startAlong, -hw);
+    const bL = bridge.at(endAlong, hw * 0.92);
+    const bR = bridge.at(endAlong, -hw * 0.92);
+    builders.curbs.quad(
+      vertex(aL, topY),
+      vertex(aR, topY),
+      vertex(bR, dropY),
+      vertex(bL, dropY),
+      deckTint
+    );
+    builders.masonry.quad(
+      vertex(aL, WALL_BOTTOM, 0, 0),
+      vertex(bL, WALL_BOTTOM, 0.6, 0),
+      vertex(bL, dropY, 0.6, 0.5),
+      vertex(aL, topY, 0, 1),
+      wallTint,
+      bridge.left
+    );
+    builders.masonry.quad(
+      vertex(bR, WALL_BOTTOM, 0, 0),
+      vertex(aR, WALL_BOTTOM, 0.6, 0),
+      vertex(aR, topY, 0, 1),
+      vertex(bR, dropY, 0.6, 0.5),
+      wallTint,
+      reverse(bridge.left)
+    );
+  }
+}
+
 function addRampOrDeck(
   bridge: BridgeShape,
   from: BridgeSection,

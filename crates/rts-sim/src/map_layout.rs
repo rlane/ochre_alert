@@ -176,6 +176,8 @@ pub struct BridgeEntry {
     pub ramp_len: f32,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub infantry_only: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub destructible: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -531,6 +533,8 @@ fn map_features(file: &MapLayout, spec: &MapStyle) -> MapFeatures {
             ramp_len: b.ramp_len,
             screen_angle_deg: screen_angle_deg(b.b[0] - b.a[0], b.b[1] - b.a[1]),
             infantry_only: b.infantry_only,
+            destructible: b.destructible,
+            destroyed: false,
         })
         .collect();
     let fords = file

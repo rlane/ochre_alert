@@ -462,7 +462,11 @@ fn snap_ground_slot_clear(
         let b_r_sq = b_r * b_r;
         let mut b_hit = false;
         spatial.for_each_building(cx, cz, b_r + crate::types::MAX_BUILDING_HALF_EXTENT, |bi| {
-            if b_hit || (buildings.flags[bi] & BLDG_FLAG_ALIVE) == 0 {
+            if b_hit
+                || (buildings.flags[bi] & BLDG_FLAG_ALIVE) == 0
+                || !crate::types::BuildingKind::from_u8(buildings.kind[bi])
+                    .is_some_and(crate::types::BuildingKind::is_solid)
+            {
                 return;
             }
             let bx = buildings.pos_x[bi];

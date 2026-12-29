@@ -51,6 +51,7 @@ pub fn layout() -> MapLayout {
         width,
         ramp_len: 3.2,
         infantry_only: false,
+        destructible: false,
     });
     let track = |width: f32, points: Vec<[f32; 2]>| RoadEntry {
         kind: RoadKind::DirtTrack,

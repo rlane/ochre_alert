@@ -88,6 +88,8 @@ impl<'a> Shot<'a> {
         } = self.shooter;
         (buildings.flags[bi] & BLDG_FLAG_ALIVE) != 0
             && buildings.ids[bi] != units.garrison_building_id[self.shooter.i]
+            && crate::types::BuildingKind::from_u8(buildings.kind[bi])
+                .is_some_and(crate::types::BuildingKind::is_solid)
             && is_friendly_building(buildings, units, bi, self.shooter.team)
     }
 

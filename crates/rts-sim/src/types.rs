@@ -286,6 +286,7 @@ pub enum BuildingKind {
     OilDerrick = 5,
     CivilianBlock = 6,
     CivilianTower = 7,
+    Bridge = 8,
 }
 
 impl BuildingKind {
@@ -300,6 +301,7 @@ impl BuildingKind {
             5 => Some(Self::OilDerrick),
             6 => Some(Self::CivilianBlock),
             7 => Some(Self::CivilianTower),
+            8 => Some(Self::Bridge),
             _ => None,
         }
     }
@@ -315,6 +317,7 @@ impl BuildingKind {
             Self::CivilianBlock => (6, 6),
             Self::CivilianTower => (8, 8),
             Self::OilDerrick => (4, 4),
+            Self::Bridge => (4, 4),
         }
     }
 
@@ -344,6 +347,17 @@ impl BuildingKind {
     #[inline]
     pub const fn is_indestructible(self) -> bool {
         matches!(self, Self::OilDerrick)
+    }
+
+    #[inline]
+    pub const fn is_bridge(self) -> bool {
+        matches!(self, Self::Bridge)
+    }
+
+    /// True for buildings that occupy solid ground tiles and block movement/shots.
+    #[inline]
+    pub const fn is_solid(self) -> bool {
+        !self.is_bridge()
     }
 
     #[inline]

@@ -265,6 +265,37 @@ impl World {
                 .set_building_footprint(id, civ.x, civ.z, fx, fz, true);
         }
 
+        // Spawn targetable, destructible, repairable bridge entities without occupying ground tiles
+        let bridges_snapshot = world.terrain.bridges.clone();
+        for (bridge_idx, b) in bridges_snapshot.iter().enumerate() {
+            if !b.destructible {
+                continue;
+            }
+            let [cx, cz] = b.center();
+            let id = world.alloc_entity_id();
+            let flags = if b.destroyed {
+                crate::types::BLDG_FLAG_RUINED
+            } else {
+                0
+            };
+            let bi = world.buildings.spawn(
+                &world.vars,
+                id,
+                crate::types::BuildingKind::Bridge,
+                NEUTRAL_ID,
+                NEUTRAL_ID,
+                cx,
+                b.deck_height,
+                cz,
+                1.0,
+                flags,
+            );
+            world.buildings.look[bi] = bridge_idx as u8;
+            if b.destroyed {
+                world.buildings.hp[bi] = 0.0;
+            }
+        }
+
         // Group players by team to spread starting Engineers cleanly inside each spawn region
         let max_pid = config
             .players
@@ -427,7 +458,9 @@ impl World {
         }
         cp.terrain.building_occ = vec![0; cells_n];
         for bi in 0..cp.buildings.len() {
-            if (cp.buildings.flags[bi] & BLDG_FLAG_ALIVE) != 0 {
+            let is_solid = crate::types::BuildingKind::from_u8(cp.buildings.kind[bi])
+                .is_some_and(crate::types::BuildingKind::is_solid);
+            if is_solid && (cp.buildings.flags[bi] & BLDG_FLAG_ALIVE) != 0 {
                 cp.terrain.set_building_footprint(
                     cp.buildings.ids[bi],
                     cp.buildings.pos_x[bi],

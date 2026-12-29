@@ -126,6 +126,11 @@ vision = 14.0
 max_hp = 10000.0             # only for show: nothing damages derricks
 vision = 10.0
 
+[buildings.bridge]
+max_hp = 2200.0
+cost = 600                   # used for proportional Engineer repair cost
+vision = 0.0
+
 
 # --- Weapons ---
 # cooldown: from one shot to the next.
