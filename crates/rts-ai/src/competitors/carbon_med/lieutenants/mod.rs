@@ -119,6 +119,11 @@ pub fn lt_scrap(id: LieutenantId, p: OrderPriority, pid: u8, engineer_ids: Vec<u
     OrderIntent::from_lt(id, p, PlayerCommand::CollectScrap { player_id: pid, engineer_ids, scrap_id: 0, x, z, radius, shift_queue: false }, tag)
 }
 #[inline]
+#[allow(clippy::too_many_arguments)]
+pub fn lt_scrap_id(id: LieutenantId, p: OrderPriority, pid: u8, engineer_ids: Vec<u32>, scrap_id: u32, x: f32, z: f32, tag: &'static str) -> OrderIntent {
+    OrderIntent::from_lt(id, p, PlayerCommand::CollectScrap { player_id: pid, engineer_ids, scrap_id, x, z, radius: 16.0, shift_queue: false }, tag)
+}
+#[inline]
 pub fn lt_build(id: LieutenantId, p: OrderPriority, pid: u8, engineer_id: u32, kind: BuildingKind, x: f32, z: f32, tag: &'static str) -> OrderIntent {
     OrderIntent::from_lt(id, p, PlayerCommand::BuildOrder { player_id: pid, engineer_id, kind, x, z, shift_queue: false }, tag)
 }

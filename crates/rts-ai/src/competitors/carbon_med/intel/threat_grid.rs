@@ -209,6 +209,73 @@ impl ThreatGrid {
             .max_by_key(|c| c.2)
     }
 
+    /// Finds the highest-value FoW-visible enemy target cluster within `max_dist` of `(ref_x, ref_z)`
+    /// that has ZERO friendly/ally units within `13.0t` (preventing scatter/splash self-damage).
+    /// Returns `(x, z, estimated_damage_value)`.
+    pub fn best_artillery_target(
+        &self,
+        obs: &BotObservation<'_>,
+        ref_x: f32,
+        ref_z: f32,
+        max_dist: f32,
+    ) -> Option<(f32, f32, f32)> {
+        let mut best: Option<(f32, f32, f32)> = None;
+        let cands = self
+            .enemy_inf_clusters
+            .iter()
+            .map(|&(x, z, _)| (x, z))
+            .chain(
+                obs.enemy_units
+                    .iter()
+                    .filter(|e| e.is_fortified() || e.is_garrisoned() || !e.is_moving())
+                    .map(|e| (e.x, e.z)),
+            );
+        for (cx, cz) in cands {
+            if (cx - ref_x).hypot(cz - ref_z) > max_dist {
+                continue;
+            }
+            if obs
+                .my_units
+                .iter()
+                .chain(obs.ally_units.iter())
+                .any(|u| !u.kind.is_air() && (u.x - cx).hypot(u.z - cz) < 13.0)
+            {
+                continue;
+            }
+            let mut val = 0.0_f32;
+            for e in &obs.enemy_units {
+                if (e.x - cx).hypot(e.z - cz) > 8.5 {
+                    continue;
+                }
+                val += match e.kind {
+                    UnitKind::Infantry => {
+                        80.0 * if e.is_fortified() || e.is_garrisoned() {
+                            1.25
+                        } else if !e.is_moving() {
+                            1.0
+                        } else {
+                            0.45
+                        }
+                    }
+                    UnitKind::Tank => 400.0 * if !e.is_moving() { 0.70 } else { 0.30 },
+                    UnitKind::Engineer => 100.0 * 0.80,
+                    UnitKind::Helicopter => 0.0,
+                };
+            }
+            if obs
+                .enemy_buildings
+                .iter()
+                .any(|b| b.kind.is_production() && (b.x - cx).hypot(b.z - cz) <= 9.0)
+            {
+                val += 160.0;
+            }
+            if val > 0.0 && best.is_none_or(|b| val > b.2) {
+                best = Some((cx, cz, val));
+            }
+        }
+        best
+    }
+
     /// Total enemy ground/air threat around `(x, z)` within `radius`.
     pub fn local_enemy_danger(&self, obs: &BotObservation<'_>, x: f32, z: f32, radius: f32) -> f32 {
         let r_sq = radius * radius;

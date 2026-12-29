@@ -9,7 +9,7 @@ use crate::competitors::carbon_med::interface::{
     OrderPriority, SupportRequest,
 };
 use crate::competitors::carbon_med::lieutenants::{
-    centroid, combat_value, idle_output, lt_attack, lt_fortify, lt_garrison, lt_move,
+    centroid, combat_value, idle_output, lt_attack, lt_form, lt_fortify, lt_garrison, lt_move,
     lt_ungarrison, pick_focus_target, resolve_units,
 };
 use crate::geo::clamp_map;
@@ -127,7 +127,12 @@ impl Lieutenant for QrfDefenseLieutenant {
                 .map(|u| u.id).collect();
             if !far.is_empty() {
                 let (ix, iz) = clamp_map(obs, ft.x, ft.z, 6.0);
-                intents.push(lt_move(ctx.id, OrderPriority::CombatPositioning, pid, far, ix, iz, "qrf_respond"));
+                if far.len() >= 3 {
+                    let facing = (iz - anchor.1).atan2(ix - anchor.0);
+                    intents.push(lt_form(ctx.id, OrderPriority::CombatPositioning, pid, far, ix, iz, facing, 2.45, 2, "qrf_respond"));
+                } else {
+                    intents.push(lt_move(ctx.id, OrderPriority::CombatPositioning, pid, far, ix, iz, "qrf_respond"));
+                }
             }
         } else {
             let fwd = intel.map.axis_point(0.10, 0.0);
@@ -136,6 +141,8 @@ impl Lieutenant for QrfDefenseLieutenant {
                 let unfort: Vec<u32> = open_inf.iter().filter(|u| u.is_fortified() && !u.is_fortifying() && (u.x - fwd.0).hypot(u.z - fwd.1) > 14.0).map(|u| u.id).collect();
                 if !unfort.is_empty() {
                     intents.push(lt_fortify(ctx.id, OrderPriority::CombatPositioning, pid, unfort, false, "qrf_unfortify_stage"));
+                } else if mv.len() >= 3 {
+                    intents.push(lt_form(ctx.id, OrderPriority::Maneuver, pid, mv, fwd.0, fwd.1, intel.map.forward_heading(), 2.45, 2, "qrf_stage"));
                 } else {
                     intents.push(lt_move(ctx.id, OrderPriority::Maneuver, pid, mv, fwd.0, fwd.1, "qrf_stage"));
                 }

@@ -5,9 +5,9 @@ use rts_sim::types::{BuildingKind, MapPingKind, UnitKind};
 
 use crate::competitors::carbon_med::generals::credit_ledger::{
     adjudicate_with_ledger, ally_recent_attack_ping, brk_queue_len, count_live_units,
-    count_my_buildings, credits_allow_queue, credits_allow_queue_after, home_defense_crisis,
-    maybe_emit_team_ping, push_mandate, queue_at_best_building, queue_opening_or_engineers,
-    set_production_rallies,
+    count_my_buildings, credits_allow_queue, credits_allow_queue_after, ensure_qrf_transferred,
+    home_defense_crisis, maybe_emit_team_ping, push_mandate, queue_at_best_building,
+    queue_opening_or_engineers, set_production_rallies,
 };
 use crate::competitors::carbon_med::interface::{
     Directive, General, GeneralContext, LieutenantId, Objective, OrderPriority, Posture,
@@ -77,7 +77,15 @@ impl General for StormfrontGeneral {
         let brk_q = brk_queue_len(obs);
         let saving_res = *ctx.reserved_credits;
         let home_danger = intel.threat.local_enemy_danger(obs, home.0, home.1, 48.0);
-        let target_eng = if sec > 180.0 && home_danger > 160.0 { 1 } else if sec > 150.0 && intel.derricks_mine >= 2 { 4 } else { 3 };
+        let target_eng = if sec > 180.0 && home_danger > 160.0 {
+            1
+        } else if sec > 200.0 && intel.derricks_mine >= 2 && obs.visible_scrap.len() >= 3 && home_danger < 120.0 {
+            5
+        } else if sec > 150.0 && intel.derricks_mine >= 2 {
+            4
+        } else {
+            3
+        };
 
         if !queue_opening_or_engineers(obs, pid, n_brk, n_eng, n_inf, target_eng, brk_q, saving_res, ctx.macro_intents) && n_brk > 0 {
             let inf_cap = if n_fac == 0 { 56 } else { 42 };
@@ -93,14 +101,15 @@ impl General for StormfrontGeneral {
                 credits_allow_queue(obs.economy.credits, saving_res, UnitKind::Infantry, n_inf < 6)
             };
             if n_inf < inf_cap && obs.remaining_supply() >= 1 && can_q {
-                let (loops, max_q) = if saving_fac { (1, 1) } else { (n_brk.min(2), 4) };
+                let cap_q = if n_brk >= 2 || sec > 150.0 { 2 } else { 3 };
+                let (loops, max_q) = if saving_fac { (1, 1) } else { (n_brk.min(2), cap_q) };
                 for _ in 0..loops {
                     queue_at_best_building(obs, pid, BuildingKind::Barracks, UnitKind::Infantry, max_q, OrderPriority::MacroCritical, ctx.macro_intents, "sf_q_inf");
                 }
             }
         }
         if n_fac > 0 && obs.remaining_supply() >= 3 {
-            queue_at_best_building(obs, pid, BuildingKind::Factory, UnitKind::Tank, 3, OrderPriority::MacroStandard, ctx.macro_intents, "sf_q_tank");
+            queue_at_best_building(obs, pid, BuildingKind::Factory, UnitKind::Tank, 2, OrderPriority::MacroStandard, ctx.macro_intents, "sf_q_tank");
         }
 
         let rally = intel.map.axis_point(0.38, 0.0);
@@ -113,7 +122,10 @@ impl General for StormfrontGeneral {
         );
         ctx.roster.assign_many(&ctx.roster.unassigned_of_kind(obs, UnitKind::Engineer), pioneer_id, obs.tick);
         ctx.roster.assign_many(&ctx.roster.unassigned_of_kind(obs, UnitKind::Tank), line_id, obs.tick);
-        let qrf_want = if crisis.is_some() { 6 } else if n_inf >= 18 { 3 } else { 0 };
+        let qrf_want = if crisis.is_some() { 6 } else if n_inf >= 11 { 3 } else { 0 };
+        if crisis.is_some() {
+            ensure_qrf_transferred(obs, ctx.roster, qrf_id, &[siege_main, siege_flank], home, 6);
+        }
         let early_fog_scouts = sec < 95.0 && intel.derricks_mine + intel.derricks_neutral < 3;
         for uid in ctx.roster.unassigned_of_kind(obs, UnitKind::Infantry) {
             let want_recon = if crisis.is_some() { 0 } else if early_fog_scouts || n_inf >= 14 { 2 } else { 1 };
@@ -152,7 +164,7 @@ impl General for StormfrontGeneral {
         };
 
         ctx.roster.set_directive(pioneer_id, Directive {
-            objective: Objective::Logistics { build_tasks: mandates, max_derrick_risk: 120.0, salvage_zone: Some((target_base.0 * 0.5 + home.0 * 0.5, target_base.1 * 0.5 + home.1 * 0.5, 48.0)), priority_derricks: Vec::new() },
+            objective: Objective::Logistics { build_tasks: mandates, max_derrick_risk: 220.0, salvage_zone: Some((target_base.0 * 0.5 + home.0 * 0.5, target_base.1 * 0.5 + home.1 * 0.5, 48.0)), priority_derricks: Vec::new() },
             posture: Posture::MethodicalHold, sync_commit_tick: None,
         });
         ctx.roster.set_directive(recon_id, Directive { objective: Objective::ScoutFog { origin: home, dir_rad: intel.map.forward_heading(), half_arc_rad: 1.0 }, posture: Posture::StealthHold, sync_commit_tick: None });

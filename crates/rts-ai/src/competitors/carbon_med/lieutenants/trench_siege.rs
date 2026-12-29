@@ -89,11 +89,11 @@ impl Lieutenant for TrenchSiegeLieutenant {
             }
         }
         if obs.economy.artillery_cooldown_sec <= 0.1 && (obs.tick >= 165 * 20 || obs.economy.credits >= 2200.0) {
-            if let Some((cx, cz, cnt)) = intel.threat.densest_enemy_inf_cluster() {
-                if cnt >= 5 && (cx - cent.0).hypot(cz - cent.1) < 62.0 {
+            if let Some((cx, cz, val)) = intel.threat.best_artillery_target(obs, cent.0, cent.1, 66.0) {
+                if val >= 320.0 {
                     requests.push(SupportRequest::Artillery {
-                        requester: ctx.id, x: cx, z: cz, urgency: 0.85,
-                        estimated_damage_value: cnt as f32 * 80.0, reason: "wipe_entrenched_inf",
+                        requester: ctx.id, x: cx, z: cz, urgency: (0.76 + val / 2400.0).min(0.93),
+                        estimated_damage_value: val, reason: "wipe_entrenched_inf",
                     });
                 }
             }
@@ -178,7 +178,7 @@ impl Lieutenant for TrenchSiegeLieutenant {
             };
             if (mob_c.0 - dest.0).hypot(mob_c.1 - dest.1) > 7.5 {
                 let facing = (dest.1 - mob_c.1).atan2(dest.0 - mob_c.0);
-                intents.push(lt_form(ctx.id, OrderPriority::Maneuver, pid, ids, dest.0, dest.1, facing, 1.15, 2, "siege_advance"));
+                intents.push(lt_form(ctx.id, OrderPriority::Maneuver, pid, ids, dest.0, dest.1, facing, 2.65, 2, "siege_advance"));
             } else if target_visible || !obs.enemy_units.is_empty() {
                 let dig: Vec<u32> = mobile.iter().filter(|u| !u.is_fortified() && !u.is_fortifying()).map(|u| u.id).collect();
                 if !dig.is_empty() {

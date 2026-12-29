@@ -85,13 +85,22 @@ impl Lieutenant for ArmoredLineLieutenant {
                 intents.push(lt_dock_repair(ctx.id, OrderPriority::EmergencySurvival, pid, vec![t.id], "tank_dock_repair"));
                 continue;
             }
-            if hp < 0.38 && has_healthy_buddy && nearest_enemy(obs, t.x, t.z, 48.0, |_| true).is_some() {
+            let baz_e = nearest_enemy(obs, t.x, t.z, 37.5, |e| {
+                e.kind == UnitKind::Infantry && (e.is_fortified() || e.is_garrisoned() || !e.is_moving())
+            });
+            let baz_trigger = baz_e.is_some_and(|(e, d)| d < if e.is_garrisoned() { 37.0 } else { 33.5 })
+                && (etanks.is_empty() || hp < 0.55)
+                && !(tanks.len() >= 3 && enemy_inf_near <= 1 && focus_bldgs);
+            if (hp < 0.40 && has_healthy_buddy && nearest_enemy(obs, t.x, t.z, 48.0, |_| true).is_some()) || baz_trigger {
                 if let Some(&f) = self.last_facing.get(&t.id) {
-                    let ang_to_threat = (threat_pt.1 - t.z).atan2(threat_pt.0 - t.x);
-                    if wrap_angle(ang_to_threat - f).abs() < 0.55 {
-                        let (rx, rz) = clamp_map(obs, t.x - f.cos() * 8.5, t.z - f.sin() * 8.5, 5.0);
-                        intents.push(lt_move(ctx.id, OrderPriority::EmergencySurvival, pid, vec![t.id], rx, rz, "tank_reverse"));
-                        continue;
+                    let ref_pt = baz_e.map_or(threat_pt, |(e, _)| (e.x, e.z));
+                    let ang_to_threat = (ref_pt.1 - t.z).atan2(ref_pt.0 - t.x);
+                    if wrap_angle(ang_to_threat - f).abs() < 0.68 {
+                        let (rx, rz) = clamp_map(obs, t.x - f.cos() * 9.5, t.z - f.sin() * 9.5, 5.0);
+                        if obs.is_fair_passable(UnitKind::Tank, rx, rz) {
+                            intents.push(lt_move(ctx.id, OrderPriority::EmergencySurvival, pid, vec![t.id], rx, rz, "tank_reverse"));
+                            continue;
+                        }
                     }
                 }
             }
@@ -108,11 +117,11 @@ impl Lieutenant for ArmoredLineLieutenant {
 
         // 2. Support requests (Artillery vs Bazooka walls / Tank clumps, Smoke when outgunned).
         if obs.economy.artillery_cooldown_sec <= 0.1 && (obs.tick >= 165 * 20 || obs.economy.credits >= 2200.0) {
-            if let Some((cx, cz, cnt)) = intel.threat.densest_enemy_inf_cluster() {
-                if cnt >= 4 && (cx - cent.0).hypot(cz - cent.1) < 70.0 {
+            if let Some((cx, cz, val)) = intel.threat.best_artillery_target(obs, cent.0, cent.1, 72.0) {
+                if val >= 300.0 {
                     requests.push(SupportRequest::Artillery {
                         requester: ctx.id, x: cx, z: cz, urgency: 0.90,
-                        estimated_damage_value: cnt as f32 * 80.0, reason: "clear_bazooka_wall",
+                        estimated_damage_value: val, reason: "clear_bazooka_wall",
                     });
                 }
             }
@@ -139,8 +148,18 @@ impl Lieutenant for ArmoredLineLieutenant {
             let line_c = centroid(&line_tanks).unwrap_or(cent);
             let facing = (threat_pt.1 - line_c.1).atan2(threat_pt.0 - line_c.0);
             let holding_sync = ctx.directive.sync_commit_tick.is_some_and(|tk| obs.tick < tk);
-            let cleanup_bldg = focus_bldgs && etanks.len() <= 1 && enemy_inf_near <= 2;
-            let standoff = if cleanup_bldg { 22.0 } else if !etanks.is_empty() || enemy_inf_near >= 4 { 38.0 } else if !goal_visible { 18.0 } else { 24.0 };
+            let bazooka_present = enemy_inf_near >= 1;
+            let standoff = if !goal_visible && etanks.is_empty() && !bazooka_present {
+                22.0
+            } else if bazooka_present && etanks.is_empty() {
+                40.5
+            } else if !etanks.is_empty() {
+                38.5
+            } else if focus_bldgs {
+                28.0
+            } else {
+                30.0
+            };
             let (dx, dz) = (line_c.0 - threat_pt.0, line_c.1 - threat_pt.1);
             let dist_threat = dx.hypot(dz).max(1.0);
             let anchor = if ctx.directive.posture == Posture::RetreatAndPreserve {
@@ -162,24 +181,34 @@ impl Lieutenant for ArmoredLineLieutenant {
             let need_spread = line_tanks.len() >= 3 && max_depth > 4.0;
 
             let focus_tgt = obs.enemy_units.iter()
-                .filter(|e| e.kind == UnitKind::Tank && (e.x - line_c.0).hypot(e.z - line_c.1) <= 50.0)
+                .filter(|e| e.kind == UnitKind::Tank && (e.x - line_c.0).hypot(e.z - line_c.1) <= 49.0)
                 .min_by(|a, b| a.hp.total_cmp(&b.hp))
                 .map(|e| (e.id, e.x, e.z))
+                .or_else(|| focus_bldgs.then(|| obs.enemy_buildings.iter()
+                    .filter(|b| b.kind.is_production() && !b.kind.is_indestructible() && (b.x - line_c.0).hypot(b.z - line_c.1) <= 48.0)
+                    .min_by(|a, b| a.hp.total_cmp(&b.hp))
+                    .map(|b| (b.id, b.x, b.z))).flatten())
                 .or_else(|| obs.enemy_units.iter()
                     .filter(|e| matches!(e.kind, UnitKind::Infantry | UnitKind::Engineer)
-                        && !e.is_fortified() && !e.is_garrisoned() && (e.x - line_c.0).hypot(e.z - line_c.1) <= 48.0)
+                        && !e.is_fortified() && !e.is_garrisoned() && (e.x - line_c.0).hypot(e.z - line_c.1) <= 47.5)
                     .min_by(|a, b| a.hp.total_cmp(&b.hp))
                     .map(|e| (e.id, e.x, e.z)))
-                .or_else(|| focus_bldgs.then(|| obs.enemy_buildings.iter()
-                    .filter(|b| b.kind.is_production() && !b.kind.is_indestructible() && (b.x - line_c.0).hypot(b.z - line_c.1) <= 52.0)
+                .or_else(|| obs.civilian_buildings.iter()
+                    .filter(|b| b.team != obs.team_id && b.team != rts_sim::types::NEUTRAL_ID
+                        && (b.x - line_c.0).hypot(b.z - line_c.1) <= 47.5)
                     .min_by(|a, b| a.hp.total_cmp(&b.hp))
-                    .map(|b| (b.id, b.x, b.z))).flatten());
+                    .map(|b| (b.id, b.x, b.z)))
+                .or_else(|| obs.enemy_units.iter()
+                    .filter(|e| e.kind == UnitKind::Infantry && e.is_fortified()
+                        && (e.x - line_c.0).hypot(e.z - line_c.1) <= 47.0)
+                    .min_by(|a, b| a.hp.total_cmp(&b.hp))
+                    .map(|e| (e.id, e.x, e.z)));
 
             let (mut fire_ids, mut form_ids) = (Vec::new(), Vec::new());
             for t in &line_tanks {
                 let on_line = ((t.x - anchor.0) * fx + (t.z - anchor.1) * fz).abs() <= 6.5;
                 let can_focus = move_d <= 6.0 && !need_spread && on_line
-                    && focus_tgt.is_some_and(|(_, tx, tz)| (t.x - tx).hypot(t.z - tz) <= 46.5);
+                    && focus_tgt.is_some_and(|(_, tx, tz)| (t.x - tx).hypot(t.z - tz) <= 47.0);
                 if can_focus { fire_ids.push(t.id); } else { form_ids.push(t.id); }
             }
             let mut fired = false;

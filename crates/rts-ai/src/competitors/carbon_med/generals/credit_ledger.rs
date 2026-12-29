@@ -147,6 +147,30 @@ pub fn maybe_emit_team_ping(
     }
 }
 
+pub fn ensure_qrf_transferred(
+    obs: &BotObservation<'_>,
+    roster: &mut crate::competitors::carbon_med::roster::LieutenantRoster,
+    qrf_id: crate::competitors::carbon_med::interface::LieutenantId,
+    donors: &[crate::competitors::carbon_med::interface::LieutenantId],
+    home: (f32, f32),
+    want: usize,
+) {
+    let have = roster.count_kind(obs, qrf_id, UnitKind::Infantry);
+    if have >= want { return; }
+    let mut cands: Vec<(f32, u32)> = donors.iter()
+        .flat_map(|&lid| roster.units_of(lid).iter().copied())
+        .filter_map(|uid| {
+            let u = obs.my_units.iter().find(|u| u.id == uid && u.kind == UnitKind::Infantry && !u.is_docked())?;
+            let d = (u.x - home.0).hypot(u.z - home.1);
+            (d <= 115.0).then_some((d, uid))
+        })
+        .collect();
+    cands.sort_by(|a, b| a.0.total_cmp(&b.0));
+    for (_, uid) in cands.into_iter().take(want - have) {
+        roster.assign(uid, qrf_id, obs.tick);
+    }
+}
+
 pub fn set_production_rallies(
     obs: &BotObservation<'_>, player_id: u8, bkind: BuildingKind, rx: f32, rz: f32, intents: &mut Vec<OrderIntent>,
 ) {

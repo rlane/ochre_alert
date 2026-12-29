@@ -12,7 +12,7 @@ use crate::competitors::carbon_med::interface::{
     OrderIntent, OrderPriority,
 };
 use crate::competitors::carbon_med::lieutenants::{
-    centroid, idle_output, lt_build, lt_move, lt_repair_bldg, lt_repair_unit, lt_scrap,
+    centroid, idle_output, lt_build, lt_move, lt_repair_bldg, lt_repair_unit, lt_scrap_id,
     resolve_units,
 };
 use crate::geo::{clamp_map, nearest_unexplored_in_sector};
@@ -51,7 +51,7 @@ impl Lieutenant for PioneerLieutenant {
         if !need_auto.is_empty() {
             intents.push(OrderIntent::from_lt(ctx.id, OrderPriority::Housekeeping, PlayerCommand::EngineerAutoMode {
                 player_id: pid, engineer_ids: need_auto, auto_repair: true, auto_reclaim: true,
-                reclaim_center_x: hx, reclaim_center_z: hz, reclaim_radius: 48.0,
+                reclaim_center_x: hx, reclaim_center_z: hz, reclaim_radius: 64.0,
             }, "eng_auto"));
         }
 
@@ -79,6 +79,16 @@ impl Lieutenant for PioneerLieutenant {
                     }
                     used.insert(eng.id);
                 }
+            }
+        }
+
+        // 0.6. Never interrupt an Engineer mid-salvage (resets `salvage_progress`).
+        let mut claimed_scrap: BTreeSet<u32> = BTreeSet::new();
+        for eng in &free_engs {
+            if used.contains(&eng.id) || !eng.is_working() { continue; }
+            if let Some(s) = obs.visible_scrap.iter().find(|s| (s.x - eng.x).hypot(s.z - eng.z) <= 4.2) {
+                used.insert(eng.id);
+                claimed_scrap.insert(s.id);
             }
         }
 
@@ -132,20 +142,28 @@ impl Lieutenant for PioneerLieutenant {
             }
         }
 
-        // 4. Safe scrap salvage (boosted priority: grab nearby battlefield scrap early for +1,200 cr/match!).
+        // 4. Safe scrap salvage — partition distinct piles so scavengers never collide or reset progress.
         let _ = salvage_zone;
         let safe_scrap: Vec<_> = obs.visible_scrap.iter().filter(|s| {
-            (s.x - hx).hypot(s.z - hz) <= 220.0
-                && intel.threat.local_enemy_danger(obs, s.x, s.z, 32.0) < 120.0
+            (s.x - hx).hypot(s.z - hz) <= 260.0
+                && intel.threat.local_enemy_danger(obs, s.x, s.z, 30.0) <= 100.0
                 && intel.threat.tank_danger_at(s.x, s.z) < 0.35
         }).collect();
-        if free_engs.len() >= 3 && !safe_scrap.is_empty() && obs.tick > 120 * 20 {
-            let max_scav = if safe_scrap.len() >= 2 && free_engs.len() >= 4 { 2 } else { 1 };
+        if free_engs.len() >= 2 && !safe_scrap.is_empty() && obs.tick > 75 * 20 {
+            let max_scav = if free_engs.len() >= 4 { 2 } else { 1 };
             let mut scav_sent = 0usize;
             for eng in &free_engs {
                 if used.contains(&eng.id) || scav_sent >= max_scav { continue; }
-                if let Some(s) = safe_scrap.iter().min_by(|a, b| (a.x - eng.x).hypot(a.z - eng.z).total_cmp(&(b.x - eng.x).hypot(b.z - eng.z))) {
-                    intents.push(lt_scrap(ctx.id, OrderPriority::LogisticsAndDerricks, pid, vec![eng.id], s.x, s.z, 40.0, "area_scrap"));
+                if let Some(s) = safe_scrap.iter()
+                    .filter(|s| !claimed_scrap.contains(&s.id))
+                    .min_by(|a, b| {
+                        let sa = (a.x - eng.x).hypot(a.z - eng.z) - (a.credit_value as f32) * 0.08;
+                        let sb = (b.x - eng.x).hypot(b.z - eng.z) - (b.credit_value as f32) * 0.08;
+                        sa.total_cmp(&sb)
+                    })
+                {
+                    claimed_scrap.insert(s.id);
+                    intents.push(lt_scrap_id(ctx.id, OrderPriority::LogisticsAndDerricks, pid, vec![eng.id], s.id, s.x, s.z, "salvage_pile"));
                     used.insert(eng.id);
                     scav_sent += 1;
                 }
@@ -198,11 +216,19 @@ impl Lieutenant for PioneerLieutenant {
             }
         }
 
-        // 6. Remaining idle Engineers salvage any safe scrap pile.
+        // 6. Remaining idle Engineers salvage any unclaimed safe scrap pile.
         for eng in &free_engs {
             if used.contains(&eng.id) { continue; }
-            if let Some(s) = safe_scrap.iter().min_by(|a, b| (a.x - eng.x).hypot(a.z - eng.z).total_cmp(&(b.x - eng.x).hypot(b.z - eng.z))) {
-                intents.push(lt_scrap(ctx.id, OrderPriority::LogisticsAndDerricks, pid, vec![eng.id], s.x, s.z, 32.0, "area_scrap"));
+            if let Some(s) = safe_scrap.iter()
+                .filter(|s| !claimed_scrap.contains(&s.id))
+                .min_by(|a, b| {
+                    let sa = (a.x - eng.x).hypot(a.z - eng.z) - (a.credit_value as f32) * 0.08;
+                    let sb = (b.x - eng.x).hypot(b.z - eng.z) - (b.credit_value as f32) * 0.08;
+                    sa.total_cmp(&sb)
+                })
+            {
+                claimed_scrap.insert(s.id);
+                intents.push(lt_scrap_id(ctx.id, OrderPriority::LogisticsAndDerricks, pid, vec![eng.id], s.id, s.x, s.z, "salvage_pile"));
                 used.insert(eng.id);
             }
         }

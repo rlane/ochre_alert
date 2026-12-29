@@ -314,7 +314,7 @@ impl OrderArbiter {
             }
             PlayerCommand::CollectScrap { player_id, engineer_ids, scrap_id, x, z, radius, shift_queue } => {
                 if *scrap_id != 0 && !obs.visible_scrap.iter().any(|s| s.id == *scrap_id) { return None; }
-                let ids = self.claim_units(obs, ordered_units, engineer_ids, |u| u.kind == UnitKind::Engineer && !u.is_docked() && !u.is_garrisoned(), Some((11, *x, *z, *scrap_id, 6.0, 45)), true)?;
+                let ids = self.claim_units(obs, ordered_units, engineer_ids, |u| u.kind == UnitKind::Engineer && !u.is_docked() && !u.is_garrisoned(), Some((11, *x, *z, *scrap_id, 6.0, 140)), true)?;
                 Some(PlayerCommand::CollectScrap { player_id: *player_id, engineer_ids: ids, scrap_id: *scrap_id, x: x.clamp(2.0, mw - 2.0), z: z.clamp(2.0, mh - 2.0), radius: radius.clamp(6.0, 64.0), shift_queue: *shift_queue })
             }
             PlayerCommand::EngineerAutoMode { player_id, engineer_ids, auto_repair, auto_reclaim, reclaim_center_x, reclaim_center_z, reclaim_radius } => {

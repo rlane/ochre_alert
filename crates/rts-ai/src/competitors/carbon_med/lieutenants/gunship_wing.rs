@@ -41,15 +41,15 @@ impl Lieutenant for GunshipWingLieutenant {
             Objective::AssaultTarget { pos, focus_buildings } => (*pos, 1.0, !*focus_buildings),
             _ => (intel.primary_enemy_target(obs), 1.0, false),
         };
-        let pack_bonus = (helis.len().saturating_sub(1) as f32 * 0.45).min(1.35);
-        let aa_limit = 1.35 + pack_bonus + if defend_mode { 0.5 } else { 0.0 };
+        let pack_bonus = helis.len().saturating_sub(1) as f32 * 0.62;
+        let aa_limit = 1.40 + pack_bonus + if defend_mode { 0.60 } else { 0.0 };
 
         if obs.economy.artillery_cooldown_sec <= 0.1 && (obs.tick >= 165 * 20 || obs.economy.credits >= 2200.0) {
-            if let Some((cx, cz, cnt)) = intel.threat.densest_enemy_inf_cluster() {
-                if cnt >= 4 && (cx - cent.0).hypot(cz - cent.1) < 58.0 {
+            if let Some((cx, cz, val)) = intel.threat.best_artillery_target(obs, cent.0, cent.1, 64.0) {
+                if val >= 300.0 {
                     requests.push(SupportRequest::Artillery {
                         requester: ctx.id, x: cx, z: cz, urgency: 0.88,
-                        estimated_damage_value: cnt as f32 * 80.0, reason: "clear_aa_nest",
+                        estimated_damage_value: val, reason: "clear_aa_nest",
                     });
                 }
             }
@@ -106,17 +106,29 @@ impl Lieutenant for GunshipWingLieutenant {
 
             if let Some(tgt) = if defend_mode { armor_or_air.or(soft) } else { soft.or(armor_or_air) } {
                 intents.push(lt_attack(ctx.id, OrderPriority::LethalTactical, pid, ids, tgt.id, "heli_strike"));
-            } else if let Some(b) = obs.enemy_buildings.iter().find(|b| b.kind.is_production() && (b.x - rc.0).hypot(b.z - rc.1) < 78.0) {
-                let b_lim = aa_limit + if helis.len() >= 4 { 0.45 } else { 0.1 };
-                if intel.threat.air_danger_at(b.x, b.z) < b_lim {
+            } else if let Some(b) = obs.enemy_buildings.iter()
+                .filter(|b| b.kind.is_production() && (b.x - rc.0).hypot(b.z - rc.1) < 95.0)
+                .min_by(|a, b| {
+                    let sa = intel.threat.air_danger_at(a.x, a.z) * 350.0 + a.hp;
+                    let sb = intel.threat.air_danger_at(b.x, b.z) * 350.0 + b.hp;
+                    sa.total_cmp(&sb)
+                })
+            {
+                let (mut best_sx, mut best_sz, mut best_sc) = (b.x, b.z, f32::MAX);
+                for k in 0..8 {
+                    let ang = k as f32 * std::f32::consts::FRAC_PI_4;
+                    let (sx, sz) = clamp_map(obs, b.x + ang.cos() * 26.0, b.z + ang.sin() * 26.0, 8.0);
+                    let sc = intel.threat.air_danger_at(sx, sz) + 0.03 * (rc.0 - sx).hypot(rc.1 - sz);
+                    if sc < best_sc { best_sx = sx; best_sz = sz; best_sc = sc; }
+                }
+                let pocket_d = intel.threat.air_danger_at(best_sx, best_sz);
+                let b_lim = aa_limit + if raiders.len() >= 4 { 0.55 } else { 0.15 };
+                if intel.threat.air_danger_at(b.x, b.z) < b_lim
+                    || (pocket_d < b_lim && (rc.0 - best_sx).hypot(rc.1 - best_sz) <= 9.5 && (rc.0 - b.x).hypot(rc.1 - b.z) <= 31.5)
+                {
                     intents.push(lt_attack(ctx.id, OrderPriority::LethalTactical, pid, ids, b.id, "heli_hit_bldg"));
-                } else if let Some((inf, _)) = nearest_enemy(obs, b.x, b.z, 40.0, |e| e.kind == UnitKind::Infantry) {
-                    let (dx, dz) = (b.x - inf.x, b.z - inf.z);
-                    let l = dx.hypot(dz).max(1.0);
-                    let (rx, rz) = clamp_map(obs, b.x + (dx / l) * 24.0, b.z + (dz / l) * 24.0, 8.0);
-                    if intel.threat.air_danger_at(rx, rz) < aa_limit * 0.85 && (rc.0 - rx).hypot(rc.1 - rz) > 6.0 {
-                        intents.push(lt_move(ctx.id, OrderPriority::Maneuver, pid, ids, rx, rz, "heli_rear_angle"));
-                    }
+                } else if pocket_d < b_lim {
+                    intents.push(lt_move(ctx.id, OrderPriority::Maneuver, pid, ids, best_sx, best_sz, "heli_rear_angle"));
                 }
             } else {
                 let wp = if defend_mode {
