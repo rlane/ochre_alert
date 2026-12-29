@@ -1,9 +1,9 @@
 //! `PioneerLieutenant`: Base construction (pre-stage + cooperative build assist), Oil Derrick
 //! captures, scrap salvage, Tank field-repair, safe base repair, and Engineer evacuation.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
-use rts_sim::types::{UnitKind, NEUTRAL_ID};
+use rts_sim::types::{FowState, UnitKind, NEUTRAL_ID};
 use rts_sim::vars::DefaultStats;
 use rts_sim::PlayerCommand;
 
@@ -18,10 +18,13 @@ use crate::competitors::carbon_med::lieutenants::{
 use crate::geo::{clamp_map, nearest_unexplored_in_sector};
 
 #[derive(Debug, Default)]
-pub struct PioneerLieutenant;
+pub struct PioneerLieutenant {
+    prev_eng_pos: BTreeMap<u32, (f32, f32)>,
+    death_zones: Vec<(f32, f32, u32)>,
+}
 
 impl PioneerLieutenant {
-    pub fn new() -> Self { Self }
+    pub fn new() -> Self { Self::default() }
 }
 
 impl Lieutenant for PioneerLieutenant {
@@ -30,6 +33,21 @@ impl Lieutenant for PioneerLieutenant {
 
     fn step(&mut self, ctx: &LieutenantContext<'_>) -> LieutenantOutput {
         let (obs, intel, pid) = (ctx.obs, ctx.intel, ctx.player_id);
+        let live_ids: BTreeSet<u32> = obs.my_units.iter().filter(|u| u.kind == UnitKind::Engineer).map(|u| u.id).collect();
+        for (&old_id, &(ox, oz)) in &self.prev_eng_pos {
+            if !live_ids.contains(&old_id) {
+                self.death_zones.push((ox, oz, obs.tick));
+            }
+        }
+        self.prev_eng_pos.clear();
+        for u in obs.my_units.iter().filter(|u| u.kind == UnitKind::Engineer) {
+            self.prev_eng_pos.insert(u.id, (u.x, u.z));
+        }
+        self.death_zones.retain(|&(dx, dz, tk)| {
+            obs.tick.saturating_sub(tk) < 2200
+                && !(obs.fow_at(dx, dz) == FowState::Visible
+                    && intel.threat.local_enemy_danger(obs, dx, dz, 50.0) == 0.0)
+        });
         let mut intents = Vec::new();
         let free_engs: Vec<_> = resolve_units(obs, ctx.assigned_units).into_iter()
             .filter(|u| u.kind == UnitKind::Engineer && !u.is_docked() && !u.is_garrisoned()).collect();
@@ -155,15 +173,12 @@ impl Lieutenant for PioneerLieutenant {
         // 4. Safe scrap salvage — check live visible threats & Shroud tank danger, partition distinct piles.
         let _ = salvage_zone;
         let safe_scrap: Vec<_> = obs.visible_scrap.iter().filter(|s| {
-            let deep = (s.x - hx).hypot(s.z - hz) > 95.0;
-            let escorted = !deep
-                || obs.my_units.iter().chain(obs.ally_units.iter())
-                    .any(|u| u.kind != UnitKind::Engineer && (u.x - s.x).hypot(u.z - s.z) <= 68.0)
-                || obs.my_buildings.iter().chain(obs.ally_buildings.iter())
-                    .any(|b| b.kind.is_production() && (b.x - s.x).hypot(b.z - s.z) <= 68.0)
-                || obs.oil_derricks.iter()
-                    .any(|d| d.team == obs.team_id && (d.x - s.x).hypot(d.z - s.z) <= 52.0);
+            let deep = (s.x - hx).hypot(s.z - hz) > 85.0;
+            let escorted = !deep || (obs.my_units.iter().chain(obs.ally_units.iter())
+                .any(|u| u.kind != UnitKind::Engineer && (u.x - s.x).hypot(u.z - s.z) <= 36.0)
+                && intel.threat.local_enemy_danger(obs, s.x, s.z, 52.0) == 0.0);
             escorted
+                && !self.death_zones.iter().any(|&(dx, dz, _)| (s.x - dx).hypot(s.z - dz) <= 46.0)
                 && intel.threat.tank_danger_at(s.x, s.z) < 0.45
                 && !obs.enemy_units.iter().any(|e| {
                     let d = (e.x - s.x).hypot(e.z - s.z);
@@ -201,6 +216,14 @@ impl Lieutenant for PioneerLieutenant {
         // 5. Safe Oil Derrick captures (strict 48t Tank envelope check).
         let mut target_derricks: Vec<_> = obs.oil_derricks.iter()
             .filter(|d| d.team != obs.team_id)
+            .filter(|d| !self.death_zones.iter().any(|&(dx, dz, _)| (d.x - dx).hypot(d.z - dz) <= 46.0))
+            .filter(|d| {
+                if obs.tick <= 135 * 20 || (d.team == NEUTRAL_ID && intel.map.progress_of(d.x, d.z) <= 0.48) {
+                    return true;
+                }
+                obs.my_units.iter().chain(obs.ally_units.iter())
+                    .any(|u| u.kind != UnitKind::Engineer && (u.x - d.x).hypot(u.z - d.z) <= 42.0)
+            })
             .filter(|d| {
                 let (mx, mz) = (0.5 * (d.x + hx), 0.5 * (d.z + hz));
                 intel.threat.local_enemy_danger(obs, d.x, d.z, 48.0) <= max_derrick_risk

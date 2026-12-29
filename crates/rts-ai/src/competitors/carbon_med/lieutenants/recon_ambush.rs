@@ -5,7 +5,7 @@ use rts_sim::types::UnitKind;
 
 use crate::competitors::carbon_med::interface::{
     Lieutenant, LieutenantContext, LieutenantOutput, LieutenantReport, MissionStatus, Objective,
-    OrderIntent, OrderPriority, Posture,
+    OrderIntent, OrderPriority, Posture, SupportRequest,
 };
 use crate::competitors::carbon_med::lieutenants::{
     centroid, combat_value, idle_output, lt_attack, lt_fortify, lt_garrison, lt_hold_fire, lt_move,
@@ -32,8 +32,19 @@ impl Lieutenant for ReconAmbushLieutenant {
         let units: Vec<_> = resolve_units(obs, ctx.assigned_units).into_iter()
             .filter(|u| u.kind == UnitKind::Infantry && !u.is_docked()).collect();
         let mut intents = Vec::new();
+        let mut requests = Vec::new();
         if units.is_empty() {
-            return idle_output(ctx.id, self.role_name(), intents, Vec::new(), MissionStatus::Idle, 0.0, Some((UnitKind::Infantry, 1)));
+            return idle_output(ctx.id, self.role_name(), intents, requests, MissionStatus::Idle, 0.0, Some((UnitKind::Infantry, 1)));
+        }
+        if obs.economy.artillery_cooldown_sec <= 0.1 && (obs.tick >= 90 * 20 || obs.economy.credits >= 2200.0) {
+            if let Some((cx, cz, val)) = intel.threat.best_artillery_target(obs, intel.map.home.0, intel.map.home.1, 500.0) {
+                if val >= 380.0 {
+                    requests.push(SupportRequest::Artillery {
+                        requester: ctx.id, x: cx, z: cz, urgency: 0.89,
+                        estimated_damage_value: val, reason: "spotter_arty_call",
+                    });
+                }
+            }
         }
 
         for u in &units {
@@ -95,7 +106,7 @@ impl Lieutenant for ReconAmbushLieutenant {
         }
 
         LieutenantOutput {
-            intents, support_requests: Vec::new(),
+            intents, support_requests: requests,
             report: LieutenantReport {
                 id: ctx.id, role: self.role_name(), assigned_count: units.len(), combat_ready_value: combat_value(&units),
                 centroid: centroid(&units), status: MissionStatus::Holding,
@@ -115,8 +126,7 @@ impl ReconAmbushLieutenant {
         if (u.is_garrisoned() || (u.is_fortified() && dist_want < 28.0)) && dist_want < 32.0 {
             let ambush = obs.enemy_units.iter().find(|e| {
                 let d = (e.x - u.x).hypot(e.z - u.z);
-                (e.kind == UnitKind::Helicopter && d <= 31.0) || (e.kind == UnitKind::Engineer && d <= 16.0)
-                    || (e.kind == UnitKind::Tank && e.hp < e.max_hp * 0.45 && d <= 31.0)
+                (e.kind == UnitKind::Infantry && d <= 6.2) || (e.kind != UnitKind::Infantry && d <= 3.5)
             });
             if stealth {
                 if let Some(tgt) = ambush {

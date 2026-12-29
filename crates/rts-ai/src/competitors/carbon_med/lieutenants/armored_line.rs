@@ -162,8 +162,17 @@ impl Lieutenant for ArmoredLineLieutenant {
             };
             let (dx, dz) = (line_c.0 - threat_pt.0, line_c.1 - threat_pt.1);
             let dist_threat = dx.hypot(dz).max(1.0);
+            let retracting_under_fire = (holding_sync || ctx.directive.posture == Posture::MethodicalHold)
+                && (!etanks.is_empty() || local_enemy >= 160.0)
+                && (line_c.0 - goal_x).hypot(line_c.1 - goal_z) > 14.0;
             let anchor = if ctx.directive.posture == Posture::RetreatAndPreserve {
                 intel.map.home
+            } else if retracting_under_fire {
+                if combat_value(&line_tanks) >= local_enemy * 0.80 {
+                    line_c
+                } else {
+                    best_tank_ground(obs, line_c.0 + (dx / dist_threat) * 10.0, line_c.1 + (dz / dist_threat) * 10.0, 5.0)
+                }
             } else if holding_sync || ctx.directive.posture == Posture::MethodicalHold {
                 best_tank_ground(obs, goal_x, goal_z, 10.0)
             } else if dist_threat > standoff + 4.0 {
@@ -225,7 +234,7 @@ impl Lieutenant for ArmoredLineLieutenant {
             }
             if !form_ids.is_empty() && (move_d > 6.0 || need_spread || !fired) {
                 for &id in &form_ids { self.last_facing.insert(id, facing); }
-                intents.push(lt_form(ctx.id, OrderPriority::CombatPositioning, pid, form_ids, anchor.0, anchor.1, facing, 1.45, 1, "tank_single_rank"));
+                intents.push(lt_form(ctx.id, OrderPriority::CombatPositioning, pid, form_ids, anchor.0, anchor.1, facing, 1.55, 1, "tank_single_rank"));
             }
         }
 
