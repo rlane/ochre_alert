@@ -22,6 +22,7 @@ pub const SCENARIO_NAMES: &[&str] = &[
     "strategic_zoom_32p",
     "combat_ui_stress",
     "oil_derrick_capture",
+    "terrain_mechanics",
 ];
 
 impl World {
@@ -36,6 +37,7 @@ impl World {
             "strategic_zoom_32p" => Ok(build_strategic_zoom_32p()),
             "combat_ui_stress" => Ok(build_combat_ui_stress()),
             "oil_derrick_capture" => Ok(build_oil_derrick_capture()),
+            "terrain_mechanics" => Ok(build_terrain_mechanics()),
             _ => Err(format!(
                 "unknown scenario '{}'; expected one of: {}",
                 name,
@@ -661,6 +663,160 @@ fn build_oil_derrick_capture() -> World {
         );
         world.spawn_match_unit(UnitKind::Tank, 1, 1, tx, tz, (ez_h - tz).atan2(ex_h - tx));
     }
+
+    world.refresh_spatial_and_fow();
+    world
+}
+
+/// 9. `terrain_mechanics`: Showcases polygonal 2-ramp spawn plateaus, 2-ramp overlook hills,
+///    0-ramp crag ridges, destructible vehicle bridges, infantry-only footbridge, shallow fords,
+///    forest-locked Infantry derricks, and moat-island Air derricks.
+fn build_terrain_mechanics() -> World {
+    let mut cfg = MatchConfig::on_terrain_mechanics(2);
+    cfg.starting_credits = 5000.0;
+    let mut world = World::new_match(cfg);
+
+    let place_building =
+        |w: &mut World, kind: BuildingKind, team: u8, owner: u8, x: f32, z: f32| {
+            for r in 0i32..=18 {
+                for dz in -r..=r {
+                    for dx in -r..=r {
+                        if dx.abs() != r && dz.abs() != r {
+                            continue;
+                        }
+                        let (px, pz) = (x + dx as f32, z + dz as f32);
+                        if w.terrain.can_place_building(kind, px, pz) {
+                            w.spawn_match_building(kind, team, owner, px, pz, 1.0);
+                            return;
+                        }
+                    }
+                }
+            }
+        };
+
+    // Base structures on both elevated polygonal spawn plateaus.
+    place_building(&mut world, BuildingKind::Barracks, 0, 0, 32.0, 224.0);
+    place_building(&mut world, BuildingKind::Factory, 0, 0, 56.0, 224.0);
+    place_building(&mut world, BuildingKind::Helipad, 0, 0, 30.0, 200.0);
+    place_building(&mut world, BuildingKind::Barracks, 1, 1, 224.0, 32.0);
+    place_building(&mut world, BuildingKind::Factory, 1, 1, 200.0, 32.0);
+    place_building(&mut world, BuildingKind::Helipad, 1, 1, 226.0, 56.0);
+
+    let spawn_near =
+        |w: &mut World, kind: UnitKind, team: u8, owner: u8, x: f32, z: f32, hdg: f32| {
+            let (ux, uz) = w.terrain.find_nearest_footprint_passable(
+                kind,
+                x,
+                z,
+                kind.footprint_clearance_margin(),
+                8,
+            );
+            w.spawn_match_unit(kind, team, owner, ux, uz, hdg)
+        };
+
+    // 4 Tanks + 1 repair Engineer near the SW abutment of the (98, 98) destructible vehicle bridge.
+    for (ox, oz) in [(0.0, 0.0), (3.6, 0.0), (0.0, 3.6), (3.6, 3.6)] {
+        spawn_near(
+            &mut world,
+            UnitKind::Tank,
+            0,
+            0,
+            82.0 + ox,
+            114.0 + oz,
+            -FRAC_PI_4,
+        );
+    }
+    spawn_near(
+        &mut world,
+        UnitKind::Engineer,
+        0,
+        0,
+        83.0,
+        121.0,
+        -FRAC_PI_4,
+    );
+
+    // 6 Infantry + 1 Engineer staged for the (128, 128) footbridge, (184, 184) ford, and forest derrick.
+    for idx in 0..6 {
+        let col = (idx % 3) as f32;
+        let row = (idx / 3) as f32;
+        spawn_near(
+            &mut world,
+            UnitKind::Infantry,
+            0,
+            0,
+            113.0 + col * 2.0,
+            141.0 + row * 2.0,
+            -FRAC_PI_4,
+        );
+    }
+    spawn_near(
+        &mut world,
+        UnitKind::Engineer,
+        0,
+        0,
+        116.0,
+        146.0,
+        -FRAC_PI_4,
+    );
+
+    // 2 Helicopters + 2 Engineers near the SW plateau Helipad for airlift to the (38, 120) moat island.
+    spawn_near(
+        &mut world,
+        UnitKind::Helicopter,
+        0,
+        0,
+        36.0,
+        198.0,
+        -FRAC_PI_4,
+    );
+    spawn_near(
+        &mut world,
+        UnitKind::Helicopter,
+        0,
+        0,
+        44.0,
+        198.0,
+        -FRAC_PI_4,
+    );
+    spawn_near(
+        &mut world,
+        UnitKind::Engineer,
+        0,
+        0,
+        36.0,
+        192.0,
+        -FRAC_PI_4,
+    );
+    spawn_near(
+        &mut world,
+        UnitKind::Engineer,
+        0,
+        0,
+        44.0,
+        192.0,
+        -FRAC_PI_4,
+    );
+
+    // Small Team 1 guard across the SE bridge so the scenario stays live.
+    spawn_near(
+        &mut world,
+        UnitKind::Tank,
+        1,
+        1,
+        174.0,
+        142.0,
+        3.0 * FRAC_PI_4,
+    );
+    spawn_near(
+        &mut world,
+        UnitKind::Tank,
+        1,
+        1,
+        178.0,
+        146.0,
+        3.0 * FRAC_PI_4,
+    );
 
     world.refresh_spatial_and_fow();
     world
