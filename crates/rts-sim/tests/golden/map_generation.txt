@@ -40,3 +40,17 @@ farmland 384 6p 3t seed=0 terrain=350c2c5e0276aa8c features=ddd1832a39c3f18d met
 farmland 384 8p 4t seed=0 terrain=e64d6bf55edf7261 features=394bea70a31b2da4 metadata=86a470df23cd4023 buildings=5aa37685baadae9d units=6d3e67abcdfa3eb0
 farmland 256 32p 2t seed=1 terrain=8c9a4af7c13b23bb features=1fda8c39c43594ab metadata=729fa450108a8491 buildings=7d7cca7cf0d5dd31 units=4faa4cc415c2529b
 farmland 256 32p 4t seed=2 terrain=6d524dd61fbb0dac features=71b8c06f56fc5d8a metadata=f6b5e358057c60b3 buildings=3936019dfedf6bbe units=29b4d63083bf5764
+timberline 192 4p 2t seed=0 terrain=e60e1eecc2ada1ca features=56146d39be52a5cd metadata=ae4d90bc936bbb4b buildings=f2576faf5556d0ed units=b4dd1a43348c1bfc
+timberline 192 6p 3t seed=0 terrain=d8bfed720e4f8884 features=b82733288150b069 metadata=214aa6f18672f189 buildings=bc67bf7b1368f0d4 units=f59c55a9aadad195
+timberline 192 8p 4t seed=0 terrain=1644fc6a2e65cbd3 features=3cc3724f0b6aa26d metadata=fb4f3999c59ffedb buildings=04b1c42a8942daf4 units=2c0fac82a18825ab
+timberline 256 4p 2t seed=0 terrain=93e7597c3395803e features=d9d5e43faae1de70 metadata=c6ba0a675a998dc2 buildings=9c1f2001997fd102 units=10d25524b37206da
+timberline 256 6p 3t seed=0 terrain=279dae2bff5939c6 features=a7144c1050403d13 metadata=acaae6cfe5f4f265 buildings=aa3be4077effc5ea units=77dbd85aa428c4f2
+timberline 256 8p 4t seed=0 terrain=3aca8beb473741b3 features=b8a473fdb77cc0b2 metadata=0d761e2bd96ca2cc buildings=e9b1d13869a9959f units=422de4525b3e9ee2
+timberline 320 4p 2t seed=0 terrain=73a36f5ba6700a86 features=1959e74f99221f2c metadata=6cb4d271d481cd92 buildings=e4341b38c90359cc units=ca55c0e52f69e924
+timberline 320 6p 3t seed=0 terrain=30019bba1ca9a450 features=decf98a1de7b70d4 metadata=4c06f3b5d5e7da5c buildings=65bfd5f561789a23 units=463e54b1a77364c7
+timberline 320 8p 4t seed=0 terrain=3661695426c4aaaa features=26d222dd5d6982cc metadata=6e57eabb52deadfa buildings=de5a64c9cfb8b466 units=01640b9fec12da4b
+timberline 384 4p 2t seed=0 terrain=eb8c0fede904aa2d features=e7e7e297da085c65 metadata=5613978fb47ec1c4 buildings=11fa29cc02b4587a units=eea12a23e878931e
+timberline 384 6p 3t seed=0 terrain=ff579efdda2a1c48 features=9cb8f82ed7bbab57 metadata=27d953305be4657f buildings=9f1a4379cdd68439 units=52b5d4eb7d726875
+timberline 384 8p 4t seed=0 terrain=0393ecf8417a5927 features=6413749b92de8718 metadata=d16704e0d8382f87 buildings=0b4df61eee8f336d units=23072c2d9337aa00
+timberline 256 32p 2t seed=1 terrain=e49fedb87efa92c0 features=02eb0ea179eb3461 metadata=fa8cffe62783924d buildings=1f6d94d085516f3c units=2fb67d67bb0fd17b
+timberline 256 32p 4t seed=2 terrain=6cb1f16fc9830bfc features=1875fb0c614c1a26 metadata=63e32599cfa12d56 buildings=ff450e605aea0f69 units=37ff6fcc69ff6aca

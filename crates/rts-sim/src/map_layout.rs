@@ -270,12 +270,14 @@ type Layout = (u8, u32, &'static str);
 const ALPINE_VILLAGE: &[Layout] = all_layouts!("alpine_village");
 const URBAN_DESERT: &[Layout] = all_layouts!("urban_desert");
 const FARMLAND: &[Layout] = all_layouts!("farmland");
+const TIMBERLINE: &[Layout] = all_layouts!("timberline");
 
 fn map_layouts(map: MapId) -> &'static [Layout] {
     match map {
         MapId::AlpineVillage => ALPINE_VILLAGE,
         MapId::UrbanDesert => URBAN_DESERT,
         MapId::Farmland => FARMLAND,
+        MapId::Timberline => TIMBERLINE,
     }
 }
 
@@ -292,6 +294,7 @@ fn map_style(map: MapId) -> MapStyle {
             MapBiome::TemperateTown,
             ForestSpecies::Broadleaf,
         ),
+        MapId::Timberline => ("Timberline", MapBiome::TemperateTown, ForestSpecies::Pine),
     };
     MapStyle {
         name,

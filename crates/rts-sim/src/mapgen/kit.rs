@@ -5,6 +5,7 @@
 //! never from `f64::sin` and friends, whose results differ between native and WASM builds.
 
 use crate::map_features::{CropKind, RoadKind};
+use crate::map_layout::Reachability;
 use crate::types::BuildingKind;
 
 pub(super) type Point = [f64; 2];
@@ -167,6 +168,27 @@ pub(super) struct Bridge {
     pub a: Point,
     pub b: Point,
     pub width: f64,
+    pub infantry_only: bool,
+    pub destructible: bool,
+}
+
+pub(super) struct Ford {
+    pub a: Point,
+    pub b: Point,
+    pub width: f64,
+}
+
+/// Optional multi-ramp, 0-ramp crag, or polygonal cliff plateau in `(u, v)` coordinates.
+pub(super) struct CliffSpec {
+    pub p: Point,
+    pub rx: f64,
+    pub rz: f64,
+    pub angle: f64,
+    pub top_height: f64,
+    pub ramps: Vec<f64>,
+    pub polygon: Vec<Point>,
+    pub ramp_portals: Vec<[f64; 3]>,
+    pub allow_spawn: bool,
 }
 
 /// A round hill with one ramp.
@@ -232,13 +254,18 @@ pub(super) struct Draft {
     pub bases: Vec<Point>,
     pub rivers: Vec<River>,
     pub bridges: Vec<Bridge>,
+    pub fords: Vec<Ford>,
     pub roads: Vec<Road>,
     pub hills: Vec<Hill>,
+    pub cliffs: Vec<CliffSpec>,
     /// Paved city squares and the direction they face.
     pub squares: Vec<(Point, f64)>,
     pub buildings: Vec<(BuildingKind, Point)>,
+    pub building_reach: Vec<(usize, Reachability)>,
     pub fields: Vec<Field>,
     pub village_square: Option<f64>,
+    /// Radius around each Oil Derrick kept clear of forest tiles.
+    pub derrick_forest_clearance: f64,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -260,12 +287,16 @@ impl Draft {
             bases: Vec::new(),
             rivers: Vec::new(),
             bridges: Vec::new(),
+            fords: Vec::new(),
             roads: Vec::new(),
             hills: Vec::new(),
+            cliffs: Vec::new(),
             squares: Vec::new(),
             buildings: Vec::new(),
+            building_reach: Vec::new(),
             fields: Vec::new(),
             village_square: None,
+            derrick_forest_clearance: 6.5,
         };
         d.bases = d.orbit(base);
         d
@@ -346,6 +377,18 @@ impl Draft {
     }
 
     pub fn add_bridge(&mut self, centre: Point, angle: f64, length: f64, width: f64) {
+        self.add_bridge_ex(centre, angle, length, width, false, false);
+    }
+
+    pub fn add_bridge_ex(
+        &mut self,
+        centre: Point,
+        angle: f64,
+        length: f64,
+        width: f64,
+        infantry_only: bool,
+        destructible: bool,
+    ) {
         let half = polar(length * 0.5, angle);
         let (a, b) = (
             [centre[0] - half[0], centre[1] - half[1]],
@@ -356,8 +399,68 @@ impl Draft {
                 a: self.rotate(i, a),
                 b: self.rotate(i, b),
                 width,
+                infantry_only,
+                destructible,
             });
         }
+    }
+
+    pub fn add_ford(&mut self, centre: Point, angle: f64, length: f64, width: f64) {
+        let half = polar(length * 0.5, angle);
+        let (a, b) = (
+            [centre[0] - half[0], centre[1] - half[1]],
+            [centre[0] + half[0], centre[1] + half[1]],
+        );
+        for i in 0..self.teams {
+            self.fords.push(Ford {
+                a: self.rotate(i, a),
+                b: self.rotate(i, b),
+                width,
+            });
+        }
+    }
+
+    #[allow(dead_code)]
+    pub fn add_cliff_spec(&mut self, spec: CliffSpec) {
+        for i in 0..self.teams {
+            let turn = self.rotate(i, [1.0, 0.0]);
+            let rot_ang = atan2(turn[1], turn[0]);
+            let rot_dir = |a: f64| {
+                let d = self.rotate(i, [cos(a), sin(a)]);
+                atan2(d[1], d[0])
+            };
+            self.cliffs.push(CliffSpec {
+                p: self.rotate(i, spec.p),
+                rx: spec.rx,
+                rz: spec.rz,
+                angle: spec.angle + rot_ang,
+                top_height: spec.top_height,
+                ramps: spec.ramps.iter().map(|&a| rot_dir(a)).collect(),
+                polygon: spec.polygon.iter().map(|&pt| self.rotate(i, pt)).collect(),
+                ramp_portals: spec
+                    .ramp_portals
+                    .iter()
+                    .map(|&[x, y, hw]| {
+                        let [rx, ry] = self.rotate(i, [x, y]);
+                        [rx, ry, hw]
+                    })
+                    .collect(),
+                allow_spawn: spec.allow_spawn,
+            });
+        }
+    }
+
+    pub fn near_ford(&self, p: Point, along: f64, across: f64) -> bool {
+        self.fords.iter().any(|f| {
+            let l = dist(f.a, f.b);
+            let (c, s) = ((f.b[0] - f.a[0]) / l, (f.b[1] - f.a[1]) / l);
+            let (x, y) = (
+                p[0] - (f.a[0] + f.b[0]) * 0.5,
+                p[1] - (f.a[1] + f.b[1]) * 0.5,
+            );
+            (x * c + y * s).abs() < l * 0.5 + along
+                && (-x * s + y * c).abs() < f.width * 0.5 + across
+        })
     }
 
     pub fn add_hill(&mut self, p: Point, ramp: Point) {
@@ -442,6 +545,14 @@ impl Draft {
         self.hills.iter().any(|h| {
             let d = dist(p, h.p);
             d > HILL_RADIUS * 0.68 - margin && d < HILL_RADIUS * 1.05 + margin
+        }) || self.cliffs.iter().any(|c| {
+            let d = dist(p, c.p);
+            let r = c.rx.max(c.rz);
+            if c.allow_spawn {
+                d > r * 0.72 - margin && d < r * 1.15 + margin
+            } else {
+                d < r * 1.12 + margin
+            }
         })
     }
 
@@ -452,6 +563,7 @@ impl Draft {
             && self.shore_distance(p) > r + 2.6
             && self.road_distance(p) > r + 1.25
             && !self.near_bridge(p, r + 1.6, r + 1.6)
+            && !self.near_ford(p, r + 1.6, r + 1.6)
             && !self.near_cliff(p, r + 1.0)
             && !self.on_ramp(p)
             && !self
@@ -462,6 +574,17 @@ impl Draft {
 
     /// Places a building for every team, if all copies fit the engine's rules.
     pub fn place(&mut self, kind: BuildingKind, p: Point, how: Placing) -> bool {
+        self.place_with_reach(kind, p, how, Reachability::Tank)
+    }
+
+    /// Places a building with an optional [`Reachability`] override for every team copy.
+    pub fn place_with_reach(
+        &mut self,
+        kind: BuildingKind,
+        p: Point,
+        how: Placing,
+        reach_layer: Reachability,
+    ) -> bool {
         let gap = how.gap.unwrap_or(1.7);
         // Exactly on the map's middle lines, a building and its opposite would snap to the same side
         let [mut x, mut y] = [p[0] - p[1], p[0] + p[1]];
@@ -482,7 +605,13 @@ impl Draft {
         if orbit.is_empty() || !apart || !orbit.iter().all(|&q| self.fits(kind, q, gap)) {
             return false;
         }
+        let base_idx = self.buildings.len();
         self.buildings.extend(orbit.into_iter().map(|q| (kind, q)));
+        if reach_layer != Reachability::Tank {
+            for idx in base_idx..self.buildings.len() {
+                self.building_reach.push((idx, reach_layer));
+            }
+        }
         true
     }
 

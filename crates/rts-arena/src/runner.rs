@@ -59,10 +59,13 @@ pub const SEARCH_SEEDS: u64 = 1_000_000;
 pub const DEV_SUITE_SCALE: u64 = 8;
 pub const GATE_SEEDS: u64 = 2_000_000;
 
+/// Core 3 maps pinned for historical evolution & evaluation seed rotation.
+const ARENA_CORE_MAPS: [MapId; 3] = [MapId::AlpineVillage, MapId::UrbanDesert, MapId::Farmland];
+
 /// Map and size of an evolution seed. Twelve seeds in a row cover every pairing.
 pub fn evolution_map(seed: u64) -> (MapId, u32) {
     let size = [256, 192, 256, 320][(seed % 4) as usize];
-    (MapId::ALL[(seed % 3) as usize], size)
+    (ARENA_CORE_MAPS[(seed % 3) as usize], size)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -228,7 +231,7 @@ impl EvalSuite {
         };
         let mut out = Vec::with_capacity(cases.len() * 2);
         for (idx, &(seed, map_size)) in cases.iter().enumerate() {
-            let map = MapId::ALL[(idx + first_map) % MapId::ALL.len()];
+            let map = ARENA_CORE_MAPS[(idx + first_map) % ARENA_CORE_MAPS.len()];
             out.push((seed, map, map_size, false));
             out.push((seed, map, map_size, true));
         }

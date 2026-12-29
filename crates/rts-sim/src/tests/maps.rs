@@ -52,10 +52,10 @@ fn dry_land_stays_above_the_water_and_riverbeds_below_it() {
         for (i, &sdf) in grid.river_sdf.iter().enumerate() {
             assert!(sdf.is_finite());
             let height = grid.heights[i];
-            // Water is drawn at 0.28.
+            // Water is drawn at 0.28; shallow Ford edges intentionally blend below water.
             if grid.cells[i] == TerrainCell::Water as u8 {
                 assert!(height < 0.26, "{name}: water tile {i} at height {height}");
-            } else if sdf >= 0.0 {
+            } else if sdf >= 0.0 && grid.cells[i] != TerrainCell::Ford as u8 {
                 assert!(height >= 0.299, "{name}: dry tile {i} at height {height}");
             }
         }
@@ -924,4 +924,80 @@ fn terrain_mechanics_scenario_exercises_all_four_mechanics() {
         0,
         "engineer on moat island should capture Air-only Oil Derrick"
     );
+}
+
+#[test]
+fn timberline_standard_layout_has_destructible_bridges_fords_and_forest_locked_derricks() {
+    use crate::map_check::{distances, open_tiles_for};
+    use crate::map_layout::Reachability;
+
+    let layout = standard_layout(MapId::Timberline, 2, MAP_SIZE_MEDIUM).unwrap();
+    crate::map_check::check(&layout)
+        .unwrap_or_else(|e| panic!("timberline 2t 256 failed map_check: {e}"));
+    assert!(
+        layout.bridges.len() >= 3 && layout.bridges.iter().all(|b| b.destructible),
+        "timberline bridges must be destructible"
+    );
+    assert!(
+        layout.fords.len() >= 2,
+        "timberline must include shallow fords"
+    );
+
+    let (grid, meta, _) = crate::map_layout::build(&layout);
+    let side = grid.width;
+    let tile = |x: f32, z: f32| (z as u32 * side + x as u32) as usize;
+    let base = &meta.spawn_regions[0];
+    let tank_r = UnitKind::Tank.radius() + UnitKind::Tank.footprint_clearance_margin();
+    let inf_r = UnitKind::Infantry.radius() + UnitKind::Infantry.footprint_clearance_margin();
+    let tank_dist = distances(
+        &open_tiles_for(&grid, tank_r, NavLayer::Tank),
+        side,
+        tile(base.center_x, base.center_z),
+    );
+    let inf_dist = distances(
+        &open_tiles_for(&grid, inf_r, NavLayer::Infantry),
+        side,
+        tile(base.center_x, base.center_z),
+    );
+
+    // Every ford midpoint must be TerrainCell::Ford (Infantry OK, Tank blocked).
+    for f in &layout.fords {
+        let (mx, mz) = ((f.a[0] + f.b[0]) * 0.5, (f.a[1] + f.b[1]) * 0.5);
+        assert_eq!(grid.cell_at_world(mx, mz), TerrainCell::Ford);
+        assert!(grid.is_terrain_passable(UnitKind::Infantry, mx, mz));
+        assert!(!grid.is_terrain_passable(UnitKind::Tank, mx, mz));
+    }
+
+    // Forest-locked Infantry derricks must be unreachable by Tank and reachable by Infantry.
+    let mut inf_count = 0;
+    for (bi, b) in meta.civilian_buildings.iter().enumerate() {
+        if layout.reachability_of(bi) != Reachability::Infantry {
+            continue;
+        }
+        inf_count += 1;
+        let near = |dist_map: &[u32]| {
+            let r = 5i32;
+            (-r..=r)
+                .flat_map(|dz| (-r..=r).map(move |dx| (b.x as i32 + dx, b.z as i32 + dz)))
+                .filter(|&(x, z)| grid.in_bounds(x, z))
+                .map(|(x, z)| dist_map[grid.index(x as u32, z as u32)])
+                .min()
+                .unwrap_or(u32::MAX)
+        };
+        assert_eq!(
+            near(&tank_dist),
+            u32::MAX,
+            "infantry-only derrick at ({}, {}) must be sealed from Tanks",
+            b.x,
+            b.z
+        );
+        assert_ne!(
+            near(&inf_dist),
+            u32::MAX,
+            "infantry-only derrick at ({}, {}) must be reachable by Infantry",
+            b.x,
+            b.z
+        );
+    }
+    assert_eq!(inf_count, 2, "expected 2 infantry-only derricks on 2t 256");
 }
