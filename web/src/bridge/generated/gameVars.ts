@@ -54,7 +54,7 @@ export const DEFAULT_GAME_VARS = {
       build_time: 16.0,
       speed: 10.5,
       turn_rate: 3.8,
-      vision: 39.0,
+      vision: 44.0,
       scrap: 0.5,
     },
   },

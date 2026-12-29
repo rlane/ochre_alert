@@ -367,7 +367,7 @@ fn unit_visibility_and_tank_cannon_range_increased_by_50_percent_with_full_fligh
     assert!((UnitKind::Engineer.vision_radius() - 21.6).abs() < 1e-3);
     assert!((UnitKind::Infantry.vision_radius() - 27.0).abs() < 1e-3);
     assert!((UnitKind::Tank.vision_radius() - 30.0).abs() < 1e-3);
-    assert!((UnitKind::Helicopter.vision_radius() - 39.0).abs() < 1e-3);
+    assert!((UnitKind::Helicopter.vision_radius() - 44.0).abs() < 1e-3);
     assert!((defaults().weapons.tank_cannon.range - 48.0).abs() < 1e-3);
     assert!(
         UnitKind::Tank.vision_radius() < defaults().weapons.tank_cannon.range,
