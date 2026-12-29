@@ -558,6 +558,7 @@ pub(crate) fn limits(path: &str) -> (f64, f64) {
         "reset_time" | "bazooka_react_min" | "bazooka_react_max" | "bazooka_aim_time"
         | "bazooka_pack_time" | "bazooka_stow_min" | "bazooka_stow_max" => (0.0, 60.0),
         "cooldown_variation" => (0.0, 1.0),
+        "vision" if group == "buildings.bridge" => (0.0, 400.0),
         "vision" | "auto_repair_radius" => (0.5, 400.0),
         "cloud_radius" | "suppression_radius" | "radius" => (0.5, 100.0),
         "splash_radius"
