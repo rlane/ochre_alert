@@ -85,6 +85,10 @@ export interface CliffRidge {
   angle_rad: number;
   top_height: number;
   ramp_angle_rad: number | null;
+  extra_ramps?: number[];
+  polygon?: [number, number][];
+  ramp_portals?: [number, number, number][];
+  allow_spawn?: boolean;
 }
 
 /** Round brick-paved village square (visual only). */

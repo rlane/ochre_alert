@@ -233,7 +233,11 @@ fn finish(recipe: &Recipe, frame: Frame) -> MapLayout {
                 rz: HILL_RADIUS as f32,
                 angle_rad: 0.0,
                 top_height: HILL_HEIGHT as f32,
-                ramp_angle_rad: frame.angle(kit::atan2(h.ramp[1], h.ramp[0])),
+                ramp_angle_rad: Some(frame.angle(kit::atan2(h.ramp[1], h.ramp[0]))),
+                extra_ramps: Vec::new(),
+                polygon: Vec::new(),
+                ramp_portals: Vec::new(),
+                allow_spawn: false,
             })
             .collect(),
         squares: d
