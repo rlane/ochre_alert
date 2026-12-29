@@ -228,19 +228,38 @@ export class MatchSession {
     return sim.saveGame(JSON.stringify(this.exportUiState()));
   }
 
+  public get isRestoring(): boolean {
+    return this.restoring;
+  }
+
   public async loadGame(bytes: Uint8Array): Promise<boolean> {
     if (this.restoring) return false;
     this.restoring = true;
     try {
-      const { sim, input, sceneRenderer, hud, sfx, frames, replay } = this.game;
-      await this.game.skirmishReplays.share();
-      if (!sim.hasLocalSim) {
+      const { sim, input, sceneRenderer, hud, sfx, frames, replay, lobby } = this.game;
+      const hadLocalSim = sim.hasLocalSim;
+      if (!hadLocalSim) {
         await sim.init(1337, 0, 2, 2);
       }
+      let loaded: { uiStateJson: string; simUiSync: import('../bridge/simBridge').SimUiSync } | null;
+      try {
+        loaded = await sim.loadGame(bytes);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        hud.showToast(`Failed to load save: ${msg}`, 'warn');
+        return false;
+      }
+      if (!loaded) {
+        hud.showToast('Failed to load save: simulation unavailable', 'warn');
+        return false;
+      }
+
+      await this.game.skirmishReplays.share();
+      lobby.close();
+      this.leaveServerMatch();
+      replay.playing = false;
       sfx.stopWorldVoices();
       input.resetTransientState();
-      const loaded = await sim.loadGame(bytes);
-      if (!loaded) return false;
 
       let ui: Partial<SavedUiState> | null = null;
       if (loaded.uiStateJson) {
@@ -249,6 +268,11 @@ export class MatchSession {
         } catch {
           ui = null;
         }
+      }
+
+      const targetPaused = loaded.simUiSync.paused;
+      if (!targetPaused) {
+        await sim.setPaused(true);
       }
 
       this.isBenchmark = false;
@@ -279,7 +303,10 @@ export class MatchSession {
         targetTick: loaded.simUiSync.tick,
       });
       this.seedClientRewindAnchor();
-      sfx.setPaused(loaded.simUiSync.paused);
+      if (!targetPaused) {
+        await sim.setPaused(false);
+      }
+      sfx.setPaused(targetPaused);
       frames.syncAfterRestore();
       hud.forceRefresh();
       return true;
@@ -342,9 +369,9 @@ export class MatchSession {
   public recordClientRewindPoint(): void {
     const { sim } = this.game;
     if (!sim.isSkirmish || !sim.hasLocalSim || sim.isPaused) return;
-    const tick = sim.getTick();
-    if (!this.clientRewindHistory.shouldCapture(tick)) return;
-    this.clientRewindHistory.push(this.captureClientRewindEntry(tick));
+    const bucketTick = this.clientRewindHistory.nextCaptureTick(sim.getTick());
+    if (bucketTick === null) return;
+    this.clientRewindHistory.push(this.captureClientRewindEntry(bucketTick));
   }
 
   private captureClientRewindEntry(tick: number) {

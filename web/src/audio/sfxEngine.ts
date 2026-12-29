@@ -136,6 +136,7 @@ export class SfxEngine {
     derrickCapture: 0,
     rewind: 0,
   };
+  private rewindCueUntilMs = 0;
 
   private readonly onGesture = (): void => {
     this.unlock();
@@ -250,7 +251,8 @@ export class SfxEngine {
   private syncAudioContextState(): void {
     if (!this.ctx) return;
     try {
-      if (this.paused || this.tabHidden) {
+      const playingRewindCue = performance.now() < this.rewindCueUntilMs;
+      if ((this.paused && !playingRewindCue) || this.tabHidden) {
         if (this.ctx.state === 'running') {
           void this.ctx.suspend().catch(() => {});
         }
@@ -491,14 +493,17 @@ export class SfxEngine {
   }
 
   public playUi(kind: 'orderConfirm' | 'unitReady' | 'ping' | 'rewind'): void {
-    if (
-      this.muted ||
-      (this.paused && kind !== 'rewind') ||
-      this.tabHidden ||
-      !this.ctx ||
-      !this.masterGain ||
-      this.ctx.state !== 'running'
-    ) {
+    if (this.muted || this.tabHidden || !this.ctx || !this.masterGain) {
+      return;
+    }
+    if (kind === 'rewind' && this.paused) {
+      if (!this.unlocked) return;
+      this.rewindCueUntilMs = performance.now() + 260;
+      if (this.ctx.state === 'suspended') {
+        void this.ctx.resume().catch(() => {});
+      }
+      window.setTimeout(() => this.syncAudioContextState(), 270);
+    } else if (this.paused || this.ctx.state !== 'running') {
       return;
     }
     const nowMs = performance.now();

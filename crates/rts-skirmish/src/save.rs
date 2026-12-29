@@ -19,7 +19,13 @@ pub struct SaveMeta {
     #[serde(default)]
     pub was_rewound: bool,
     #[serde(default)]
+    pub was_restored: bool,
+    #[serde(default)]
     pub cheats_allowed: bool,
+    #[serde(default)]
+    pub map_seed: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub initial_state_bytes: Option<Vec<u8>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub initial_setup_json: Option<String>,
 }
@@ -74,7 +80,7 @@ impl SaveGame {
     }
 
     pub fn into_runtime(self) -> Result<(World, BotManager, Inputs, SaveMeta, String), String> {
-        let world = World::from_checkpoint_struct(self.world);
+        let world = World::try_from_checkpoint_struct(self.world)?;
         let bots = BotManager::from_state(self.bots)?;
         Ok((world, bots, self.inputs, self.meta, self.ui_state_json))
     }
@@ -131,21 +137,32 @@ mod tests {
                 w1.step();
             }
 
-            let ui_json = r#"{"version":1,"camera":{"targetX":12.5,"targetZ":34.25,"frustumHalfH":22}}"#;
+            let ui_json =
+                r#"{"version":1,"camera":{"targetX":12.5,"targetZ":34.25,"frustumHalfH":22}}"#;
             let meta = SaveMeta {
                 mode: "skirmish".to_string(),
                 tick: w1.tick,
                 human_player_id: 0,
                 difficulty: BotDifficulty::Hard,
                 was_rewound: false,
+                was_restored: false,
                 cheats_allowed: true,
+                map_seed: 0,
+                initial_state_bytes: None,
                 initial_setup_json: Some(r#"{"kind":"skirmish"}"#.to_string()),
             };
-            let save = SaveGame::capture(&w1, &b1, Inputs::default(), meta.clone(), ui_json.to_string())
-                .expect("capture");
+            let save = SaveGame::capture(
+                &w1,
+                &b1,
+                Inputs::default(),
+                meta.clone(),
+                ui_json.to_string(),
+            )
+            .expect("capture");
             let bytes = save.to_bytes().expect("to_bytes");
             let restored = SaveGame::from_bytes(&bytes).expect("from_bytes");
-            let (mut w2, mut b2, _inputs, rmeta, rui) = restored.into_runtime().expect("into_runtime");
+            let (mut w2, mut b2, _inputs, rmeta, rui) =
+                restored.into_runtime().expect("into_runtime");
 
             assert_eq!(rmeta, meta);
             assert_eq!(rui, ui_json);
@@ -164,7 +181,12 @@ mod tests {
                 b2.step_world(&mut w2);
                 w1.step();
                 w2.step();
-                assert_eq!(w1.fx_digest(), w2.fx_digest(), "players={players} tick={}", w1.tick);
+                assert_eq!(
+                    w1.fx_digest(),
+                    w2.fx_digest(),
+                    "players={players} tick={}",
+                    w1.tick
+                );
                 assert_eq!(
                     b1.take_thoughts(),
                     b2.take_thoughts(),
@@ -172,7 +194,11 @@ mod tests {
                     w1.tick
                 );
             }
-            assert_eq!(gameplay_digest(&w1), gameplay_digest(&w2), "players={players} digest");
+            assert_eq!(
+                gameplay_digest(&w1),
+                gameplay_digest(&w2),
+                "players={players} digest"
+            );
         }
     }
 
@@ -183,7 +209,8 @@ mod tests {
         let mut w1 = World::new_match(cfg.clone());
         let mut b1 = make_bots(&cfg, &[], 2);
         w1.cheats_allowed = true;
-        w1.run_console_command("set economy.passive_income 35").unwrap();
+        w1.run_console_command("set economy.passive_income 35")
+            .unwrap();
         w1.run_console_command("credits 9000").unwrap();
         w1.run_console_command("fow visible").unwrap();
 
@@ -217,7 +244,8 @@ mod tests {
         });
 
         // 3. Under-construction Barracks with assisting Engineer.
-        let build_id = w1.spawn_match_building(BuildingKind::Barracks, 0, 0, ex - 6.0, ez + 4.0, 0.3);
+        let build_id =
+            w1.spawn_match_building(BuildingKind::Barracks, 0, 0, ex - 6.0, ez + 4.0, 0.3);
         let eng2 = w1.spawn_match_unit(UnitKind::Engineer, 0, 0, ex - 4.0, ez + 4.0, 0.0);
         w1.apply_player_command(PlayerCommand::RepairOrAssist {
             player_id: 0,
@@ -227,7 +255,8 @@ mod tests {
         });
 
         // 4. Factory + damaged Tank docking for repair; Helipad + Helicopter reloading; airlift transport.
-        let factory_id = w1.spawn_match_building(BuildingKind::Factory, 0, 0, ex + 12.0, ez - 4.0, 1.0);
+        let factory_id =
+            w1.spawn_match_building(BuildingKind::Factory, 0, 0, ex + 12.0, ez - 4.0, 1.0);
         let tank = w1.spawn_match_unit(UnitKind::Tank, 0, 0, ex + 10.0, ez - 2.0, 0.0);
         let ti = w1.units.index_of(tank).unwrap();
         w1.units.hp[ti] *= 0.5;
@@ -305,7 +334,10 @@ mod tests {
             human_player_id: 0,
             difficulty: BotDifficulty::Hard,
             was_rewound: false,
+            was_restored: false,
             cheats_allowed: true,
+            map_seed: 0,
+            initial_state_bytes: None,
             initial_setup_json: None,
         };
         let bytes = SaveGame::capture(&w1, &b1, Inputs::default(), meta, "{}".to_string())
@@ -319,7 +351,10 @@ mod tests {
 
         assert!((w2.vars.economy.passive_income - 35.0).abs() < 1e-4);
         let bi_rest = w2.buildings.index_of(barracks_id).unwrap();
-        assert_eq!(w2.buildings.queue[bi_rest].items.len(), w1.buildings.queue[bi_orig].items.len());
+        assert_eq!(
+            w2.buildings.queue[bi_rest].items.len(),
+            w1.buildings.queue[bi_orig].items.len()
+        );
         assert!(w2.buildings.queue[bi_rest].has_custom_rally);
 
         // Ping rate-limit throttle must match identically immediately after load.
@@ -334,7 +369,12 @@ mod tests {
             w1.step();
             w2.step();
             assert_eq!(w1.fx_digest(), w2.fx_digest(), "fx tick={}", w1.tick);
-            assert_eq!(b1.take_thoughts(), b2.take_thoughts(), "thoughts tick={}", w1.tick);
+            assert_eq!(
+                b1.take_thoughts(),
+                b2.take_thoughts(),
+                "thoughts tick={}",
+                w1.tick
+            );
         }
         assert_eq!(w1.state_hash(), w2.state_hash());
         assert_eq!(gameplay_digest(&w1), gameplay_digest(&w2));
@@ -348,5 +388,56 @@ mod tests {
         let mut garbage = b"OASV".to_vec();
         garbage.extend_from_slice(&[99u8; 64]);
         assert!(SaveGame::from_bytes(&garbage).is_err());
+
+        // Truncated compressed payload fails decompression cleanly.
+        let cfg = skirmish_config(42, 2, 2, 128, 128, 1);
+        let w = World::new_match(cfg.clone());
+        let b = make_bots(&cfg, &[], 1);
+        let meta = SaveMeta {
+            mode: "skirmish".to_string(),
+            tick: w.tick,
+            human_player_id: 0,
+            difficulty: BotDifficulty::Normal,
+            was_rewound: false,
+            was_restored: false,
+            cheats_allowed: false,
+            map_seed: 42,
+            initial_state_bytes: None,
+            initial_setup_json: None,
+        };
+        let save = SaveGame::capture(&w, &b, Inputs::default(), meta, "{}".to_string()).unwrap();
+        let valid_bytes = save.to_bytes().unwrap();
+        assert!(SaveGame::from_bytes(&valid_bytes[..valid_bytes.len() / 2]).is_err());
+
+        // Corrupted raw JSON body fails JSON decode.
+        let bad_json = b"{not valid json";
+        let mut env_bad_json = Vec::new();
+        env_bad_json.extend_from_slice(SAVE_MAGIC);
+        env_bad_json.extend_from_slice(&SAVE_VERSION.to_le_bytes());
+        env_bad_json.extend_from_slice(&0u16.to_le_bytes()); // CODEC_RAW
+        env_bad_json.extend_from_slice(&(bad_json.len() as u32).to_le_bytes());
+        env_bad_json.extend_from_slice(bad_json);
+        assert!(SaveGame::from_bytes(&env_bad_json).is_err());
+
+        // Mismatched SoA column length in buildings fails validation instead of panicking.
+        let mut bad_col = save.clone();
+        bad_col.world.buildings.hp.pop();
+        let bad_col_bytes = bad_col.to_bytes().unwrap();
+        let parsed = SaveGame::from_bytes(&bad_col_bytes).unwrap();
+        assert!(parsed.into_runtime().is_err());
+
+        // Bogus terrain dimensions fail validation instead of panicking or OOMing.
+        let mut bad_dim = save.clone();
+        bad_dim.world.terrain.width = 999_999;
+        let bad_dim_bytes = bad_dim.to_bytes().unwrap();
+        let parsed_dim = SaveGame::from_bytes(&bad_dim_bytes).unwrap();
+        assert!(parsed_dim.into_runtime().is_err());
+
+        // Mismatched terrain.heights length fails validation.
+        let mut bad_heights = save;
+        bad_heights.world.terrain.heights.pop();
+        let bad_heights_bytes = bad_heights.to_bytes().unwrap();
+        let parsed_h = SaveGame::from_bytes(&bad_heights_bytes).unwrap();
+        assert!(parsed_h.into_runtime().is_err());
     }
 }

@@ -410,6 +410,12 @@ impl World {
         )
     }
 
+    /// Validates and reconstructs a live [`World`] from a deserialized [`WorldCheckpoint`].
+    pub fn try_from_checkpoint_struct(mut cp: WorldCheckpoint) -> Result<Self, String> {
+        cp.validate()?;
+        Ok(Self::from_checkpoint_struct(cp))
+    }
+
     /// Reconstructs a live [`World`] from a deserialized [`WorldCheckpoint`].
     pub fn from_checkpoint_struct(mut cp: WorldCheckpoint) -> Self {
         cp.units.rebuild_index();

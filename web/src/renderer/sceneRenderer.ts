@@ -214,6 +214,7 @@ export class SceneRenderer {
    */
   public discardAccumulatedVfx(): void {
     this.vfx.clearTransientVfx(false);
+    this.vfx.flares.advanceToSimTick(this.sim.getTick());
     this.units.clear();
     this.buildings.watch.restart(this.sim, this.frame.number);
     this.effects.skipTick();
@@ -269,6 +270,11 @@ export class SceneRenderer {
       }
     }
 
+    this.vfx.decals.currentSimTick = opts.targetTick;
+    this.vfx.marks.currentSimTick = opts.targetTick;
+    this.vfx.flares.currentSimTick = opts.targetTick;
+    this.terrainVisuals.setCurrentSimTick(opts.targetTick);
+
     for (const flare of simUiSync.activeFlares) {
       this.vfx.flares.spawnAtAge(
         flare.x,
@@ -287,9 +293,6 @@ export class SceneRenderer {
       this.vfx.noises.spawnAtAge(noise.x, noise.z, noise.kind, noise.ageSec);
     }
 
-    this.vfx.decals.currentSimTick = opts.targetTick;
-    this.vfx.marks.currentSimTick = opts.targetTick;
-    this.terrainVisuals.setCurrentSimTick(opts.targetTick);
     this.buildings.syncAfterRestore(this.sim, this.frame.number);
     this.groundClearedFor = -1;
     this.fowOverlay.invalidate();
@@ -325,6 +328,7 @@ export class SceneRenderer {
     const simTick = sim.getTick();
     vfx.decals.currentSimTick = simTick;
     vfx.marks.currentSimTick = simTick;
+    vfx.flares.currentSimTick = simTick;
     terrainVisuals.setCurrentSimTick(simTick);
     if (this.lighting.update(frame.worldOpacity, frame.seconds)) {
       this.renderer.shadowMap.needsUpdate = true;

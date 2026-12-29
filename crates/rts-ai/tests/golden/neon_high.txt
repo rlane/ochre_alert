@@ -32,5 +32,5 @@ tick 3000 orders=91,96 digest=212474135499df46,9f111233c4355603
 tick 3250 orders=112,116 digest=43ced15dfead89ea,5edfaccc3f091b7f
 tick 3500 orders=121,125 digest=3c1946ad1c3a297b,495e9499bbf4f591
 tick 3750 orders=141,146 digest=fcc64ecafff472f0,e7f09687f93c120a
-tick 4000 orders=154,160 digest=9291750b420d7dcb,90ebfe4f9a79f4a5
+tick 4000 orders=154,159 digest=9291750b420d7dcb,68de839b5db2a7e5
 ended at tick 4000: InProgress

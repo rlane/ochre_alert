@@ -523,28 +523,30 @@ export class SimBridge extends SnapshotReader {
   public async loadGame(
     bytes: Uint8Array
   ): Promise<{ uiStateJson: string; simUiSync: SimUiSync } | null> {
-    if (!this.host) return null;
-    this.host.setIgnoreTicks(true);
+    const host = this.host;
+    if (!host) return null;
+    host.setIgnoreTicks(true);
     try {
-      const raw = await this.host.request('load_game', { bytes });
+      const raw = await host.request('load_game', { bytes });
       const parsed = JSON.parse(raw) as { uiStateJson: string; simUiSync: SimUiSync };
       this.applySimUiSync(parsed.simUiSync);
       return parsed;
     } finally {
-      this.host.setIgnoreTicks(false);
+      host.setIgnoreTicks(false);
     }
   }
 
   public async rewindTicks(ticksBack: number, pauseAfter = true): Promise<SimUiSync | null> {
-    if (!this.host) return null;
-    this.host.setIgnoreTicks(true);
+    const host = this.host;
+    if (!host) return null;
+    host.setIgnoreTicks(true);
     try {
-      const raw = await this.host.request('rewind_ticks', { ticksBack, pauseAfter });
+      const raw = await host.request('rewind_ticks', { ticksBack, pauseAfter });
       const simUiSync = JSON.parse(raw) as SimUiSync;
       this.applySimUiSync(simUiSync);
       return simUiSync;
     } finally {
-      this.host.setIgnoreTicks(false);
+      host.setIgnoreTicks(false);
     }
   }
 

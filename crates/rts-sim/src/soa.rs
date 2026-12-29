@@ -93,9 +93,21 @@ macro_rules! soa_store {
                 $( self.$col.swap_remove(idx); )*
             }
 
-            #[cfg(test)]
             fn column_lens(&self) -> Vec<(&'static str, usize)> {
                 vec![ $( (stringify!($col), self.$col.len()), )* ]
+            }
+
+            pub fn validate_columns(&self, store_name: &str) -> Result<(), String> {
+                let lens = self.column_lens();
+                let expected = lens.first().map(|(_, n)| *n).unwrap_or(0);
+                for (col, len) in lens {
+                    if len != expected {
+                        return Err(format!(
+                            "{store_name}.{col} length {len} != expected {expected}"
+                        ));
+                    }
+                }
+                Ok(())
             }
         }
 

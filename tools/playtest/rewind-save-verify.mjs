@@ -247,6 +247,9 @@ async function main() {
         };
       });
       console.log('preSaveSetup:', JSON.stringify(preSaveSetup));
+      assert.equal(preSaveSetup.foundBarracks, true, 'barracks should be built before save');
+      assert.equal(preSaveSetup.artOk, true, 'artillery call should succeed');
+      assert.equal(preSaveSetup.smkOk, true, 'smoke call should succeed');
       // Step exactly 1 tick so flare FX events emitted on command execution aren't cleared by a later tick.
       await stepAndRender(sess, 1);
       await sess.waitFrames(6);
@@ -389,6 +392,31 @@ async function main() {
       const afterForward = await page.evaluate(() => window.__RTS__.getStatus().tick);
       assert.equal(afterForward, beforeSave.status.tick + 100, 'forward step of 100 ticks after loadGame');
 
+      // Corrupt loadGame must return false cleanly and leave the active match intact (M8).
+      const corruptRes = await page.evaluate(async () => {
+        const tickBefore = window.__RTS__.getStatus().tick;
+        const ok = await window.__RTS__.loadGame([0x4f, 0x41, 0x53, 0x56, 1, 0, 0, 0, 9, 9]);
+        const tickAfter = window.__RTS__.getStatus().tick;
+        return { ok, tickBefore, tickAfter };
+      });
+      assert.equal(corruptRes.ok, false, 'corrupt save bytes must fail cleanly');
+      assert.equal(corruptRes.tickAfter, corruptRes.tickBefore, 'active match must stay intact on failed load');
+
+      // Selected building stays selected across rewind (M1).
+      const selRewindRes = await page.evaluate(async () => {
+        const b = window.__RTS__.getOwnedBuildings().find((x) => x.kind === 0);
+        if (!b) return { ok: false, skipped: true };
+        window.__RTS__.selectBuilding(b.entityId, false);
+        await window.__RTS__.stepTicks(620);
+        const selBefore = window.__RTS__.getSelectedBuildingIds();
+        await window.__RTS__.rewind30s();
+        const selAfter = window.__RTS__.getSelectedBuildingIds();
+        return { ok: true, id: b.entityId, selBefore, selAfter };
+      });
+      assert.equal(selRewindRes.ok, true, 'barracks should exist for M1 rewind selection test');
+      assert.ok(selRewindRes.selBefore.includes(selRewindRes.id), 'barracks should be selected before rewind');
+      assert.ok(selRewindRes.selAfter.includes(selRewindRes.id), 'barracks must stay selected after rewind (M1)');
+
       // 5. Fresh skirmish: isolated pure rewind30s() latency + camera/tool/toast + multi-click rewind
       await page.evaluate(async () => {
         await window.__RTS__.startSkirmish(202, 2, 2);
@@ -415,6 +443,7 @@ async function main() {
       });
       assert.equal(pureRewind.ok, true, 'pure rewind30s() must succeed');
       console.log(`Pure WASM+bridge rewind30s() (excl. rendering): ${pureRewind.ms.toFixed(1)}ms`);
+      assert.ok(pureRewind.ms < 250, `pure rewind30s() too slow: ${pureRewind.ms.toFixed(1)}ms`);
 
       await sess.waitFrames(6);
       const afterFirst = await page.evaluate(() => ({
@@ -451,6 +480,28 @@ async function main() {
       assert.equal(afterThird.tick, 0, 'third rewind clamps to tick 0');
       assert.equal(afterThird.canRewind, false);
       assert.equal(afterThird.hud.rewindDisabled, true);
+
+      // Unpaused rewind + concurrent P keypress must stay paused without UI/sim desync (M2).
+      await stepAndRender(sess, 100);
+      await page.evaluate(async () => {
+        await window.__RTS__.setPaused(false);
+        const rewindPromise = window.__RTS__.rewind30s();
+        document.body.dispatchEvent(
+          new KeyboardEvent('keydown', { key: 'p', code: 'KeyP', bubbles: true })
+        );
+        await rewindPromise;
+      });
+      await sess.waitFrames(4);
+      const afterRace = await page.evaluate(() => ({
+        paused: window.__RTS__.isPaused(),
+        hud: window.__RTS__.getHudSummary(),
+        tickA: window.__RTS__.getStatus().tick,
+      }));
+      await page.waitForTimeout(250);
+      const tickB = await page.evaluate(() => window.__RTS__.getStatus().tick);
+      assert.equal(afterRace.paused, true, 'concurrent P during rewind must stay paused (M2)');
+      assert.equal(afterRace.hud.pausedBannerVisible, true, 'PAUSED banner must match sim');
+      assert.equal(tickB, afterRace.tickA, 'sim must remain paused (no drift)');
 
       // 6. Victory overlay rewind button
       await stepAndRender(sess, 100);

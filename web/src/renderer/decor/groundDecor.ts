@@ -145,8 +145,10 @@ export class GroundDecor {
 
   /** Call for each tank that the player sees. */
   public crushUnder(x: number, z: number, heading: number, simTick = this.currentSimTick): void {
-    if (!this.wear.press(x, z)) return;
-    this.wearPressLog.push({ x, z, tick: simTick });
+    if (!this.wear.isWorthAt(x, z)) return;
+    if (this.wear.press(x, z)) {
+      this.wearPressLog.push({ x, z, tick: simTick });
+    }
     for (const layer of this.layers) {
       if (!layer.isTree) continue;
       for (const item of layer.items) {
@@ -159,13 +161,13 @@ export class GroundDecor {
   }
 
   public rewindToTick(maxTick: number): void {
-    let wearChanged = false;
-    for (let i = this.wearPressLog.length - 1; i >= 0; i--) {
-      if (this.wearPressLog[i].tick > maxTick) {
-        this.wearPressLog.splice(i, 1);
-        wearChanged = true;
-      }
+    let keep = 0;
+    for (let i = 0; i < this.wearPressLog.length; i++) {
+      const entry = this.wearPressLog[i];
+      if (entry.tick <= maxTick) this.wearPressLog[keep++] = entry;
     }
+    const wearChanged = keep !== this.wearPressLog.length;
+    this.wearPressLog.length = keep;
     if (wearChanged) {
       this.wear.clearPressed();
       for (const p of this.wearPressLog) this.wear.press(p.x, p.z);
@@ -365,9 +367,16 @@ export class WearMap {
     }
   }
 
-  /** Returns false if there is nothing to flatten. */
+  public isWorthAt(x: number, z: number): boolean {
+    const ix = Math.floor(x);
+    const iz = Math.floor(z);
+    if (ix < 0 || ix >= this.width || iz < 0 || iz >= this.height) return false;
+    return this.isWorth[iz * this.width + ix] !== 0;
+  }
+
+  /** Returns true only when at least one pixel changed (keeps press log bounded). */
   public press(x: number, z: number): boolean {
-    if (!this.isWorth[Math.floor(z) * this.width + Math.floor(x)]) return false;
+    if (!this.isWorthAt(x, z)) return false;
     let isChanged = false;
     this.eachCell(x, z, TRACK + TRACK_FADE, TRACK + TRACK_FADE, (i, dx, dz) => {
       const strength = Math.min(1, (TRACK + TRACK_FADE - Math.hypot(dx, dz)) / (TRACK_FADE * 2));
@@ -376,7 +385,7 @@ export class WearMap {
       isChanged = true;
     });
     if (isChanged) this.texture.needsUpdate = true;
-    return true;
+    return isChanged;
   }
 
   public clearBuilt(): void {

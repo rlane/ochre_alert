@@ -453,3 +453,93 @@ test('SimBridge toggles host.setIgnoreTicks around loadGame and rewindTicks', as
   await expect(bridge.rewindTicks(600, true)).rejects.toThrow('boom');
   expect(calls).toEqual(['ignore:true', 'req:rewind_ticks', 'ignore:false']);
 });
+
+test('Selection.reset preserves building Selected flag in snapshot for syncFromSnapshot (M1)', () => {
+  const { sim, views } = makeSimStub();
+  const sel = new Selection(sim);
+  views.headerU32[HeaderWord.BuildingCount] = 1;
+  views.buildingsU32[BuildingWord.EntityId] = 42;
+  views.buildingsU32[BuildingWord.FlagsSize] = BuildingFlags.Alive | BuildingFlags.Selected;
+
+  sel.reset();
+  expect(sel.buildingIds).toEqual([]);
+  sel.syncFromSnapshot();
+  expect(sel.buildingIds).toEqual([42]);
+});
+
+test('ClientRewindHistory aligns captures after unaligned anchor and skips churn (M4)', () => {
+  const h = new ClientRewindHistory();
+  const mk = (tick: number) => ({
+    tick,
+    controlGroups: [],
+    lastAlertPos: { x: 0, z: 0 },
+    formationMemory: { nextGroupId: 1, byUnitId: [], lastQueuedDest: [] },
+    botThoughts: { lines: [], waiting: [], shownTexts: [] },
+  });
+  h.seedAnchor(mk(937));
+  expect(h.nextCaptureTick(999)).toBeNull();
+  expect(h.nextCaptureTick(1000)).toBe(1000);
+  h.push(mk(1000));
+  for (let t = 1001; t < 1100; t++) {
+    expect(h.nextCaptureTick(t)).toBeNull();
+  }
+  // Frame skipping over 1100 captures bucket 1100 cleanly.
+  expect(h.nextCaptureTick(1134)).toBe(1100);
+  h.push(mk(1100));
+  expect(h.length).toBe(3);
+  expect(h.bestAtOrBefore(950)?.tick).toBe(937);
+  expect(h.bestAtOrBefore(1099)?.tick).toBe(1000);
+  expect(h.bestAtOrBefore(1134)?.tick).toBe(1100);
+
+  // Parity with Rust thinning across 0..30_000 (keeps anchor 0 and 6000 multiples).
+  const h2 = new ClientRewindHistory();
+  h2.seedAnchor(mk(0));
+  for (let t = 100; t <= 30_000; t += 100) {
+    const b = h2.nextCaptureTick(t);
+    if (b !== null) h2.push(mk(b));
+  }
+  expect(h2.length).toBeLessThan(40);
+  expect(h2.bestAtOrBefore(0)?.tick).toBe(0);
+  expect(h2.bestAtOrBefore(6000)?.tick).toBe(6000);
+});
+
+test('ArtilleryFlares.advanceToSimTick keeps flares on short stutter and expires after tab hide (M5)', () => {
+  const smoke = new SmokePuffs();
+  const flares = new ArtilleryFlares(smoke);
+  const onThump = vi.fn();
+
+  flares.currentSimTick = 100;
+  flares.spawn(20, 0, 20, 15, false);
+  expect(flares.all.filter((f) => f.active)).toHaveLength(1);
+
+  // 1-tick stutter keeps the flare active.
+  flares.advanceToSimTick(101);
+  expect(flares.all.filter((f) => f.active)).toHaveLength(1);
+
+  // 80-tick (4s) jump advances thumps silently past 2.2, 2.7, 3.2, 3.7 without phantom audio.
+  flares.advanceToSimTick(180);
+  flares.update(0.05, 1, () => 0, onThump);
+  expect(onThump).not.toHaveBeenCalled();
+
+  // 1200-tick (60s) tab hide expires the flare completely.
+  flares.advanceToSimTick(1300);
+  expect(flares.all.filter((f) => f.active)).toHaveLength(0);
+});
+
+test('SimBridge uses captured host in finally even if host is cleared mid-request', async () => {
+  const bridge = new SimBridge();
+  const calls: string[] = [];
+  const mockHost = {
+    setIgnoreTicks: (ignore: boolean) => calls.push(`ignore:${ignore}`),
+    syncPaused: () => {},
+    request: () => {
+      // Simulate match replacement / worker crash clearing bridge.host mid-flight.
+      (bridge as unknown as { host: SimHost | null }).host = null;
+      return Promise.reject(new Error('worker crashed'));
+    },
+  } as unknown as SimHost;
+  (bridge as unknown as { host: SimHost }).host = mockHost;
+
+  await expect(bridge.rewindTicks(600, true)).rejects.toThrow('worker crashed');
+  expect(calls).toEqual(['ignore:true', 'ignore:false']);
+});

@@ -18,6 +18,7 @@ export interface ArtilleryFlare extends Slot {
   /** Time since the last puff of signal smoke. */
   sincePuff: number;
   thumps: number;
+  baseSimTick: number;
 }
 
 /** What differs between the two kinds of barrage. */
@@ -54,6 +55,7 @@ const SMOKE: BarrageStyle = {
 /** Marks where a barrage is about to come down: signal smoke above a crosshair on the ground. */
 export class ArtilleryFlares {
   public readonly meshes: readonly THREE.Object3D[];
+  public currentSimTick = 0;
   private readonly slots = new Slots<ArtilleryFlare>(MAX_FLARES, () => ({
     active: false,
     age: 0,
@@ -63,6 +65,7 @@ export class ArtilleryFlares {
     isSmoke: false,
     sincePuff: 0,
     thumps: 0,
+    baseSimTick: 0,
   }));
   private readonly canisters: InstancedPool;
   private readonly rings: InstancedPool;
@@ -119,6 +122,7 @@ export class ArtilleryFlares {
     flare.isSmoke = isSmoke;
     flare.sincePuff = 0;
     flare.thumps = 0;
+    flare.baseSimTick = this.currentSimTick;
     for (let p = 0; p < 2; p++) {
       this.smoke.spawn(
         x + jitter(0.25),
@@ -167,6 +171,30 @@ export class ArtilleryFlares {
       thumps++;
     }
     flare.thumps = thumps;
+    flare.baseSimTick = this.currentSimTick - Math.round(age * 20);
+  }
+
+  /** Expires or fast-forwards active flares by simulation tick after stutters or tab hides. */
+  public advanceToSimTick(simTick: number): void {
+    this.currentSimTick = simTick;
+    for (const flare of this.slots.all) {
+      if (!flare.active) continue;
+      const simAge = Math.max(0, (simTick - flare.baseSimTick) / 20);
+      if (simAge >= flare.maxAge) {
+        flare.active = false;
+        continue;
+      }
+      if (simAge > flare.age) {
+        flare.age = simAge;
+        const style = flare.isSmoke ? SMOKE : EXPLOSIVE;
+        while (
+          flare.thumps < style.thumps &&
+          flare.age >= style.firstThumpSec + flare.thumps * THUMP_INTERVAL_SEC
+        ) {
+          flare.thumps++;
+        }
+      }
+    }
   }
 
   private oldest(): ArtilleryFlare {

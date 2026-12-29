@@ -288,4 +288,14 @@ describe('ground decorations', () => {
     decor.restoreState(saved);
     expect(wear.at(tree.x, tree.z).pressed).toBeGreaterThan(0.6);
   });
+
+  it('keeps wearPressLog bounded when a stationary tank sits on a wearable tile', () => {
+    const { decor } = build();
+    const fence = decor.items.find(({ design }) => design.id === 'split-fence')!;
+    const [ux, uz] = [Math.cos(fence.angle), -Math.sin(fence.angle)];
+    for (let i = 0; i < 500; i++) {
+      decor.crushUnder(fence.x + ux, fence.z + uz, 0, i);
+    }
+    expect(decor.exportState().wearPresses.length).toBeLessThanOrEqual(25);
+  });
 });

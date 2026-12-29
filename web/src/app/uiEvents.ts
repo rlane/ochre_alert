@@ -42,7 +42,9 @@ export function inputHandlers(game: Game): InputCallbacks {
       game.input.recordTacticalAlert(x, z);
     },
     onToast: (message, level) => game.hud.showToast(message, level),
-    onTogglePause: () => void pause.set(!sim.isPaused),
+    onTogglePause: () => {
+      if (!game.session.isRestoring) void pause.set(!sim.isPaused);
+    },
     onToggleHelp: () => game.hud.toggleHelp(),
     onOpenConsole: () => game.console.open(),
     onCloseHelp: () => game.hud.closeHelp(),

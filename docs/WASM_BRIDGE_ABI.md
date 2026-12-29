@@ -285,4 +285,11 @@ sim.player_income_per_sec(playerId: number): number; // Live passive income/sec 
 
 sim.abi_version(): number;            // 2
 sim.parallel_enabled(): boolean;
+
+// Unified OASV v1 Save/Load & Offline Skirmish Rewind
+sim.is_skirmish(): boolean;
+sim.can_rewind(): boolean;
+sim.save_game(uiStateJson: string): Uint8Array;              // Returns compressed OASV v1 blob
+sim.load_game(bytes: Uint8Array): string;                    // Returns JSON { uiStateJson, simUiSync }
+sim.rewind_ticks(ticksBack: number, pauseAfter: boolean): string; // Returns simUiSync JSON
 ```

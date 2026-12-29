@@ -62,10 +62,15 @@ export class ClientRewindHistory {
     this.entries.push(cloneEntry(entry));
   }
 
-  public shouldCapture(tick: number): boolean {
-    if (tick <= this.anchorTick) return false;
+  public nextCaptureTick(simTick: number): number | null {
+    const bucket = Math.floor(simTick / TIER1_STEP) * TIER1_STEP;
+    if (bucket <= this.anchorTick) return null;
     const last = this.entries[this.entries.length - 1];
-    return !last || tick - last.tick >= TIER1_STEP;
+    return !last || bucket > last.tick ? bucket : null;
+  }
+
+  public shouldCapture(tick: number): boolean {
+    return this.nextCaptureTick(tick) !== null;
   }
 
   public push(entry: ClientRewindEntry): void {

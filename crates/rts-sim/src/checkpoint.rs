@@ -24,7 +24,7 @@ use crate::soa::{BuildingStore, ProjectileStore, ScrapStore, UnitStore};
 use crate::terrain::{MapMetadata, TerrainGrid};
 use crate::types::{
     ActiveMapPing, MapPingFxEvent, MatchStatus, MechanicsCounters, Noise, PendingArtilleryStrike,
-    PlayerState, SmokeCloud,
+    PlayerState, SmokeCloud, MAX_PLAYERS, MAX_TEAMS,
 };
 use crate::vars::{defaults, GameVars};
 
@@ -34,6 +34,9 @@ pub const CHECKPOINT_VERSION: u16 = 1;
 pub const CODEC_RAW: u16 = 0;
 pub const CODEC_ZSTD: u16 = 1;
 pub const CODEC_DEFLATE: u16 = 2;
+
+const MAX_ENVELOPE_UNCOMPRESSED_BYTES: usize = 256 * 1024 * 1024;
+const MAX_CHECKPOINT_TERRAIN_CELLS: usize = 1024 * 1024;
 
 /// Complete serializable snapshot of an active simulation [`World`].
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -124,10 +127,9 @@ pub fn decompress_envelope(
         ));
     }
     let codec = u16::from_le_bytes([bytes[6], bytes[7]]);
-    let uncompressed_len =
-        u32::from_le_bytes([bytes[8], bytes[9], bytes[10], bytes[11]]) as usize;
+    let uncompressed_len = u32::from_le_bytes([bytes[8], bytes[9], bytes[10], bytes[11]]) as usize;
     // Sanity cap at 256 MiB uncompressed JSON
-    if uncompressed_len > 256 * 1024 * 1024 {
+    if uncompressed_len > MAX_ENVELOPE_UNCOMPRESSED_BYTES {
         return Err(format!(
             "envelope uncompressed_len {uncompressed_len} exceeds safety limit"
         ));
@@ -135,9 +137,20 @@ pub fn decompress_envelope(
     let payload = &bytes[12..];
 
     match codec {
-        CODEC_RAW => Ok(payload.to_vec()),
-        CODEC_DEFLATE => miniz_oxide::inflate::decompress_to_vec(payload)
-            .map_err(|e| format!("deflate decompress failed: {e:?}")),
+        CODEC_RAW => {
+            if payload.len() > MAX_ENVELOPE_UNCOMPRESSED_BYTES {
+                return Err(format!(
+                    "raw envelope payload {} exceeds safety limit",
+                    payload.len()
+                ));
+            }
+            Ok(payload.to_vec())
+        }
+        CODEC_DEFLATE => miniz_oxide::inflate::decompress_to_vec_with_limit(
+            payload,
+            MAX_ENVELOPE_UNCOMPRESSED_BYTES,
+        )
+        .map_err(|e| format!("deflate decompress failed: {e:?}")),
         CODEC_ZSTD => decode_zstd(payload, uncompressed_len),
         other => Err(format!("unknown envelope compression codec {other}")),
     }
@@ -174,6 +187,58 @@ fn compress_envelope_with_level(
     out.extend_from_slice(&uncompressed_len.to_le_bytes());
     out.extend_from_slice(&payload);
     Ok(out)
+}
+
+impl WorldCheckpoint {
+    /// Fills backward-compatible default columns and validates dimensions and SoA lengths.
+    pub fn validate(&mut self) -> Result<(), String> {
+        let w = self.terrain.width as usize;
+        let h = self.terrain.height as usize;
+        if w == 0 || h == 0 {
+            return Err("checkpoint terrain dimensions must be > 0".to_string());
+        }
+        let cells_n = w
+            .checked_mul(h)
+            .ok_or_else(|| "checkpoint terrain dimensions overflow".to_string())?;
+        if cells_n > MAX_CHECKPOINT_TERRAIN_CELLS {
+            return Err(format!(
+                "checkpoint terrain cell count {cells_n} exceeds limit {MAX_CHECKPOINT_TERRAIN_CELLS}"
+            ));
+        }
+        if self.terrain.heights.len() != cells_n {
+            return Err(format!(
+                "checkpoint terrain.heights length {} != expected {cells_n}",
+                self.terrain.heights.len()
+            ));
+        }
+        if self.terrain.cells.len() != cells_n {
+            return Err(format!(
+                "checkpoint terrain.cells length {} != expected {cells_n}",
+                self.terrain.cells.len()
+            ));
+        }
+        if self.team_count as usize > MAX_TEAMS {
+            return Err(format!(
+                "checkpoint team_count {} exceeds MAX_TEAMS {MAX_TEAMS}",
+                self.team_count
+            ));
+        }
+        if self.players.len() > MAX_PLAYERS {
+            return Err(format!(
+                "checkpoint players length {} exceeds MAX_PLAYERS {MAX_PLAYERS}",
+                self.players.len()
+            ));
+        }
+        self.units.fill_missing_columns();
+        self.units.validate_columns("units")?;
+        self.buildings.fill_missing_columns();
+        self.buildings.validate_columns("buildings")?;
+        self.scrap.fill_missing_columns();
+        self.scrap.validate_columns("scrap")?;
+        self.projectiles.fill_missing_columns();
+        self.projectiles.validate_columns("projectiles")?;
+        Ok(())
+    }
 }
 
 impl World {
@@ -277,7 +342,7 @@ impl World {
         let raw = decompress_envelope(bytes, CHECKPOINT_MAGIC, CHECKPOINT_VERSION)?;
         let cp: WorldCheckpoint = serde_json::from_slice(&raw)
             .map_err(|e| format!("failed to deserialize WorldCheckpoint JSON: {e}"))?;
-        Ok(World::from_checkpoint_struct(cp))
+        World::try_from_checkpoint_struct(cp)
     }
 }
 
@@ -290,12 +355,18 @@ fn decode_zstd(payload: &[u8], uncompressed_len: usize) -> Result<Vec<u8>, Strin
 #[cfg(target_arch = "wasm32")]
 fn decode_zstd(payload: &[u8], _uncompressed_len: usize) -> Result<Vec<u8>, String> {
     use std::io::Read;
-    let mut decoder = ruzstd::decoding::StreamingDecoder::new(payload)
+    let decoder = ruzstd::decoding::StreamingDecoder::new(payload)
         .map_err(|e| format!("ruzstd init failed: {e}"))?;
+    let mut limited = decoder.take((MAX_ENVELOPE_UNCOMPRESSED_BYTES as u64) + 1);
     let mut out = Vec::new();
-    decoder
+    limited
         .read_to_end(&mut out)
         .map_err(|e| format!("ruzstd decompress failed: {e}"))?;
+    if out.len() > MAX_ENVELOPE_UNCOMPRESSED_BYTES {
+        return Err(format!(
+            "zstd decompressed payload exceeds safety limit ({MAX_ENVELOPE_UNCOMPRESSED_BYTES} bytes)"
+        ));
+    }
     Ok(out)
 }
 
@@ -303,7 +374,13 @@ fn decode_zstd(payload: &[u8], _uncompressed_len: usize) -> Result<Vec<u8>, Stri
 mod tests {
     use super::*;
 
-    fn wrap(magic: &[u8; 4], version: u16, codec: u16, uncompressed_len: usize, payload: &[u8]) -> Vec<u8> {
+    fn wrap(
+        magic: &[u8; 4],
+        version: u16,
+        codec: u16,
+        uncompressed_len: usize,
+        payload: &[u8],
+    ) -> Vec<u8> {
         let mut out = Vec::with_capacity(12 + payload.len());
         out.extend_from_slice(magic);
         out.extend_from_slice(&version.to_le_bytes());
@@ -325,7 +402,10 @@ mod tests {
         let env_fast = compress_envelope_fast(magic, version, raw).expect("compress fast");
 
         assert_eq!(decompress_envelope(&env_raw, magic, version).unwrap(), raw);
-        assert_eq!(decompress_envelope(&env_deflate, magic, version).unwrap(), raw);
+        assert_eq!(
+            decompress_envelope(&env_deflate, magic, version).unwrap(),
+            raw
+        );
         assert_eq!(decompress_envelope(&env_fast, magic, version).unwrap(), raw);
         assert!(decompress_envelope(&env_raw, b"OAST", version).is_err());
         assert!(decompress_envelope(&env_raw, magic, version + 1).is_err());

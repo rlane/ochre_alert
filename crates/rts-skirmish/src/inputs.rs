@@ -14,7 +14,11 @@ pub struct Inputs {
 
 impl Inputs {
     pub fn len_cursors(&self) -> (usize, usize, usize) {
-        (self.commands.len(), self.selections.len(), self.cheats.len())
+        (
+            self.commands.len(),
+            self.selections.len(),
+            self.cheats.len(),
+        )
     }
 
     pub fn truncate_after(&mut self, max_tick: u32) {
@@ -27,6 +31,12 @@ impl Inputs {
         self.commands.retain(|c| c.tick < from_tick);
         self.selections.retain(|s| s.tick < from_tick);
         self.cheats.retain(|c| c.tick < from_tick);
+    }
+
+    pub fn truncate_to_cursors(&mut self, (cmds, sels, cheats): (usize, usize, usize)) {
+        self.commands.truncate(cmds.min(self.commands.len()));
+        self.selections.truncate(sels.min(self.selections.len()));
+        self.cheats.truncate(cheats.min(self.cheats.len()));
     }
 }
 
@@ -48,6 +58,14 @@ impl<'a> InputQueue<'a> {
             selections: inputs.selections.get(cursors.1..).unwrap_or(&[]),
             cheats: inputs.cheats.get(cursors.2..).unwrap_or(&[]),
         }
+    }
+
+    pub fn cursors(&self, inputs: &Inputs) -> (usize, usize, usize) {
+        (
+            inputs.commands.len() - self.commands.len(),
+            inputs.selections.len() - self.selections.len(),
+            inputs.cheats.len() - self.cheats.len(),
+        )
     }
 
     /// Repeats everything that came before the step that follows `world.tick`. `on_order` hears of

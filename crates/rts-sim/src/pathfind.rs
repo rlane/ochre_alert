@@ -22,9 +22,6 @@ const GOAL_BUCKET: usize = 8;
 const MAX_CACHED_FIELDS: usize = 384;
 /// Fields that nobody has asked for this long are dropped.
 const FIELD_LIFETIME_TICKS: u32 = 200;
-/// How many fields to bring up to date per tick after a building came or went, so that it doesn't
-/// cost one long tick in big battles.
-const MAX_STALE_REBUILDS_PER_TICK: usize = 3;
 /// How often to call [`FlowFieldCache::set_dug_in`].
 pub const DUG_IN_INTERVAL_TICKS: u32 = 20;
 /// Closer than this, units head for their exact goal instead of following the shared field.
@@ -673,26 +670,20 @@ impl FlowFieldCache {
             usize::from(tick % DUG_IN_INTERVAL_TICKS < turn)
         };
         let mut due: Vec<FlowKey> = Vec::new();
-        let mut stale: Vec<(u32, FlowKey)> = Vec::new();
         for &(key, _) in sightings {
             let version = self.teams[key.team as usize][age(&key)].version;
             match self.entries.get_mut(&key) {
-                Some(entry) if entry.version == version => {
+                Some(entry)
+                    if entry.version == version
+                        && entry.obstacle_version == self.obstacle_version =>
+                {
                     entry.last_used_tick = tick;
-                    if entry.obstacle_version != self.obstacle_version {
-                        // The one that has been wrong for longest goes first.
-                        stale.push((entry.obstacle_version, key));
-                    }
                 }
                 _ => due.push(key),
             }
         }
         due.sort_unstable();
         due.dedup();
-        stale.sort_unstable();
-        stale.dedup();
-        stale.truncate(MAX_STALE_REBUILDS_PER_TICK);
-        due.extend(stale.into_iter().map(|(_, key)| key));
 
         for key in due {
             let layer = if key.layer == NavLayer::Tank as u8 {

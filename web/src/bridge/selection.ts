@@ -119,10 +119,11 @@ export class Selection {
     this.sim.pushLocalCommand({ type: CommandType.ClearSelection });
   }
 
-  /** Forgets the selection without telling the simulation, which has none either. */
+  /** Forgets client-side selection mirrors without mutating snapshot flags. */
   public reset(): void {
     this.count = 0;
-    this.clearBuildings();
+    this.buildingIds.length = 0;
+    this.buildingIdSet.clear();
   }
 
   private clearInSnapshot(): void {

@@ -227,3 +227,60 @@ fn world_checkpoint_preserves_map_features_and_river_sdf() {
         w.terrain.river_sdf[128 * 256 + 128]
     );
 }
+
+#[test]
+fn checkpoint_after_obstacle_change_with_many_active_flow_fields_is_exact() {
+    let cfg = MatchConfig::skirmish_1v1(91);
+    let mut w = World::new_match(cfg);
+    let eng_i = (0..w.units.len())
+        .find(|&i| w.units.owner[i] == 0 && w.units.kind[i] == UnitKind::Engineer as u8)
+        .unwrap();
+    let (ex, ez) = (w.units.pos_x[eng_i], w.units.pos_z[eng_i]);
+
+    // Spawn 10 units heading toward distinct goal buckets (> 6 active flow fields).
+    for k in 0..10usize {
+        let sx = ex + (k as f32) * 1.5;
+        let sz = ez + 2.0;
+        let uid = w.spawn_match_unit(UnitKind::Infantry, 0, 0, sx, sz, 0.0);
+        let gx = (ex + 24.0 + (k as f32) * 12.0).clamp(16.0, 240.0);
+        let gz = (ez - 20.0 - ((k % 3) as f32) * 14.0).clamp(16.0, 240.0);
+        w.apply_player_command(PlayerCommand::Move {
+            player_id: 0,
+            unit_ids: vec![uid],
+            x: gx,
+            z: gz,
+            shift_queue: false,
+        });
+    }
+    let (bx, bz) = w
+        .terrain
+        .find_nearest_passable(UnitKind::Tank, ex + 10.0, ez - 6.0, 16);
+    let bldg_id = w.spawn_match_building(BuildingKind::Barracks, 0, 0, bx, bz, 1.0);
+    for _ in 0..3 {
+        w.step();
+    }
+    // Destroy the building so obstacle_version bumps while all 10 fields are active.
+    let bi = w.buildings.index_of(bldg_id).unwrap();
+    w.buildings.hp[bi] = 0.0;
+    w.step();
+    let cp = w.to_checkpoint_bytes().expect("checkpoint");
+    let mut restored = World::from_checkpoint_bytes(&cp).expect("restore");
+    let gameplay_digest = |world: &World| {
+        world
+            .state_digest()
+            .into_iter()
+            .filter(|(k, _)| *k != "telemetry")
+            .collect::<Vec<_>>()
+    };
+    for _ in 0..20 {
+        w.step();
+        restored.step();
+        assert_eq!(w.state_hash(), restored.state_hash(), "tick {}", w.tick);
+        assert_eq!(
+            gameplay_digest(&w),
+            gameplay_digest(&restored),
+            "tick {}",
+            w.tick
+        );
+    }
+}

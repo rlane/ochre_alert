@@ -122,7 +122,7 @@ export class UnitRenderer {
         unit.y += sim.tallBuildings.lift(unit.x, unit.y, unit.z);
       }
       if (this.isHidden(unit)) continue;
-      if (unit.kind === UnitKind.Tank) this.onTank(unit.x, unit.z, unit.hullHeading);
+      if (unit.kind === UnitKind.Tank && !frame.isPaused) this.onTank(unit.x, unit.z, unit.hullHeading);
       // The range can reach into the view when the unit is outside.
       this.drawWeaponRange(unit);
       if (!frame.isOnScreen(unit.x, unit.z)) continue;
