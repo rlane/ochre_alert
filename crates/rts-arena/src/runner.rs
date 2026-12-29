@@ -974,6 +974,8 @@ pub fn run_trace_match(
     swapped: bool,
     interval_sec: u32,
     show_map: bool,
+    show_micro: bool,
+    json_out: Option<&std::path::Path>,
     opts: &RunOptions,
 ) {
     let mut cfg =
@@ -1025,6 +1027,9 @@ pub fn run_trace_match(
         .collect();
     let mut known_prod: std::collections::BTreeMap<u32, (u8, BuildingKind, bool)> =
         std::collections::BTreeMap::new();
+    let mut micro_tracer = (show_micro || json_out.is_some())
+        .then(|| crate::trace_micro::MicroTracer::new(&world, team_a_id, team_b_id, home));
+    let players_per_team = (cfg.players.len() / 2).max(1) as f32;
     let mut events: Vec<String> = Vec::new();
     let step_sec = interval_sec.max(10);
 
@@ -1110,12 +1115,31 @@ pub fn run_trace_match(
             }
         }
         for (tid, cmd) in all_admitted {
+            if let Some(mt) = micro_tracer.as_mut() {
+                mt.record_command(&world, tid as u8, tick, &cmd);
+            }
             audit_and_apply_command(&mut world, cmd, &mut rejs_team[tid.min(1)], None);
         }
         world.step();
 
         if world.tick.is_multiple_of(SIM_TICK_HZ) {
             let sec_u = world.tick / SIM_TICK_HZ;
+            if let Some(mt) = micro_tracer.as_mut() {
+                mt.record_buildings(&world, sec_u);
+                mt.sample_economy(&world, players_per_team);
+                mt.sync_units(&world, sec_u);
+                if sec_u <= STYLE_SECS {
+                    for (t, style) in mt.styles.iter_mut().enumerate() {
+                        sample_style(&world, t as u8, home, players_per_team, style);
+                        sample_second_buildings(&world, t as u8, style);
+                    }
+                }
+                if sec_u.is_multiple_of(30) {
+                    for (t, tl) in mt.timelines.iter_mut().enumerate() {
+                        tl.push(capture_timeline(&world, t as u8, sec_u));
+                    }
+                }
+            }
             let mut alive_prod = std::collections::BTreeSet::new();
             for bi in 0..world.buildings.len() {
                 if (world.buildings.flags[bi] & BLDG_FLAG_ALIVE) == 0 {
@@ -1405,6 +1429,45 @@ pub fn run_trace_match(
     println!("KEY EVENTS ({}):", events.len());
     for ev in &events {
         println!("{ev}");
+    }
+    if let Some(mut mt) = micro_tracer {
+        mt.flush_window(&world, final_sec);
+        if show_micro {
+            mt.print_micro_report();
+        }
+        if let Some(out_path) = json_out {
+            let side_a_won = world.winner_team().map(|w| w == team_a_id);
+            let edge_a = match side_a_won {
+                Some(true) => 1.0,
+                Some(false) => 0.0,
+                None => 0.5,
+            };
+            let payload = mt.into_json(
+                &world,
+                seed,
+                map.id(),
+                map_size,
+                opts.mode.label(),
+                swapped,
+                side_a_won,
+                edge_a,
+                label_a,
+                label_b,
+                &plans,
+                &cmds_team,
+                &rejs_team,
+                derricks_stolen,
+                [avg_terr(0), avg_terr(1)],
+            );
+            if let Some(parent) = out_path.parent() {
+                if !parent.as_os_str().is_empty() {
+                    let _ = std::fs::create_dir_all(parent);
+                }
+            }
+            let json = serde_json::to_string_pretty(&payload).expect("serialize trace json");
+            std::fs::write(out_path, json).expect("write trace json");
+            println!("  Wrote JSON trace to {}", out_path.display());
+        }
     }
     println!("================================================================================");
 }

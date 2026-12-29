@@ -9,6 +9,7 @@ mod plans;
 mod policy;
 mod runner;
 mod telemetry;
+mod trace_micro;
 
 use std::fs;
 use std::path::PathBuf;
@@ -249,6 +250,14 @@ enum ArenaCommand {
         /// Omit the 16x16 ASCII tactical minimap at each trace snapshot
         #[arg(long, default_value_t = false)]
         no_map: bool,
+
+        /// Print detailed micro combat windows, opening queue orders, builds, and Engineer losses
+        #[arg(long, default_value_t = false)]
+        micro: bool,
+
+        /// Optional JSON output path for structured trace diagnostics
+        #[arg(long, value_name = "FILE")]
+        json_out: Option<PathBuf>,
     },
 
     /// Run a round-robin Elo league across comma-separated bot specs
@@ -557,6 +566,8 @@ fn main() {
             swapped,
             interval,
             no_map,
+            micro,
+            json_out,
         } => {
             let spec_a = BotSpec::parse(&a).unwrap_or_else(|e| panic!("{e}"));
             let spec_b = BotSpec::parse(&b).unwrap_or_else(|e| panic!("{e}"));
@@ -573,7 +584,17 @@ fn main() {
                 plan_salt: 0,
             };
             run_trace_match(
-                &spec_a, &spec_b, seed, eff_map, eff_size, swapped, interval, !no_map, &opts,
+                &spec_a,
+                &spec_b,
+                seed,
+                eff_map,
+                eff_size,
+                swapped,
+                interval,
+                !no_map,
+                micro,
+                json_out.as_deref(),
+                &opts,
             );
             println!("Elapsed wall time: {:.2}s", t0.elapsed().as_secs_f32());
         }

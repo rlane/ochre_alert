@@ -60,8 +60,9 @@ pub fn micro_helis(obs: &BotObservation<'_>, mem: &mut Memory, cmds: &mut CmdLis
             if mem.can_order(h.id, tick, 22) { focus_groups.entry(tgt_id).or_default().push(h.id); }
             continue;
         }
-        let lat = match ((tick / 140) as usize + active_idx) % 4 { 0 => 0.0, 1 => 24.0, 2 => -24.0, _ => 14.0 };
-        let lead = if mem.mode == StrategyMode::Regroup { 2.0 } else if ((tick / 140) as usize + active_idx) % 4 == 3 { 24.0 } else { 15.0 };
+        let outnumbered_air = mem.enemy_air_peak >= 2 && helis.len() < mem.enemy_air_peak.min(3);
+        let lat = if outnumbered_air { 0.0 } else { match ((tick / 140) as usize + active_idx) % 4 { 0 => 0.0, 1 => 24.0, 2 => -24.0, _ => 14.0 } };
+        let lead = if outnumbered_air || mem.mode == StrategyMode::Regroup { 0.0 } else if ((tick / 140) as usize + active_idx) % 4 == 3 { 24.0 } else { 15.0 };
         let raw_patrol = clamp_map(obs, anchor.0 + fwd.0 * lead + right.0 * lat, anchor.1 + fwd.1 * lead + right.1 * lat, 12.0);
         let patrol = super::geom::find_stealth_cover(obs, raw_patrol.0, raw_patrol.1, 12);
         if dist_sq(h.x, h.z, patrol.0, patrol.1) > 14.0 * 14.0 && !h.is_moving() && mem.can_order(h.id, tick, 48) {
@@ -89,10 +90,14 @@ fn count_enemy_inf(obs: &BotObservation<'_>, x: f32, z: f32, r: f32) -> usize {
 fn pick_heli_target(obs: &BotObservation<'_>, mem: &Memory, h: &ObservedUnit, pack_n: usize, anchor: Pt, home: Pt) -> Option<u32> {
     let mut best: Option<(f32, u32)> = None;
     let healthy = h.hp >= h.max_hp * 0.72;
+    let outnumbered_air = mem.enemy_air_peak >= 2 && pack_n < mem.enemy_air_peak.min(3);
     for eu in &obs.enemy_units {
         let d_h = dist_sq(h.x, h.z, eu.x, eu.z).sqrt();
         let d_anc = dist_sq(anchor.0, anchor.1, eu.x, eu.z).sqrt();
         let d_home = dist_sq(home.0, home.1, eu.x, eu.z).sqrt();
+        if outnumbered_air && d_anc > 32.0 && d_home > 36.0 {
+            continue;
+        }
         if d_h > 95.0 && d_anc > 65.0 && d_home > 65.0 {
             continue;
         }

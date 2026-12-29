@@ -139,7 +139,7 @@ fn try_retreat_engineer(obs: &BotObservation<'_>, mem: &mut TacticalMemory, fiel
     true
 }
 
-/// Recalls/holds one Engineer near home before Factory so `BuildOrder` starts instantly at `2200 cr`.
+/// Recalls/holds one Engineer near home before Factory so `BuildOrder` starts instantly at `2000 cr`.
 /// Uses `EngRole::AutoMode` so `pick_builder_engineer` picks it immediately without any penalty!
 fn try_prefactory_recall(obs: &BotObservation<'_>, mem: &TacticalMemory, eng: ObservedUnit, ctx: &mut EngCtx, queue: &mut CmdQueue) -> bool {
     let need_tech = !obs.my_buildings.iter().any(|b| b.kind == BuildingKind::Factory);

@@ -26,8 +26,8 @@ const SCRIPT: Script = &[
     (
         "plan_bastion",
         &[
-            "Flight plan Bastion: mass barracks, dug-in bazookas, and heavy shells.",
-            "Establishing Bastion—trench lines and early artillery break any wave.",
+            "Flight plan Bastion: dug-in infantry, armor, and shells break waves.",
+            "Establishing Bastion—trench lines, early steel, then a hard push back.",
         ],
     ),
     (

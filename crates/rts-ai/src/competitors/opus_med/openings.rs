@@ -27,6 +27,8 @@ const FLIGHT: usize = 2;
 const SOLO_FLIGHT: usize = 3;
 /// The same against anybody else, who has Tanks soon.
 const FAST_FLIGHT: usize = 1;
+/// From this tick on enemies in our half are an ordinary attack, and saving for the Factory goes on.
+const RUSH_OVER: u32 = 6000;
 /// Soldiers of a lone player that are enough to save for the Factory.
 const SOLO_GUARD: usize = 8;
 
@@ -51,24 +53,26 @@ pub fn next_building(obs: &BotObservation<'_>, mem: &TacticalMemory) -> Option<B
         Playbook::Siege => (infantry >= if mem.siege.repelled { GUARD } else { CREW }).then_some(Factory),
         Playbook::Airstrike => {
             let (pads, barracks) = (count(obs, Helipad), count(obs, Barracks));
-            let crowd = mem.rush.since.is_some();
+            let crowd = mem.rush.active(obs.tick) && obs.tick < RUSH_OVER;
+            // In teams the partner of a flyer brings the Tanks.
+            let grounds = has_team(obs) && !flies(obs);
             if pads == 0 && flies(obs) && has_team(obs) {
                 Some(Helipad)
             } else if barracks == 0 {
                 (!flies(obs) || !has_team(obs) || mem.siege.guarded || mem.helis_built.len() >= FIRST_FLIGHT).then_some(Barracks)
             } else if mem.siege.flood {
                 (infantry >= if mem.siege.repelled { GUARD } else { CREW }).then_some(Factory)
-            } else if mem.rush.active(obs.tick) && infantry < mem.guards_wanted(obs) {
+            } else if crowd && infantry < mem.guards_wanted(obs) {
                 None
             } else if pads == 0 && !has_team(obs) {
                 // A lone flyer needs somebody to guard the pad first.
                 (infantry >= PAD_GUARD).then_some(Helipad)
             } else if !has_team(obs) && !mem.siege.repelled && mem.helis_built.len() < if crowd { SOLO_FLIGHT } else { FAST_FLIGHT } {
                 None
-            } else if infantry < if mem.siege.repelled { GUARD } else if has_team(obs) || (crowd && !mem.siege.guarded) { LANDING } else if crowd { GUARD } else { SOLO_GUARD } {
+            } else if infantry < if mem.siege.repelled { GUARD } else if grounds || (crowd && !mem.siege.guarded) { LANDING } else if crowd { GUARD } else { SOLO_GUARD } {
                 None
             } else {
-                Some(if pads == 0 && !mem.siege.repelled { Helipad } else { Factory })
+                Some(if pads == 0 && !mem.siege.repelled && !grounds { Helipad } else { Factory })
             }
         }
     }

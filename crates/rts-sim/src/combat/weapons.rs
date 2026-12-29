@@ -109,8 +109,8 @@ impl WeaponsVars {
         }
     }
 
-    /// Infantry against tanks, buildings and helicopters. Only while fortified, garrisoned, or
-    /// standing still for `infantry.bazooka_wait`.
+    /// Infantry against tanks, buildings and helicopters while in `BAZOOKA_STATE_BAZOOKA`
+    /// (after stationary sight, reaction delay, and laser-pointer aiming lock).
     ///
     /// Target choice and the friendly-fire check go by this one for aircraft too, though the
     /// rocket then flies differently.

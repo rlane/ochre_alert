@@ -98,7 +98,16 @@ pub fn cleanup_destroyed_entities(
                 units.time_since_damaged[pi] = 0.0;
                 units.transport_id[pi] = 0;
                 units.order_queue[pi].clear();
-                units.flags[pi] &= !(UNIT_FLAG_DOCKED | UNIT_FLAG_HOLD_FIRE | UNIT_COVER_FLAGS);
+                units.bazooka_state[pi] = crate::soa::BAZOOKA_STATE_RIFLE;
+                units.bazooka_react_sec[pi] = -1.0;
+                units.bazooka_aim_sec[pi] = 0.0;
+                units.bazooka_aim_target_id[pi] = 0;
+                units.bazooka_pack_sec[pi] = 0.0;
+                units.bazooka_stow_sec[pi] = -1.0;
+                units.flags[pi] &= !(UNIT_FLAG_DOCKED
+                    | UNIT_FLAG_HOLD_FIRE
+                    | UNIT_COVER_FLAGS
+                    | crate::types::UNIT_FLAG_BAZOOKA_MODE);
                 let cap_hp = (units.max_hp[pi] * survivor_share).max(1.0);
                 units.hp[pi] = units.hp[pi].min(cap_hp).max(1.0);
             }

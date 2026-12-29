@@ -8,7 +8,7 @@ use super::friendly_fire::is_shot_safe_from_friendly_fire;
 use super::geometry::longest_side;
 use super::weapons::{Weapon, WeaponSlot, WeaponStats};
 use crate::fow::FowSystem;
-use crate::soa::{BuildingStore, UnitStore};
+use crate::soa::{BuildingStore, UnitStore, BAZOOKA_STATE_BAZOOKA, BAZOOKA_STATE_PACKING};
 use crate::spatial::SpatialHash;
 use crate::terrain::TerrainGrid;
 use crate::types::{
@@ -94,7 +94,7 @@ pub(super) struct Shooter<'a> {
     pub is_moving: bool,
     is_fortified: bool,
     hold_fire: bool,
-    can_use_bazooka: bool,
+    bazooka_state: u8,
     in_smoke: bool,
     /// How much further than usual the unit shoots from where it is: in buildings and on hills.
     reach_mult: f32,
@@ -105,16 +105,150 @@ pub(super) struct Shooter<'a> {
     heli_flight_dir: Option<f32>,
 }
 
-/// Whether infantry unit `i` has found the footing to get its bazooka ready.
-pub(crate) fn is_steady(vars: &GameVars, units: &UnitStore, i: usize) -> bool {
+/// Independent per-unit bazooka target assessment within `bazooka.range * reach_mult`.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct BazookaDemand {
+    pub force_rifle: bool,
+    pub force_bazooka: bool,
+    /// Threat-weighted fraction of engageable targets that need a bazooka (`0.0..=1.0`).
+    pub probability: f32,
+}
+
+/// Evaluates whether stationary Infantry `i` wants to deploy/keep its bazooka without any
+/// cross-unit coordination inside the simulation.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn bazooka_target_demand(
+    vars: &GameVars,
+    i: usize,
+    tick: u32,
+    units: &UnitStore,
+    buildings: &BuildingStore,
+    spatial: &SpatialHash,
+    fow: &FowSystem,
+    terrain: Option<&TerrainGrid>,
+    smoke_clouds: &[SmokeCloud],
+    ordered_target_id: u32,
+) -> BazookaDemand {
     let flags = units.flags[i];
-    (flags & (UNIT_FLAG_FORTIFIED | UNIT_FLAG_GARRISONED)) != 0
-        || ((flags & UNIT_FLAG_MOVING) == 0
-            && units.stationary_sec[i] >= vars.infantry.bazooka_wait - 1e-3)
+    if (flags & UNIT_FLAG_ALIVE) == 0 || (flags & UNIT_FLAG_DOCKED) != 0 {
+        return BazookaDemand::default();
+    }
+    let (px, pz) = (units.pos_x[i], units.pos_z[i]);
+    let reach_mult = vars.reach_mult(units, i, buildings)
+        * vars.fog.range_mult(UnitKind::Infantry, units.pos_y[i]);
+    let shooter = Shooter {
+        vars,
+        i,
+        tick,
+        units,
+        buildings,
+        spatial,
+        fow,
+        terrain,
+        smoke_clouds,
+        kind: UnitKind::Infantry,
+        team: units.team[i],
+        id: units.ids[i],
+        px,
+        py: units.pos_y[i],
+        pz,
+        is_moving: (flags & UNIT_FLAG_MOVING) != 0,
+        is_fortified: (flags & UNIT_FLAG_FORTIFIED) != 0,
+        hold_fire: (flags & UNIT_FLAG_HOLD_FIRE) != 0,
+        bazooka_state: units.bazooka_state[i],
+        in_smoke: is_pos_in_smoke(smoke_clouds, px, pz),
+        reach_mult,
+        suppression_spread_mult: 1.0,
+        heli_flight_dir: None,
+    };
+    let baz_range = vars.weapons.bazooka.range * reach_mult;
+    let scan_range = if shooter.in_smoke {
+        baz_range.min(vars.smoke.vision)
+    } else {
+        baz_range
+    };
+
+    if ordered_target_id != 0 {
+        if let Some(ti) = units.index_of(ordered_target_id) {
+            if shooter.can_engage_unit(ti) {
+                let kind = UnitKind::from_u8(units.kind[ti]).unwrap_or(UnitKind::Infantry);
+                let is_baz = matches!(kind, UnitKind::Tank | UnitKind::Helicopter);
+                let d_sq = (units.pos_x[ti] - px).powi(2) + (units.pos_z[ti] - pz).powi(2);
+                if is_baz {
+                    return BazookaDemand {
+                        force_bazooka: d_sq <= baz_range * baz_range,
+                        ..Default::default()
+                    };
+                }
+                return BazookaDemand {
+                    force_rifle: true,
+                    ..Default::default()
+                };
+            }
+        } else if let Some(bi) = buildings.index_of(ordered_target_id) {
+            if shooter.can_engage_building(bi) {
+                let is_civ = BuildingKind::from_u8(buildings.kind[bi])
+                    .is_some_and(BuildingKind::is_civilian);
+                if !is_civ || shooter.has_enemy_inside(bi) {
+                    let d_sq =
+                        (buildings.pos_x[bi] - px).powi(2) + (buildings.pos_z[bi] - pz).powi(2);
+                    return BazookaDemand {
+                        force_bazooka: d_sq <= baz_range * baz_range,
+                        ..Default::default()
+                    };
+                }
+            }
+        }
+    }
+
+    if shooter.hold_fire {
+        return BazookaDemand::default();
+    }
+
+    let mut w_baz = 0.0_f32;
+    let mut w_rif = 0.0_f32;
+    spatial.for_each_air_unit(px, pz, scan_range, |ti| {
+        if ti != i && shooter.can_engage_unit(ti) {
+            w_baz += 4.0;
+        }
+    });
+    spatial.for_each_ground_unit(px, pz, scan_range, |ti| {
+        if ti == i || !shooter.can_engage_unit(ti) {
+            return;
+        }
+        match UnitKind::from_u8(units.kind[ti]).unwrap_or(UnitKind::Infantry) {
+            UnitKind::Tank => w_baz += 3.0,
+            UnitKind::Helicopter => w_baz += 4.0,
+            UnitKind::Infantry | UnitKind::Engineer => w_rif += 1.0,
+        }
+    });
+    let bldg_scan = if shooter.in_smoke {
+        baz_range.min(vars.smoke.vision + 3.0)
+    } else {
+        baz_range
+    };
+    spatial.for_each_building(px, pz, bldg_scan, |bi| {
+        if buildings.team[bi] == NEUTRAL_ID && !shooter.has_revealed_enemy_inside(bi) {
+            return;
+        }
+        if shooter.can_engage_building(bi) {
+            w_baz += 2.0;
+        }
+    });
+    let total = w_baz + w_rif;
+    BazookaDemand {
+        probability: if w_baz > 0.0 && total > 0.0 {
+            (w_baz / total).clamp(0.0, 1.0)
+        } else {
+            0.0
+        },
+        ..Default::default()
+    }
 }
 
 #[derive(Clone, Copy)]
 pub(super) struct Target {
+    pub entity_id: u32,
     pub x: f32,
     pub y: f32,
     pub z: f32,
@@ -171,8 +305,11 @@ impl<'a> Shooter<'a> {
         if kind == UnitKind::Engineer {
             return None;
         }
-        // Infantry cannot shoot while digging in or packing up.
-        if kind == UnitKind::Infantry && (flags & UNIT_FLAG_FORTIFYING) != 0 {
+        // Infantry cannot shoot while digging in, packing up, or stowing the bazooka.
+        if kind == UnitKind::Infantry
+            && ((flags & UNIT_FLAG_FORTIFYING) != 0
+                || units.bazooka_state[i] == BAZOOKA_STATE_PACKING)
+        {
             return None;
         }
 
@@ -199,7 +336,7 @@ impl<'a> Shooter<'a> {
             is_moving,
             is_fortified,
             hold_fire: (flags & UNIT_FLAG_HOLD_FIRE) != 0,
-            can_use_bazooka: is_steady(vars, units, i) && units.bazooka_delay_sec[i] <= 1e-4,
+            bazooka_state: units.bazooka_state[i],
             in_smoke: is_pos_in_smoke(smoke_clouds, px, pz),
             reach_mult: vars.reach_mult(units, i, buildings)
                 * vars.fog.range_mult(kind, units.pos_y[i]),
@@ -244,7 +381,9 @@ impl<'a> Shooter<'a> {
     fn max_range(&self) -> f32 {
         let weapons = &self.vars.weapons;
         let range = match self.kind {
-            UnitKind::Infantry if self.can_use_bazooka => weapons.bazooka.range,
+            UnitKind::Infantry if self.bazooka_state == BAZOOKA_STATE_BAZOOKA => {
+                weapons.bazooka.range
+            }
             UnitKind::Infantry => weapons.rifle.range,
             UnitKind::Tank => weapons.tank_cannon.range,
             UnitKind::Helicopter if self.has_rockets() => weapons.heli_rocket.range,
@@ -258,11 +397,12 @@ impl<'a> Shooter<'a> {
     fn weapon_against(&self, target: &Target) -> Option<Weapon<'a>> {
         let weapons = &self.vars.weapons;
         match self.kind {
-            UnitKind::Infantry if !(target.is_air || target.is_armored) => Some(weapons.rifle()),
-            UnitKind::Infantry if self.can_use_bazooka => Some(weapons.bazooka()),
-            // Until the bazooka is ready, bullets do for buildings, and for a helicopter that they
-            // can reach.
-            UnitKind::Infantry => (target.is_building || (target.is_helicopter && !target.is_air))
+            UnitKind::Infantry if self.bazooka_state == BAZOOKA_STATE_BAZOOKA => {
+                (target.is_air || target.is_armored).then_some(weapons.bazooka())
+            }
+            UnitKind::Infantry => (!(target.is_air || target.is_armored)
+                || target.is_building
+                || (target.is_helicopter && !target.is_air))
                 .then_some(weapons.rifle()),
             UnitKind::Tank => (!target.is_air).then_some(weapons.tank_cannon()),
             // Rockets are too scarce to spend on infantry and engineers unasked.
@@ -379,6 +519,7 @@ impl<'a> Shooter<'a> {
         let units = self.units;
         let kind = UnitKind::from_u8(units.kind[ti]).unwrap_or(UnitKind::Infantry);
         Target {
+            entity_id: units.ids[ti],
             x: units.pos_x[ti],
             y: units.pos_y[ti] + aim_height,
             z: units.pos_z[ti],
@@ -394,6 +535,7 @@ impl<'a> Shooter<'a> {
 
     fn building_target(&self, bi: usize, aim_height: f32, is_ordered: bool) -> Target {
         Target {
+            entity_id: self.buildings.ids[bi],
             x: self.buildings.pos_x[bi],
             y: self.buildings.pos_y[bi] + aim_height,
             z: self.buildings.pos_z[bi],
@@ -437,7 +579,7 @@ impl<'a> Search<'_, 'a> {
     fn add_aircraft(&mut self) {
         let s = self.shooter;
         let priority = match s.kind {
-            UnitKind::Infantry if s.can_use_bazooka => 2.4,
+            UnitKind::Infantry if s.bazooka_state == BAZOOKA_STATE_BAZOOKA => 2.4,
             UnitKind::Helicopter if s.has_rockets() => 1.8,
             _ => return,
         };

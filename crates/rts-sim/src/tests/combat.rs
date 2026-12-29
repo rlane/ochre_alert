@@ -259,9 +259,12 @@ fn infantry_rifle_and_bazooka_originate_at_exact_weapon_tip() {
         expected_rifle
     );
 
-    // 2. Bazooka ordnance launch origin vs enemy Tank (fortified Infantry fires immediately on tick 1!)
+    // 2. Bazooka ordnance launch origin vs enemy Tank (skip react/aim to test muzzle geometry directly)
     let mut w2 = new_open_arena();
     skip_reactions(&mut w2);
+    w2.vars.infantry.bazooka_react_min = 0.0;
+    w2.vars.infantry.bazooka_react_max = 0.0;
+    w2.vars.infantry.bazooka_aim_time = 0.0;
     let inf2 = w2.spawn_match_unit(UnitKind::Infantry, 0, 0, 120.0, 128.0, 0.0);
     let ui2_init = w2.units.index_of(inf2).unwrap();
     w2.units.flags[ui2_init] |= UNIT_FLAG_FORTIFIED;
@@ -542,11 +545,11 @@ fn tank_shells_very_ineffective_against_fortified_infantry() {
         "Unfortified Infantry should still be 1-shot by a direct Tank shell"
     );
     assert!(
-        fort_dmg > 7.0 && fort_dmg < 11.5,
-        "#18: Fortified Infantry should take ~0.10x (~9.3) damage from a 98-dmg Tank shell, took {fort_dmg:.2}"
+        fort_dmg > 10.0 && fort_dmg < 13.5,
+        "Fortified Infantry should take ~0.119x (~11.66) damage from a 98-dmg Tank shell, took {fort_dmg:.2}"
     );
-    // Fortified Infantry survives 7 direct Tank shells in a row!
-    for _ in 0..6 {
+    // Fortified Infantry survives 6 direct Tank shells in a row!
+    for _ in 0..5 {
         crate::combat::apply_ordnance_unit_damage(
             defaults(),
             &mut w.units,

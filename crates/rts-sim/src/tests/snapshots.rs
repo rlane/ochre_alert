@@ -294,7 +294,7 @@ fn phase4_fx_events_complete_and_fow_culled() {
     let mut saw_heli_death = false;
     let mut saw_hidden_death = false;
 
-    for _ in 0..20 {
+    for _ in 0..55 {
         w.step();
         snap.write_from_world(&w, 0.0);
         let n = snap.hud[HUD_FX_EVENT_COUNT] as usize;

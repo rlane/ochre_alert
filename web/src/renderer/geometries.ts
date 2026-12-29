@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { UNIT_SIZE_SCALE } from '../bridge/abi';
-import { buildPerson, FOREMAN, TANK_HUNTER } from './people';
+import { buildPerson, FOREMAN, TANK_HUNTER, TANK_HUNTER_BAZOOKA } from './people';
 
 /**
  * Procedural low-poly 3D geometries crafted to the Red Alert 2 Visual Bar (`docs/RA2_VISUAL_BAR.md`):
@@ -92,6 +92,7 @@ export function mergeColoredParts(parts: ColoredPart[]): THREE.BufferGeometry {
 export interface LowPolyGeometrySet {
   engineer: THREE.BufferGeometry;
   infantry: THREE.BufferGeometry;
+  infantryBazooka: THREE.BufferGeometry;
   sandbagRing: THREE.BufferGeometry;
   tankHull: THREE.BufferGeometry;
   tankTurret: THREE.BufferGeometry;
@@ -121,6 +122,7 @@ export function createLowPolyGeometries(): LowPolyGeometrySet {
   // 1. and 2. People, who are already at their final size
   const engineer = buildPerson(FOREMAN);
   const infantry = buildPerson(TANK_HUNTER);
+  const infantryBazooka = buildPerson(TANK_HUNTER_BAZOOKA);
 
   // 3. Fortified Sandbag Parapet: dark trench ring + stacked burlap sandbags + wooden stakes
   const sandbagParts: ColoredPart[] = [
@@ -484,6 +486,7 @@ export function createLowPolyGeometries(): LowPolyGeometrySet {
   return {
     engineer,
     infantry,
+    infantryBazooka,
     sandbagRing,
     tankHull,
     tankTurret,

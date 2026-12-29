@@ -12,10 +12,11 @@ mod transport;
 use crate::combat::HELI_FORWARD_ARC_RAD;
 use crate::pathfind::{FlowRequest, NavLayer};
 use crate::sim::World;
+use crate::soa::{BAZOOKA_STATE_BAZOOKA, BAZOOKA_STATE_PACKING, BAZOOKA_STATE_RIFLE};
 use crate::types::{
     wrap_angle, BuildingKind, UnitKind, UnitOrder, BLDG_FLAG_ALIVE, SCRAP_FLAG_SALVAGING,
-    SIM_TICK_DT, UNIT_FLAG_ALIVE, UNIT_FLAG_DOCKED, UNIT_FLAG_FORTIFIED, UNIT_FLAG_FORTIFYING,
-    UNIT_FLAG_GARRISONED, UNIT_FLAG_WORKING,
+    SIM_TICK_DT, UNIT_FLAG_ALIVE, UNIT_FLAG_BAZOOKA_MODE, UNIT_FLAG_DOCKED, UNIT_FLAG_FORTIFIED,
+    UNIT_FLAG_FORTIFYING, UNIT_FLAG_GARRISONED, UNIT_FLAG_WORKING,
 };
 use engineers::Crews;
 use std::collections::VecDeque;
@@ -161,6 +162,56 @@ impl World {
         self.units.flags[ui] |= UNIT_FLAG_FORTIFYING;
     }
 
+    /// Begins packing the bazooka back to rifle mode. Runs in parallel with unfortifying if the
+    /// unit is currently packing up a fortification so no extra wait time is stacked.
+    pub(in crate::sim) fn begin_bazooka_pack(&mut self, ui: usize) {
+        if self.units.kind[ui] != UnitKind::Infantry as u8
+            || self.units.bazooka_state[ui] != BAZOOKA_STATE_BAZOOKA
+        {
+            return;
+        }
+        self.units.bazooka_react_sec[ui] = -1.0;
+        self.units.bazooka_aim_sec[ui] = 0.0;
+        self.units.bazooka_aim_target_id[ui] = 0;
+        self.units.bazooka_stow_sec[ui] = -1.0;
+        let mut pack_time = self.vars.infantry.bazooka_pack_time;
+        if (self.units.flags[ui] & UNIT_FLAG_FORTIFYING) != 0 && self.units.fortify_target[ui] == 0
+        {
+            pack_time = pack_time.min(self.units.fortify_timer[ui]);
+        }
+        if pack_time <= 1e-4 {
+            self.units.bazooka_pack_sec[ui] = 0.0;
+            self.units.bazooka_state[ui] = BAZOOKA_STATE_RIFLE;
+            self.units.flags[ui] &= !UNIT_FLAG_BAZOOKA_MODE;
+        } else {
+            self.units.bazooka_pack_sec[ui] = pack_time;
+            self.units.bazooka_state[ui] = BAZOOKA_STATE_PACKING;
+            self.units.flags[ui] |= UNIT_FLAG_BAZOOKA_MODE;
+        }
+    }
+
+    /// Immediately resets an Infantry unit to `Rifle` state (used when garrisoning/transporting).
+    pub(in crate::sim) fn reset_bazooka_to_rifle(&mut self, ui: usize) {
+        self.units.bazooka_state[ui] = BAZOOKA_STATE_RIFLE;
+        self.units.bazooka_react_sec[ui] = -1.0;
+        self.units.bazooka_aim_sec[ui] = 0.0;
+        self.units.bazooka_aim_target_id[ui] = 0;
+        self.units.bazooka_pack_sec[ui] = 0.0;
+        self.units.bazooka_stow_sec[ui] = -1.0;
+        self.units.flags[ui] &= !UNIT_FLAG_BAZOOKA_MODE;
+    }
+
+    fn is_bazooka_target_id(&self, target_id: u32) -> bool {
+        if let Some(ti) = self.units.index_of(target_id) {
+            matches!(
+                UnitKind::from_u8(self.units.kind[ti]),
+                Some(UnitKind::Tank | UnitKind::Helicopter)
+            )
+        } else {
+            self.buildings.index_of(target_id).is_some()
+        }
+    }
+
     /// Sets every unit's destination from the order at the front of its queue, and requests the
     /// flow fields that lead there. Orders that can no longer be carried out are dropped.
     pub(super) fn prepare_order_targets_and_flow_fields(&mut self) {
@@ -217,6 +268,30 @@ impl World {
             self.units.target_x[i] = gx;
             self.units.target_z[i] = gz;
             let dist_sq = (gx - self.units.pos_x[i]).powi(2) + (gz - self.units.pos_z[i]).powi(2);
+            if kind == UnitKind::Infantry && self.units.bazooka_state[i] == BAZOOKA_STATE_BAZOOKA {
+                if let Some(front) = self.units.order_queue[i].front().copied() {
+                    let should_pack = match front {
+                        UnitOrder::Garrison { .. } | UnitOrder::Board { .. } => true,
+                        UnitOrder::Move { .. } | UnitOrder::FormationSlot { .. } => {
+                            dist_sq > 0.25 * 0.25
+                        }
+                        UnitOrder::AttackEntity { target_id } => {
+                            if !self.is_bazooka_target_id(target_id) {
+                                true
+                            } else {
+                                let reach = self.vars.reach_mult(&self.units, i, &self.buildings)
+                                    * self.vars.fog.range_mult(kind, self.units.pos_y[i]);
+                                let baz_range = self.vars.weapons.bazooka.range * reach;
+                                dist_sq > baz_range * baz_range
+                            }
+                        }
+                        _ => false,
+                    };
+                    if should_pack {
+                        self.begin_bazooka_pack(i);
+                    }
+                }
+            }
             if dist_sq > 9.0 {
                 if let Some(layer) = NavLayer::for_unit(kind) {
                     ff_requests.push(FlowRequest {
@@ -329,6 +404,7 @@ impl World {
             if kind == UnitKind::Infantry {
                 self.regenerate_infantry(i, dt);
                 self.step_fortify_timer(i, dt);
+                self.step_bazooka_pack_timer(i, dt);
             }
             if kind == UnitKind::Engineer && (self.units.flags[i] & UNIT_FLAG_GARRISONED) != 0 {
                 // It can't reach any other work until it leaves.
@@ -346,6 +422,7 @@ impl World {
             // A queued order can reach the front after the unit has dug in.
             if order_requires_unfortified(&order) {
                 self.set_fortify_target(i, false);
+                self.begin_bazooka_pack(i);
             }
             self.carry_out_order(i, kind, order, dt, &mut crews);
         }
@@ -431,6 +508,18 @@ impl World {
             } else {
                 self.units.flags[i] &= !UNIT_FLAG_FORTIFIED;
             }
+        }
+    }
+
+    fn step_bazooka_pack_timer(&mut self, i: usize, dt: f32) {
+        if self.units.bazooka_state[i] != BAZOOKA_STATE_PACKING {
+            return;
+        }
+        self.units.bazooka_pack_sec[i] -= dt;
+        if self.units.bazooka_pack_sec[i] <= 1e-4 {
+            self.units.bazooka_pack_sec[i] = 0.0;
+            self.units.bazooka_state[i] = BAZOOKA_STATE_RIFLE;
+            self.units.flags[i] &= !UNIT_FLAG_BAZOOKA_MODE;
         }
     }
 }

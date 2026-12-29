@@ -5,10 +5,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::codec::ProtoError;
 use crate::fow::{apply_fow_patch, decode_fow_rle};
 use crate::messages::{
-    ArtilleryFlareFxEvent, BuildingQueueState, CreditPopupFxEvent, DeltaSnapshot,
-    FireBallisticEvent, FullBaselineSnapshot, ImpactEvent, NoiseFxEvent, PlayerEconomyState,
-    QuantizedBuilding, QuantizedScrap, QuantizedSmokeCloud, QuantizedUnit, ShotFxEvent,
-    TacticalAlertFxEvent, TileRun,
+    ArtilleryFlareFxEvent, BazookaLaserFxEvent, BuildingQueueState, CreditPopupFxEvent,
+    DeltaSnapshot, FireBallisticEvent, FullBaselineSnapshot, ImpactEvent, NoiseFxEvent,
+    PlayerEconomyState, QuantizedBuilding, QuantizedScrap, QuantizedSmokeCloud, QuantizedUnit,
+    ShotFxEvent, TacticalAlertFxEvent, TileRun,
 };
 
 /// Client-side replicated state reconstructed from `FullBaselineSnapshot` + `DeltaSnapshot`s.
@@ -36,6 +36,7 @@ pub struct ClientViewState {
     pub smoke_cooldown_sec: Option<f32>,
     pub smoke_clouds: Vec<QuantizedSmokeCloud>,
     pub last_noises: Vec<NoiseFxEvent>,
+    pub last_bazooka_lasers: Vec<BazookaLaserFxEvent>,
 }
 
 impl ClientViewState {
@@ -172,6 +173,7 @@ impl ClientViewState {
             self.smoke_clouds = clouds.clone();
         }
         self.last_noises = delta.noises.clone();
+        self.last_bazooka_lasers = delta.bazooka_lasers.clone();
         self.tick = delta.tick;
         Ok(())
     }

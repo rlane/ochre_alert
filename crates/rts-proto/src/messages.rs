@@ -1082,6 +1082,46 @@ impl NoiseFxEvent {
     }
 }
 
+/// Active HL2-style bazooka laser-pointer aiming beam replicated in `DeltaSnapshot` trailing section.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BazookaLaserFxEvent {
+    pub team: u8,
+    /// Quantized lock progress (`0..=255` representing `0.0..=1.0`).
+    pub progress: u8,
+    pub origin_x: u16,
+    pub origin_y: i16,
+    pub origin_z: u16,
+    pub end_x: u16,
+    pub end_y: i16,
+    pub end_z: u16,
+}
+
+impl BazookaLaserFxEvent {
+    pub fn encode(&self, w: &mut WireWriter) {
+        w.write_u8(self.team);
+        w.write_u8(self.progress);
+        w.write_u16(self.origin_x);
+        w.write_i16(self.origin_y);
+        w.write_u16(self.origin_z);
+        w.write_u16(self.end_x);
+        w.write_i16(self.end_y);
+        w.write_u16(self.end_z);
+    }
+
+    pub fn decode(r: &mut WireReader<'_>) -> Result<Self, ProtoError> {
+        Ok(Self {
+            team: r.read_u8()?,
+            progress: r.read_u8()?,
+            origin_x: r.read_u16()?,
+            origin_y: r.read_i16()?,
+            origin_z: r.read_u16()?,
+            end_x: r.read_u16()?,
+            end_y: r.read_i16()?,
+            end_z: r.read_u16()?,
+        })
+    }
+}
+
 /// Active battlefield smoke cloud replicated in `DeltaSnapshot` trailing section (8 bytes on wire).
 /// Matches `web/src/net/netClient.ts` byte-for-byte.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -1330,6 +1370,9 @@ pub struct DeltaSnapshot {
     /// Optional trailing gunfire. Needs `smoke_clouds`, or clients would forget those.
     #[serde(default)]
     pub noises: Vec<NoiseFxEvent>,
+    /// Optional trailing active bazooka laser-pointer aiming beams (`FX_KIND_BAZOOKA_LASER = 10`).
+    #[serde(default)]
+    pub bazooka_lasers: Vec<BazookaLaserFxEvent>,
 }
 
 impl DeltaSnapshot {
@@ -1418,7 +1461,9 @@ impl DeltaSnapshot {
 
         // Backwards-compatible optional trailing FX, cooldowns & active smoke clouds:
         // omitted when all trailing sections are empty (0 bytes overhead on routine ticks).
-        let has_smoke_clouds = self.smoke_clouds.is_some() || !self.noises.is_empty();
+        let has_smoke_clouds = self.smoke_clouds.is_some()
+            || !self.noises.is_empty()
+            || !self.bazooka_lasers.is_empty();
         let has_smoke_cooldown = self.smoke_cooldown_sec.is_some() || has_smoke_clouds;
         let has_cooldown = self.artillery_cooldown_sec.is_some() || has_smoke_cooldown;
         let has_flares = !self.artillery_flares.is_empty() || has_cooldown;
@@ -1459,10 +1504,17 @@ impl DeltaSnapshot {
                 c.encode(w);
             }
         }
-        if !self.noises.is_empty() {
+        if !self.noises.is_empty() || !self.bazooka_lasers.is_empty() {
             let n_len = self.noises.len().min(u16::MAX as usize);
             w.write_u16(n_len as u16);
             for e in &self.noises[..n_len] {
+                e.encode(w);
+            }
+        }
+        if !self.bazooka_lasers.is_empty() {
+            let l_len = self.bazooka_lasers.len().min(u16::MAX as usize);
+            w.write_u16(l_len as u16);
+            for e in &self.bazooka_lasers[..l_len] {
                 e.encode(w);
             }
         }
@@ -1613,6 +1665,15 @@ impl DeltaSnapshot {
             }
         }
 
+        let mut bazooka_lasers = Vec::new();
+        if r.remaining() > 0 {
+            let l_len = r.read_u16()? as usize;
+            bazooka_lasers.reserve(l_len);
+            for _ in 0..l_len {
+                bazooka_lasers.push(BazookaLaserFxEvent::decode(r)?);
+            }
+        }
+
         Ok(Self {
             tick,
             base_tick,
@@ -1639,6 +1700,7 @@ impl DeltaSnapshot {
             smoke_cooldown_sec,
             smoke_clouds,
             noises,
+            bazooka_lasers,
         })
     }
 }

@@ -1,44 +1,50 @@
 ## Module Map
-- `mod.rs` — Bot entrypoint, plan selection (`plans`, `follow_plan`), gunfire `hear()` accumulator & tick scheduler (`Competitor`, `EvolvableBot`, `CompetitorBot::think_observation`).
-- `plans.rs` — Three distinct game plans (`Playbook::{Ledger, Foreclose, Skybaron}`, `PLANS`, `Playbook::from_index`, `Playbook::thought_tag`).
-- `genes.rs` — 10 evolved parameters for `Ledger` & shared micro (`wave_min_tanks`, `wave_power_lead`, `retreat_power_ratio`, `wave_keep_frac`, `regroup_ticks`, `midfield_hold_frac`, `combat_dock_hp`, `infantry_screen_cap`, `wounded_kite_hp`, `field_engineer_cap`).
-- `genome.json` — Shipped evolved genome values (written only by `rts-arena evolve`).
-- `orders.rs` — Command builders (including `LoadTransport`, `UnloadTransport`, area-reclaim `CollectScrap`) & 80-APM budgeter (`PrioritizedCmd`, `CommitAction`, `admit_and_commit_prioritized`).
-- `memory.rs` — FoW state, plan state, `>40t`-from-enemy-base anti-false-positive rush detector, splash-impact `enemy_artillery_zone` dodge, persistent `960`-tick air peak memory, and 2nd-Factory latch (`TacticalMemory::refresh`).
-- `wave.rs` — 2v2 air-discounted unseen Tank estimator (`<=18`, keeping 1v1 `<=15`), `58t` 2v2 regroup radius (preventing false `Repair`-ping retreat cascades when winning), post-siege counter-push (keeping 1 home-guard Tank if Infantry `<4`), and decisive `closeout_push` launcher (`refresh_wave_controller`).
-- `placement.rs` — Tech order (`Skybaron` early-Helipad-after-Factory vs 2-Factory-first), threat-away polar-ring site resolver, and crowded-team `crate::geo::find_build_site` fallback (`TechFocus`, `desired_next_building`, `find_build_site_with_fallback`).
-- `planner.rs` — Plan-aware macro production, shared 10-Infantry 2:00 anti-rush core across all 3 plans, `Skybaron` early Helipad + Gunship wing priority, `1420 cr` 2nd-Factory finish hold, and early `$850` anti-trench Artillery reserve (`plan_production`).
-- `recon.rs` — High-ground `cannon_range_at`, `36t` anti-Bazooka home Tank standoff, `12.5t` pre-Tank Rifle engagement distance, and lowest-HP-ratio Factory-first production closeout targeting (`pick_ground_combat_target`, `pick_exploration_target`).
-- `engineers.rs` — `36.5t` anti-Helicopter Engineer survival/scrap avoidance, emergency builder fallback when rushers camp home, airlift boarding lock, and Field Tank Medic (`micro_engineers`, `handle_survival_and_base_builds`).
-- `infantry.rs` — `HoldFire` stealth spotters (releasing `HoldFire` for safe `30.6t` AA shots), dedicated 2-Bazooka rear-arc Tank umbrella when `>=2` enemy Helicopters are visible, home AA brace, and mobile anti-rush Rifle focus-fire on `is_fortifying()` enemies (`micro_infantry`).
-- `tanks.rs` — `<=12t` front-armor reverse on `regroup` & `staging_pullback`, base-defense Bazooka kiting (`35.2t`), `is_fortifying()` sniping, constant-fire single-building closeout siege, and `>=49t` Factory docking (`micro_tanks`).
-- `march.rs` — Multi-bridge flanking, unthrottled `Foreclose` wolfpack pace, `8+`-Tank 1v1 flank wing, and `16.5t` 2v2 wing concaves (`march_attack_tanks`, `march_staging_tanks`).
-- `air.rs` — Shared Helipad dock/reload, `count_enemy_aa_at` (including `is_fortifying()` & mobile pairs), `count_enemy_helis_at`, and `34.6t` air-threat hover scorer (`micro_helicopters`, `pick_safe_heli_hover`).
-- `foreclose.rs` — `Playbook::Foreclose`: 8–20 Infantry flank bailiff/anti-rush stream, immediate first-Tanks outer-rim (`1.04 rad`) Derrick/Engineer wolfpack, safer `0.40` own-side flank staging outpost, flank flipping, and trailing raider Engineer (`should_launch_wolfpack`, `pick_foreclose_target`).
-- `skybaron.rs` — `Playbook::Skybaron`: fast Factory (`~3:34`) + 5-Tank ground anchor into midgame Helipad (`~5:30`) before 2nd Factory, Gunship packs for AA/fleet-avoidant Engineer, Derrick & Helipad raids, `LoadTransport`/`UnloadTransport` drops, post-siege/post-clash liquidation, and 2-Factory + 2-Helipad closeout (`desired_building`, `micro_skybaron_helis`).
-- `support.rs` — Early `5+`-fortified-Infantry anti-trench `ArtilleryCall` (unblocked during 2nd-Factory save), `Foreclose` `2+`-Tank `SmokeCall`, and real-loss-gated 2v2 `MapPing` (`micro_support_abilities`, `try_call_artillery`, `try_call_smoke`).
-- `thoughts.rs` — Oil-baron plan announcements (`plan_ledger`, `plan_foreclose`, `plan_skybaron`) & key-moment narration (`bailiff_march`, `flank_pivot`, `airlift_drop`, `gunship_wing`, `closeout_push`).
+- `mod.rs` — top-level `Competitor`, `CompetitorBot` & `EvolvableBot` (epoch 2) loop; `think_observation`, `follow_plan`, `hear`
+- `plans.rs` — 3 distinct `Playbook` doctrines (`ironclad`, `stormfront`, `skyfall`); `PLANS`, `Playbook::from_index`
+- `genes.rs` — 12 tunable `Params` constants for evolution; `GENES`, `Params::decode`
+- `interface.rs` — General/Lieutenant contracts, `Directive`, `Objective`, `Posture`, `OrderIntent`, `SupportRequest`
+- `arbiter.rs` — zero-rejection 80-APM `OrderArbiter` with pre-validation, deduplication & burst reserves; `OrderArbiter::adjudicate`
+- `roster.rs` — exclusive `UnitId -> LieutenantId` ownership & lifecycle registry; `LieutenantRoster::assign`, `prune_dead`
+- `thoughts.rs` — oil-baron accountant persona narration (`plan_<name>` tags & strategic shifts); `Mind::update`
+- `tests.rs` — unit tests for roster exclusivity, reserve ledger adjudication, 0-rejection arbiter & plan announcements
+- `intel/mod.rs` — FoW-safe `BattlefieldIntel` blackboard aggregating map, enemy memory & threats; `update`, `primary_enemy_target`
+- `intel/map_analysis.rs` — spawn/lane axes, bridge lookup & biome cover detection; `MapAnalysis::init`, `axis_point`, `progress_of`
+- `intel/enemy_tracker.rs` — sticky shroud building memory, decaying unit sightings & gunfire noise; `EnemyTracker::update`, `nearest_enemy_base`
+- `intel/threat_grid.rs` — spatial AA, armor, crush & friendly-safe artillery evaluation; `air_danger_at`, `tank_danger_at`, `best_artillery_target`
+- `generals/mod.rs` — plan-to-General factory dispatch; `create_general`
+- `generals/credit_ledger.rs` — base build placement, `I,E,E` opening queue, crisis recall & support ledger; `push_mandate`, `adjudicate_with_ledger`
+- `generals/ironclad.rs` — `"ironclad"` General: forward infantry vanguard into fast Factories, spotters & flank tanks; `IroncladGeneral::update_strategy`
+- `generals/stormfront.rs` — `"stormfront"` General: dual-Barracks trench/garrison siege with Smoke into Factory transition; `StormfrontGeneral::update_strategy`
+- `generals/skyfall.rs` — `"skyfall"` General: fast dual-Helipad gunship wings, airlift drops & Factory follow-up; `SkyfallGeneral::update_strategy`
+- `lieutenants/mod.rs` — shared squad geometry, target scoring & compact `OrderIntent` builders; `pick_focus_target`, `lt_form`, `lt_attack`
+- `lieutenants/pioneer.rs` — construction assist, pre-staging, safe Derrick capture, salvage & field repair; `PioneerLieutenant::step`
+- `lieutenants/recon_ambush.rs` — early lateral FoW scouts transitioning into `HoldFire` stealth spotters; `ReconAmbushLieutenant::step`
+- `lieutenants/qrf_defense.rs` — home/ally base defense with garrisons, anti-armor chokes & siege artillery; `QrfDefenseLieutenant::step`
+- `lieutenants/trench_siege.rs` — assault infantry garrisons, mode-aware Rifle/Bazooka focus, Smoke/Artillery & base cleanup; `TrenchSiegeLieutenant::step`
+- `lieutenants/armored_line.rs` — single-rank Tank concave, tracked-heading reverse-kiting & Factory dock repair; `ArmoredLineLieutenant::step`
+- `lieutenants/flank_raider.rs` — wide flanking Tank detachment raiding rear armor, Engineers & Derricks; `FlankRaiderLieutenant::step`
+- `lieutenants/gunship_wing.rs` — AA-aware gunship pack strikes, rear-arc building hits, Derrick sweeps & RTB reloads; `GunshipWingLieutenant::step`
+- `lieutenants/airlift_drop.rs` — perimeter Helicopter transport drop behind enemy lines / far Derricks; `AirliftDropLieutenant::step`
 
-## Round 31 Game Plans (`ARENA_ROUND=31`, 3 of 3 Distinct Plans)
-1. **`ledger` (Shared 10-Infantry 2:00 Core, Fast Factory, Midfield Spotters & 2-Factory Wave):**
-   - *What the enemy sees:* Barracks (`0:25`), **10 living Infantry together at home at 2:00** (`20` per team in 2v2, `spr=5`, spending early idle cash without delaying Factory past `~3:22`), hidden `HoldFire` midfield spotters, and a 2-Factory combined-arms wave.
-   - *Final attack trigger:* `post-siege counter-push` (`3+` Tanks right after breaking an early rush with `est_team_tanks <= tm_n`), `broken_wave_counter` (`3*tm_n+` confirmed Tank kills with `+3*tm_n` lead), or `liquidating production` (`13+` 1v1 / `16+` 2v2 Tanks at `2:1+4` vis & `+3/+4` est, or `16:00+`/`20:00+` clock breaker), locking onto lowest-HP-ratio Factories.
-   - *What beats it:* `+20%` `hof:boss` multi-angle flanks or boxed-in 2nd-Factory terrain.
-   - *Threat scores:* R30 new-rule baseline `37%` overall (`23%` TO), `16% (12% TO)` vs `opus_med#siege`, `0% (6% TO)` vs `neon_high#rush` (seed 101 flipped from `0-23` Tank loss to `27-0` Tank win at `t=960s` with the 10-Infantry 2:00 core), `16% (38% TO)` vs `exp:gunship`; R30 old-rule `48.8 ± 3.2%`.
-2. **`foreclose` (Shared 10-Infantry 2:00 Core, Post-2:04 Flank Bailiffs & First-Tanks Wolfpack):**
-   - *What the enemy sees:* Barracks (`0:25`), **10 living Infantry held together at home at 2:00** (`20` per team in 2v2; holds if rushed, otherwise deploys 9–10 flank bailiffs + trailing Engineer down the `1.04 rad` outer flank at `2:04`), Factory (`~3:23`) whose first 1–2 Tanks hunt outer Derricks/Engineers with `SmokeCall` from a `0.40` flank outpost, scaling into 2 Factories.
-   - *Final attack trigger:* `foreclosure counter-push` (`3+` Tanks after blunting a rush), `foreclosure liquidation` (`8*tm_n+` Tanks at `2:1+3*tm_n` vis & `+2*tm_n` est, or `16:00+` at `10*tm_n+`), or `go_for_throat` (`6*tm_n+` Tanks at `+2*tm_n` lead), collapsing onto enemy Factories.
-   - *What beats it:* Split 2-wing Tank + Gunship traps catching the outer-flank wolfpack.
-   - *Threat scores:* R30 new-rule baseline `39%` overall (`16%` TO), `7% (12% TO)` vs `opus_med#siege`, `3% (16% TO)` vs `neon_high#rush` (pre-2:00 bailiff wipeout at `t=106s` eliminated), `33% (25% TO)` vs `exp:gunship`; R30 old-rule `46.7 ± 3.2%`.
-3. **`skybaron` (Shared 10-Infantry 2:00 Core, Fast 5-Tank Factory into Midgame Helipads, Gunships & Air-Cavalry Drops):**
-   - *What the enemy sees:* Barracks (`0:25`), **10 living Infantry together at home at 2:00** (`20` per team in 2v2, `spr=5`), **fast Factory (`~3:34`)** pumping 5 non-stop Tanks so armor holds `siege`/`rush`, **Helipad (`~5:30`, >2 min before `ledger`/`foreclose`)** minting 2 Gunships + `LoadTransport`/`UnloadTransport` Derrick drops, then 2nd Factory (`~6:25`) + 2nd Helipad and inside-formation (`-2.0t`) + 3-unit rear-arc Bazooka AA escort.
-   - *Final attack trigger:* `post-siege counter-strike` (`3*tm_n+` Tanks once rush clears), `post-clash liquidation` (`3*tm_n+` Tank kills with `+3*tm_n` heavy lead), or `overwhelming armor closeout` (`12+` 1v1 / `15+` 2v2 Tanks at `+3*tm_n` lead, or `16:00+` clock breaker), keeping constant fire on wounded (`<72%` HP) production buildings and eliminating the false-positive edge-spotted 5-Tank suicide loop and `late_timeout_hold`.
-   - *What beats it:* Massed Bazooka rings paired with early 2-Factory Tank advantage.
-   - *Threat scores:* R30 new-rule baseline `24%` overall (`35%` TO), `1% (22% TO)` vs `opus_med#siege`, `10% (38% TO)` vs `neon_high#rush`, `10% (44% TO)` vs `exp:gunship`; R30 old-rule `41.7 ± 2.7%`.
+## Historical Baseline (Before Round 32 — Measured Under Old Infantry Rules)
+- Pre-rewrite old bot in R31 official tournament (old infantry rules, 2200 cr Factory): 39.9% tournament score (#3 league at 25.8 due to `ledger`/`skybaron` lookalike penalty).
+- Post-R31 clean-sheet v2 rewrite screen (measured under old infantry rules): 3 of 3 distinct plans; `stormfront` 77.1%, `ironclad` 34.5%, `skyfall` 34.0% (30 timeouts, 58.2% ahead).
 
-## Round 31 Outcomes, Reverts & Next Round Hypotheses
-- **Kept:** Shared pre-2:00 Infantry core (`10` `ledger`/`foreclose`, `9` `skybaron`; `18–20` per team in 2v2) with single-scout recall at `1:42` so all soldiers stand together at `2:00`, `foreclose` bailiff hold until `2:04` (`tick >= 2480`), 1v1 air-discounted unseen-Tank cap (`<=8..13`), inside-formation (`-2.0t`) + 3-unit rear-arc Bazooka escort vs mass Gunships (`8..12` AA extra), `seeing_enemy_prod` false-closeout fix (`est_team_tanks <= 2*tm_n`), wounded-building (`<72%` HP) constant-fire focus, `broken_wave_counter` + `16:00+`/`20:00+` stalemate breakers, and removal of `late_timeout_hold`.
-- **Tested & Reverted:** Pre-contact `Fortify` + `ally_fighting_nearby` auto-unfortify (`2.0s` pack-up stun lost Rifle trades vs `opus_med#siege` at `t=329s`), aggressive `4`-Tank/`1020 cr` 2nd-Factory Tank-queue freeze (starved front-line Tanks mid-skirmish), and removing `in_eb` retreat caution + `9`-Tank closeout (charged `sonnet_high#line`'s 14-Tank + 24-Bazooka gunline prematurely).
-- **Next Round Hypotheses:**
-  1. **2v2 Synchronized Pincer Timing:** Coordinate `MapPingKind::Attack` arrival timestamps so both teammates enter `48t` cannon range within `2s` during `16:00+` stalemate breakers.
-  2. **Edge-Corridor Multi-Gunship Helipad Snipe:** Route `3+` Gunships along map borders to snipe rear Helipads while enemy AA escorts forward armor.
+## Round 32 (New Rifle/Bazooka Laser-Lock Rules & 2000 cr Factory)
+- **Baseline `plans` (`--suite screen --mode both --opponents bot:opus_med,bot:neon_high`, 64g/plan, R32 live rules):**
+  - **3 of 3 distinct plans** (`ironclad` vs `skyfall`: buildings `7.1`, army `2.3`; `stormfront` vs `skyfall`: buildings `5.0`, army `2.3`, where `1.8`).
+  - `ironclad`: **39.2 ± 7.7%** (4 timeouts, ahead 42.2%; 47.1% vs `opus_med`, 31.2% vs `neon_high`).
+  - `stormfront`: **65.0 ± 7.1%** (8 timeouts, ahead 71.7%; 51.8% vs `opus_med`, 78.1% vs `neon_high`).
+  - `skyfall`: **38.7 ± 6.6%** (21 timeouts, ahead 54.6%; 36.3% vs `opus_med`, 41.2% vs `neon_high`).
+- **What we tested & reverted:**
+  - An aggressive macro rework of `skyfall` (putting `Factory #1` before `Helipad #2`, lowering early infantry floor from 11–13 to 9–11, loosening `gunship_wing` AA dive limits by `+1.65`, and pulling `mobile` siege troops out of `FormationMove` for rifle skirmishes) regressed `skyfall` in paired `ab` (`38.7% -> 15.9%`, `z = -3.06`, 64g) because early infantry cuts exposed base/derricks to `opus_med#siege` and gunships dove dense Bazooka nests. Reverted immediately.
+- **Kept Round 32 fixes:**
+  - `ironclad.rs`: updated `saving_for_fac` threshold from `2200.0` to the new `2000.0` Factory cost.
+  - `trench_siege.rs`: prevented dug-in/garrisoned troops with `focus_bldgs = true` from issuing `AttackEntity` on enemy buildings (which forces 100% Bazookas that cannot shoot Infantry under R32 rules) while enemy Infantry/Engineers are inside `17.5t` Rifle range and no enemy Armor/Air is within `33t`; also allowed fortified troops with zero nearby enemies (`near_er == 0 && !near_tank`) and no enemy production building within `30t` (`!vis_bldg_close`) to unfortify and advance even when distant enemies are visible elsewhere on the map.
+  - `gunship_wing.rs`: added a safe (`air_danger_at < aa_limit`) enemy Oil Derrick raid fallback when all visible production buildings within `95t` exceed `b_lim`, preventing gunship wings from idling motionless outside AA-heavy bases.
+- **Final-check (`1v1 + 2v2`, `screen`, vs `hof_r31_opus` & `opus_med`):** **PASSED** — 3 of 3 distinct plans (`ironclad` 50.2%, `stormfront` 57.3%, `skyfall` 36.0%); paired overall `54.0% -> 54.3%` (`+0.2% ± 4.5%`, 1v1 `62.5%`, 2v2 `46.1%`).
+
+## Round 33 Hypotheses
+1. **`skyfall` late-game `Factory #2` overflow (after keeping `Helipad #1 -> Helipad #2 -> Factory #1` intact):** Adding `Factory #2` only at `n_fac == 1 && n_pad >= 2 && credits >= 2000` plus blocking `$850` `midgame_override` Artillery during `factory_pincer` (`trace` showed an `$850` call at `t=366s` delaying Factory #1 to `t=537s`) should preserve early siege defense while cutting 2v2 timeouts.
+2. **`ironclad` multi-tank wave regroup vs `neon_high#ambush`:** `trace` showed `wave_active` latching at `n_tank >= 2` and trickling single Tanks into 5–11 enemy Tanks; test resetting `wave_active` only when outnumbered by `>= 3` visible enemy Tanks while keeping early Derrick timing unchanged.
+3. **Opening lateral Derrick discovery (`t=83s` vs `t=128s`):** Top opponents capture Derricks #2/#3 ~40s earlier; test dedicating 2 opening `ScoutFog` infantry with `36t` minimum sector radius without delaying Engineers.

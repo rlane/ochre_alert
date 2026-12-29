@@ -129,7 +129,7 @@ fn assist_and_build_structures(
     if let Some(bkind) = desired_building(obs, mem) {
         let cost = match bkind {
             BuildingKind::Barracks => 1200.0,
-            BuildingKind::Factory => 2200.0,
+            BuildingKind::Factory => 2000.0,
             BuildingKind::Helipad => 1400.0,
             _ => 9999.0,
         };
@@ -173,10 +173,10 @@ fn assist_and_build_structures(
                 }
             }
         } else if mem.pending_build_eng.is_none()
-            && ((bkind == BuildingKind::Factory && obs.economy.credits >= 1720.0)
+            && ((bkind == BuildingKind::Factory && obs.economy.credits >= 1550.0)
                 || (mem.playbook == super::plans::Playbook::Air && bkind == BuildingKind::Helipad && obs.economy.credits >= 1140.0))
         {
-            let want_pre = if (bkind == BuildingKind::Factory && obs.economy.credits >= 1920.0)
+            let want_pre = if (bkind == BuildingKind::Factory && obs.economy.credits >= 1750.0)
                 || (bkind == BuildingKind::Helipad && obs.economy.credits >= 1260.0)
             {
                 2

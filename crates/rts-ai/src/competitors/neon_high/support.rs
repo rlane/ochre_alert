@@ -36,13 +36,10 @@ pub fn micro_support(
     let has_factory = obs.my_buildings.iter().any(|b| b.kind == BuildingKind::Factory && b.is_complete());
     let my_tanks_n = obs.my_units.iter().filter(|u| u.kind == UnitKind::Tank).count();
     let rush_def = mem.rush_defense_active(obs);
-    let my_inf_n = obs.my_units.iter().filter(|u| u.kind == UnitKind::Infantry).count();
-    // Pre-Factory counter-trench Artillery ONLY in `air` once 8+ Infantry hold home (never steal `ambush`/`rush` Factory cash!).
+    // Never steal pre-Factory cash for Artillery (only fire pre-Factory if floating >= 2850 cr).
     let trench_arty_ok = obs.economy.artillery_cooldown_sec <= 0.05
         && obs.economy.credits >= 900.0
-        && (has_factory
-            || (mem.playbook == super::plans::Playbook::Air && rush_def && my_inf_n >= 8)
-            || (mem.is_team_mode && obs.economy.credits >= 2800.0));
+        && (has_factory || obs.economy.credits >= 2850.0);
     if trench_arty_ok {
         if let Some((x, z)) = find_trench_artillery_target(obs, mem, rush_def) {
             mem.saving_for_arty_until = 0;

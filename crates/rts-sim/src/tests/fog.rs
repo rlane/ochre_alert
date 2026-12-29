@@ -256,8 +256,9 @@ defaults(),
     let close_enemy =
         wd.spawn_match_unit(UnitKind::Infantry, 1, 1, 123.0, 120.0, std::f32::consts::PI); // 3.0 tiles away
     let cei_init = wd.units.index_of(close_enemy).unwrap();
-    // Fortify close_enemy so its AT Bazooka can immediately engage the Tank inside smoke (no 3s unfortified wait)
-    wd.units.flags[cei_init] |= UNIT_FLAG_FORTIFIED;
+    // Fortify close_enemy in Bazooka mode so its AT Bazooka can engage the Tank inside smoke
+    wd.units.flags[cei_init] |= UNIT_FLAG_FORTIFIED | UNIT_FLAG_BAZOOKA_MODE;
+    wd.units.bazooka_state[cei_init] = crate::soa::BAZOOKA_STATE_BAZOOKA;
     wd.refresh_spatial_and_fow();
     let sti = wd.units.index_of(smoker_tank).unwrap();
     let cei = wd.units.index_of(close_enemy).unwrap();

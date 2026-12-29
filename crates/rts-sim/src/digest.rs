@@ -98,7 +98,7 @@ impl World {
                 &fx.artillery_flares,
                 &fx.building_kills,
             ),
-            &self.fx_map_pings,
+            (&fx.bazooka_lasers, &self.fx_map_pings),
         ))
     }
 }

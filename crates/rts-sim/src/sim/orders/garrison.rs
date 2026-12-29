@@ -107,6 +107,7 @@ impl World {
             !(UNIT_FLAG_FORTIFIED | UNIT_FLAG_FORTIFYING | UNIT_FLAG_LIGHT_COVER);
         self.units.fortify_target[i] = 0;
         self.units.fortify_timer[i] = 0.0;
+        self.reset_bazooka_to_rifle(i);
         self.counters.garrisons_entered += 1;
     }
 
@@ -140,6 +141,7 @@ impl World {
         self.units.target_z[i] = ez;
         self.units.garrison_building_id[i] = 0;
         self.units.flags[i] &= !(UNIT_FLAG_GARRISONED | UNIT_COVER_FLAGS);
+        self.reset_bazooka_to_rifle(i);
     }
 
     /// Orders all of the player's units out of building `bi`.

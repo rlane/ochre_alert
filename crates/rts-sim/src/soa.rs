@@ -137,6 +137,11 @@ macro_rules! soa_store {
     };
 }
 
+/// Infantry weapon mode constants for `UnitStore::bazooka_state`.
+pub const BAZOOKA_STATE_RIFLE: u8 = 0;
+pub const BAZOOKA_STATE_BAZOOKA: u8 = 1;
+pub const BAZOOKA_STATE_PACKING: u8 = 2;
+
 soa_store! {
     /// Contiguous SoA storage for all mobile units (Engineer, Infantry, Tank, Helicopter).
     pub struct UnitStore by_id: id_to_index {
@@ -174,10 +179,24 @@ soa_store! {
         /// Seconds since this unit last had a target.
         #[serde(default)]
         pub no_target_sec: f32 = 60.0, missing = 60.0;
-        /// How much longer than `infantry.bazooka_wait`, or than digging in, this unit takes to get
-        /// its bazooka ready.
+        /// Infantry weapon state: `BAZOOKA_STATE_{RIFLE,BAZOOKA,PACKING}`.
         #[serde(default)]
-        pub bazooka_delay_sec: f32 = 0.0, missing = 0.0;
+        pub bazooka_state: u8 = 0, missing = 0;
+        /// Seconds remaining before stationary Infantry deploys its bazooka (`< 0` if inactive).
+        #[serde(default)]
+        pub bazooka_react_sec: f32 = -1.0, missing = -1.0;
+        /// Seconds accumulated during the current laser-pointer bazooka aiming lock.
+        #[serde(default)]
+        pub bazooka_aim_sec: f32 = 0.0, missing = 0.0;
+        /// Entity ID currently painted by this unit's bazooka laser (`0` if none).
+        #[serde(default)]
+        pub bazooka_aim_target_id: u32 = 0, missing = 0;
+        /// Seconds remaining while packing the bazooka back to rifle state.
+        #[serde(default)]
+        pub bazooka_pack_sec: f32 = 0.0, missing = 0.0;
+        /// Seconds remaining before idle stationary bazooka Infantry auto-stows to rifle (`< 0` if inactive).
+        #[serde(default)]
+        pub bazooka_stow_sec: f32 = -1.0, missing = -1.0;
         /// Suppression meter (`0.0..=1.0`) built up by nearby enemy shots & ordnance.
         #[serde(default)]
         pub suppression: f32 = 0.0, missing = 0.0;
@@ -194,7 +213,6 @@ soa_store! {
         #[serde(default)]
         pub time_since_damaged: f32 = 10.0, missing = 10.0;
         /// Consecutive seconds this unit has been stationary (`speed <= 0.25`, not fortifying).
-        /// Unfortified ground Infantry can fire Bazookas `bazooka_delay_sec` after 3 of them.
         #[serde(default)]
         pub stationary_sec: f32 = 0.0, missing = 0.0;
         /// `1` after a unit has arrived at a `FormationSlot` destination (cleared on non-formation orders).

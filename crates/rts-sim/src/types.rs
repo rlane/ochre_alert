@@ -138,6 +138,9 @@ pub const UNIT_FLAG_SUPPRESSED: u32 = 0x0001_0000;
 /// Set with `UNIT_FLAG_STEALTH` when the cover is Crops rather than Forest. Simulation only: the
 /// 16-bit wire flags are full, and clients need no more than the stealth bit.
 pub const UNIT_FLAG_LIGHT_COVER: u32 = 0x0002_0000;
+/// Set while Infantry is in Bazooka mode (shouldered launcher) or packing back to Rifle.
+/// Carried on wire bit `0x0200` (`UNIT_FLAG_LOW_AMMO`, which is Helicopter-only) for Infantry.
+pub const UNIT_FLAG_BAZOOKA_MODE: u32 = 0x0004_0000;
 /// Every flag that terrain cover sets.
 pub const UNIT_COVER_FLAGS: u32 = UNIT_FLAG_STEALTH | UNIT_FLAG_LIGHT_COVER;
 
@@ -1117,6 +1120,15 @@ pub struct ShotFxEvent {
     pub team: u8,
 }
 
+/// Active HL2-style bazooka laser-pointer aiming beam emitted each tick while Infantry locks onto a target.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct BazookaLaserFxEvent {
+    pub origin: [f32; 3],
+    pub end: [f32; 3],
+    pub team: u8,
+    pub progress: f32,
+}
+
 /// One-shot multi-tick ballistic ordnance spawn FX (Tank shells, Bazookas, Helicopter rockets).
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct FireBallisticEvent {
@@ -1221,6 +1233,7 @@ impl Noise {
 #[derive(Debug, Clone, Default)]
 pub struct WorldFxQueue {
     pub shots: Vec<ShotFxEvent>,
+    pub bazooka_lasers: Vec<BazookaLaserFxEvent>,
     pub ballistics: Vec<FireBallisticEvent>,
     /// Shells and rockets that came into sight of some teams after their launch: where they are now,
     /// and those teams (bit `t` = team `t`).
@@ -1239,6 +1252,7 @@ pub struct WorldFxQueue {
 impl WorldFxQueue {
     pub fn clear(&mut self) {
         self.shots.clear();
+        self.bazooka_lasers.clear();
         self.ballistics.clear();
         self.sighted_ballistics.clear();
         self.impacts.clear();

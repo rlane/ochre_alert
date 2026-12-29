@@ -9,8 +9,8 @@ use rts_sim::view::{BuildingSight, BuildingView};
 use rts_sim::UnitKind;
 
 use crate::messages::{
-    ArtilleryFlareFxEvent, FireBallisticEvent, ImpactEvent, QuantizedBuilding, QuantizedScrap,
-    QuantizedSmokeCloud, QuantizedUnit, ShotFxEvent, NO_PLAYER, OMNISCIENT_TEAM,
+    ArtilleryFlareFxEvent, BazookaLaserFxEvent, FireBallisticEvent, ImpactEvent, QuantizedBuilding,
+    QuantizedScrap, QuantizedSmokeCloud, QuantizedUnit, ShotFxEvent, NO_PLAYER, OMNISCIENT_TEAM,
 };
 use crate::quant::{
     dequantize_ballistic_vel, dequantize_coord, dequantize_height, dequantize_ratio,
@@ -119,6 +119,12 @@ impl<'a> TeamSight<'a> {
     }
 
     pub fn sees_shot(&self, e: &ShotFxEvent) -> bool {
+        self.is_friend(e.team)
+            || self.sees_position(e.origin_x, e.origin_z)
+            || self.sees_position(e.end_x, e.end_z)
+    }
+
+    pub fn sees_bazooka_laser(&self, e: &BazookaLaserFxEvent) -> bool {
         self.is_friend(e.team)
             || self.sees_position(e.origin_x, e.origin_z)
             || self.sees_position(e.end_x, e.end_z)

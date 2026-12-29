@@ -1,7 +1,7 @@
-//! Frozen Hall-of-Fame anchor `hof:prev1` (`hof_r30_opus`): Round 30 #1 `opus_med` @ `bf751aa`.
+//! Frozen Hall-of-Fame anchor `hof:prev1` (`hof_r31_opus`): Round 31 #1 `opus_med` @ `ed66742`.
 //!
 //! Most recent winner: arena Elo is anchored on it at `1900.0`.
-//! This is the exact Round 30 tournament version (including its evolved genome, if any).
+//! This is the exact Round 31 tournament version (including its evolved genome, if any).
 //! It is frozen, so `rts-arena evolve` never tunes it. Do not edit.
 //! Gated behind the `hof_anchors` Cargo feature so routine worker builds stay fast.
 
@@ -124,11 +124,11 @@ impl EvolvableBot for Competitor {
 
 impl CompetitorBot for Competitor {
     fn id(&self) -> &'static str {
-        "hof_r30_opus"
+        "hof_r31_opus"
     }
 
     fn display_name(&self) -> &'static str {
-        "HoF Prev1 (R30 #1 opus_med)"
+        "HoF Prev1 (R31 #1 opus_med)"
     }
 
     fn player_id(&self) -> u8 {
@@ -173,7 +173,7 @@ impl CompetitorBot for Competitor {
         let mut cmds = Vec::new();
         let full_tech = self.difficulty != BotDifficulty::Easy;
         let mut credits = obs.economy.credits.max(0.0);
-        let shelled = rush::shell_trenches(obs, mem, &mut cmds);
+        let shelled = barrage::shell_trenches(obs, mem, &mut cmds);
         credits -= if shelled > 0.0 { shelled } else { barrage::call_barrage(obs, mem, &mut cmds) };
         planner::plan_production(obs, mem, credits, full_tech, &mut cmds);
         engineers::micro_engineers(obs, mem, credits, full_tech, &mut cmds);

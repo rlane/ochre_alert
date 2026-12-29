@@ -81,7 +81,7 @@ impl TacticalMemory {
     fn muster<'a>(&self, obs: &'a BotObservation<'_>) -> Forces<'a> {
         // Teams launch together: sightings cover both rivals, so weigh them against both armies.
         let ally_power = power_sum(obs.ally_units.iter().filter(|u| !u.is_garrisoned())) + self.siege.crew.len() as f32;
-        let mut f = Forces { ally_power, ..Forces::default() };
+        let mut f = Forces { ally_power: ally_power + self.escort_power(obs), ..Forces::default() };
         for u in obs.my_units.iter().filter(|u| !u.is_garrisoned() && !self.is_detached(u.id)) {
             let p = match u.kind {
                 UnitKind::Infantry => 1.0,
@@ -97,6 +97,18 @@ impl TacticalMemory {
             }
         }
         f
+    }
+
+    /// What goes along with a wave of a lone flyer without being part of it: its Helicopters, and the soldiers
+    /// in houses, who come out at the launch. `enemy_army_prior` counts them, so our side has to as well.
+    fn escort_power(&self, obs: &BotObservation<'_>) -> f32 {
+        if self.playbook != Playbook::Airstrike || has_team(obs) {
+            return 0.0;
+        }
+        let home = self.home(obs);
+        power_sum(obs.my_units.iter().filter(|u| {
+            u.kind.is_air() || (u.is_garrisoned() && !self.is_detached(u.id) && within(*u, home, 50.0))
+        }))
     }
 
     /// What we have seen of the enemy, plus a margin that grows with every rout.

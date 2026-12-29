@@ -97,7 +97,23 @@ export class BattleEffects {
       case FxEventKind.Noise:
         this.playNoise(x, z, subKind);
         break;
+      case FxEventKind.BazookaLaser:
+        this.playBazookaLaser(x, y, z, endX, endY, endZ, scale);
+        break;
     }
+  }
+
+  /** HL2-style crimson aiming laser from a bazooka-mode infantry unit to its target. */
+  public playBazookaLaser(
+    x: number,
+    y: number,
+    z: number,
+    endX: number,
+    endY: number,
+    endZ: number,
+    progress: number
+  ): void {
+    this.vfx.lasers.spawn(x, y, z, endX, endY, endZ, progress);
   }
 
   /** Gunfire from somewhere that the player's team can't see. */

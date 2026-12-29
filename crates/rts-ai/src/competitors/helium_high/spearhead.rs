@@ -28,7 +28,7 @@ use super::plans::{
 };
 
 const COST_BARRACKS: f32 = 1200.0;
-const COST_FACTORY: f32 = 2200.0;
+const COST_FACTORY: f32 = 2000.0;
 const COST_ENG: f32 = 100.0;
 const COST_INF: f32 = 80.0;
 const COST_TANK: f32 = 400.0;
@@ -71,7 +71,8 @@ fn update_mode(
     let wave_min = if is_2v2 { 11 } else { 10 };
     let held = tick.saturating_sub(mem.mode_since_tick);
 
-    let desired = if threat_home && my_inf < 16 {
+    let enemy_base_falling = obs.enemy_buildings.iter().any(|b| b.kind.is_production() && b.hp < b.max_hp * 0.45);
+    let desired = if threat_home && (my_inf < 16 || (base_hit && !enemy_base_falling)) {
         StrategicMode::Defend
     } else if tick < 70 * 20 && my_inf < wave_min {
         StrategicMode::Opening
@@ -286,7 +287,13 @@ fn micro_spearhead_infantry(
     }
     let (dx, dz) = if matches!(mem.mode, StrategicMode::Push | StrategicMode::AllIn) {
         if let Some((bid, bx, bz)) = pick_production_target(obs, mem, home, posture.air_alert) {
-            if bid != 0 && mobile.iter().any(|id| obs.my_units.iter().any(|u| u.id == *id && (u.x - bx).hypot(u.z - bz) <= 30.0)) {
+            let inf_defending = obs.enemy_units.iter().any(|e| {
+                e.kind == UnitKind::Infantry && (e.x - bx).hypot(e.z - bz) <= 22.0
+            });
+            if bid != 0
+                && !inf_defending
+                && mobile.iter().any(|id| obs.my_units.iter().any(|u| u.id == *id && (u.x - bx).hypot(u.z - bz) <= 30.0))
+            {
                 queue.push_sub(
                     CommandPriority::ArmyMovement,
                     102,

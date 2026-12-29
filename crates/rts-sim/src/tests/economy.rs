@@ -1031,7 +1031,7 @@ fn units_queued_during_construction_are_trained_once_it_is_finished() {
 
 #[test]
 fn losing_an_unfinished_building_refunds_its_queue() {
-    // Cancelled: also three quarters of the unbuilt half of the 2200 that it costs.
+    // Cancelled: also three quarters of the unbuilt half of the 2000 that it costs.
     let (mut w, id) = unfinished_factory();
     let cancel = |w: &mut World, slot: usize| {
         w.apply_player_command(PlayerCommand::CancelQueue {
@@ -1041,10 +1041,10 @@ fn losing_an_unfinished_building_refunds_its_queue() {
         });
     };
     cancel(&mut w, usize::MAX);
-    assert!((w.players[0].credits - (5000.0 + 825.0)).abs() < 0.01);
+    assert!((w.players[0].credits - (5000.0 + 750.0)).abs() < 0.01);
     w.step();
     assert!(w.buildings.index_of(id).is_none());
-    assert!((w.players[0].credits - (5000.0 + 825.0)).abs() < 0.01);
+    assert!((w.players[0].credits - (5000.0 + 750.0)).abs() < 0.01);
     assert_eq!(w.players[0].unit_count, 0);
 
     // Destroyed

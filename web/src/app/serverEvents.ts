@@ -99,6 +99,11 @@ function effectEvents(game: Game): NetClientCallbacks {
     onNoise: (noise) => {
       if (!document.hidden) effects.playNoise(noise.x, noise.z, noise.kind);
     },
+    onBazookaLaserFx: (fx) => {
+      if (!document.hidden) {
+        effects.playBazookaLaser(fx.x0, fx.y0, fx.z0, fx.x1, fx.y1, fx.z1, fx.progress);
+      }
+    },
     onCreditPopup: (popup) => {
       if (document.hidden || popup.amount <= 0) return;
       const isForTeam = popup.playerId === 255 && popup.teamId === sim.localTeamId;
