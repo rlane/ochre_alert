@@ -7,7 +7,7 @@ use crate::competitors::carbon_med::generals::credit_ledger::{
     adjudicate_with_ledger, ally_recent_attack_ping, brk_queue_len, count_live_units,
     count_my_buildings, credits_allow_queue, credits_allow_queue_after, ensure_qrf_transferred,
     home_defense_crisis, maybe_emit_team_ping, push_mandate, queue_at_best_building,
-    queue_opening_or_engineers, set_production_rallies,
+    queue_opening_or_engineers, set_production_rallies, should_pause_queues_for_artillery,
 };
 use crate::competitors::carbon_med::interface::{
     Directive, General, GeneralContext, LieutenantId, Objective, OrderPriority, Posture,
@@ -92,11 +92,13 @@ impl General for StormfrontGeneral {
             3
         };
 
+        let hold_arty = crisis.is_none() && n_inf >= 16
+            && should_pause_queues_for_artillery(obs, intel, *ctx.reserve_reason);
         if !queue_opening_or_engineers(obs, pid, n_brk, n_eng, n_inf, target_eng, brk_q, saving_res, ctx.macro_intents) && n_brk > 0 {
             let inf_cap = if n_fac == 0 { 56 } else { 42 };
             let saving_brk2 = n_brk == 1 && *ctx.reserve_reason == "barracks_2";
             let saving_fac = n_brk >= 2 && n_fac == 0 && *ctx.reserve_reason == "factory_transition";
-            let can_q = if saving_brk2 {
+            let can_q = (!hold_arty || obs.economy.credits >= 930.0) && if saving_brk2 {
                 credits_allow_queue_after(obs.economy.credits, 920.0, saving_res, UnitKind::Infantry, n_inf < 10)
             } else if saving_fac && sec >= ctx.params.stormfront_factory_sec.max(255.0) + 15.0 {
                 credits_allow_queue(obs.economy.credits, saving_res, UnitKind::Infantry, n_inf < 12)
@@ -113,7 +115,7 @@ impl General for StormfrontGeneral {
                 }
             }
         }
-        if n_fac > 0 && obs.remaining_supply() >= 3 {
+        if n_fac > 0 && obs.remaining_supply() >= 3 && (!hold_arty || obs.economy.credits >= 1250.0) {
             queue_at_best_building(obs, pid, BuildingKind::Factory, UnitKind::Tank, 2, OrderPriority::MacroStandard, ctx.macro_intents, "sf_q_tank");
         }
 

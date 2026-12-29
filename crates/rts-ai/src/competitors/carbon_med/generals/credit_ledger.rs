@@ -126,6 +126,19 @@ pub fn queue_opening_or_engineers(
     false
 }
 
+pub fn should_pause_queues_for_artillery(
+    obs: &BotObservation<'_>,
+    intel: &crate::competitors::carbon_med::intel::BattlefieldIntel,
+    reserve_reason: &str,
+) -> bool {
+    obs.tick >= 105 * 20
+        && !reserve_reason.ends_with("_1")
+        && obs.economy.artillery_cooldown_sec <= 1.0
+        && obs.economy.credits >= 520.0
+        && intel.threat.best_artillery_target(obs, intel.map.home.0, intel.map.home.1, 500.0)
+            .is_some_and(|(_, _, val)| val >= 380.0)
+}
+
 #[inline]
 pub fn credits_allow_queue(credits: f32, reserve: f32, ukind: UnitKind, emergency: bool) -> bool {
     emergency || reserve <= 0.0 || credits - (ukind.credit_cost() as f32) >= reserve
@@ -216,8 +229,8 @@ pub fn adjudicate_with_ledger(
                 let midgame_override = ctx.obs.tick >= 105 * 20
                     && !ctx.reserve_reason.ends_with("_1")
                     && !near_bldg_finish
-                    && estimated_damage_value >= min_val.max(440.0)
-                    && ctx.available_credits >= arty_cost + 180.0;
+                    && estimated_damage_value >= min_val.max(340.0)
+                    && ctx.available_credits >= arty_cost;
                 if approved_arty || ctx.obs.economy.artillery_cooldown_sec > 0.1 || ctx.obs.fow_at(x, z) == FowState::Unexplored {
                     SupportDecision::DeclinedCooldownOrInvalid
                 } else if estimated_damage_value < min_val && urgency < 0.94 {

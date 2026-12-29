@@ -74,7 +74,17 @@ impl Lieutenant for FlankRaiderLieutenant {
                     intents.push(lt_attack(ctx.id, OrderPriority::LethalTactical, pid, ids, v.id, "raider_snipe_eng"));
                 }
             } else if let Some(tid) = pick_focus_target(obs, ac.0, ac.1, 49.0, false) {
-                intents.push(lt_attack(ctx.id, OrderPriority::LethalTactical, pid, ids, tid, "raider_flank_fire"));
+                let target_pos = obs.enemy_units.iter().find(|e| e.id == tid).map(|e| (e.x, e.z))
+                    .or_else(|| obs.enemy_buildings.iter().find(|b| b.id == tid).map(|b| (b.x, b.z)));
+                if let Some((tx, tz)) = target_pos.filter(|&(tx, tz)| active.len() >= 2 && (tx - ac.0).hypot(tz - ac.1) > 44.0) {
+                    let (dx, dz) = (tx - ac.0, tz - ac.1);
+                    let l = dx.hypot(dz).max(1e-3);
+                    let (wx, wz) = clamp_map(obs, tx - (dx / l) * 42.0, tz - (dz / l) * 42.0, 5.0);
+                    let facing = dz.atan2(dx);
+                    intents.push(lt_form(ctx.id, OrderPriority::Maneuver, pid, ids, wx, wz, facing, 1.25, 1, "raider_close_line"));
+                } else {
+                    intents.push(lt_attack(ctx.id, OrderPriority::LethalTactical, pid, ids, tid, "raider_flank_fire"));
+                }
             } else {
                 let wp = obs.oil_derricks.iter()
                     .filter(|d| d.team != obs.team_id && d.team != NEUTRAL_ID)

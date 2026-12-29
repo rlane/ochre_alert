@@ -5,9 +5,10 @@ use rts_sim::types::{BuildingKind, MapPingKind, UnitKind, NEUTRAL_ID};
 
 use crate::competitors::carbon_med::generals::credit_ledger::{
     adjudicate_with_ledger, brk_queue_len, count_live_units, count_my_buildings,
-    credits_allow_queue, credits_allow_queue_after, ensure_qrf_transferred, home_defense_crisis,
-    maybe_emit_team_ping, push_mandate, queue_at_best_building, queue_opening_or_engineers,
-    set_production_rallies,
+    count_my_units_and_queued, credits_allow_queue, credits_allow_queue_after,
+    ensure_qrf_transferred, home_defense_crisis, maybe_emit_team_ping, push_mandate,
+    queue_at_best_building, queue_opening_or_engineers, set_production_rallies,
+    should_pause_queues_for_artillery,
 };
 use crate::competitors::carbon_med::interface::{
     Directive, General, GeneralContext, LieutenantId, Objective, OrderPriority, Posture,
@@ -72,6 +73,16 @@ impl General for SkyfallGeneral {
             count_live_units(obs, UnitKind::Helicopter),
             count_live_units(obs, UnitKind::Tank),
         );
+        let n_heli_total = count_my_units_and_queued(obs, UnitKind::Helicopter);
+        let vis_enemy_inf = obs.enemy_units.iter().filter(|e| e.kind == UnitKind::Infantry).count();
+        let outnumbered_early = n_pad == 0 && vis_enemy_inf >= n_inf + 2;
+        let heli_cap = if n_fac == 0 {
+            5
+        } else if intel.enemy_inf_peak >= 16 && !intel.enemy_has_air {
+            5
+        } else {
+            8
+        };
         let sec = obs.tick as f32 / 20.0;
         let rush_hot = intel.rush_alert_level > 0.35;
         let crisis = home_defense_crisis(obs);
@@ -109,7 +120,7 @@ impl General for SkyfallGeneral {
             *ctx.reserve_reason = "first_heli";
         } else if n_pad == 1 && crisis.is_none() && (n_heli >= 2 || sec >= 200.0 || obs.economy.credits >= 1100.0) {
             push_mandate(obs, home, enemy_home, BuildingKind::Helipad, 2, obs.economy.credits >= 1050.0, true, &mut mandates, ctx.reserved_credits, ctx.reserve_reason, "helipad_2");
-        } else if n_pad >= 2 && n_fac == 0 && crisis.is_none() && (n_heli >= 3 || sec >= 245.0 || obs.economy.credits >= 1700.0) {
+        } else if n_pad >= 2 && n_fac == 0 && crisis.is_none() && (n_heli >= 3 || sec >= 235.0 || obs.economy.credits >= 1600.0) {
             push_mandate(obs, home, enemy_home, BuildingKind::Factory, 2, false, false, &mut mandates, ctx.reserved_credits, ctx.reserve_reason, "factory_pincer");
         }
 
@@ -128,9 +139,13 @@ impl General for SkyfallGeneral {
             3
         };
         let inf_in_flight = n_inf + brk_q;
+        let hold_arty = crisis.is_none() && n_inf >= 12
+            && should_pause_queues_for_artillery(obs, intel, *ctx.reserve_reason);
 
         if !queue_opening_or_engineers(obs, pid, n_brk, n_eng, n_inf, eng_cap, brk_q, saving_res, ctx.macro_intents) && n_brk > 0 {
-            let want_inf = if rush_hot || crisis.is_some() {
+            let want_inf = if outnumbered_early {
+                (vis_enemy_inf + 2).clamp(14, 20).max(if rush_hot || crisis.is_some() { 20 } else { 0 })
+            } else if rush_hot || crisis.is_some() {
                 20
             } else if n_pad == 0 {
                 early_inf_floor
@@ -139,33 +154,32 @@ impl General for SkyfallGeneral {
             } else {
                 18
             };
-            let saving_pad = n_pad == 0 && self.started_pad1_save && obs.economy.credits < 1400.0 && !rush_hot;
+            let saving_pad = n_pad == 0 && self.started_pad1_save && obs.economy.credits < 1400.0 && !rush_hot && !outnumbered_early;
             let saving_h1 = n_pad >= 1 && n_heli == 0 && obs.economy.credits < 630.0;
-            let can_q_inf = match *ctx.reserve_reason {
-                "helipad_2" => credits_allow_queue_after(obs.economy.credits, 550.0, saving_res, UnitKind::Infantry, n_inf < 10),
-                "factory_pincer" => credits_allow_queue_after(obs.economy.credits, 750.0, saving_res, UnitKind::Infantry, n_inf < 10),
-                _ => credits_allow_queue(obs.economy.credits, saving_res, UnitKind::Infantry, n_inf < 12),
+            let can_q_inf = (!hold_arty || outnumbered_early || obs.economy.credits >= 930.0) && match *ctx.reserve_reason {
+                "helipad_2" | "factory_pincer" => credits_allow_queue(obs.economy.credits, saving_res, UnitKind::Infantry, n_inf < 11),
+                _ => credits_allow_queue(obs.economy.credits, saving_res, UnitKind::Infantry, n_inf < 12 || outnumbered_early),
             };
             if inf_in_flight < want_inf && !saving_pad && !saving_h1 && can_q_inf && obs.remaining_supply() >= 1 {
-                let prio = if rush_hot || n_inf < early_inf_floor { OrderPriority::MacroCritical } else { OrderPriority::MacroStandard };
+                let prio = if rush_hot || outnumbered_early || n_inf < early_inf_floor { OrderPriority::MacroCritical } else { OrderPriority::MacroStandard };
                 queue_at_best_building(obs, pid, BuildingKind::Barracks, UnitKind::Infantry, 2, prio, ctx.macro_intents, "sky_q_inf");
             }
         }
         let inf_first = (crisis.is_some() || rush_hot) && n_inf < 12 && obs.economy.credits < 630.0;
-        let allow_heli = !inf_first && match *ctx.reserve_reason {
-            "helipad_2" => credits_allow_queue(obs.economy.credits, saving_res, UnitKind::Helicopter, n_heli < 2),
-            "factory_pincer" => credits_allow_queue_after(obs.economy.credits, 800.0, saving_res, UnitKind::Helicopter, n_heli < 2),
+        let allow_heli = n_heli_total < heli_cap && !inf_first && (!hold_arty || obs.economy.credits >= 1400.0) && match *ctx.reserve_reason {
+            "helipad_2" => credits_allow_queue(obs.economy.credits, saving_res, UnitKind::Helicopter, n_heli < 1),
+            "factory_pincer" => credits_allow_queue(obs.economy.credits, saving_res, UnitKind::Helicopter, n_heli < 2),
             _ => credits_allow_queue_after(obs.economy.credits, 1100.0, saving_res, UnitKind::Helicopter, n_heli < 2),
         };
         if n_pad > 0 && obs.remaining_supply() >= 4 && allow_heli {
             queue_at_best_building(obs, pid, BuildingKind::Helipad, UnitKind::Helicopter, 2, OrderPriority::MacroCritical, ctx.macro_intents, "sky_q_heli");
             let pad_idle = obs.my_buildings.iter().any(|b| b.kind == BuildingKind::Helipad && b.is_complete() && b.queue_len == 0);
-            if pad_idle && *ctx.reserved_credits < 550.0 {
+            if pad_idle && n_heli_total + 1 < heli_cap && *ctx.reserved_credits < 550.0 {
                 *ctx.reserved_credits = 550.0;
                 *ctx.reserve_reason = "heli_production";
             }
         }
-        if n_fac > 0 && obs.remaining_supply() >= 3 {
+        if n_fac > 0 && obs.remaining_supply() >= 3 && (!hold_arty || obs.economy.credits >= 1250.0) {
             queue_at_best_building(obs, pid, BuildingKind::Factory, UnitKind::Tank, 2, OrderPriority::MacroStandard, ctx.macro_intents, "sky_q_tank");
         }
 
@@ -224,7 +238,8 @@ impl General for SkyfallGeneral {
             None => (intel.map.axis_point(0.92, self.side_sign * 32.0), None),
         };
         let assault_prog = ctx.roster.report(assault_inf_id).and_then(|r| r.centroid).map_or(0.0, |(x, z)| intel.map.progress_of(x, z));
-        let ground_commit = (ctx.roster.count_kind(obs, assault_inf_id, UnitKind::Infantry) >= 8 || sec >= 85.0) && !rush_hot;
+        let ground_commit = (ctx.roster.count_kind(obs, assault_inf_id, UnitKind::Infantry) >= 8 || sec >= 85.0)
+            && !rush_hot && !outnumbered_early;
         let (wing_l_obj, wing_l_posture, wing_r_obj, wing_r_posture, inf_obj, inf_posture) = if let Some(cpos) = crisis {
             let (i_obj, i_post) = if assault_prog < 0.52 || n_pad + n_fac == 0 {
                 (Objective::DefendBase { anchor: cpos, radius: 56.0 }, Posture::MethodicalHold)
@@ -246,7 +261,7 @@ impl General for SkyfallGeneral {
             (
                 Objective::FlankArc { target: target_base, side: self.side_sign, standoff: 36.0 }, Posture::HarassAndKite,
                 Objective::FlankArc { target: target_base, side: -self.side_sign, standoff: 36.0 }, Posture::HarassAndKite,
-                Objective::AssaultTarget { pos: intel.map.axis_point(0.38, lane_lat), focus_buildings: false }, Posture::MethodicalHold,
+                Objective::AssaultTarget { pos: intel.map.axis_point(if outnumbered_early { 0.22 } else { 0.38 }, lane_lat), focus_buildings: false }, Posture::MethodicalHold,
             )
         };
 

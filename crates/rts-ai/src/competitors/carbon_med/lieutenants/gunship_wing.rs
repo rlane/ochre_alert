@@ -41,7 +41,7 @@ impl Lieutenant for GunshipWingLieutenant {
             Objective::AssaultTarget { pos, focus_buildings } => (*pos, 1.0, !*focus_buildings),
             _ => (intel.primary_enemy_target(obs), 1.0, false),
         };
-        let pack_bonus = helis.len().saturating_sub(1) as f32 * 0.62;
+        let pack_bonus = (helis.len().saturating_sub(1) as f32 * 0.58).min(1.85);
         let aa_limit = 1.40 + pack_bonus + if defend_mode { 0.60 } else { 0.0 };
 
         if obs.economy.artillery_cooldown_sec <= 0.1 && (obs.tick >= 90 * 20 || obs.economy.credits >= 2200.0) {

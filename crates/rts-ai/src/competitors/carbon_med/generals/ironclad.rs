@@ -2,12 +2,13 @@
 //! Tank concave + forward `TrenchSiegeLieutenant` infantry screen, flank raiders, and home recall.
 
 use rts_sim::types::{BuildingKind, MapPingKind, UnitKind};
+use rts_sim::vars::DefaultStats;
 
 use crate::competitors::carbon_med::generals::credit_ledger::{
     adjudicate_with_ledger, ally_recent_attack_ping, brk_queue_len, count_live_units,
-    count_my_buildings, credits_allow_queue, credits_allow_queue_after, ensure_qrf_transferred,
-    home_defense_crisis, maybe_emit_team_ping, push_mandate, queue_at_best_building,
-    queue_opening_or_engineers, set_production_rallies,
+    count_my_buildings, credits_allow_queue, ensure_qrf_transferred, home_defense_crisis,
+    maybe_emit_team_ping, push_mandate, queue_at_best_building, queue_opening_or_engineers,
+    set_production_rallies, should_pause_queues_for_artillery,
 };
 use crate::competitors::carbon_med::interface::{
     Directive, General, GeneralContext, LieutenantId, Objective, OrderPriority, Posture,
@@ -70,6 +71,8 @@ impl General for IroncladGeneral {
             count_live_units(obs, UnitKind::Tank),
             count_live_units(obs, UnitKind::Helicopter),
         );
+        let vis_enemy_inf = obs.enemy_units.iter().filter(|e| e.kind == UnitKind::Infantry).count();
+        let outnumbered_early = n_fac == 0 && vis_enemy_inf >= n_inf + 3;
         let sec = obs.tick as f32 / 20.0;
         let rush_hot = intel.rush_alert_level > 0.35;
         let crisis = home_defense_crisis(obs);
@@ -104,7 +107,7 @@ impl General for IroncladGeneral {
         } else if n_fac == 0 && self.started_fac1_save {
             push_mandate(obs, home, enemy_home, BuildingKind::Factory, 3, obs.economy.credits >= 1500.0, true, &mut mandates, ctx.reserved_credits, ctx.reserve_reason, "factory_1");
         } else if n_fac == 1 && crisis.is_none() && obs.remaining_supply() >= 18
-            && ((sec >= 245.0 && (obs.economy.credits >= 700.0 || intel.derricks_mine >= 3)) || obs.economy.credits >= 1700.0)
+            && ((n_tank >= 3 && sec >= 230.0) || (sec >= 255.0 && intel.derricks_mine >= 3) || obs.economy.credits >= 1600.0)
         {
             push_mandate(obs, home, enemy_home, BuildingKind::Factory, 2, obs.economy.credits >= 1650.0, true, &mut mandates, ctx.reserved_credits, ctx.reserve_reason, "factory_2");
         } else if n_fac >= 2 && n_pad == 0 && sec > 440.0 && (intel.enemy_has_armor || intel.derricks_mine >= 2) {
@@ -128,33 +131,54 @@ impl General for IroncladGeneral {
         let inf_in_flight = n_inf + brk_q;
         let saving_brk1 = n_brk == 0 && *ctx.reserve_reason == "barracks_1";
         let saving_fac2 = n_fac == 1 && *ctx.reserve_reason == "factory_2";
+        let hold_arty = crisis.is_none() && n_inf >= 12 && (n_fac == 0 || n_tank >= 2)
+            && should_pause_queues_for_artillery(obs, intel, *ctx.reserve_reason);
 
         if !queue_opening_or_engineers(obs, pid, n_brk, n_eng, n_inf, eng_cap, brk_q, saving_res, ctx.macro_intents) && n_brk > 0 {
             let want_inf = if n_fac == 0 {
-                if rush_hot || crisis.is_some() { 18 } else { early_inf_floor }
-            } else if intel.enemy_inf_peak >= 14 || intel.enemy_has_air {
+                if outnumbered_early {
+                    (vis_enemy_inf + 1).clamp(15, 20).max(if rush_hot || crisis.is_some() { 18 } else { 0 })
+                } else if rush_hot || crisis.is_some() {
+                    18
+                } else {
+                    early_inf_floor
+                }
+            } else if intel.enemy_has_air {
                 24
+            } else if intel.enemy_has_armor {
+                14
+            } else if intel.enemy_inf_peak >= 16 {
+                22
             } else {
-                20
+                18
             };
             let saving_for_fac = n_fac == 0 && self.started_fac1_save && obs.economy.credits < 2200.0;
-            let emergency_inf = (rush_hot || crisis.is_some()) && inf_in_flight < 18;
+            let emergency_inf = if outnumbered_early {
+                inf_in_flight < (vis_enemy_inf + 1).clamp(15, 20)
+            } else {
+                (rush_hot || crisis.is_some()) && inf_in_flight < 18
+            };
             let inf_ok = if saving_for_fac && !emergency_inf {
                 obs.economy.credits < 850.0 && inf_in_flight < 14
+            } else if saving_fac2 && !emergency_inf {
+                (!hold_arty || obs.economy.credits >= 850.0 + UnitKind::Infantry.credit_cost() as f32)
+                    && credits_allow_queue(obs.economy.credits, saving_res, UnitKind::Infantry, n_inf < 9)
             } else {
-                credits_allow_queue(obs.economy.credits, saving_res, UnitKind::Infantry, n_inf < 10)
+                (emergency_inf || !hold_arty || obs.economy.credits >= 850.0 + UnitKind::Infantry.credit_cost() as f32)
+                    && credits_allow_queue(obs.economy.credits, saving_res, UnitKind::Infantry, n_inf < 10 || emergency_inf)
             };
             if inf_in_flight < want_inf && obs.remaining_supply() >= 1 && inf_ok {
-                let prio = if rush_hot || n_inf < early_inf_floor { OrderPriority::MacroCritical } else { OrderPriority::MacroStandard };
+                let prio = if rush_hot || outnumbered_early || n_inf < early_inf_floor { OrderPriority::MacroCritical } else { OrderPriority::MacroStandard };
                 queue_at_best_building(obs, pid, BuildingKind::Barracks, UnitKind::Infantry, 2, prio, ctx.macro_intents, "q_inf");
             }
         }
         let allow_tank = if saving_brk1 && crisis.is_none() {
             credits_allow_queue(obs.economy.credits, saving_res, UnitKind::Tank, n_tank == 0)
         } else if saving_fac2 && crisis.is_none() {
-            credits_allow_queue_after(obs.economy.credits, 750.0, saving_res, UnitKind::Tank, n_tank < 2)
+            (!hold_arty || obs.economy.credits >= 850.0 + UnitKind::Tank.credit_cost() as f32)
+                && credits_allow_queue(obs.economy.credits, saving_res, UnitKind::Tank, n_tank < 2)
         } else {
-            true
+            !hold_arty || n_tank < 2 || obs.economy.credits >= 850.0 + UnitKind::Tank.credit_cost() as f32
         };
         if n_fac > 0 && obs.remaining_supply() >= 3 && allow_tank {
             queue_at_best_building(obs, pid, BuildingKind::Factory, UnitKind::Tank, 2, OrderPriority::MacroCritical, ctx.macro_intents, "q_tank");
@@ -164,7 +188,7 @@ impl General for IroncladGeneral {
                 *ctx.reserve_reason = "tank_production";
             }
         }
-        if n_pad > 0 && obs.remaining_supply() >= 4 && n_heli < 4 {
+        if n_pad > 0 && obs.remaining_supply() >= 4 && n_heli < 4 && (!hold_arty || obs.economy.credits >= 1400.0) {
             queue_at_best_building(obs, pid, BuildingKind::Helipad, UnitKind::Helicopter, 2, OrderPriority::MacroStandard, ctx.macro_intents, "q_heli");
         }
 
@@ -202,11 +226,15 @@ impl General for IroncladGeneral {
 
         let raw_target = intel.primary_enemy_target(obs);
         let ally_ping = ally_recent_attack_ping(obs, pid);
-        let commit = n_tank >= 2
-            || (ally_ping.is_some() && n_tank >= 1 && n_inf >= 10)
-            || (n_tank >= 1 && sec > 200.0 && intel.my_power > intel.enemy_seen_power * 1.3);
+        let vis_enemy_tanks = obs.enemy_units.iter().filter(|e| e.kind == UnitKind::Tank).count();
+        let rec_enemy_tanks = intel.enemy.recent_units.values().filter(|s| s.kind == UnitKind::Tank).count();
+        let enemy_tanks_est = vis_enemy_tanks.max(rec_enemy_tanks);
+        let req_tanks = if intel.enemy_has_armor { (enemy_tanks_est + 1).clamp(4, 6) } else { 2 };
+        let commit = n_tank >= req_tanks
+            || (ally_ping.is_some() && n_tank >= req_tanks.saturating_sub(1).max(2))
+            || (n_tank >= 3 && n_fac >= 2 && intel.my_power > intel.enemy_seen_power * 1.35);
         let inf_push = (ctx.roster.count_kind(obs, assault_inf_id, UnitKind::Infantry) >= 8 || sec >= 85.0)
-            && !rush_hot;
+            && !rush_hot && !outnumbered_early;
         let assault_prog = ctx.roster.report(assault_inf_id).and_then(|r| r.centroid).map_or(0.0, |(x, z)| intel.map.progress_of(x, z));
         let contest_derrick = obs.oil_derricks.iter()
             .filter(|d| d.team != obs.team_id && intel.map.progress_of(d.x, d.z) <= 0.66)
@@ -233,6 +261,16 @@ impl General for IroncladGeneral {
             (
                 Objective::AssaultTarget { pos: target_base, focus_buildings: true }, Posture::SynchronizedCommit,
                 Objective::AssaultTarget { pos: target_base, focus_buildings: true }, Posture::AllOutSiege,
+            )
+        } else if outnumbered_early {
+            (
+                Objective::AssaultTarget { pos: intel.map.axis_point(0.42, lane_lat), focus_buildings: false }, Posture::MethodicalHold,
+                Objective::AssaultTarget { pos: intel.map.axis_point(0.24, lane_lat), focus_buildings: false }, Posture::MethodicalHold,
+            )
+        } else if intel.enemy_has_armor {
+            (
+                Objective::AssaultTarget { pos: intel.map.axis_point(0.45, lane_lat), focus_buildings: false }, Posture::MethodicalHold,
+                Objective::AssaultTarget { pos: intel.map.axis_point(0.50, lane_lat), focus_buildings: false }, Posture::MethodicalHold,
             )
         } else if inf_push {
             let (i_pos, i_focus) = if n_inf >= 11 {

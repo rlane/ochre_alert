@@ -156,8 +156,13 @@ impl Lieutenant for PioneerLieutenant {
         let _ = salvage_zone;
         let safe_scrap: Vec<_> = obs.visible_scrap.iter().filter(|s| {
             let deep = (s.x - hx).hypot(s.z - hz) > 95.0;
-            let escorted = !deep || obs.my_units.iter().chain(obs.ally_units.iter())
-                .any(|u| u.kind != UnitKind::Engineer && (u.x - s.x).hypot(u.z - s.z) <= 48.0);
+            let escorted = !deep
+                || obs.my_units.iter().chain(obs.ally_units.iter())
+                    .any(|u| u.kind != UnitKind::Engineer && (u.x - s.x).hypot(u.z - s.z) <= 68.0)
+                || obs.my_buildings.iter().chain(obs.ally_buildings.iter())
+                    .any(|b| b.kind.is_production() && (b.x - s.x).hypot(b.z - s.z) <= 68.0)
+                || obs.oil_derricks.iter()
+                    .any(|d| d.team == obs.team_id && (d.x - s.x).hypot(d.z - s.z) <= 52.0);
             escorted
                 && intel.threat.tank_danger_at(s.x, s.z) < 0.45
                 && !obs.enemy_units.iter().any(|e| {
@@ -229,15 +234,24 @@ impl Lieutenant for PioneerLieutenant {
             }
         }
 
-        // 5. Frontline Tank field-repair (28 HP/s).
+        // 5. Frontline Tank field-repair (28 HP/s; max 1 Engineer per Tank, safe from splash).
+        let mut claimed_tanks: BTreeSet<u32> = BTreeSet::new();
         for eng in &free_engs {
             if used.contains(&eng.id) { continue; }
             if let Some(tank) = obs.my_units.iter().chain(obs.ally_units.iter())
                 .filter(|u| u.kind == UnitKind::Tank && !u.is_docked() && u.hp < u.max_hp * 0.48
+                    && !claimed_tanks.contains(&u.id)
                     && (u.x - eng.x).hypot(u.z - eng.z) < 42.0
-                    && intel.threat.local_enemy_danger(obs, u.x, u.z, 22.0) < 300.0)
+                    && intel.threat.tank_danger_at(u.x, u.z) < 0.45
+                    && intel.threat.local_enemy_danger(obs, u.x, u.z, 22.0) < 300.0
+                    && !obs.enemy_units.iter().any(|e| {
+                        let d = (e.x - u.x).hypot(e.z - u.z);
+                        (e.kind == UnitKind::Tank && d <= 53.0)
+                            || (e.kind != UnitKind::Engineer && d <= 34.0)
+                    }))
                 .min_by(|a, b| (a.hp / a.max_hp.max(1.0)).total_cmp(&(b.hp / b.max_hp.max(1.0))))
             {
+                claimed_tanks.insert(tank.id);
                 intents.push(lt_repair_unit(ctx.id, OrderPriority::LogisticsAndDerricks, pid, vec![eng.id], tank.id, "field_repair"));
                 used.insert(eng.id);
             }
