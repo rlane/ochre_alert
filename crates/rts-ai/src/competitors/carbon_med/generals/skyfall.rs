@@ -153,7 +153,7 @@ impl General for SkyfallGeneral {
             let to_air = airlift_needs_crew && n_eng >= 3 && ctx.roster.count_kind(obs, airlift, UnitKind::Engineer) == 0;
             ctx.roster.assign(uid, if to_air { airlift } else { pioneer_id }, obs.tick);
         }
-        let qrf_want = if crisis.is_some() || rush_hot { 10 } else if n_pad == 0 { 6 } else { 4 };
+        let qrf_want = if crisis.is_some() || rush_hot { 10 } else if n_inf >= 18 { 4 } else { 0 };
         let early_fog_scouts = sec < 95.0 && intel.derricks_mine + intel.derricks_neutral < 3;
         let want_recon = if crisis.is_some() || rush_hot { 0 } else if early_fog_scouts || n_pad >= 1 { 2 } else { 1 };
         for uid in ctx.roster.unassigned_of_kind(obs, UnitKind::Infantry) {

@@ -99,12 +99,14 @@ impl Lieutenant for TrenchSiegeLieutenant {
             }
         }
 
-        // 3. Partition fortified/garrisoned vs mobile with hysteresis (prevents Fortify toggle churn!).
+        // 3. Keep fortified Infantry dug in (0.34x dmg vs Rifles, 0.095x vs TankShell) whenever any
+        //    enemy is within 32t; ONLY unfortify when safe to advance onto a distant/shrouded target.
+        let is_defend = matches!(&ctx.directive.objective, Objective::DefendBase { .. });
         let (mut to_fort, mut to_unfort, mut mobile, mut dug) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
-        let (fort_in, fort_out) = (if target_visible { 26.0 } else { 15.0 }, 36.0);
+        let (fort_in, fort_out) = (if target_visible && !is_defend { 26.0 } else { 15.0 }, 36.0);
         for u in &units {
             if u.is_garrisoned() { dug.push(*u); continue; }
-            let near_tank = intel.threat.nearest_enemy_tank_dist(u.x, u.z).is_some_and(|(d, _)| d < 24.0);
+            let near_tank = intel.threat.nearest_enemy_tank_dist(u.x, u.z).is_some_and(|(d, _)| d < 31.0);
             let near_er = obs.enemy_units.iter().filter(|e| (e.x - u.x).hypot(e.z - u.z) < 32.0).count();
             let d_tgt = (u.x - target_x).hypot(u.z - target_z);
             let in_range = d_tgt <= fort_in;
@@ -117,7 +119,7 @@ impl Lieutenant for TrenchSiegeLieutenant {
                 mobile.push(*u);
             } else if (u.is_fortified() || u.is_fortifying()) && (near_tank || near_er >= 1 || d_tgt <= fort_out || holding_sync) {
                 dug.push(*u);
-            } else if in_range && target_visible && !u.is_fortified() && !u.is_fortifying() {
+            } else if (in_range && target_visible || near_er >= 2) && !u.is_fortified() && !u.is_fortifying() {
                 to_fort.push(u.id);
             } else {
                 mobile.push(*u);

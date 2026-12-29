@@ -102,14 +102,17 @@ pub fn queue_opening_or_engineers(
     eng_cap: usize, brk_q: usize, saving_res: f32, intents: &mut Vec<OrderIntent>,
 ) -> bool {
     if n_brk == 0 { return false; }
+    let is_2v2 = !obs.ally_units.is_empty() || !obs.ally_buildings.is_empty();
     let opening_done = n_eng >= 2 || obs.tick > 55 * 20;
     if !opening_done && brk_q == 0 && n_eng == 1 && n_inf == 0 {
         queue_at_best_building(obs, pid, BuildingKind::Barracks, UnitKind::Infantry, 3, OrderPriority::MacroCritical, intents, "q_open_scout");
         queue_at_best_building(obs, pid, BuildingKind::Barracks, UnitKind::Engineer, 3, OrderPriority::MacroCritical, intents, "q_open_eng1");
-        queue_at_best_building(obs, pid, BuildingKind::Barracks, UnitKind::Engineer, 3, OrderPriority::MacroCritical, intents, "q_open_eng2");
+        let third = if is_2v2 { UnitKind::Infantry } else { UnitKind::Engineer };
+        queue_at_best_building(obs, pid, BuildingKind::Barracks, third, 3, OrderPriority::MacroCritical, intents, "q_open_3rd");
         return true;
     }
-    if n_eng < eng_cap && brk_q < 2 && credits_allow_queue(obs.economy.credits, saving_res, UnitKind::Engineer, n_eng < 2) {
+    let eff_cap = if is_2v2 && obs.tick < 130 * 20 { eng_cap.min(2) } else { eng_cap };
+    if n_eng < eff_cap && brk_q < 2 && credits_allow_queue(obs.economy.credits, saving_res, UnitKind::Engineer, n_eng < 2) {
         queue_at_best_building(obs, pid, BuildingKind::Barracks, UnitKind::Engineer, 3, OrderPriority::MacroCritical, intents, "q_eng");
         return true;
     }

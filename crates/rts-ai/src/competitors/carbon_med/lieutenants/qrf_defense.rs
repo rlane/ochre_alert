@@ -88,30 +88,58 @@ impl Lieutenant for QrfDefenseLieutenant {
         let open_inf: Vec<_> = inf.iter().filter(|u| !u.is_garrisoned() && !gar_ids.contains(&u.id)).copied().collect();
 
         if let Some(ft) = threats.first() {
-            let fort: Vec<u32> = open_inf.iter().filter(|u| !u.is_fortified() && !u.is_fortifying() && (u.x - ft.x).hypot(u.z - ft.z) < 31.0).map(|u| u.id).collect();
+            let has_armor_air = threats.iter().any(|e| matches!(e.kind, UnitKind::Tank | UnitKind::Helicopter));
+            // Against Infantry-only raiders, NEVER freeze outside 16t Rifle range!
+            let fort_dist = if has_armor_air { 31.0 } else { 15.5 };
+            let unfort: Vec<u32> = open_inf.iter()
+                .filter(|u| u.is_fortified() && !u.is_fortifying() && !has_armor_air
+                    && threats.iter().all(|e| (e.x - u.x).hypot(e.z - u.z) > 22.0))
+                .map(|u| u.id).collect();
+            if !unfort.is_empty() {
+                intents.push(lt_fortify(ctx.id, OrderPriority::EmergencySurvival, pid, unfort, false, "qrf_unfortify_chase"));
+            }
+            let fort: Vec<u32> = open_inf.iter()
+                .filter(|u| !u.is_fortified() && !u.is_fortifying() && threats.iter().any(|e| {
+                    let lim = if matches!(e.kind, UnitKind::Tank | UnitKind::Helicopter) { 31.0 } else { fort_dist };
+                    (e.x - u.x).hypot(e.z - u.z) <= lim
+                }))
+                .map(|u| u.id).collect();
             if !fort.is_empty() {
                 intents.push(lt_fortify(ctx.id, OrderPriority::EmergencySurvival, pid, fort, true, "qrf_fortify"));
             }
-            let atk_inf: Vec<u32> = inf.iter().filter(|u| u.is_garrisoned() || u.is_fortified()).map(|u| u.id).collect();
+            let atk_inf: Vec<u32> = inf.iter()
+                .filter(|u| u.is_garrisoned() || (u.is_fortified() && threats.iter().any(|e| {
+                    let r = if matches!(e.kind, UnitKind::Tank | UnitKind::Helicopter) { 33.0 } else { 17.5 };
+                    (e.x - u.x).hypot(e.z - u.z) <= r
+                })))
+                .map(|u| u.id).collect();
             if !atk_inf.is_empty() {
-                if let Some(tid) = pick_focus_target(obs, ft.x, ft.z, 34.0, false) {
+                let rng = if has_armor_air { 34.0 } else { 18.0 };
+                if let Some(tid) = pick_focus_target(obs, ft.x, ft.z, rng, false) {
                     intents.push(lt_attack(ctx.id, OrderPriority::LethalTactical, pid, atk_inf, tid, "qrf_focus_inf"));
                 }
             }
             if !tanks.is_empty() {
                 intents.push(lt_attack(ctx.id, OrderPriority::LethalTactical, pid, tanks.iter().map(|t| t.id).collect(), ft.id, "qrf_intercept_tank"));
             }
-            let far: Vec<u32> = open_inf.iter().filter(|u| !u.is_fortified() && !u.is_fortifying() && (u.x - ft.x).hypot(u.z - ft.z) >= 28.0).map(|u| u.id).collect();
+            let far: Vec<u32> = open_inf.iter()
+                .filter(|u| !u.is_fortified() && !u.is_fortifying() && (u.x - ft.x).hypot(u.z - ft.z) > fort_dist)
+                .map(|u| u.id).collect();
             if !far.is_empty() {
-                let (ix, iz) = clamp_map(obs, anchor.0 * 0.5 + ft.x * 0.5, anchor.1 * 0.5 + ft.z * 0.5, 8.0);
+                let (ix, iz) = clamp_map(obs, ft.x, ft.z, 6.0);
                 intents.push(lt_move(ctx.id, OrderPriority::CombatPositioning, pid, far, ix, iz, "qrf_respond"));
             }
         } else {
-            let fwd = intel.map.axis_point(0.16, 0.0);
-            let mv: Vec<u32> = open_inf.iter().filter(|u| (u.x - fwd.0).hypot(u.z - fwd.1) > 16.0).map(|u| u.id).collect();
+            let fwd = intel.map.axis_point(0.10, 0.0);
+            let mv: Vec<u32> = open_inf.iter().filter(|u| (u.x - fwd.0).hypot(u.z - fwd.1) > 14.0).map(|u| u.id).collect();
             if !mv.is_empty() {
-                intents.push(lt_move(ctx.id, OrderPriority::Maneuver, pid, mv, fwd.0, fwd.1, "qrf_stage"));
-            } else {
+                let unfort: Vec<u32> = open_inf.iter().filter(|u| u.is_fortified() && !u.is_fortifying() && (u.x - fwd.0).hypot(u.z - fwd.1) > 14.0).map(|u| u.id).collect();
+                if !unfort.is_empty() {
+                    intents.push(lt_fortify(ctx.id, OrderPriority::CombatPositioning, pid, unfort, false, "qrf_unfortify_stage"));
+                } else {
+                    intents.push(lt_move(ctx.id, OrderPriority::Maneuver, pid, mv, fwd.0, fwd.1, "qrf_stage"));
+                }
+            } else if intel.threat.nearest_enemy_tank_dist(fwd.0, fwd.1).is_some_and(|(d, _)| d < 56.0) {
                 let dig: Vec<u32> = open_inf.iter().filter(|u| !u.is_fortified() && !u.is_fortifying()).map(|u| u.id).collect();
                 if !dig.is_empty() {
                     intents.push(lt_fortify(ctx.id, OrderPriority::CombatPositioning, pid, dig, true, "qrf_dig_in"));

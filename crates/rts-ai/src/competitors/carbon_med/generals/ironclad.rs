@@ -148,7 +148,7 @@ impl General for IroncladGeneral {
             self.assault_inf_id.unwrap(), self.line_id.unwrap(), self.flank_id.unwrap(), self.air_id.unwrap(),
         );
         ctx.roster.assign_many(&ctx.roster.unassigned_of_kind(obs, UnitKind::Engineer), pioneer_id, obs.tick);
-        let qrf_want = if crisis.is_some() || rush_hot { 10 } else if n_fac == 0 { 6 } else { 4 };
+        let qrf_want = if crisis.is_some() || rush_hot { 10 } else if n_inf >= 18 { 4 } else { 0 };
         let early_fog_scouts = n_tank == 0 && sec < 95.0 && intel.derricks_mine + intel.derricks_neutral < 3;
         let want_recon = if crisis.is_some() || rush_hot { 0 } else if early_fog_scouts || n_tank >= 2 { 2 } else { 1 };
         for uid in ctx.roster.unassigned_of_kind(obs, UnitKind::Infantry) {
