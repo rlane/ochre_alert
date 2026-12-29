@@ -44,7 +44,7 @@ impl Lieutenant for GunshipWingLieutenant {
         let pack_bonus = helis.len().saturating_sub(1) as f32 * 0.62;
         let aa_limit = 1.40 + pack_bonus + if defend_mode { 0.60 } else { 0.0 };
 
-        if obs.economy.artillery_cooldown_sec <= 0.1 && (obs.tick >= 165 * 20 || obs.economy.credits >= 2200.0) {
+        if obs.economy.artillery_cooldown_sec <= 0.1 && (obs.tick >= 90 * 20 || obs.economy.credits >= 2200.0) {
             if let Some((cx, cz, val)) = intel.threat.best_artillery_target(obs, cent.0, cent.1, 64.0) {
                 if val >= 300.0 {
                     requests.push(SupportRequest::Artillery {
@@ -81,7 +81,7 @@ impl Lieutenant for GunshipWingLieutenant {
             let rc = centroid(&raiders).unwrap_or(cent);
             let ids: Vec<u32> = raiders.iter().map(|h| h.id).collect();
             let soft = obs.enemy_units.iter()
-                .filter(|e| e.kind == UnitKind::Engineer || (e.kind == UnitKind::Infantry && (e.is_moving() || defend_mode)))
+                .filter(|e| e.kind == UnitKind::Engineer || (e.kind == UnitKind::Infantry && (e.is_moving() || (!e.is_fortified() && !e.is_garrisoned()) || (defend_mode && raiders.len() >= 3))))
                 .filter(|e| (e.x - rc.0).hypot(e.z - rc.1) < 58.0
                     && intel.threat.air_danger_at(e.x, e.z) < aa_limit
                     && intel.threat.segment_air_danger(rc.0, rc.1, e.x, e.z) < aa_limit + 0.35)

@@ -18,6 +18,7 @@ use crate::competitors::carbon_med::lieutenants::{
     qrf_defense::QrfDefenseLieutenant, recon_ambush::ReconAmbushLieutenant,
     trench_siege::TrenchSiegeLieutenant,
 };
+use crate::geo::clamp_map;
 
 #[derive(Debug, Default)]
 pub struct StormfrontGeneral {
@@ -37,7 +38,7 @@ impl StormfrontGeneral {
 
     fn ensure_staff(&mut self, ctx: &mut GeneralContext<'_>) {
         if self.pioneer_id.is_some() { return; }
-        self.side_sign = if ctx.player_id.is_multiple_of(2) { 1.0 } else { -1.0 };
+        self.side_sign = if ((ctx.player_id ^ (ctx.player_id >> 1)) & 1) == 0 { 1.0 } else { -1.0 };
         self.pioneer_id = Some(ctx.roster.spawn(Box::new(PioneerLieutenant::new()), Directive::default()));
         self.recon_id = Some(ctx.roster.spawn(Box::new(ReconAmbushLieutenant::new()), Directive::default()));
         self.qrf_id = Some(ctx.roster.spawn(Box::new(QrfDefenseLieutenant::new()), Directive::default()));
@@ -58,6 +59,8 @@ impl General for StormfrontGeneral {
         let (n_brk, n_fac) = (count_my_buildings(obs, BuildingKind::Barracks), count_my_buildings(obs, BuildingKind::Factory));
         let (n_eng, n_inf) = (count_live_units(obs, UnitKind::Engineer), count_live_units(obs, UnitKind::Infantry));
         let sec = obs.tick as f32 / 20.0;
+        let is_2v2 = !obs.ally_units.is_empty() || !obs.ally_buildings.is_empty();
+        let lane_lat = if is_2v2 { self.side_sign * 14.0 } else { 0.0 };
         let crisis = home_defense_crisis(obs);
 
         let mut mandates = Vec::new();
@@ -68,7 +71,7 @@ impl General for StormfrontGeneral {
             push_mandate(obs, home, enemy_home, BuildingKind::Barracks, 1, true, true, &mut mandates, ctx.reserved_credits, ctx.reserve_reason, "barracks_1");
         } else if n_brk == 1 && (sec >= 110.0 || obs.economy.credits >= 1050.0) {
             push_mandate(obs, home, enemy_home, BuildingKind::Barracks, 2, obs.economy.credits >= 950.0, false, &mut mandates, ctx.reserved_credits, ctx.reserve_reason, "barracks_2");
-        } else if n_fac == 0 && (sec >= ctx.params.stormfront_factory_sec.max(230.0) || obs.economy.credits >= 2300.0) {
+        } else if n_fac == 0 && crisis.is_none() && (sec >= ctx.params.stormfront_factory_sec.max(255.0) || obs.economy.credits >= 2300.0) {
             push_mandate(obs, home, enemy_home, BuildingKind::Factory, 2, false, false, &mut mandates, ctx.reserved_credits, ctx.reserve_reason, "factory_transition");
         } else if n_fac >= 1 && n_brk < 3 && intel.derricks_mine >= 3 && sec > 360.0 {
             push_mandate(obs, home, enemy_home, BuildingKind::Barracks, 1, false, false, &mut mandates, ctx.reserved_credits, ctx.reserve_reason, "barracks_3");
@@ -77,11 +80,13 @@ impl General for StormfrontGeneral {
         let brk_q = brk_queue_len(obs);
         let saving_res = *ctx.reserved_credits;
         let home_danger = intel.threat.local_enemy_danger(obs, home.0, home.1, 48.0);
-        let target_eng = if sec > 180.0 && home_danger > 160.0 {
-            1
-        } else if sec > 200.0 && intel.derricks_mine >= 2 && obs.visible_scrap.len() >= 3 && home_danger < 120.0 {
+        let target_eng = if sec > 180.0 && home_danger > 180.0 {
+            2
+        } else if sec > 210.0 && obs.visible_scrap.len() >= 4 && home_danger < 120.0 {
+            6
+        } else if sec > 160.0 && (intel.derricks_mine >= 2 || obs.visible_scrap.len() >= 2) && home_danger < 120.0 {
             5
-        } else if sec > 150.0 && intel.derricks_mine >= 2 {
+        } else if sec > 125.0 {
             4
         } else {
             3
@@ -93,10 +98,10 @@ impl General for StormfrontGeneral {
             let saving_fac = n_brk >= 2 && n_fac == 0 && *ctx.reserve_reason == "factory_transition";
             let can_q = if saving_brk2 {
                 credits_allow_queue_after(obs.economy.credits, 920.0, saving_res, UnitKind::Infantry, n_inf < 10)
-            } else if saving_fac && sec >= ctx.params.stormfront_factory_sec.max(230.0) + 15.0 {
+            } else if saving_fac && sec >= ctx.params.stormfront_factory_sec.max(255.0) + 15.0 {
                 credits_allow_queue(obs.economy.credits, saving_res, UnitKind::Infantry, n_inf < 12)
             } else if saving_fac {
-                credits_allow_queue_after(obs.economy.credits, 1450.0, saving_res, UnitKind::Infantry, n_inf < 12)
+                credits_allow_queue_after(obs.economy.credits, 750.0, saving_res, UnitKind::Infantry, n_inf < 14)
             } else {
                 credits_allow_queue(obs.economy.credits, saving_res, UnitKind::Infantry, n_inf < 6)
             };
@@ -112,7 +117,7 @@ impl General for StormfrontGeneral {
             queue_at_best_building(obs, pid, BuildingKind::Factory, UnitKind::Tank, 2, OrderPriority::MacroStandard, ctx.macro_intents, "sf_q_tank");
         }
 
-        let rally = intel.map.axis_point(0.38, 0.0);
+        let rally = intel.map.axis_point(0.38, lane_lat);
         set_production_rallies(obs, pid, BuildingKind::Barracks, rally.0, rally.1, ctx.macro_intents);
         set_production_rallies(obs, pid, BuildingKind::Factory, rally.0, rally.1, ctx.macro_intents);
 
@@ -154,9 +159,18 @@ impl General for StormfrontGeneral {
         }
 
         let main_prog = ctx.roster.report(siege_main).and_then(|r| r.centroid).map_or(0.0, |(x, z)| intel.map.progress_of(x, z));
+        let main_goal = if launch_wave {
+            if is_2v2 && obs.enemy_buildings.is_empty() {
+                clamp_map(obs, target_base.0 + intel.map.perp_dir.0 * (self.side_sign * 9.0), target_base.1 + intel.map.perp_dir.1 * (self.side_sign * 9.0), 8.0)
+            } else {
+                target_base
+            }
+        } else {
+            intel.map.axis_point(0.44, lane_lat)
+        };
         let (main_obj, main_posture) = match crisis {
-            Some(cpos) if main_prog < 0.45 => (Objective::DefendBase { anchor: cpos, radius: 56.0 }, Posture::MethodicalHold),
-            _ => (Objective::AssaultTarget { pos: if launch_wave { target_base } else { intel.map.axis_point(0.45, 0.0) }, focus_buildings: true }, if launch_wave { Posture::AllOutSiege } else { Posture::MethodicalHold }),
+            Some(cpos) if main_prog < 0.50 || n_brk + n_fac <= 1 => (Objective::DefendBase { anchor: cpos, radius: 56.0 }, Posture::MethodicalHold),
+            _ => (Objective::AssaultTarget { pos: main_goal, focus_buildings: true }, if launch_wave { Posture::AllOutSiege } else { Posture::MethodicalHold }),
         };
         let (flank_obj, flank_posture) = match crisis {
             Some(cpos) => (Objective::DefendBase { anchor: cpos, radius: 56.0 }, Posture::MethodicalHold),

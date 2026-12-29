@@ -19,7 +19,7 @@ pub fn pick_base_build_site(
     let len = dx.hypot(dz).max(1.0);
     let ax = (home.0 + (dx / len) * 6.0).clamp(10.0, obs.map_width as f32 - 10.0);
     let az = (home.1 + (dz / len) * 6.0).clamp(10.0, obs.map_height as f32 - 10.0);
-    find_build_site(obs, kind, ax, az, home.0, home.1, 46.0, 2.5)
+    find_build_site(obs, kind, ax, az, home.0, home.1, 64.0, 2.5)
 }
 
 pub fn push_mandate(
@@ -27,10 +27,13 @@ pub fn push_mandate(
     desired_builders: u8, pre_stage: bool, urgent: bool, mandates: &mut Vec<BuildMandate>,
     reserved: &mut f32, reason: &mut &'static str, tag: &'static str,
 ) -> bool {
+    let cost = kind.credit_cost() as f32;
+    *reserved = cost;
+    *reason = tag;
+    let pre_stage = pre_stage || obs.economy.credits >= cost * 0.68;
+    let urgent = urgent || obs.economy.credits >= cost * 0.88;
     let Some((x, z)) = pick_base_build_site(obs, home, enemy_home, kind) else { return false };
     mandates.push(BuildMandate { kind, x, z, desired_builders, pre_stage, urgent });
-    *reserved = kind.credit_cost() as f32;
-    *reason = tag;
     true
 }
 
@@ -111,9 +114,13 @@ pub fn queue_opening_or_engineers(
         queue_at_best_building(obs, pid, BuildingKind::Barracks, third, 3, OrderPriority::MacroCritical, intents, "q_open_3rd");
         return true;
     }
-    let eff_cap = if is_2v2 && obs.tick < 130 * 20 { eng_cap.min(2) } else { eng_cap };
-    if n_eng < eff_cap && brk_q < 2 && credits_allow_queue(obs.economy.credits, saving_res, UnitKind::Engineer, n_eng < 2) {
-        queue_at_best_building(obs, pid, BuildingKind::Barracks, UnitKind::Engineer, 3, OrderPriority::MacroCritical, intents, "q_eng");
+    let eff_cap = if is_2v2 && obs.tick < 125 * 20 { eng_cap.min(2) } else { eng_cap };
+    let has_open_brk = obs.my_buildings.iter().any(|b| b.kind == BuildingKind::Barracks && b.is_complete() && b.queue_len <= 1);
+    let allow_eng = credits_allow_queue(obs.economy.credits, saving_res, UnitKind::Engineer, n_eng < 2)
+        || (n_eng < 3 && obs.economy.credits >= 300.0 && obs.tick > 150 * 20)
+        || (!obs.visible_scrap.is_empty() && n_eng < eff_cap && obs.economy.credits >= 240.0 && saving_res < 1100.0);
+    if n_eng < eff_cap && has_open_brk && allow_eng {
+        queue_at_best_building(obs, pid, BuildingKind::Barracks, UnitKind::Engineer, 2, OrderPriority::MacroCritical, intents, "q_eng");
         return true;
     }
     false
@@ -204,10 +211,13 @@ pub fn adjudicate_with_ledger(
         let decision = match *req {
             SupportRequest::Artillery { x, z, urgency, estimated_damage_value, reason, .. } => {
                 let min_val = ctx.params.arty_min_value * arty_value_mult;
-                let midgame_override = ctx.obs.tick >= 200 * 20
+                let near_bldg_finish = ctx.reserved_credits >= 1400.0
+                    && ctx.available_credits >= ctx.reserved_credits - 550.0;
+                let midgame_override = ctx.obs.tick >= 105 * 20
                     && !ctx.reserve_reason.ends_with("_1")
-                    && estimated_damage_value >= min_val.max(480.0)
-                    && ctx.available_credits >= arty_cost + 200.0;
+                    && !near_bldg_finish
+                    && estimated_damage_value >= min_val.max(440.0)
+                    && ctx.available_credits >= arty_cost + 180.0;
                 if approved_arty || ctx.obs.economy.artillery_cooldown_sec > 0.1 || ctx.obs.fow_at(x, z) == FowState::Unexplored {
                     SupportDecision::DeclinedCooldownOrInvalid
                 } else if estimated_damage_value < min_val && urgency < 0.94 {

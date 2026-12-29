@@ -46,16 +46,18 @@ impl Lieutenant for TrenchSiegeLieutenant {
         };
         let target_visible = obs.fow_at(target_x, target_z) == FowState::Visible;
         let vis_bldg_close = obs.enemy_buildings.iter().any(|b| b.kind.is_production() && (b.x - cent.0).hypot(b.z - cent.1) <= 30.0);
+        let is_defend = matches!(&ctx.directive.objective, Objective::DefendBase { .. });
 
-        // 1. Evacuate low-HP garrisons or garrisons left far behind an AllOutSiege push.
+        // 1. Evacuate low-HP garrisons or garrisons left far behind a DefendBase recall / AllOutSiege push.
         let mut evac = Vec::new();
         for u in &units {
             if !u.is_garrisoned() { continue; }
             if let Some(b) = obs.civilian_buildings.iter().find(|b| {
                 let low = b.hp <= b.max_hp * ctx.params.garrison_evac_hp;
-                let stale = ctx.directive.posture == Posture::AllOutSiege
-                    && (b.x - target_x).hypot(b.z - target_z) > 42.0
-                    && intel.threat.local_enemy_danger(obs, b.x, b.z, 36.0) < 80.0;
+                let dist_obj = (b.x - target_x).hypot(b.z - target_z);
+                let stale = dist_obj > 38.0 && (is_defend
+                    || (ctx.directive.posture == Posture::AllOutSiege
+                        && intel.threat.local_enemy_danger(obs, b.x, b.z, 34.0) < 80.0));
                 b.team == obs.team_id && (b.x - u.x).hypot(b.z - u.z) < 3.0 && (low || stale)
             }) {
                 if !evac.contains(&b.id) {
@@ -88,7 +90,7 @@ impl Lieutenant for TrenchSiegeLieutenant {
                 });
             }
         }
-        if obs.economy.artillery_cooldown_sec <= 0.1 && (obs.tick >= 165 * 20 || obs.economy.credits >= 2200.0) {
+        if obs.economy.artillery_cooldown_sec <= 0.1 && (obs.tick >= 90 * 20 || obs.economy.credits >= 2200.0) {
             if let Some((cx, cz, val)) = intel.threat.best_artillery_target(obs, cent.0, cent.1, 66.0) {
                 if val >= 320.0 {
                     requests.push(SupportRequest::Artillery {
@@ -100,26 +102,33 @@ impl Lieutenant for TrenchSiegeLieutenant {
         }
 
         // 3. Keep fortified Infantry dug in (0.34x dmg vs Rifles, 0.095x vs TankShell) whenever any
-        //    enemy is within 32t; ONLY unfortify when safe to advance onto a distant/shrouded target.
-        let is_defend = matches!(&ctx.directive.objective, Objective::DefendBase { .. });
+        //    enemy is within 32t; ONLY unfortify when recalling home or safe to advance.
         let (mut to_fort, mut to_unfort, mut mobile, mut dug) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
         let (fort_in, fort_out) = (if target_visible && !is_defend { 26.0 } else { 15.0 }, 36.0);
         for u in &units {
             if u.is_garrisoned() { dug.push(*u); continue; }
-            let near_tank = intel.threat.nearest_enemy_tank_dist(u.x, u.z).is_some_and(|(d, _)| d < 31.0);
+            let near_tank = intel.threat.nearest_enemy_tank_dist(u.x, u.z).is_some_and(|(d, _)| d < 32.0);
+            let crush_risk = intel.threat.nearest_enemy_tank_dist(u.x, u.z).is_some_and(|(d, _)| d < 18.0);
             let near_er = obs.enemy_units.iter().filter(|e| (e.x - u.x).hypot(e.z - u.z) < 32.0).count();
+            let in_rifle_fight = obs.enemy_units.iter().any(|e| (e.x - u.x).hypot(e.z - u.z) <= 18.5);
             let d_tgt = (u.x - target_x).hypot(u.z - target_z);
             let in_range = d_tgt <= fort_in;
-            if near_tank && !u.is_fortified() && !u.is_fortifying() {
+            let recall_home = is_defend && d_tgt > 30.0 && !crush_risk && !in_rifle_fight;
+            if crush_risk && !u.is_fortified() && !u.is_fortifying() {
                 to_fort.push(u.id);
-            } else if u.is_fortified() && !u.is_fortifying() && !near_tank && near_er == 0 && !holding_sync
-                && ((obs.enemy_units.is_empty() && !vis_bldg_close) || d_tgt > fort_out)
+            } else if u.is_fortified() && !u.is_fortifying()
+                && (recall_home || (!near_tank && near_er == 0 && !holding_sync
+                    && ((obs.enemy_units.is_empty() && !vis_bldg_close) || d_tgt > fort_out)))
             {
                 to_unfort.push(u.id);
                 mobile.push(*u);
-            } else if (u.is_fortified() || u.is_fortifying()) && (near_tank || near_er >= 1 || d_tgt <= fort_out || holding_sync) {
+            } else if (u.is_fortified() || u.is_fortifying()) && !recall_home
+                && (near_tank || near_er >= 1 || d_tgt <= fort_out || holding_sync)
+            {
                 dug.push(*u);
-            } else if (in_range && target_visible || near_er >= 2) && !u.is_fortified() && !u.is_fortifying() {
+            } else if !recall_home && (near_tank || (in_range && target_visible) || near_er >= 2)
+                && !u.is_fortified() && !u.is_fortifying()
+            {
                 to_fort.push(u.id);
             } else {
                 mobile.push(*u);

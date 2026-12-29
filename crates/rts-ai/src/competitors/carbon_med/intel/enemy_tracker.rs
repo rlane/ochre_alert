@@ -123,15 +123,17 @@ impl EnemyTracker {
         }
     }
 
-    /// Returns the centroid of remembered enemy production buildings (if any).
-    pub fn primary_enemy_base(&self) -> Option<(f32, f32)> {
-        if self.remembered_buildings.is_empty() {
-            return None;
-        }
-        let n = self.remembered_buildings.len() as f32;
-        let sx: f32 = self.remembered_buildings.values().map(|b| b.x).sum();
-        let sz: f32 = self.remembered_buildings.values().map(|b| b.z).sum();
-        Some((sx / n, sz / n))
+    /// Returns the position of the remembered enemy production building closest to `(ref_x, ref_z)`
+    /// (never averages across separate bases, which in 2v2 points into empty midfield).
+    pub fn nearest_enemy_base(&self, ref_x: f32, ref_z: f32) -> Option<(f32, f32)> {
+        self.remembered_buildings
+            .values()
+            .min_by(|a, b| {
+                (a.x - ref_x)
+                    .hypot(a.z - ref_z)
+                    .total_cmp(&(b.x - ref_x).hypot(b.z - ref_z))
+            })
+            .map(|b| (b.x, b.z))
     }
 
     /// Returns count of remembered enemy buildings of `kind`.

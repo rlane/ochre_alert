@@ -49,9 +49,10 @@ impl Lieutenant for PioneerLieutenant {
         // 0. Engineer auto-mode fallback.
         let need_auto: Vec<u32> = free_engs.iter().filter(|e| !e.auto_mode_enabled).map(|e| e.id).collect();
         if !need_auto.is_empty() {
+            let (rcx, rcz) = intel.map.axis_point(0.20, 0.0);
             intents.push(OrderIntent::from_lt(ctx.id, OrderPriority::Housekeeping, PlayerCommand::EngineerAutoMode {
                 player_id: pid, engineer_ids: need_auto, auto_repair: true, auto_reclaim: true,
-                reclaim_center_x: hx, reclaim_center_z: hz, reclaim_radius: 64.0,
+                reclaim_center_x: rcx, reclaim_center_z: rcz, reclaim_radius: 64.0,
             }, "eng_auto"));
         }
 
@@ -67,11 +68,13 @@ impl Lieutenant for PioneerLieutenant {
             });
         if obs.tick > 15 * 20 {
             for eng in &free_engs {
+                let near_own_prod = obs.my_buildings.iter().any(|b| b.kind.is_production() && (b.x - eng.x).hypot(b.z - eng.z) <= 9.0);
+                let inf_evac_r = if near_own_prod { 18.5 } else { 22.0 };
                 let under_fire = obs.enemy_units.iter().any(|e| {
                     let d = (e.x - eng.x).hypot(e.z - eng.z);
-                    (e.kind == UnitKind::Tank && d <= 46.0)
-                        || (e.kind == UnitKind::Helicopter && d <= 32.0)
-                        || (e.kind == UnitKind::Infantry && d <= 22.0)
+                    (e.kind == UnitKind::Tank && d <= 51.5)
+                        || (e.kind == UnitKind::Helicopter && d <= 35.5)
+                        || (e.kind == UnitKind::Infantry && d <= inf_evac_r)
                 });
                 if under_fire {
                     if (eng.x - safe_refuge.0).hypot(eng.z - safe_refuge.1) > 6.0 {
@@ -124,14 +127,21 @@ impl Lieutenant for PioneerLieutenant {
             }
         }
 
-        // 3. Safe building repair — never feed Engineers into active rifle fire (>= 160 danger within 24t).
+        // 3. Safe building repair — all-hands lifeboat repair if down to 1 production building.
+        let my_prod_count = obs.my_buildings.iter().filter(|b| b.kind.is_production() && b.is_complete()).count();
         let mut dmg_bldgs: Vec<_> = obs.my_buildings.iter()
             .filter(|b| b.kind.is_production() && b.is_complete() && b.hp < b.max_hp * 0.90)
-            .filter(|b| intel.threat.local_enemy_danger(obs, b.x, b.z, 24.0) < 160.0)
+            .filter(|b| {
+                if my_prod_count <= 1 && b.hp < b.max_hp * 0.75 {
+                    intel.threat.local_enemy_danger(obs, b.x, b.z, 18.5) < 240.0
+                } else {
+                    intel.threat.local_enemy_danger(obs, b.x, b.z, 24.0) < 160.0
+                }
+            })
             .collect();
         dmg_bldgs.sort_by(|a, b| (a.hp / a.max_hp.max(1.0)).total_cmp(&(b.hp / b.max_hp.max(1.0))));
         for b in dmg_bldgs {
-            let max_rep = if b.hp < b.max_hp * 0.55 { 2 } else { 1 };
+            let max_rep = if my_prod_count <= 1 && b.hp < b.max_hp * 0.75 { 3 } else if b.hp < b.max_hp * 0.55 { 2 } else { 1 };
             let mut cands: Vec<_> = free_engs.iter().filter(|e| !used.contains(&e.id))
                 .map(|e| ((e.x - b.x).hypot(e.z - b.z), e)).filter(|&(d, _)| d <= 58.0).collect();
             cands.sort_by(|a, b| a.0.total_cmp(&b.0));
@@ -142,20 +152,33 @@ impl Lieutenant for PioneerLieutenant {
             }
         }
 
-        // 4. Safe scrap salvage — partition distinct piles so scavengers never collide or reset progress.
+        // 4. Safe scrap salvage — check live visible threats & Shroud tank danger, partition distinct piles.
         let _ = salvage_zone;
         let safe_scrap: Vec<_> = obs.visible_scrap.iter().filter(|s| {
-            (s.x - hx).hypot(s.z - hz) <= 260.0
-                && intel.threat.local_enemy_danger(obs, s.x, s.z, 30.0) <= 100.0
-                && intel.threat.tank_danger_at(s.x, s.z) < 0.35
+            let deep = (s.x - hx).hypot(s.z - hz) > 95.0;
+            let escorted = !deep || obs.my_units.iter().chain(obs.ally_units.iter())
+                .any(|u| u.kind != UnitKind::Engineer && (u.x - s.x).hypot(u.z - s.z) <= 48.0);
+            escorted
+                && intel.threat.tank_danger_at(s.x, s.z) < 0.45
+                && !obs.enemy_units.iter().any(|e| {
+                    let d = (e.x - s.x).hypot(e.z - s.z);
+                    (e.kind == UnitKind::Tank && d <= 54.0)
+                        || (e.kind == UnitKind::Helicopter && d <= 38.0)
+                        || (e.kind == UnitKind::Infantry && d <= 23.0)
+                })
         }).collect();
-        if free_engs.len() >= 2 && !safe_scrap.is_empty() && obs.tick > 75 * 20 {
-            let max_scav = if free_engs.len() >= 4 { 2 } else { 1 };
+        if free_engs.len() >= 2 && !safe_scrap.is_empty() && obs.tick > 60 * 20 {
+            let has_safe_derrick = obs.oil_derricks.iter().any(|d| {
+                d.team != obs.team_id
+                    && intel.threat.local_enemy_danger(obs, d.x, d.z, 48.0) <= max_derrick_risk
+                    && intel.threat.tank_danger_at(d.x, d.z) < 0.35
+            });
+            let max_scav = free_engs.len().saturating_sub(usize::from(has_safe_derrick)).clamp(1, 4);
             let mut scav_sent = 0usize;
             for eng in &free_engs {
                 if used.contains(&eng.id) || scav_sent >= max_scav { continue; }
                 if let Some(s) = safe_scrap.iter()
-                    .filter(|s| !claimed_scrap.contains(&s.id))
+                    .filter(|s| !claimed_scrap.contains(&s.id) && (s.x - eng.x).hypot(s.z - eng.z) <= 145.0)
                     .min_by(|a, b| {
                         let sa = (a.x - eng.x).hypot(a.z - eng.z) - (a.credit_value as f32) * 0.08;
                         let sb = (b.x - eng.x).hypot(b.z - eng.z) - (b.credit_value as f32) * 0.08;
@@ -179,6 +202,10 @@ impl Lieutenant for PioneerLieutenant {
                     && intel.threat.local_enemy_danger(obs, mx, mz, 36.0) <= max_derrick_risk
                     && intel.threat.tank_danger_at(d.x, d.z) < 0.35
                     && intel.threat.tank_danger_at(mx, mz) < 0.35
+                    && !obs.enemy_units.iter().any(|e| {
+                        (e.kind == UnitKind::Tank && (e.x - d.x).hypot(e.z - d.z) <= 55.0)
+                            || (e.kind == UnitKind::Helicopter && (e.x - d.x).hypot(e.z - d.z) <= 40.0)
+                    })
             })
             .filter(|d| !(d.team == NEUTRAL_ID && obs.ally_units.iter().any(|au| {
                 au.kind == UnitKind::Engineer && au.owner != pid && (au.x - d.x).hypot(au.z - d.z) < 8.0

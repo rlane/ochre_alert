@@ -116,7 +116,7 @@ impl Lieutenant for ArmoredLineLieutenant {
         }
 
         // 2. Support requests (Artillery vs Bazooka walls / Tank clumps, Smoke when outgunned).
-        if obs.economy.artillery_cooldown_sec <= 0.1 && (obs.tick >= 165 * 20 || obs.economy.credits >= 2200.0) {
+        if obs.economy.artillery_cooldown_sec <= 0.1 && (obs.tick >= 90 * 20 || obs.economy.credits >= 2200.0) {
             if let Some((cx, cz, val)) = intel.threat.best_artillery_target(obs, cent.0, cent.1, 72.0) {
                 if val >= 300.0 {
                     requests.push(SupportRequest::Artillery {

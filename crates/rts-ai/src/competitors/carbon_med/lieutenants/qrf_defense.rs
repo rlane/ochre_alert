@@ -43,13 +43,13 @@ impl Lieutenant for QrfDefenseLieutenant {
         threats.sort_by(|a, b| (a.x - anchor.0).hypot(a.z - anchor.1).total_cmp(&(b.x - anchor.0).hypot(b.z - anchor.1)));
         let threat_val: f32 = threats.iter().map(|e| e.kind.credit_cost() as f32).sum();
 
-        if obs.economy.artillery_cooldown_sec <= 0.1 && (obs.tick >= 165 * 20 || obs.economy.credits >= 2200.0) {
+        if obs.economy.artillery_cooldown_sec <= 0.1 && (obs.tick >= 90 * 20 || obs.economy.credits >= 2200.0) {
             let st: Vec<_> = threats.iter().filter(|e| e.is_fortified() || e.is_garrisoned() || !e.is_moving()).collect();
-            if st.len() >= 6 {
+            if st.len() >= 5 {
                 let n = st.len() as f32;
                 let (tx, tz) = (st.iter().map(|e| e.x).sum::<f32>() / n, st.iter().map(|e| e.z).sum::<f32>() / n);
                 let tight: f32 = st.iter().filter(|e| (e.x - tx).hypot(e.z - tz) <= 10.0).map(|e| e.kind.credit_cost() as f32).sum();
-                if tight >= 480.0 && (tx - anchor.0).hypot(tz - anchor.1) > 10.0 {
+                if tight >= 400.0 && (tx - anchor.0).hypot(tz - anchor.1) > 10.0 {
                     requests.push(SupportRequest::Artillery { requester: ctx.id, x: tx, z: tz, urgency: 0.90, estimated_damage_value: tight, reason: "wipe_base_siege" });
                 }
             }
@@ -62,7 +62,10 @@ impl Lieutenant for QrfDefenseLieutenant {
         for u in &units {
             if u.is_garrisoned() {
                 if let Some(b) = obs.civilian_buildings.iter().find(|b| {
-                    b.team == obs.team_id && (b.x - u.x).hypot(b.z - u.z) < 3.0 && b.hp <= b.max_hp * ctx.params.garrison_evac_hp
+                    let low = b.hp <= b.max_hp * ctx.params.garrison_evac_hp;
+                    let far_anchor = (b.x - anchor.0).hypot(b.z - anchor.1) > 48.0;
+                    let far_threat = threats.first().is_some_and(|ft| (b.x - ft.x).hypot(b.z - ft.z) > 26.0);
+                    b.team == obs.team_id && (b.x - u.x).hypot(b.z - u.z) < 3.0 && (low || far_anchor || far_threat)
                 }) {
                     intents.push(lt_ungarrison(ctx.id, OrderPriority::EmergencySurvival, pid, b.id, "qrf_evac_bldg"));
                 }
@@ -75,7 +78,9 @@ impl Lieutenant for QrfDefenseLieutenant {
         let mut gar_ids = Vec::new();
         if let Some(b) = obs.civilian_buildings.iter()
             .filter(|b| (b.team == NEUTRAL_ID || b.team == obs.team_id) && b.hp > b.max_hp * 0.45
-                && (b.x - anchor.0).hypot(b.z - anchor.1) <= 46.0 && (b.garrison_count as usize) < b.kind.garrison_capacity() as usize)
+                && (b.x - anchor.0).hypot(b.z - anchor.1) <= 46.0
+                && (b.garrison_count as usize) < b.kind.garrison_capacity() as usize
+                && threats.first().is_none_or(|ft| (b.x - ft.x).hypot(b.z - ft.z) <= 22.0))
             .min_by(|a, b| (a.x - anchor.0).hypot(a.z - anchor.1).total_cmp(&(b.x - anchor.0).hypot(b.z - anchor.1)))
         {
             let free = (b.kind.garrison_capacity() as usize).saturating_sub(b.garrison_count as usize);
@@ -135,7 +140,7 @@ impl Lieutenant for QrfDefenseLieutenant {
                 }
             }
         } else {
-            let fwd = intel.map.axis_point(0.10, 0.0);
+            let fwd = intel.map.axis_point(0.04, 0.0);
             let mv: Vec<u32> = open_inf.iter().filter(|u| (u.x - fwd.0).hypot(u.z - fwd.1) > 14.0).map(|u| u.id).collect();
             if !mv.is_empty() {
                 let unfort: Vec<u32> = open_inf.iter().filter(|u| u.is_fortified() && !u.is_fortifying() && (u.x - fwd.0).hypot(u.z - fwd.1) > 14.0).map(|u| u.id).collect();

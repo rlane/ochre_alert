@@ -30,6 +30,7 @@ pub struct IroncladGeneral {
     flank_id: Option<LieutenantId>,
     air_id: Option<LieutenantId>,
     side_sign: f32,
+    started_fac1_save: bool,
 }
 
 impl IroncladGeneral {
@@ -39,7 +40,7 @@ impl IroncladGeneral {
 
     fn ensure_staff(&mut self, ctx: &mut GeneralContext<'_>) {
         if self.pioneer_id.is_some() { return; }
-        self.side_sign = if ctx.player_id.is_multiple_of(2) { 1.0 } else { -1.0 };
+        self.side_sign = if ((ctx.player_id ^ (ctx.player_id >> 1)) & 1) == 0 { 1.0 } else { -1.0 };
         self.pioneer_id = Some(ctx.roster.spawn(Box::new(PioneerLieutenant::new()), Directive::default()));
         self.recon_id = Some(ctx.roster.spawn(Box::new(ReconAmbushLieutenant::new()), Directive::default()));
         self.qrf_id = Some(ctx.roster.spawn(Box::new(QrfDefenseLieutenant::new()), Directive::default()));
@@ -77,31 +78,51 @@ impl General for IroncladGeneral {
         *ctx.reserved_credits = 0.0;
         *ctx.reserve_reason = "";
 
+        let is_2v2 = !obs.ally_units.is_empty() || !obs.ally_buildings.is_empty();
+        let lane_lat = if is_2v2 { self.side_sign * 14.0 } else { 0.0 };
         let small_map = intel.map.base_span < 220.0;
-        let early_inf_floor = if small_map || intel.rush_alert_level > 0.25 { 14 } else { 12 };
+        let base_floor = if is_2v2 {
+            12
+        } else if small_map {
+            14
+        } else {
+            12
+        };
+        let early_inf_floor = if rush_hot { base_floor + 6 } else { base_floor };
+        if n_brk == 0 {
+            self.started_fac1_save = false;
+        } else if n_inf >= early_inf_floor || obs.economy.credits >= 1550.0 || (sec >= 120.0 && intel.derricks_mine >= 2) {
+            self.started_fac1_save = true;
+        }
 
         if n_brk == 0 {
             push_mandate(obs, home, enemy_home, BuildingKind::Barracks, 1, true, true, &mut mandates, ctx.reserved_credits, ctx.reserve_reason, "barracks_1");
-        } else if n_fac == 0 {
-            if n_inf >= early_inf_floor || obs.economy.credits >= 2000.0 || (sec >= 145.0 && intel.derricks_mine >= 3) {
-                push_mandate(obs, home, enemy_home, BuildingKind::Factory, 3, obs.economy.credits >= 1650.0, true, &mut mandates, ctx.reserved_credits, ctx.reserve_reason, "factory_1");
-            }
-        } else if n_fac == 1 && (sec > 240.0 || obs.economy.credits >= 2200.0) && obs.remaining_supply() >= 18 {
+        } else if n_brk == 1 && n_fac == 0 && n_pad == 0 && obs.economy.credits >= 1200.0
+            && obs.my_buildings.iter().any(|b| b.kind == BuildingKind::Barracks && b.hp < b.max_hp * 0.52)
+        {
+            push_mandate(obs, home, enemy_home, BuildingKind::Barracks, 3, true, true, &mut mandates, ctx.reserved_credits, ctx.reserve_reason, "barracks_1");
+        } else if n_fac == 0 && self.started_fac1_save {
+            push_mandate(obs, home, enemy_home, BuildingKind::Factory, 3, obs.economy.credits >= 1500.0, true, &mut mandates, ctx.reserved_credits, ctx.reserve_reason, "factory_1");
+        } else if n_fac == 1 && crisis.is_none() && obs.remaining_supply() >= 18
+            && ((sec >= 245.0 && (obs.economy.credits >= 700.0 || intel.derricks_mine >= 3)) || obs.economy.credits >= 1700.0)
+        {
             push_mandate(obs, home, enemy_home, BuildingKind::Factory, 2, obs.economy.credits >= 1650.0, true, &mut mandates, ctx.reserved_credits, ctx.reserve_reason, "factory_2");
-        } else if n_fac >= 2 && n_pad == 0 && sec > 460.0 && (intel.enemy_has_armor || intel.derricks_mine >= 2) {
+        } else if n_fac >= 2 && n_pad == 0 && sec > 440.0 && (intel.enemy_has_armor || intel.derricks_mine >= 2) {
             push_mandate(obs, home, enemy_home, BuildingKind::Helipad, 2, false, false, &mut mandates, ctx.reserved_credits, ctx.reserve_reason, "helipad_support");
         }
 
         let brk_q = brk_queue_len(obs);
         let home_danger = intel.threat.local_enemy_danger(obs, home.0, home.1, 48.0);
-        let eng_cap = if sec > 180.0 && home_danger > 160.0 {
-            1
-        } else if sec > 200.0 && intel.derricks_mine >= 2 && obs.visible_scrap.len() >= 3 && home_danger < 120.0 {
+        let eng_cap = if sec > 180.0 && home_danger > 180.0 {
+            2
+        } else if sec > 210.0 && obs.visible_scrap.len() >= 4 && home_danger < 120.0 {
+            6
+        } else if sec > 160.0 && (intel.derricks_mine >= 2 || obs.visible_scrap.len() >= 2) && home_danger < 120.0 {
             5
-        } else if sec > 140.0 && intel.derricks_mine >= 2 {
+        } else if sec > 125.0 {
             4
         } else {
-            ctx.params.opening_engineers
+            3
         };
         let saving_res = *ctx.reserved_credits;
         let inf_in_flight = n_inf + brk_q;
@@ -116,12 +137,10 @@ impl General for IroncladGeneral {
             } else {
                 20
             };
-            let saving_for_fac = n_fac == 0 && inf_in_flight >= early_inf_floor && obs.economy.credits < 2200.0;
+            let saving_for_fac = n_fac == 0 && self.started_fac1_save && obs.economy.credits < 2200.0;
             let emergency_inf = (rush_hot || crisis.is_some()) && inf_in_flight < 18;
             let inf_ok = if saving_for_fac && !emergency_inf {
-                false
-            } else if saving_fac2 {
-                credits_allow_queue_after(obs.economy.credits, 1250.0, saving_res, UnitKind::Infantry, n_inf < 10)
+                obs.economy.credits < 850.0 && inf_in_flight < 14
             } else {
                 credits_allow_queue(obs.economy.credits, saving_res, UnitKind::Infantry, n_inf < 10)
             };
@@ -133,7 +152,7 @@ impl General for IroncladGeneral {
         let allow_tank = if saving_brk1 && crisis.is_none() {
             credits_allow_queue(obs.economy.credits, saving_res, UnitKind::Tank, n_tank == 0)
         } else if saving_fac2 && crisis.is_none() {
-            credits_allow_queue_after(obs.economy.credits, 1100.0, saving_res, UnitKind::Tank, n_tank < 4)
+            credits_allow_queue_after(obs.economy.credits, 750.0, saving_res, UnitKind::Tank, n_tank < 2)
         } else {
             true
         };
@@ -149,7 +168,7 @@ impl General for IroncladGeneral {
             queue_at_best_building(obs, pid, BuildingKind::Helipad, UnitKind::Helicopter, 2, OrderPriority::MacroStandard, ctx.macro_intents, "q_heli");
         }
 
-        let stage = intel.map.axis_point(0.30, 0.0);
+        let stage = intel.map.axis_point(0.32, lane_lat);
         set_production_rallies(obs, pid, BuildingKind::Barracks, stage.0, stage.1, ctx.macro_intents);
         set_production_rallies(obs, pid, BuildingKind::Factory, stage.0, stage.1, ctx.macro_intents);
 
@@ -185,10 +204,12 @@ impl General for IroncladGeneral {
         let ally_ping = ally_recent_attack_ping(obs, pid);
         let commit = n_tank >= 2
             || (ally_ping.is_some() && n_tank >= 1 && n_inf >= 10)
-            || (n_tank >= 1 && intel.my_power > intel.enemy_seen_power * 1.45 && sec > 210.0);
-        let inf_contest = n_inf >= 11 && !rush_hot;
+            || (n_tank >= 1 && sec > 200.0 && intel.my_power > intel.enemy_seen_power * 1.3);
+        let inf_push = (ctx.roster.count_kind(obs, assault_inf_id, UnitKind::Infantry) >= 8 || sec >= 85.0)
+            && !rush_hot;
+        let assault_prog = ctx.roster.report(assault_inf_id).and_then(|r| r.centroid).map_or(0.0, |(x, z)| intel.map.progress_of(x, z));
         let contest_derrick = obs.oil_derricks.iter()
-            .filter(|d| d.team != obs.team_id && intel.map.progress_of(d.x, d.z) <= 0.60)
+            .filter(|d| d.team != obs.team_id && intel.map.progress_of(d.x, d.z) <= 0.66)
             .min_by(|a, b| (a.x - home.0).hypot(a.z - home.1).total_cmp(&(b.x - home.0).hypot(b.z - home.1)))
             .map(|d| (d.x, d.z));
         let target_base = ally_ping.filter(|_| commit).unwrap_or(raw_target);
@@ -199,28 +220,41 @@ impl General for IroncladGeneral {
         }
 
         let (line_obj, line_posture, inf_obj, inf_posture) = if let Some(cpos) = crisis {
+            let (i_obj, i_post) = if assault_prog < 0.52 || n_fac == 0 {
+                (Objective::DefendBase { anchor: cpos, radius: 56.0 }, Posture::MethodicalHold)
+            } else {
+                (Objective::AssaultTarget { pos: target_base, focus_buildings: true }, Posture::AllOutSiege)
+            };
             (
                 Objective::AssaultTarget { pos: cpos, focus_buildings: false }, Posture::SynchronizedCommit,
-                Objective::DefendBase { anchor: cpos, radius: 56.0 }, Posture::MethodicalHold,
+                i_obj, i_post,
             )
         } else if commit {
             (
                 Objective::AssaultTarget { pos: target_base, focus_buildings: true }, Posture::SynchronizedCommit,
                 Objective::AssaultTarget { pos: target_base, focus_buildings: true }, Posture::AllOutSiege,
             )
-        } else if inf_contest {
-            let (i_pos, i_post) = match contest_derrick {
-                Some(dp) => (dp, Posture::AllOutSiege),
-                None => (intel.map.axis_point(0.54, 0.0), Posture::MethodicalHold),
+        } else if inf_push {
+            let (i_pos, i_focus) = if n_inf >= 11 {
+                (target_base, true)
+            } else if let Some(dp) = contest_derrick {
+                (dp, false)
+            } else {
+                (target_base, true)
+            };
+            let (l_pos, l_post) = if n_tank == 1 {
+                (intel.map.axis_point(0.52, lane_lat), Posture::SynchronizedCommit)
+            } else {
+                (intel.map.axis_point(0.42, lane_lat), Posture::MethodicalHold)
             };
             (
-                Objective::AssaultTarget { pos: intel.map.axis_point(0.42, 0.0), focus_buildings: false }, Posture::MethodicalHold,
-                Objective::AssaultTarget { pos: i_pos, focus_buildings: false }, i_post,
+                Objective::AssaultTarget { pos: l_pos, focus_buildings: false }, l_post,
+                Objective::AssaultTarget { pos: i_pos, focus_buildings: i_focus }, Posture::AllOutSiege,
             )
         } else {
             (
-                Objective::AssaultTarget { pos: intel.map.axis_point(0.42, 0.0), focus_buildings: false }, Posture::MethodicalHold,
-                Objective::AssaultTarget { pos: intel.map.axis_point(0.40, 0.0), focus_buildings: false }, Posture::MethodicalHold,
+                Objective::AssaultTarget { pos: intel.map.axis_point(0.42, lane_lat), focus_buildings: false }, Posture::MethodicalHold,
+                Objective::AssaultTarget { pos: intel.map.axis_point(0.38, lane_lat), focus_buildings: false }, Posture::MethodicalHold,
             )
         };
         let flank_near_home = ctx.roster.report(flank_id).and_then(|r| r.centroid).is_some_and(|(x, z)| (x - home.0).hypot(z - home.1) < 95.0);

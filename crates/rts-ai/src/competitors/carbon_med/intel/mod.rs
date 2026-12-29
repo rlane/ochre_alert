@@ -39,11 +39,16 @@ impl BattlefieldIntel {
         self.map.refresh_anchors(obs);
         self.enemy.update(obs, noises);
 
-        // Refine enemy spawn estimate if we discovered actual enemy production structures.
-        if let Some((bx, bz)) = self.enemy.primary_enemy_base() {
-            self.map.refine_enemy_home(bx, bz);
+        // Refine enemy spawn estimate only from a building near our lane's enemy_home.
+        let eh = self.map.enemy_home;
+        if let Some((bx, bz)) = self.enemy.nearest_enemy_base(eh.0, eh.1) {
+            if (bx - eh.0).hypot(bz - eh.1) < 95.0 || !self.map.enemy_home_confirmed {
+                self.map.refine_enemy_home(bx, bz);
+            }
         } else if let Some(b) = obs.enemy_buildings.iter().find(|b| b.kind.is_production()) {
-            self.map.refine_enemy_home(b.x, b.z);
+            if (b.x - eh.0).hypot(b.z - eh.1) < 95.0 || !self.map.enemy_home_confirmed {
+                self.map.refine_enemy_home(b.x, b.z);
+            }
         }
 
         self.threat.update(obs, &self.enemy);
@@ -140,8 +145,11 @@ impl BattlefieldIntel {
         self.derricks_neutral = dn;
     }
 
-    /// Best known attack target position for production buildings.
+    /// Best known attack target position for production buildings, with 2v2 mirror fallback
+    /// and a 12x12 fog base-hunt sweep once known spawn anchors are cleared.
     pub fn primary_enemy_target(&self, obs: &BotObservation<'_>) -> (f32, f32) {
+        use rts_sim::types::{FowState, UnitKind, NEUTRAL_ID};
+
         if let Some(b) = obs
             .enemy_buildings
             .iter()
@@ -154,9 +162,59 @@ impl BattlefieldIntel {
         {
             return (b.x, b.z);
         }
-        if let Some(pos) = self.enemy.primary_enemy_base() {
+        if let Some(pos) = self.enemy.nearest_enemy_base(self.map.home.0, self.map.home.1) {
             return pos;
         }
-        self.map.enemy_home
+        let own_mirror = (
+            (self.map.width - self.map.home.0).clamp(14.0, (self.map.width - 14.0).max(14.0)),
+            (self.map.height - self.map.home.1).clamp(14.0, (self.map.height - 14.0).max(14.0)),
+        );
+        let mut anchors = vec![self.map.enemy_home, own_mirror];
+        if let Some((ax, az)) = self.map.ally_home {
+            anchors.push((
+                (self.map.width - ax).clamp(14.0, (self.map.width - 14.0).max(14.0)),
+                (self.map.height - az).clamp(14.0, (self.map.height - 14.0).max(14.0)),
+            ));
+        }
+        for c in anchors {
+            if obs.fow_at(c.0, c.1) != FowState::Visible {
+                return c;
+            }
+        }
+        if let Some(n) = self.enemy.recent_noises.last() {
+            return (n.x, n.z);
+        }
+        if let Some(e) = obs.enemy_units.iter().find(|e| !e.is_docked()) {
+            return (e.x, e.z);
+        }
+        if let Some(d) = obs.oil_derricks.iter().find(|d| {
+            d.team != obs.team_id
+                && d.team != NEUTRAL_ID
+                && obs.fow_at(d.x, d.z) != FowState::Visible
+        }) {
+            return (d.x, d.z);
+        }
+        let step_x = (self.map.width - 32.0).max(12.0) / 12.0;
+        let step_z = (self.map.height - 32.0).max(12.0) / 12.0;
+        let mut best: Option<(f32, (f32, f32))> = None;
+        for gx in 0..12 {
+            let cx = 16.0 + (gx as f32 + 0.5) * step_x;
+            for gz in 0..12 {
+                let cz = 16.0 + (gz as f32 + 0.5) * step_z;
+                let fow = obs.fow_at(cx, cz);
+                if fow == FowState::Visible
+                    || !obs.terrain.is_terrain_passable(UnitKind::Infantry, cx, cz)
+                {
+                    continue;
+                }
+                let score = if fow == FowState::Unexplored { 80.0 } else { 0.0 }
+                    + self.map.progress_of(cx, cz) * 45.0
+                    - (cx - self.map.enemy_home.0).hypot(cz - self.map.enemy_home.1) * 0.12;
+                if best.is_none_or(|b| score > b.0) {
+                    best = Some((score, (cx, cz)));
+                }
+            }
+        }
+        best.map_or(self.map.enemy_home, |b| b.1)
     }
 }
