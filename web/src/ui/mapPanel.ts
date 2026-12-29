@@ -21,6 +21,7 @@ const GROUND: Record<string, string> = {
   urban_desert: '#d6bb8c',
   farmland: '#b3bd8b',
   timberline: '#8fa370',
+  high_rim_basin: '#9fa67e',
 };
 const ROADS: Record<string, string> = {
   DirtTrack: '#a07c4c',

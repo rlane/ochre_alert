@@ -1001,3 +1001,60 @@ fn timberline_standard_layout_has_destructible_bridges_fords_and_forest_locked_d
     }
     assert_eq!(inf_count, 2, "expected 2 infantry-only derricks on 2t 256");
 }
+
+#[test]
+fn high_rim_basin_standard_layout_has_elevated_dual_ramp_plateaus_and_exposed_central_bowl() {
+    let layout = standard_layout(MapId::HighRimBasin, 2, MAP_SIZE_MEDIUM).unwrap();
+    crate::map_check::check(&layout)
+        .unwrap_or_else(|e| panic!("high_rim_basin 2t 256 failed map_check: {e}"));
+
+    let (grid, meta, _) = crate::map_layout::build(&layout);
+    let mid = MAP_SIZE_MEDIUM as f32 * 0.5;
+
+    // Both spawn bases must sit on elevated dual-ramp polygonal plateaus (`allow_spawn: true`).
+    let spawn_plateaus: Vec<_> = layout.cliffs.iter().filter(|c| c.allow_spawn).collect();
+    assert_eq!(spawn_plateaus.len(), 2);
+    for (ti, region) in meta.spawn_regions.iter().enumerate() {
+        let h = grid.sample_height(region.center_x, region.center_z);
+        assert!(h > 3.5, "team {ti} spawn plateau must be elevated, got {h}");
+    }
+    for p in spawn_plateaus {
+        assert_eq!(
+            p.ramp_portals.len(),
+            2,
+            "each spawn plateau must expose 2 ramp portals"
+        );
+        for &[rx, rz, _] in &p.ramp_portals {
+            assert!(
+                grid.is_terrain_passable(UnitKind::Tank, rx, rz),
+                "ramp portal ({rx}, {rz}) must be Tank-passable"
+            );
+        }
+    }
+
+    // Exposed central bowl: ZERO forest tiles inside r <= 36 of map center.
+    let mut forest_in_bowl = 0usize;
+    for z in 0..grid.height {
+        for x in 0..grid.width {
+            let d = (x as f32 + 0.5 - mid).hypot(z as f32 + 0.5 - mid);
+            if d <= 36.0 && grid.cell_at(x, z) == TerrainCell::Forest {
+                forest_in_bowl += 1;
+            }
+        }
+    }
+    assert_eq!(
+        forest_in_bowl, 0,
+        "central bowl must be completely free of forest cover"
+    );
+
+    // Rich exposed center: >= 4 Oil Derricks clustered inside the central bowl.
+    let central_derricks = meta
+        .civilian_buildings
+        .iter()
+        .filter(|b| b.kind.is_oil_derrick() && (b.x - mid).hypot(b.z - mid) <= 44.0)
+        .count();
+    assert!(
+        central_derricks >= 4,
+        "expected >= 4 central bowl oil derricks on 2t 256, got {central_derricks}"
+    );
+}
