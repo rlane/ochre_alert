@@ -283,8 +283,9 @@ pub struct RoundSquare {
     pub radius: f32,
 }
 
-/// Sculpted high-ground cliff plateau / rocky escarpment with optional sloped access ramp.
-#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+/// Sculpted high-ground cliff plateau / rocky escarpment with optional sloped access ramps,
+/// optional polygon footprint, and optional world-space ramp portals.
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CliffRidge {
     pub x: f32,
     pub z: f32,
@@ -293,13 +294,66 @@ pub struct CliffRidge {
     pub angle_rad: f32,
     pub top_height: f32,
     pub ramp_angle_rad: Option<f32>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub extra_ramps: Vec<f32>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub polygon: Vec<[f32; 2]>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ramp_portals: Vec<[f32; 3]>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub allow_spawn: bool,
 }
 
 impl CliffRidge {
-    /// Evaluates normalized ellipse radius `r_norm` and angle around ridge center,
+    /// Returns true if this cliff has at least one walkable ramp (so its flat top is passable).
+    #[inline]
+    pub fn has_ramps(&self) -> bool {
+        self.ramp_angle_rad.is_some()
+            || !self.extra_ramps.is_empty()
+            || !self.ramp_portals.is_empty()
+    }
+
+    #[inline]
+    fn on_angular_ramp(&self, dx: f32, dz: f32) -> bool {
+        if self.ramp_angle_rad.is_none() && self.extra_ramps.is_empty() {
+            return false;
+        }
+        let ang = libm::atan2f(dz, dx);
+        for ramp_ang in self
+            .ramp_angle_rad
+            .into_iter()
+            .chain(self.extra_ramps.iter().copied())
+        {
+            let mut diff = ang - ramp_ang;
+            while diff > PI {
+                diff -= 2.0 * PI;
+            }
+            while diff < -PI {
+                diff += 2.0 * PI;
+            }
+            if diff.abs() < 0.52 {
+                return true;
+            }
+        }
+        false
+    }
+
+    #[inline]
+    fn on_ramp_portal(&self, x: f32, z: f32) -> bool {
+        self.ramp_portals.iter().any(|&[rx, rz, hw]| {
+            let dx = x - rx;
+            let dz = z - rz;
+            dx * dx + dz * dz <= hw * hw
+        })
+    }
+
+    /// Evaluates cliff elevation contribution and impassable cliff rim flag at world `(x, z)`,
     /// returning `(elevation_add, is_impassable_cliff)`.
     #[inline]
     pub fn evaluate(&self, x: f32, z: f32) -> (f32, bool) {
+        if self.polygon.len() >= 3 {
+            return self.evaluate_polygon(x, z);
+        }
         let dx = x - self.x;
         let dz = z - self.z;
         let c = libm::cosf(self.angle_rad);
@@ -308,25 +362,13 @@ impl CliffRidge {
         let lz = -dx * s + dz * c;
         let nx = lx / self.rx.max(1.0);
         let nz = lz / self.rz.max(1.0);
-        let r_norm = (nx * nx + nz * nz).sqrt();
+        let r_norm = libm::sqrtf(nx * nx + nz * nz);
         if r_norm >= 1.25 {
             return (0.0, false);
         }
 
-        // Check whether this angular sector opens into a smooth walkable access ramp
-        let on_ramp = if let Some(ramp_ang) = self.ramp_angle_rad {
-            let ang = libm::atan2f(dz, dx);
-            let mut diff = ang - ramp_ang;
-            while diff > PI {
-                diff -= 2.0 * PI;
-            }
-            while diff < -PI {
-                diff += 2.0 * PI;
-            }
-            diff.abs() < 0.52
-        } else {
-            false
-        };
+        // Check whether this sector or world-space portal opens into a smooth walkable access ramp
+        let on_ramp = self.on_angular_ramp(dx, dz) || self.on_ramp_portal(x, z);
 
         if on_ramp {
             let t = (1.0 - ((r_norm - 0.52) / 0.73).clamp(0.0, 1.0)).clamp(0.0, 1.0);
@@ -336,7 +378,7 @@ impl CliffRidge {
             // Steep striated cliff rim between r_norm ∈ [0.68, 1.08], flat plateau top inside 0.68
             let t = (1.0 - ((r_norm - 0.68) / 0.40).clamp(0.0, 1.0)).clamp(0.0, 1.0);
             let smooth = t * t * (3.0 - 2.0 * t);
-            let is_cliff = if self.ramp_angle_rad.is_some() {
+            let is_cliff = if self.has_ramps() {
                 // Walkable plateau top with impassable cliff rim!
                 (0.68..1.05).contains(&r_norm)
             } else {
@@ -345,6 +387,72 @@ impl CliffRidge {
             };
             (smooth * self.top_height, is_cliff)
         }
+    }
+
+    fn evaluate_polygon(&self, x: f32, z: f32) -> (f32, bool) {
+        let sd = polygon_signed_distance(&self.polygon, x, z);
+        const RIM: f32 = 4.5;
+        if sd >= RIM * 1.6 {
+            return (0.0, false);
+        }
+        let dx = x - self.x;
+        let dz = z - self.z;
+        let on_ramp = self.on_ramp_portal(x, z) || self.on_angular_ramp(dx, dz);
+
+        if on_ramp {
+            let t = (1.0 - ((sd + RIM * 1.2) / (RIM * 2.7)).clamp(0.0, 1.0)).clamp(0.0, 1.0);
+            let smooth = t * t * (3.0 - 2.0 * t);
+            (smooth * self.top_height, false)
+        } else {
+            let t = (1.0 - ((sd + RIM * 0.4) / (RIM * 1.4)).clamp(0.0, 1.0)).clamp(0.0, 1.0);
+            let smooth = t * t * (3.0 - 2.0 * t);
+            let is_cliff = if self.has_ramps() {
+                (-RIM * 0.4..RIM * 0.92).contains(&sd)
+            } else {
+                sd < RIM * 0.85
+            };
+            (smooth * self.top_height, is_cliff)
+        }
+    }
+}
+
+/// Deterministic signed distance to a closed 2D polygon (`< 0` inside, `> 0` outside).
+fn polygon_signed_distance(poly: &[[f32; 2]], x: f32, z: f32) -> f32 {
+    let mut min_dist_sq = f32::MAX;
+    let mut inside = false;
+    let n = poly.len();
+    let mut j = n - 1;
+    for i in 0..n {
+        let [ax, az] = poly[j];
+        let [bx, bz] = poly[i];
+        let vx = bx - ax;
+        let vz = bz - az;
+        let len_sq = vx * vx + vz * vz;
+        let t = if len_sq > 1e-6 {
+            (((x - ax) * vx + (z - az) * vz) / len_sq).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let dx = x - (ax + vx * t);
+        let dz = z - (az + vz * t);
+        let d_sq = dx * dx + dz * dz;
+        if d_sq < min_dist_sq {
+            min_dist_sq = d_sq;
+        }
+        let crosses = (az > z) != (bz > z);
+        if crosses {
+            let hit_x = ax + (z - az) * vx / (bz - az);
+            if x < hit_x {
+                inside = !inside;
+            }
+        }
+        j = i;
+    }
+    let dist = libm::sqrtf(min_dist_sq);
+    if inside {
+        -dist
+    } else {
+        dist
     }
 }
 

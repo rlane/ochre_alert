@@ -812,15 +812,16 @@ pub(crate) fn sculpt_ground(
             let mut cell = TerrainCell::Open;
 
             // Sculpted rocky cliff plateaus & ridge escarpments
-            if min_spawn_dist > spawn_cliff_keepout {
-                for cliff in &features.cliffs {
-                    let (add_h, is_cliff) = cliff.evaluate(x, z);
-                    if add_h > 0.001 {
-                        elev += add_h;
-                    }
-                    if is_cliff {
-                        cell = TerrainCell::Cliff;
-                    }
+            for cliff in &features.cliffs {
+                if !cliff.allow_spawn && min_spawn_dist <= spawn_cliff_keepout {
+                    continue;
+                }
+                let (add_h, is_cliff) = cliff.evaluate(x, z);
+                if add_h > 0.001 {
+                    elev += add_h;
+                }
+                if is_cliff {
+                    cell = TerrainCell::Cliff;
                 }
             }
 

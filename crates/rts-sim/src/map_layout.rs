@@ -192,7 +192,16 @@ pub struct CliffEntry {
     pub rz: f32,
     pub angle_rad: f32,
     pub top_height: f32,
-    pub ramp_angle_rad: f32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ramp_angle_rad: Option<f32>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub extra_ramps: Vec<f32>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub polygon: Vec<[f32; 2]>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ramp_portals: Vec<[f32; 3]>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub allow_spawn: bool,
 }
 
 /// What every layout of a map has in common.
@@ -398,7 +407,15 @@ impl MapLayout {
             c.c.iter().all(|&v| near(v))
                 && [c.rx, c.rz, c.top_height].iter().all(|&v| small(v))
                 && angle(c.angle_rad)
-                && angle(c.ramp_angle_rad)
+                && c.ramp_angle_rad.iter().all(|&a| angle(a))
+                && c.extra_ramps.len() <= 8
+                && c.extra_ramps.iter().all(|&a| angle(a))
+                && (c.polygon.is_empty() || (3..=64).contains(&c.polygon.len()))
+                && c.polygon.iter().flatten().all(|&v| near(v))
+                && c.ramp_portals.len() <= 8
+                && c.ramp_portals
+                    .iter()
+                    .all(|p| near(p[0]) && near(p[1]) && small(p[2]))
         };
         if self.cliffs.len() > 64 || !self.cliffs.iter().all(cliff_ok) {
             return bad("hills");
@@ -556,7 +573,11 @@ fn map_features(file: &MapLayout, spec: &MapStyle) -> MapFeatures {
             rz: c.rz,
             angle_rad: c.angle_rad,
             top_height: c.top_height,
-            ramp_angle_rad: Some(c.ramp_angle_rad),
+            ramp_angle_rad: c.ramp_angle_rad,
+            extra_ramps: c.extra_ramps.clone(),
+            polygon: c.polygon.clone(),
+            ramp_portals: c.ramp_portals.clone(),
+            allow_spawn: c.allow_spawn,
         })
         .collect();
 

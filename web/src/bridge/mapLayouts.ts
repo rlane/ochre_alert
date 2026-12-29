@@ -26,7 +26,17 @@ export interface MapLayoutData {
   buildings: [kind: string, x: number, z: number, look?: number][];
   forest_runs: [z: number, x: number, length: number][];
   crop_runs: { grain: [number, number, number][]; corn: [number, number, number][] };
-  cliffs: { c: [number, number]; rx: number; rz: number; angle_rad: number; ramp_angle_rad: number }[];
+  cliffs: {
+    c: [number, number];
+    rx: number;
+    rz: number;
+    angle_rad: number;
+    ramp_angle_rad?: number | null;
+    extra_ramps?: number[];
+    polygon?: [number, number][];
+    ramp_portals?: [number, number, number][];
+    allow_spawn?: boolean;
+  }[];
   squares: ([x: number, z: number] | [x: number, z: number, angleRad: number])[];
 }
 

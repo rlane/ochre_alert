@@ -261,3 +261,108 @@ fn starting_engineers_of_a_team_are_spread_out() {
         }
     }
 }
+
+#[test]
+fn zero_ramp_crag_ridge_is_impassable_across_crest() {
+    let crag = CliffRidge {
+        x: 100.0,
+        z: 100.0,
+        rx: 12.0,
+        rz: 8.0,
+        angle_rad: 0.0,
+        top_height: 4.0,
+        ramp_angle_rad: None,
+        extra_ramps: Vec::new(),
+        polygon: Vec::new(),
+        ramp_portals: Vec::new(),
+        allow_spawn: false,
+    };
+    let (center_h, center_cliff) = crag.evaluate(100.0, 100.0);
+    assert!(center_h > 3.5);
+    assert!(center_cliff, "0-ramp crag center must be impassable");
+    let (_, far_cliff) = crag.evaluate(120.0, 100.0);
+    assert!(!far_cliff);
+}
+
+#[test]
+fn multi_ramp_ellipse_allows_both_ramps_and_blocks_rim() {
+    let hill = CliffRidge {
+        x: 128.0,
+        z: 128.0,
+        rx: 20.0,
+        rz: 20.0,
+        angle_rad: 0.0,
+        top_height: 3.6,
+        ramp_angle_rad: Some(0.0),
+        extra_ramps: vec![std::f32::consts::PI],
+        polygon: Vec::new(),
+        ramp_portals: Vec::new(),
+        allow_spawn: false,
+    };
+    let (_, top_cliff) = hill.evaluate(128.0, 128.0);
+    assert!(!top_cliff, "multi-ramp top should be walkable");
+    for x in [128.0 + 18.0, 128.0 - 18.0] {
+        let (_, on_ramp_cliff) = hill.evaluate(x, 128.0);
+        assert!(!on_ramp_cliff, "ramp at x={x} should be passable");
+    }
+    for z in [128.0 + 18.0, 128.0 - 18.0] {
+        let (_, rim_cliff) = hill.evaluate(128.0, z);
+        assert!(rim_cliff, "non-ramp rim at z={z} should be impassable");
+    }
+}
+
+#[test]
+fn polygonal_plateau_with_ramp_portals_and_allow_spawn_elevates_base() {
+    let mut layout = crate::proving_ground::layout();
+    let [bx, bz] = layout.bases[0];
+    let poly = vec![
+        [bx - 22.0, bz - 16.0],
+        [bx - 16.0, bz - 22.0],
+        [bx + 16.0, bz - 22.0],
+        [bx + 22.0, bz - 16.0],
+        [bx + 22.0, bz + 16.0],
+        [bx + 16.0, bz + 22.0],
+        [bx - 16.0, bz + 22.0],
+        [bx - 22.0, bz + 16.0],
+    ];
+    let ramp_a = [bx + 22.0, bz, 8.5];
+    let ramp_b = [bx, bz - 22.0, 8.5];
+    layout.cliffs.push(crate::map_layout::CliffEntry {
+        c: [bx, bz],
+        rx: 22.0,
+        rz: 22.0,
+        angle_rad: 0.0,
+        top_height: 3.5,
+        ramp_angle_rad: None,
+        extra_ramps: Vec::new(),
+        polygon: poly.clone(),
+        ramp_portals: vec![ramp_a, ramp_b],
+        allow_spawn: true,
+    });
+    assert_eq!(
+        crate::map_layout::MapLayout::decode(&layout.encode()).unwrap(),
+        layout
+    );
+    let (grid, _, _) = crate::map_layout::build(&layout);
+    // Base center should be elevated and passable; off-road plateau ground is buildable
+    assert!(
+        grid.sample_height(bx, bz) > 4.0,
+        "spawn plateau should be elevated, got {}",
+        grid.sample_height(bx, bz)
+    );
+    assert!(grid.can_place_building(BuildingKind::Factory, bx - 8.0, bz + 8.0));
+    // Non-ramp rim (south edge) should have impassable cliff cells
+    let south_cliff =
+        (17..=26).any(|dz| grid.cell_at_world(bx, bz + dz as f32) == TerrainCell::Cliff);
+    assert!(
+        south_cliff,
+        "non-ramp edge of polygon plateau must be cliff"
+    );
+    // Both ramp portals should be passable for a Tank
+    for [rx, rz, _] in [ramp_a, ramp_b] {
+        assert!(
+            grid.is_terrain_passable(UnitKind::Tank, rx, rz),
+            "ramp portal ({rx}, {rz}) must be passable to Tanks"
+        );
+    }
+}

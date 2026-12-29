@@ -85,7 +85,11 @@ pub fn layout() -> MapLayout {
         rz: 19.0,
         angle_rad: 0.0,
         top_height: 3.8,
-        ramp_angle_rad,
+        ramp_angle_rad: Some(ramp_angle_rad),
+        extra_ramps: Vec::new(),
+        polygon: Vec::new(),
+        ramp_portals: Vec::new(),
+        allow_spawn: false,
     };
     let (hill_x, hill_z) = HILLTOP;
     MapLayout {

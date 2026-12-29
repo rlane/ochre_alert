@@ -303,11 +303,37 @@ function drawLayout(canvas: HTMLCanvasElement, map: MapLayoutData, mapId: string
   for (const hill of map.cliffs) {
     ctx.fillStyle = '#8a6242';
     ctx.beginPath();
-    ctx.ellipse(hill.c[0], hill.c[1], hill.rx, hill.rz, hill.angle_rad, 0, Math.PI * 2);
+    if (hill.polygon && hill.polygon.length >= 3) {
+      for (const [px, pz] of hill.polygon) ctx.lineTo(px, pz);
+      ctx.closePath();
+    } else {
+      ctx.ellipse(hill.c[0], hill.c[1], hill.rx, hill.rz, hill.angle_rad, 0, Math.PI * 2);
+    }
     ctx.fill();
     const reach = Math.max(hill.rx, hill.rz) * 1.3;
-    const ramp = [Math.cos(hill.ramp_angle_rad), Math.sin(hill.ramp_angle_rad)];
-    line([hill.c, [hill.c[0] + ramp[0] * reach, hill.c[1] + ramp[1] * reach]], 7, '#c9a67e');
+    const angles = [
+      ...(hill.ramp_angle_rad != null ? [hill.ramp_angle_rad] : []),
+      ...(hill.extra_ramps ?? []),
+    ];
+    for (const ang of angles) {
+      const ramp = [Math.cos(ang), Math.sin(ang)];
+      line([hill.c, [hill.c[0] + ramp[0] * reach, hill.c[1] + ramp[1] * reach]], 7, '#c9a67e');
+    }
+    for (const [rx, rz, hw] of hill.ramp_portals ?? []) {
+      const dx = rx - hill.c[0];
+      const dz = rz - hill.c[1];
+      const len = Math.hypot(dx, dz) || 1;
+      const ux = dx / len;
+      const uz = dz / len;
+      line(
+        [
+          [rx - ux * hw, rz - uz * hw],
+          [rx + ux * hw, rz + uz * hw],
+        ],
+        Math.max(5, hw * 1.2),
+        '#c9a67e'
+      );
+    }
   }
   for (const [kind, x, z, look = 0] of map.buildings) {
     const [plainW, plainH, color] = BUILDINGS[kind] ?? [6, 6, DERRICK_COLOR];
