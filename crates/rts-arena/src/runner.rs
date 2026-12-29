@@ -823,6 +823,7 @@ fn print_ascii_minimap(world: &World, team_a_id: u8, team_b_id: u8) {
                 .cell_at(tx.min(w - 1) as u32, tz.min(h - 1) as u32);
             *out = match cell {
                 rts_sim::types::TerrainCell::Water => '~',
+                rts_sim::types::TerrainCell::Ford => '=',
                 rts_sim::types::TerrainCell::Forest => '^',
                 rts_sim::types::TerrainCell::Crops => ',',
                 _ => '.',

@@ -156,6 +156,9 @@ pub struct BridgeSpan {
     pub ramp_len: f32,
     /// Canonical screen angle tag (`0`, `45`, `-45`, `90`, or custom).
     pub screen_angle_deg: i16,
+    /// When `true`, only Infantry and Engineers may cross this footbridge (Tanks are blocked).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub infantry_only: bool,
 }
 
 impl BridgeSpan {
@@ -183,6 +186,7 @@ impl BridgeSpan {
             deck_height: BRIDGE_DECK_HEIGHT,
             ramp_len,
             screen_angle_deg,
+            infantry_only: false,
         }
     }
 
@@ -509,6 +513,33 @@ pub struct RoadJunction {
     pub arms: Vec<JunctionArm>,
 }
 
+/// Shallow river crossing `(x0, z0) -> (x1, z1)`: passable to Infantry and Engineers, blocks Tanks.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct FordSpan {
+    pub x0: f32,
+    pub z0: f32,
+    pub x1: f32,
+    pub z1: f32,
+    pub width: f32,
+}
+
+impl FordSpan {
+    /// True when `(x, z)` lies within this shallow ford strip.
+    #[inline]
+    pub fn contains(&self, x: f32, z: f32) -> bool {
+        let vx = self.x1 - self.x0;
+        let vz = self.z1 - self.z0;
+        let span_len = libm::sqrtf(vx * vx + vz * vz).max(1e-4);
+        let ux = vx / span_len;
+        let uz = vz / span_len;
+        let rx = x - self.x0;
+        let rz = z - self.z0;
+        let along = rx * ux + rz * uz;
+        let lat = (rx * (-uz) + rz * ux).abs();
+        along >= 0.0 && along <= span_len && lat <= self.width * 0.5
+    }
+}
+
 /// Complete vector/SDF map features descriptor exported to TypeScript via `map_features_json()`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct MapFeatures {
@@ -519,6 +550,8 @@ pub struct MapFeatures {
     #[serde(default)]
     pub junctions: Vec<RoadJunction>,
     pub bridges: Vec<BridgeSpan>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fords: Vec<FordSpan>,
     pub plazas: Vec<UrbanPlaza>,
     pub cliffs: Vec<CliffRidge>,
     pub forest_species: ForestSpecies,

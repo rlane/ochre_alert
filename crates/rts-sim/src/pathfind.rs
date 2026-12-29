@@ -861,6 +861,7 @@ fn terrain_costs(terrain: &TerrainGrid, layer: NavLayer) -> Vec<u16> {
                         TerrainCell::Bridge => OPEN_COST * 6 / 10,
                         TerrainCell::Road => OPEN_COST * 8 / 10,
                         TerrainCell::Forest => OPEN_COST * 12 / 10,
+                        TerrainCell::Ford => OPEN_COST * 14 / 10,
                         _ => OPEN_COST,
                     }
                 } else {

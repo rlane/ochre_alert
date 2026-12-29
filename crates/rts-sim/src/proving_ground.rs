@@ -50,6 +50,7 @@ pub fn layout() -> MapLayout {
         b: [at + BRIDGE_REACH, at - BRIDGE_REACH],
         width,
         ramp_len: 3.2,
+        infantry_only: false,
     });
     let track = |width: f32, points: Vec<[f32; 2]>| RoadEntry {
         kind: RoadKind::DirtTrack,
@@ -122,6 +123,7 @@ pub fn layout() -> MapLayout {
             hill(turned(hill_x, hill_z), 0.0),
         ],
         squares: Vec::new(),
+        fords: Vec::new(),
     }
 }
 

@@ -67,6 +67,15 @@ export interface BridgeSpan {
   deck_height: number;
   ramp_len: number;
   screen_angle_deg: number;
+  infantry_only?: boolean;
+}
+
+export interface FordSpan {
+  x0: number;
+  z0: number;
+  x1: number;
+  z1: number;
+  width: number;
 }
 
 export interface UrbanPlaza {
@@ -105,6 +114,7 @@ export interface MapFeatures {
   roads: RoadPolyline[];
   junctions: RoadJunction[];
   bridges: BridgeSpan[];
+  fords?: FordSpan[];
   plazas: UrbanPlaza[];
   cliffs: CliffRidge[];
   forest_species: ForestSpecies;
@@ -186,6 +196,7 @@ export function parseMapFeaturesJson(json: string | null | undefined): MapFeatur
       roads: Array.isArray(parsed.roads) ? parsed.roads : [],
       junctions: Array.isArray(parsed.junctions) ? parsed.junctions : [],
       bridges: Array.isArray(parsed.bridges) ? parsed.bridges : [],
+      fords: Array.isArray(parsed.fords) ? parsed.fords : [],
       plazas: Array.isArray(parsed.plazas) ? parsed.plazas : [],
       cliffs: Array.isArray(parsed.cliffs) ? parsed.cliffs : [],
       forest_species: parsed.forest_species ?? 'Mixed',

@@ -371,6 +371,8 @@ pub enum TerrainCell {
     Crops = 6,
     /// Crops that a Tank drove over. Like [`Self::Crops`], but without cover.
     FlattenedCrops = 7,
+    /// Shallow rocky river crossing: passable to Infantry and Engineers (slower), blocks Tanks.
+    Ford = 8,
 }
 
 impl TerrainCell {
@@ -385,6 +387,7 @@ impl TerrainCell {
             5 => Self::Bridge,
             6 => Self::Crops,
             7 => Self::FlattenedCrops,
+            8 => Self::Ford,
             _ => Self::Open,
         }
     }
@@ -407,6 +410,7 @@ impl TerrainCell {
                         | Self::Bridge
                         | Self::Crops
                         | Self::FlattenedCrops
+                        | Self::Ford
                 )
             }
         }
@@ -436,6 +440,7 @@ impl TerrainCell {
             (Self::Road | Self::Bridge, UnitKind::Tank) => 1.28,
             (Self::Road | Self::Bridge, _) => 1.2,
             (Self::Forest, UnitKind::Infantry | UnitKind::Engineer) => 0.85,
+            (Self::Ford, UnitKind::Infantry | UnitKind::Engineer) => 0.72,
             _ => 1.0,
         }
     }

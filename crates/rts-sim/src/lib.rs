@@ -44,9 +44,9 @@ pub use checkpoint::{WorldCheckpoint, CHECKPOINT_MAGIC, CHECKPOINT_VERSION};
 pub use console::ConsoleReply;
 pub use fow::FowSystem;
 pub use map_features::{
-    BiomeKind, BridgeSpan, CliffRidge, CrosswalkMarker, ForestSpecies, JunctionArm, MapFeatures,
-    MapTier, RiverPoint, RiverSpline, RoadJunction, RoadKind, RoadPolyline, UrbanPlaza,
-    BRIDGE_DECK_HEIGHT, SCREEN_0_DEG, SCREEN_90_DEG,
+    BiomeKind, BridgeSpan, CliffRidge, CrosswalkMarker, FordSpan, ForestSpecies, JunctionArm,
+    MapFeatures, MapTier, RiverPoint, RiverSpline, RoadJunction, RoadKind, RoadPolyline,
+    UrbanPlaza, BRIDGE_DECK_HEIGHT, SCREEN_0_DEG, SCREEN_90_DEG,
 };
 pub use pathfind::{FlowFieldCache, NavLayer};
 pub use placement_rule::{placement_problem, PlacementProblem, Site};
