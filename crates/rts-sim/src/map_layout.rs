@@ -17,9 +17,9 @@ use serde::{Deserialize, Serialize};
 use crate::civilian::{self, Look};
 use crate::farm_roads;
 use crate::map_features::{
-    BiomeKind, BridgeSpan, CliffRidge, CropField, CropKind, CrosswalkMarker, ForestSpecies,
-    MapFeatures, RiverPoint, RiverSpline, RoadKind, RoadPolyline, RoundSquare, UrbanPlaza,
-    BRIDGE_DECK_HEIGHT, SCREEN_0_DEG, SCREEN_90_DEG,
+    BiomeKind, BridgeSpan, CliffRidge, CropField, CropKind, CrosswalkMarker, FordSpan,
+    ForestSpecies, MapFeatures, RiverPoint, RiverSpline, RoadKind, RoadPolyline, RoundSquare,
+    UrbanPlaza, BRIDGE_DECK_HEIGHT, SCREEN_0_DEG, SCREEN_90_DEG,
 };
 use crate::mapgen;
 use crate::terrain::{
@@ -85,6 +85,9 @@ pub struct MapLayout {
     /// Open city squares.
     #[serde(default)]
     pub squares: Vec<SquareEntry>,
+    /// Shallow Infantry/Engineer-only river crossings.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fords: Vec<FordEntry>,
 }
 
 /// `[kind, x, z]`, or `[kind, x, z, look]` once it has a model.
@@ -171,6 +174,15 @@ pub struct BridgeEntry {
     pub b: [f32; 2],
     pub width: f32,
     pub ramp_len: f32,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub infantry_only: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FordEntry {
+    pub a: [f32; 2],
+    pub b: [f32; 2],
+    pub width: f32,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -370,6 +382,14 @@ impl MapLayout {
         if self.bridges.len() > 64 || !self.bridges.iter().all(bridge_ok) {
             return bad("bridges");
         }
+        let ford_ok = |f: &FordEntry| {
+            f.a.iter().chain(&f.b).all(|&c| near(c))
+                && small(f.width)
+                && (f.a[0] - f.b[0]).abs() + (f.a[1] - f.b[1]).abs() > 0.5
+        };
+        if self.fords.len() > 32 || !self.fords.iter().all(ford_ok) {
+            return bad("fords");
+        }
         if !self.bases.iter().flatten().all(|&c| on_map(c)) || !angle(self.hill_phase) {
             return bad("bases");
         }
@@ -510,6 +530,18 @@ fn map_features(file: &MapLayout, spec: &MapStyle) -> MapFeatures {
             deck_height: BRIDGE_DECK_HEIGHT,
             ramp_len: b.ramp_len,
             screen_angle_deg: screen_angle_deg(b.b[0] - b.a[0], b.b[1] - b.a[1]),
+            infantry_only: b.infantry_only,
+        })
+        .collect();
+    let fords = file
+        .fords
+        .iter()
+        .map(|f| FordSpan {
+            x0: f.a[0],
+            z0: f.a[1],
+            x1: f.b[0],
+            z1: f.b[1],
+            width: f.width,
         })
         .collect();
     let roads = file
@@ -600,6 +632,7 @@ fn map_features(file: &MapLayout, spec: &MapStyle) -> MapFeatures {
         rivers,
         roads,
         bridges,
+        fords,
         plazas,
         cliffs,
         forest_species: spec.forest_species,

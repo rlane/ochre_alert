@@ -299,7 +299,10 @@ function drawLayout(canvas: HTMLCanvasElement, map: MapLayoutData, mapId: string
   }
   for (const road of map.roads) line(road.points, road.width, ROADS[road.kind] ?? '#777');
   ctx.lineCap = 'butt';
-  for (const b of map.bridges) line([b.a, b.b], b.width + 1, '#f4f1e6');
+  for (const f of map.fords ?? []) line([f.a, f.b], f.width, '#9ad4d6');
+  for (const b of map.bridges) {
+    line([b.a, b.b], b.width + 1, b.infantry_only ? '#b8895a' : '#f4f1e6');
+  }
   for (const hill of map.cliffs) {
     ctx.fillStyle = '#8a6242';
     ctx.beginPath();

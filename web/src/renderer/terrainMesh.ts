@@ -164,6 +164,7 @@ export function buildTerrainVisuals(
   // --- 1. Build smooth RGBA splat-weight DataTexture (LinearFilter -> sub-pixel smooth curves!) ---
   const forestRaw = new Float32Array(nCells);
   const dirtRaw = new Float32Array(nCells);
+  const fordRaw = new Float32Array(nCells);
 
   for (let i = 0; i < nCells; i++) {
     const k = types[i] as TerrainKind;
@@ -171,6 +172,10 @@ export function buildTerrainVisuals(
     if (k === TerrainKind.Cliff) dirtRaw[i] = 0.65;
     // Tilled soil between the rows
     if (k === TerrainKind.Crops || k === TerrainKind.FlattenedCrops) dirtRaw[i] = 0.8;
+    if (k === TerrainKind.Ford) {
+      fordRaw[i] = 1.0;
+      dirtRaw[i] = 0.9;
+    }
   }
 
   // Stamp subtle dirt clearings around DirtTrack roads & cliff skirts
@@ -200,6 +205,7 @@ export function buildTerrainVisuals(
 
   const forestSmooth = blurField(forestRaw, mapWidth, mapHeight, 3);
   const dirtSmooth = blurField(dirtRaw, mapWidth, mapHeight, 3);
+  const fordSmooth = blurField(fordRaw, mapWidth, mapHeight, 1);
 
   const splatBytes = new Uint8Array(nCells * 4);
   for (let i = 0; i < nCells; i++) {
@@ -208,7 +214,7 @@ export function buildTerrainVisuals(
     splatBytes[o] = Math.round(sdfNorm * 255);
     splatBytes[o + 1] = Math.round(Math.max(0, Math.min(1, forestSmooth[i])) * 255);
     splatBytes[o + 2] = Math.round(Math.max(0, Math.min(1, dirtSmooth[i])) * 255);
-    splatBytes[o + 3] = 255;
+    splatBytes[o + 3] = Math.round(Math.max(0, Math.min(1, fordSmooth[i])) * 255);
   }
   const splatTex = new THREE.DataTexture(splatBytes, mapWidth, mapHeight, THREE.RGBAFormat);
   splatTex.magFilter = THREE.LinearFilter;
@@ -234,7 +240,10 @@ export function buildTerrainVisuals(
     for (let x = 0; x < mapWidth; x++) {
       const idx = z * mapWidth + x;
       const sdf = riverSdf[idx];
-      const vy = sculptedTerrainY(heights[idx], sdf);
+      const vy =
+        (types[idx] as TerrainKind) === TerrainKind.Ford
+          ? WATER_LEVEL_Y - 0.07
+          : sculptedTerrainY(heights[idx], sdf);
       surfaceHeights[idx] = vy;
       posAttr.setY(idx, vy);
       const n3 = idx * 3;
@@ -535,6 +544,7 @@ vec3 tTriW = vec3(0.0);
           vec2 uv = (vWxz + 0.5) / uMapSize;
           vec4 splat = texture2D(uSplatMap, uv);
           float sdf = (splat.r - 0.5) * ${(SDF_ENCODE_RANGE * 2).toFixed(1)};
+          float fordW = splat.a;
         
           // High-frequency organic shoreline ripple perturbation eliminates curve faceting (Ticket 5!)
           float shoreWobble = (wFbm(vWxz * 0.78 + vec2(3.1, 7.4)) - 0.5) * 0.24;
@@ -572,9 +582,16 @@ vec3 tTriW = vec3(0.0);
           float foamLine = smoothstep(0.26, 0.02, depth + (laceNoise - 0.5) * 0.12);
           col = mix(col, uFoamCol, foamLine * (0.30 + 0.16 * wave));
 
+          // Shallow rocky river fords: brighter shoal water, lively riffles, clearer gravel bar beneath
+          if (fordW > 0.02) {
+            float riffle = smoothstep(0.15, 0.85, 0.5 + 0.5 * wave + (laceNoise - 0.5) * 0.5);
+            vec3 fordCol = mix(uShoalCol * 1.35, uFoamCol, riffle * 0.42);
+            col = mix(col, fordCol, fordW * 0.72);
+          }
+
           col += vec3(0.22, 0.42, 0.58) * sheen;
 
-          gl_FragColor = vec4(col, waterAlpha * 0.96);
+          gl_FragColor = vec4(col, waterAlpha * mix(0.96, 0.55, fordW));
           #include <tonemapping_fragment>
           #include <colorspace_fragment>
         }

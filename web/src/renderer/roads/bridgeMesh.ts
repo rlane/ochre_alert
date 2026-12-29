@@ -35,6 +35,7 @@ const LIP_DROP = 0.12;
 
 const COBBLE_TEXTURE_SCALE = 0.2;
 const COBBLE_COLOR: Rgb = [0.94, 0.88, 0.8];
+const TIMBER_COLOR: Rgb = [0.76, 0.62, 0.46];
 
 const PARAPET_TOP: Rgb = [0.84, 0.83, 0.8];
 const WALL_COLOR: Rgb = [1, 1, 1];
@@ -61,9 +62,11 @@ export function addBridge(
   isCobbled = false
 ): void {
   const [rampStart, deckStart, deckEnd, rampEnd] = bridge.sections;
-  addRampOrDeck(bridge, rampStart, deckStart, builders, isCobbled);
-  addRampOrDeck(bridge, deckStart, deckEnd, builders, isCobbled);
-  addRampOrDeck(bridge, deckEnd, rampEnd, builders, isCobbled);
+  const timberOrCobbled = isCobbled || bridge.infantryOnly;
+  const deckTint = bridge.infantryOnly ? TIMBER_COLOR : COBBLE_COLOR;
+  addRampOrDeck(bridge, rampStart, deckStart, builders, timberOrCobbled, deckTint);
+  addRampOrDeck(bridge, deckStart, deckEnd, builders, timberOrCobbled, deckTint);
+  addRampOrDeck(bridge, deckEnd, rampEnd, builders, timberOrCobbled, deckTint);
   addPiers(bridge, builders);
   addRails(bridge, builders.rails);
 }
@@ -73,7 +76,8 @@ function addRampOrDeck(
   from: BridgeSection,
   to: BridgeSection,
   { asphalt, cobbles, markings, curbs, masonry }: RoadBuilders,
-  isCobbled: boolean
+  isCobbled: boolean,
+  cobbleColor: Rgb = COBBLE_COLOR
 ): void {
   const isDeck = from.y === bridge.deckY && to.y === bridge.deckY;
 
@@ -92,7 +96,7 @@ function addRampOrDeck(
   };
   if (isCobbled) {
     const addCobbles = (a: ReturnType<typeof surfaceEnd>, b: ReturnType<typeof surfaceEnd>) =>
-      cobbles.quad(a.left, a.right, b.right, b.left, COBBLE_COLOR);
+      cobbles.quad(a.left, a.right, b.right, b.left, cobbleColor);
     addCobbles(surfaceEnd(from), surfaceEnd(to));
     if (!isDeck) {
       const rampEnd = from.along < 0 ? from : to;

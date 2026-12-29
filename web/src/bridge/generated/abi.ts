@@ -85,6 +85,7 @@ export const enum TerrainKind {
   Bridge = 5,
   Crops = 6,
   FlattenedCrops = 7,
+  Ford = 8,
 }
 
 export const enum ProjectileKind {

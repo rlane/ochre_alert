@@ -32,6 +32,7 @@ export class BridgeShape {
   public readonly deckY: number;
   /** The end of the first ramp, both ends of the deck, and the end of the second ramp. */
   public readonly sections: readonly BridgeSection[];
+  public readonly infantryOnly: boolean;
 
   private readonly start: Vec2;
 
@@ -44,6 +45,7 @@ export class BridgeShape {
     this.rampLength = Math.max(1.5, Math.min(bridge.ramp_len || 2.5, this.length * 0.3));
     this.halfWidth = bridge.width / 2;
     this.deckY = bridge.deck_height + DECK_LIFT;
+    this.infantryOnly = bridge.infantry_only === true;
 
     const rampEnd = (along: number): BridgeSection => {
       const p = this.at(along);

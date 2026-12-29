@@ -366,3 +366,52 @@ fn polygonal_plateau_with_ramp_portals_and_allow_spawn_elevates_base() {
         );
     }
 }
+
+#[test]
+fn infantry_only_footbridge_and_shallow_ford_block_tanks_and_allow_foot_units() {
+    let mut layout = crate::proving_ground::layout();
+    // Convert the central bridge (128, 128) to an infantry-only footbridge and add a ford at (100, 100)
+    layout.bridges[0].infantry_only = true;
+    layout.bridges[0].width = 4.6;
+    layout.fords.push(crate::map_layout::FordEntry {
+        a: [93.0, 107.0],
+        b: [107.0, 93.0],
+        width: 7.0,
+    });
+    assert_eq!(
+        crate::map_layout::MapLayout::decode(&layout.encode()).unwrap(),
+        layout
+    );
+    let mut config = MatchConfig::symmetric(0, 2, 2);
+    config.layout = Some(Arc::new(layout));
+    let w = World::new_match(config);
+
+    // Center footbridge (128, 128): passable to Infantry & Engineer, blocked to Tank
+    assert!(w
+        .terrain
+        .is_terrain_passable(UnitKind::Infantry, 128.0, 128.0));
+    assert!(w
+        .terrain
+        .is_terrain_passable(UnitKind::Engineer, 128.0, 128.0));
+    assert!(!w.terrain.is_terrain_passable(UnitKind::Tank, 128.0, 128.0));
+
+    // Shallow ford (100, 100): TerrainCell::Ford, slower for foot units, blocks Tanks & buildings
+    assert_eq!(w.terrain.cell_at_world(100.0, 100.0), TerrainCell::Ford);
+    assert!(w
+        .terrain
+        .is_terrain_passable(UnitKind::Infantry, 100.0, 100.0));
+    assert!(w
+        .terrain
+        .is_terrain_passable(UnitKind::Engineer, 100.0, 100.0));
+    assert!(!w.terrain.is_terrain_passable(UnitKind::Tank, 100.0, 100.0));
+    assert!(!w
+        .terrain
+        .can_place_building(BuildingKind::Barracks, 100.0, 100.0));
+    assert!(
+        (TerrainCell::Ford.speed_multiplier(UnitKind::Infantry) - 0.72).abs() < 1e-4
+            && (TerrainCell::Ford.speed_multiplier(UnitKind::Engineer) - 0.72).abs() < 1e-4
+    );
+
+    // Vehicle flank bridge (73, 73) remains passable to Tanks
+    assert!(w.terrain.is_terrain_passable(UnitKind::Tank, 73.0, 73.0));
+}

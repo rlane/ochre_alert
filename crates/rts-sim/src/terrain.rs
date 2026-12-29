@@ -5,7 +5,7 @@ use std::f32::consts::TAU;
 use serde::{Deserialize, Serialize};
 
 use crate::civilian::Look;
-use crate::map_features::{BridgeSpan, MapFeatures, MapTier};
+use crate::map_features::{BridgeSpan, FordSpan, MapFeatures, MapTier};
 use crate::placement_rule::footprint_problem;
 use crate::types::{BuildingKind, FowState, MapBiome, MapId, NavLayer, TerrainCell, UnitKind};
 
@@ -246,6 +246,16 @@ impl TerrainGrid {
             .any(|b| !b.is_far_from(x, z) && b.contains_deck(x, z, 0.5, 0.0))
     }
 
+    /// True when `(x, z)` lies inside a bridge deck passable to `unit_kind`.
+    #[inline]
+    pub fn is_on_bridge_deck_for(&self, unit_kind: UnitKind, x: f32, z: f32) -> bool {
+        self.bridges.iter().any(|b| {
+            !b.is_far_from(x, z)
+                && b.contains_deck(x, z, 0.5, 0.0)
+                && (!b.infantry_only || unit_kind != UnitKind::Tank)
+        })
+    }
+
     /// Rebuilds the continuous `river_sdf` grid deterministically from [`MapFeatures::rivers`].
     pub fn rebuild_river_sdf(&mut self, features: &MapFeatures, spawn_regions: &[SpawnRegion]) {
         let len = (self.width as usize) * (self.height as usize);
@@ -345,10 +355,18 @@ impl TerrainGrid {
             return true;
         }
         let cell = self.cell_at_world(x, z);
+        if cell == TerrainCell::Ford {
+            return unit_kind != UnitKind::Tank;
+        }
         let on_land = if self.river_sdf.len() == self.cells.len() {
             let clear = match cell {
                 TerrainCell::Cliff => false,
                 TerrainCell::Forest => unit_kind != UnitKind::Tank,
+                TerrainCell::Bridge if unit_kind == UnitKind::Tank => {
+                    !self.bridges.iter().any(|b| {
+                        b.infantry_only && !b.is_far_from(x, z) && b.contains_deck(x, z, 0.5, 0.0)
+                    })
+                }
                 _ => true,
             };
             // Not `>=`, which differs for NaN.
@@ -358,7 +376,7 @@ impl TerrainGrid {
         } else {
             cell.is_passable(unit_kind)
         };
-        on_land || self.is_on_bridge_deck(x, z)
+        on_land || self.is_on_bridge_deck_for(unit_kind, x, z)
     }
 
     /// Checks full passability including terrain and solid building footprints.
@@ -395,6 +413,7 @@ impl TerrainGrid {
                 .iter()
                 .all(|&c| {
                     c != TerrainCell::Cliff as u8
+                        && c != TerrainCell::Ford as u8
                         && !(blocks_tank && c == TerrainCell::Forest as u8)
                 })
         });
@@ -862,6 +881,47 @@ pub(crate) fn paint_roads_and_bridges(grid: &mut TerrainGrid, features: &MapFeat
     }
     for bridge in &features.bridges {
         rasterize_oriented_bridge(grid, bridge);
+    }
+    for ford in &features.fords {
+        rasterize_ford(grid, ford);
+    }
+}
+
+/// Rasterizes a shallow Infantry/Engineer-only [`FordSpan`] over river water tiles.
+fn rasterize_ford(grid: &mut TerrainGrid, ford: &FordSpan) {
+    let pad = ford.width * 0.5 + 1.5;
+    let min_x = (ford.x0.min(ford.x1) - pad).floor().max(2.0) as u32;
+    let max_x = (ford.x0.max(ford.x1) + pad)
+        .ceil()
+        .min((grid.width - 3) as f32) as u32;
+    let min_z = (ford.z0.min(ford.z1) - pad).floor().max(2.0) as u32;
+    let max_z = (ford.z0.max(ford.z1) + pad)
+        .ceil()
+        .min((grid.height - 3) as f32) as u32;
+
+    for iz in min_z..=max_z {
+        let pz = iz as f32 + 0.5;
+        for ix in min_x..=max_x {
+            let px = ix as f32 + 0.5;
+            if !ford.contains(px, pz) {
+                continue;
+            }
+            let idx = grid.index(ix, iz);
+            let cur = grid.cell_at(ix, iz);
+            if cur == TerrainCell::Bridge || cur == TerrainCell::Cliff {
+                continue;
+            }
+            let sdf = grid.river_sdf[idx];
+            if cur == TerrainCell::Water || sdf < 1.2 {
+                let h = if sdf > 0.0 {
+                    let t = (sdf / 1.2).clamp(0.0, 1.0);
+                    0.16 * (1.0 - t) + grid.heights[idx].max(0.28) * t
+                } else {
+                    0.16
+                };
+                grid.set_cell(ix, iz, TerrainCell::Ford, h);
+            }
+        }
     }
 }
 

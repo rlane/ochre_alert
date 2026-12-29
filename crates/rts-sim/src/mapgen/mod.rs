@@ -191,6 +191,7 @@ fn finish(recipe: &Recipe, frame: Frame) -> MapLayout {
                 b: point(b.b),
                 width: b.width as f32,
                 ramp_len: 3.2,
+                infantry_only: false,
             })
             .collect(),
         roads: joined_roads(d)
@@ -252,6 +253,7 @@ fn finish(recipe: &Recipe, frame: Frame) -> MapLayout {
                 SquareEntry::Turned([x, z, if a.abs() < 1e-3 { 0.0 } else { a as f32 }])
             })
             .collect(),
+        fords: Vec::new(),
     }
 }
 
