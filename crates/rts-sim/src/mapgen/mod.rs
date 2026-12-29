@@ -11,6 +11,7 @@
 mod alpine;
 mod city;
 mod farm;
+mod high_rim_basin;
 mod kit;
 mod timberline;
 
@@ -124,6 +125,7 @@ fn draft_attempt(
         MapId::UrbanDesert => city::recipe(&dice, teams, size)?,
         MapId::Farmland => farm::recipe(&dice, teams, size)?,
         MapId::Timberline => timberline::recipe(&dice, teams, size)?,
+        MapId::HighRimBasin => high_rim_basin::recipe(&dice, teams, size)?,
     };
     let frame = Frame {
         centre: f64::from(size) * 0.5,

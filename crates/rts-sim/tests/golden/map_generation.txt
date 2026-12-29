@@ -54,3 +54,17 @@ timberline 384 6p 3t seed=0 terrain=ff579efdda2a1c48 features=9cb8f82ed7bbab57 m
 timberline 384 8p 4t seed=0 terrain=0393ecf8417a5927 features=6413749b92de8718 metadata=d16704e0d8382f87 buildings=0b4df61eee8f336d units=23072c2d9337aa00
 timberline 256 32p 2t seed=1 terrain=e49fedb87efa92c0 features=02eb0ea179eb3461 metadata=fa8cffe62783924d buildings=1f6d94d085516f3c units=2fb67d67bb0fd17b
 timberline 256 32p 4t seed=2 terrain=6cb1f16fc9830bfc features=1875fb0c614c1a26 metadata=63e32599cfa12d56 buildings=ff450e605aea0f69 units=37ff6fcc69ff6aca
+high_rim_basin 192 4p 2t seed=0 terrain=b540697d60a230e8 features=043ee6219f675423 metadata=a20721653bc6104a buildings=19c1ad52979d3c73 units=8885a0ed786829cf
+high_rim_basin 192 6p 3t seed=0 terrain=99737f9b464b09aa features=76c861792bc28e7b metadata=9576f3f47e407556 buildings=d2f6369b4192940b units=095a5c303ce03e26
+high_rim_basin 192 8p 4t seed=0 terrain=9d7b34070286d6a8 features=1799649e1cf4c9dc metadata=46762d7511452547 buildings=55459e7c8f5dfdfc units=4f5bcfab8c82c957
+high_rim_basin 256 4p 2t seed=0 terrain=7629a3ed0dbda940 features=e46d595068b1512a metadata=d21db4a0fe4b6633 buildings=31211560ecb8fd6f units=2b4131122b66bc77
+high_rim_basin 256 6p 3t seed=0 terrain=d32a4ddced5621a8 features=23fd86cbe294d2cd metadata=2c553215d704971a buildings=9e713bd54388b2c3 units=144db925a60e59dd
+high_rim_basin 256 8p 4t seed=0 terrain=002a2c234ad7d5b2 features=a9a6d55ab7b2c947 metadata=9af597b308a6a9ea buildings=e4191ac9c1dc111f units=588dfc0d685819d1
+high_rim_basin 320 4p 2t seed=0 terrain=45272d4db4685e6b features=de5f9994207eee75 metadata=f4b850477c5fa625 buildings=ad47d65f88ff5033 units=485ab57a06c0590c
+high_rim_basin 320 6p 3t seed=0 terrain=fa4d9d3ed9eb32f9 features=82b99d3cee8c47fe metadata=9991216595df30c7 buildings=4cb8a23e418b63a9 units=47e645e5b3baff09
+high_rim_basin 320 8p 4t seed=0 terrain=be9bbcfaf1ec210b features=27aaeb2da4d0b5fb metadata=b340156c7f68d544 buildings=b95ac975d2f470be units=b70ab071fa1949ab
+high_rim_basin 384 4p 2t seed=0 terrain=d3d7f39eaab61e5a features=626a39c85d009930 metadata=a884bfad8b39f8f9 buildings=0b8dafff4eb7ab1a units=a3ccd0653f945018
+high_rim_basin 384 6p 3t seed=0 terrain=4205560ac8d653c2 features=950e30bb5ed7138f metadata=cec510fb88168d67 buildings=ba6a19b64f633b7d units=2a683252a3d5c9d0
+high_rim_basin 384 8p 4t seed=0 terrain=1a00dcf01faf8567 features=62a7ab1afa11b18d metadata=98a731664f5f4e3a buildings=324e53f028f1ce95 units=79b35ea621500e5d
+high_rim_basin 256 32p 2t seed=1 terrain=63aac241893e02c0 features=d5f93f0ab079de8b metadata=df1c91708b85ebde buildings=315b969bf302749c units=8a45f048dbe93c49
+high_rim_basin 256 32p 4t seed=2 terrain=578b06604461b98a features=19870dd4c7c993fc metadata=75736eb2dc05abe6 buildings=9be145786194b1c1 units=0e0a5e4ff5977bbf

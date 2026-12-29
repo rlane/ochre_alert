@@ -420,7 +420,6 @@ impl Draft {
         }
     }
 
-    #[allow(dead_code)]
     pub fn add_cliff_spec(&mut self, spec: CliffSpec) {
         for i in 0..self.teams {
             let turn = self.rotate(i, [1.0, 0.0]);
