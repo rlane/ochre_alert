@@ -255,6 +255,7 @@ fn finish(recipe: &Recipe, frame: Frame) -> MapLayout {
             })
             .collect(),
         fords: Vec::new(),
+        building_reach: Vec::new(),
     }
 }
 

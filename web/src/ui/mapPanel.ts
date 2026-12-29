@@ -338,12 +338,21 @@ function drawLayout(canvas: HTMLCanvasElement, map: MapLayoutData, mapId: string
       );
     }
   }
-  for (const [kind, x, z, look = 0] of map.buildings) {
+  const reachByIdx = new Map<number, 'tank' | 'infantry' | 'air'>(map.building_reach ?? []);
+  map.buildings.forEach(([kind, x, z, look = 0], idx) => {
     const [plainW, plainH, color] = BUILDINGS[kind] ?? [6, 6, DERRICK_COLOR];
     const [w, h] = footprintOf(look) ?? [plainW, plainH];
+    const reach = reachByIdx.get(idx);
+    if (reach === 'air' || reach === 'infantry') {
+      ctx.beginPath();
+      ctx.arc(x, z, Math.max(w, h) * 0.85, 0, Math.PI * 2);
+      ctx.lineWidth = 1.6;
+      ctx.strokeStyle = reach === 'air' ? '#38bdf8' : '#f59e0b';
+      ctx.stroke();
+    }
     ctx.fillStyle = color;
     ctx.fillRect(x - w / 2, z - h / 2, w, h);
-  }
+  });
   ctx.restore();
 
   // Bases go on top, with their numbers upright

@@ -125,6 +125,7 @@ pub fn layout() -> MapLayout {
         ],
         squares: Vec::new(),
         fords: Vec::new(),
+        building_reach: Vec::new(),
     }
 }
 
