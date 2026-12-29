@@ -686,3 +686,227 @@ fn map_check_infantry_and_air_reachability_overrides() {
     dup_idx.building_reach = vec![(0, Reachability::Infantry), (0, Reachability::Air)];
     assert!(MapLayout::decode(&dup_idx.encode()).is_err());
 }
+
+#[test]
+fn terrain_mechanics_scenario_exercises_all_four_mechanics() {
+    let mut w = World::new_scenario("terrain_mechanics").unwrap();
+
+    // 1. Polygonal elevated spawn plateau: Tank can drive out through both ramp portals.
+    assert!(w.terrain.sample_height(44.0, 212.0) > 3.5);
+    assert!(w.terrain.is_terrain_passable(UnitKind::Tank, 44.0, 182.0));
+    assert!(w.terrain.is_terrain_passable(UnitKind::Tank, 74.0, 212.0));
+    let plateau_tank_n = w.spawn_match_unit(UnitKind::Tank, 0, 0, 44.0, 204.0, 0.0);
+    let plateau_tank_e = w.spawn_match_unit(UnitKind::Tank, 0, 0, 52.0, 212.0, 0.0);
+    w.apply_player_command(PlayerCommand::Move {
+        player_id: 0,
+        unit_ids: vec![plateau_tank_n],
+        x: 44.0,
+        z: 170.0,
+        shift_queue: false,
+    });
+    w.apply_player_command(PlayerCommand::Move {
+        player_id: 0,
+        unit_ids: vec![plateau_tank_e],
+        x: 88.0,
+        z: 212.0,
+        shift_queue: false,
+    });
+    for _ in 0..320 {
+        w.step();
+    }
+    let tn_z = w.units.pos_z[w.units.index_of(plateau_tank_n).unwrap()];
+    let te_x = w.units.pos_x[w.units.index_of(plateau_tank_e).unwrap()];
+    assert!(
+        tn_z < 178.0,
+        "tank should descend north plateau ramp, got z={tn_z}"
+    );
+    assert!(
+        te_x > 78.0,
+        "tank should descend east plateau ramp, got x={te_x}"
+    );
+
+    // 2. Footbridge (128, 128) and shallow ford (184, 184) allow Infantry and block Tanks.
+    assert!(w
+        .terrain
+        .is_terrain_passable(UnitKind::Infantry, 128.0, 128.0));
+    assert!(!w.terrain.is_terrain_passable(UnitKind::Tank, 128.0, 128.0));
+    assert_eq!(w.terrain.cell_at_world(184.0, 184.0), TerrainCell::Ford);
+    assert!(w
+        .terrain
+        .is_terrain_passable(UnitKind::Infantry, 184.0, 184.0));
+    assert!(!w.terrain.is_terrain_passable(UnitKind::Tank, 184.0, 184.0));
+    let ford_inf = w.spawn_match_unit(UnitKind::Infantry, 0, 0, 173.0, 195.0, 0.0);
+    let foot_inf = w.spawn_match_unit(UnitKind::Infantry, 0, 0, 117.0, 139.0, 0.0);
+    w.apply_player_command(PlayerCommand::Move {
+        player_id: 0,
+        unit_ids: vec![ford_inf],
+        x: 196.0,
+        z: 172.0,
+        shift_queue: false,
+    });
+    w.apply_player_command(PlayerCommand::Move {
+        player_id: 0,
+        unit_ids: vec![foot_inf],
+        x: 139.0,
+        z: 117.0,
+        shift_queue: false,
+    });
+    for _ in 0..420 {
+        w.step();
+    }
+    let fi_i = w.units.index_of(ford_inf).unwrap();
+    let bi_i = w.units.index_of(foot_inf).unwrap();
+    assert!(
+        w.units.pos_x[fi_i] > 186.0 && w.units.pos_z[fi_i] < 182.0,
+        "infantry should cross shallow ford, got ({}, {})",
+        w.units.pos_x[fi_i],
+        w.units.pos_z[fi_i]
+    );
+    assert!(
+        w.units.pos_x[bi_i] > 130.0 && w.units.pos_z[bi_i] < 126.0,
+        "infantry should cross footbridge, got ({}, {})",
+        w.units.pos_x[bi_i],
+        w.units.pos_z[bi_i]
+    );
+
+    // 3. Destructible vehicle bridge (98, 98): Tanks demolish it, Engineer repairs it from dry abutment.
+    let bridge0_id = (0..w.buildings.len())
+        .find(|&i| w.buildings.kind[i] == BuildingKind::Bridge as u8 && w.buildings.look[i] == 0)
+        .map(|i| w.buildings.ids[i])
+        .expect("bridge 0 entity must exist");
+    let demo_tanks: Vec<u32> = (0..w.units.len())
+        .filter(|&i| {
+            w.units.owner[i] == 0
+                && w.units.kind[i] == UnitKind::Tank as u8
+                && (w.units.pos_x[i] - 84.0).hypot(w.units.pos_z[i] - 116.0) < 12.0
+        })
+        .map(|i| w.units.ids[i])
+        .collect();
+    assert!(
+        demo_tanks.len() >= 3,
+        "expected demo tanks near (98, 98) bridge"
+    );
+    w.apply_player_command(PlayerCommand::AttackEntity {
+        player_id: 0,
+        unit_ids: demo_tanks,
+        target_id: bridge0_id,
+        shift_queue: false,
+    });
+    for _ in 0..1400 {
+        w.step();
+        if w.terrain.bridges[0].destroyed {
+            break;
+        }
+    }
+    assert!(
+        w.terrain.bridges[0].destroyed,
+        "tanks must destroy bridge 0"
+    );
+    assert_eq!(w.terrain.cell_at_world(98.0, 98.0), TerrainCell::Water);
+    assert!(!w.terrain.is_terrain_passable(UnitKind::Tank, 98.0, 98.0));
+
+    let (a0, _) = w.terrain.bridges[0].abutments();
+    let (ex, ez) = w.terrain.find_nearest_footprint_passable(
+        UnitKind::Engineer,
+        a0[0] - 4.0,
+        a0[1] + 4.0,
+        UnitKind::Engineer.footprint_clearance_margin(),
+        8,
+    );
+    let repair_eng = w.spawn_match_unit(UnitKind::Engineer, 0, 0, ex, ez, 0.0);
+    w.apply_player_command(PlayerCommand::RepairOrAssist {
+        player_id: 0,
+        engineer_ids: vec![repair_eng],
+        building_id: bridge0_id,
+        shift_queue: false,
+    });
+    for _ in 0..1600 {
+        w.step();
+        if !w.terrain.bridges[0].destroyed {
+            break;
+        }
+    }
+    assert!(
+        !w.terrain.bridges[0].destroyed,
+        "engineer must repair bridge 0"
+    );
+    assert!(w.terrain.is_terrain_passable(UnitKind::Tank, 98.0, 98.0));
+
+    // 4. Helicopter loads Engineer, flies over circular moat, lands on (38, 120) island,
+    //    unloads, and captures the Air-only Oil Derrick.
+    let island_derrick_idx = (0..w.buildings.len())
+        .find(|&i| {
+            w.buildings.kind[i] == BuildingKind::OilDerrick as u8
+                && (w.buildings.pos_x[i] - 38.0).hypot(w.buildings.pos_z[i] - 120.0) < 2.0
+        })
+        .expect("island air derrick must exist");
+    let island_derrick_id = w.buildings.ids[island_derrick_idx];
+    let (hx, hz) = (44.0, 180.0);
+    let heli_id = w.spawn_match_unit(UnitKind::Helicopter, 0, 0, hx, hz, 0.0);
+    let air_eng_id = w.spawn_match_unit(UnitKind::Engineer, 0, 0, hx + 2.0, hz, 0.0);
+    w.apply_player_command(PlayerCommand::LoadTransport {
+        player_id: 0,
+        unit_ids: vec![air_eng_id],
+        target_id: heli_id,
+        shift_queue: false,
+    });
+    let mut boarded = false;
+    for _ in 0..600 {
+        w.step();
+        if let Some(ei) = w.units.index_of(air_eng_id) {
+            if w.units.flags[ei] & UNIT_FLAG_DOCKED != 0 {
+                boarded = true;
+                break;
+            }
+        }
+    }
+    assert!(boarded, "engineer must board helicopter");
+
+    w.apply_player_command(PlayerCommand::UnloadTransport {
+        player_id: 0,
+        unit_ids: vec![heli_id],
+        here: false,
+        x: 45.0,
+        z: 120.0,
+        shift_queue: false,
+    });
+    let mut landed = false;
+    for _ in 0..900 {
+        w.step();
+        if let Some(ei) = w.units.index_of(air_eng_id) {
+            if w.units.flags[ei] & UNIT_FLAG_DOCKED == 0 {
+                landed = true;
+                break;
+            }
+        }
+    }
+    assert!(
+        landed,
+        "helicopter must land and unload engineer on moat island"
+    );
+    let ei = w.units.index_of(air_eng_id).unwrap();
+    assert!(
+        (w.units.pos_x[ei] - 38.0).hypot(w.units.pos_z[ei] - 120.0) < 18.0,
+        "unloaded engineer must stand on the moat island, got ({}, {})",
+        w.units.pos_x[ei],
+        w.units.pos_z[ei]
+    );
+
+    w.apply_player_command(PlayerCommand::RepairOrAssist {
+        player_id: 0,
+        engineer_ids: vec![air_eng_id],
+        building_id: island_derrick_id,
+        shift_queue: false,
+    });
+    for _ in 0..200 {
+        w.step();
+        if w.buildings.flags[island_derrick_idx] & crate::types::BLDG_FLAG_CAPTURING != 0 {
+            break;
+        }
+    }
+    assert_ne!(
+        w.buildings.flags[island_derrick_idx] & crate::types::BLDG_FLAG_CAPTURING,
+        0,
+        "engineer on moat island should capture Air-only Oil Derrick"
+    );
+}

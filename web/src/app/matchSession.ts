@@ -158,6 +158,8 @@ export class MatchSession {
       sceneRenderer.isoCamera.setZoomImmediate(142, 128, 128);
     } else if (name === 'bridge_pathing' || name === 'infantry_bridge') {
       sceneRenderer.isoCamera.setZoomImmediate(24, 128, 128);
+    } else if (name === 'terrain_mechanics') {
+      sceneRenderer.isoCamera.setZoomImmediate(56, 118, 142);
     } else {
       input.jumpToHomeBase(true);
     }
