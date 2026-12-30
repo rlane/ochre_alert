@@ -496,4 +496,201 @@ mod tests {
             "{bot_err}"
         );
     }
+
+    #[test]
+    fn mid_battle_2v2_fork_soak_matches_uninterrupted_run() {
+        let cfg = skirmish_config(2026, 4, 2, 256, 256, 2);
+        let profiles: Vec<String> = ["carbon_med", "opus_med", "neon_high", "helium_high"]
+            .into_iter()
+            .map(str::to_string)
+            .collect();
+        let mut w1 = World::new_match(cfg.clone());
+        let mut b1 = make_bots(&cfg, &profiles, 2);
+        let mut saw_damage_or_loss = false;
+        let initial_bldgs = w1.buildings.len();
+        for tick in 0..1200 {
+            b1.step_world(&mut w1);
+            w1.step();
+            if !saw_damage_or_loss
+                && (w1.buildings.len() != initial_bldgs
+                    || (0..w1.buildings.len()).any(|i| w1.buildings.hp[i] < w1.buildings.max_hp[i]))
+            {
+                saw_damage_or_loss = true;
+            } else if saw_damage_or_loss && tick >= 200 {
+                break;
+            }
+        }
+        let meta = SaveMeta {
+            mode: "skirmish".to_string(),
+            tick: w1.tick,
+            human_player_id: 0,
+            difficulty: BotDifficulty::Hard,
+            schema_version: SAVE_SCHEMA_VERSION,
+            build_id: None,
+            was_rewound: false,
+            was_restored: false,
+            cheats_allowed: false,
+            map_seed: 2026,
+            initial_state_bytes: None,
+            initial_setup_json: None,
+        };
+        let bytes = SaveGame::capture(&w1, &b1, Inputs::default(), meta, "{}".to_string())
+            .expect("capture fork")
+            .to_bytes()
+            .expect("encode fork");
+        let (mut w2, mut b2, _, _, _) = SaveGame::from_bytes(&bytes)
+            .expect("decode fork")
+            .into_runtime()
+            .expect("restore fork");
+
+        for _ in 0..600 {
+            b1.step_world(&mut w1);
+            b2.step_world(&mut w2);
+            w1.step();
+            w2.step();
+            assert_eq!(w1.fx_digest(), w2.fx_digest(), "fx tick={}", w1.tick);
+            assert_eq!(
+                b1.take_thoughts(),
+                b2.take_thoughts(),
+                "thoughts tick={}",
+                w1.tick
+            );
+            assert_eq!(w1.state_hash(), w2.state_hash(), "hash tick={}", w1.tick);
+            assert_eq!(
+                gameplay_digest(&w1),
+                gameplay_digest(&w2),
+                "digest tick={}",
+                w1.tick
+            );
+        }
+    }
+
+    #[test]
+    fn layered_save_blob_mutations_always_return_err() {
+        let cfg = skirmish_config(55, 2, 2, 128, 128, 1);
+        let mut w = World::new_match(cfg.clone());
+        let b = make_bots(&cfg, &[], 1);
+        w.cheats_allowed = true;
+        w.run_console_command("credits 5000").unwrap();
+        let eng_i = (0..w.units.len())
+            .find(|&i| w.units.owner[i] == 0 && w.units.kind[i] == UnitKind::Engineer as u8)
+            .unwrap();
+        let (ex, ez) = (w.units.pos_x[eng_i], w.units.pos_z[eng_i]);
+        // Ensure units, buildings, scrap, and projectiles are all non-empty.
+        w.spawn_match_building(BuildingKind::Barracks, 0, 0, ex + 4.0, ez, 1.0);
+        w.scrap
+            .spawn(10_000, ex + 2.0, 0.0, ez + 2.0, 0.0, UnitKind::Tank, 120);
+        w.projectiles.spawn_ordnance(rts_sim::ProjectileSpawn {
+            x: ex,
+            y: 1.0,
+            z: ez,
+            vx: 20.0,
+            vy: 0.0,
+            vz: 0.0,
+            kind: rts_sim::types::ProjectileKind::TankShell,
+            team: 0,
+            owner: 0,
+            source_id: 0,
+            damage: 20.0,
+            splash_radius: 2.0,
+            siege_mult: 1.0,
+            hits_air: false,
+            max_age_sec: 2.0,
+        });
+        let meta = SaveMeta {
+            mode: "skirmish".to_string(),
+            tick: w.tick,
+            human_player_id: 0,
+            difficulty: BotDifficulty::Normal,
+            schema_version: SAVE_SCHEMA_VERSION,
+            build_id: None,
+            was_rewound: false,
+            was_restored: false,
+            cheats_allowed: true,
+            map_seed: 55,
+            initial_state_bytes: None,
+            initial_setup_json: Some(r#"{"kind":"skirmish"}"#.to_string()),
+        };
+        let save = SaveGame::capture(&w, &b, Inputs::default(), meta, "{}".to_string()).unwrap();
+        assert!(!save.world.units.is_empty());
+        assert!(!save.world.buildings.is_empty());
+        assert!(!save.world.scrap.ids.is_empty());
+        assert!(!save.world.projectiles.kind.is_empty());
+
+        let valid_bytes = save.to_bytes().unwrap();
+        // 1. Envelope header mutations: bad magic, bad version, unknown codec, oversized length.
+        for mutate in [
+            |v: &mut Vec<u8>| v[0] ^= 0xFF,
+            |v: &mut Vec<u8>| v[4] = 99,
+            |v: &mut Vec<u8>| v[6] = 77,
+            |v: &mut Vec<u8>| v[8..12].copy_from_slice(&u32::MAX.to_le_bytes()),
+        ] {
+            let mut m = valid_bytes.clone();
+            mutate(&mut m);
+            assert!(SaveGame::from_bytes(&m).is_err());
+        }
+
+        // 2. Truncated compressed payload (both native zstd and deflate).
+        assert!(SaveGame::from_bytes(&valid_bytes[..16]).is_err());
+        let mut deflate_env = Vec::new();
+        deflate_env.extend_from_slice(SAVE_MAGIC);
+        deflate_env.extend_from_slice(&SAVE_VERSION.to_le_bytes());
+        deflate_env.extend_from_slice(&2u16.to_le_bytes()); // CODEC_DEFLATE
+        deflate_env.extend_from_slice(&1024u32.to_le_bytes());
+        deflate_env.extend_from_slice(&[0x78, 0x9c, 0xab, 0x01]);
+        assert!(SaveGame::from_bytes(&deflate_env).is_err());
+
+        // 3. Invalid JSON body.
+        let mut raw_env = Vec::new();
+        raw_env.extend_from_slice(SAVE_MAGIC);
+        raw_env.extend_from_slice(&SAVE_VERSION.to_le_bytes());
+        raw_env.extend_from_slice(&0u16.to_le_bytes());
+        raw_env.extend_from_slice(&10u32.to_le_bytes());
+        raw_env.extend_from_slice(b"{bad json!");
+        assert!(SaveGame::from_bytes(&raw_env).is_err());
+
+        // 4. Terrain dimensions, team_count, players length mutations.
+        type SaveMut = Box<dyn FnOnce(&mut SaveGame)>;
+        let cases: Vec<SaveMut> = vec![
+            Box::new(|s| s.world.terrain.width = 0),
+            Box::new(|s| s.world.terrain.height = 0),
+            Box::new(|s| s.world.terrain.width = u32::MAX),
+            Box::new(|s| {
+                s.world.terrain.heights.pop();
+            }),
+            Box::new(|s| {
+                s.world.terrain.cells.pop();
+            }),
+            Box::new(|s| s.world.team_count = 250),
+            Box::new(|s| {
+                while s.world.players.len() <= rts_sim::types::MAX_PLAYERS {
+                    let p = s.world.players[0].clone();
+                    s.world.players.push(p);
+                }
+            }),
+            // 5. SoA column mismatch across every entity store.
+            Box::new(|s| {
+                s.world.units.hp.pop();
+            }),
+            Box::new(|s| {
+                s.world.buildings.hp.pop();
+            }),
+            Box::new(|s| {
+                s.world.scrap.credit_value.pop();
+            }),
+            Box::new(|s| {
+                s.world.projectiles.pos_x.pop();
+            }),
+        ];
+        for (idx, mutate) in cases.into_iter().enumerate() {
+            let mut m = save.clone();
+            mutate(&mut m);
+            let encoded = m.to_bytes().unwrap();
+            let decoded = SaveGame::from_bytes(&encoded).unwrap();
+            assert!(
+                decoded.into_runtime().is_err(),
+                "mutation case {idx} should have been rejected"
+            );
+        }
+    }
 }

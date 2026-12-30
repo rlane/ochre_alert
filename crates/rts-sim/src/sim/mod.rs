@@ -37,8 +37,8 @@ use crate::terrain::{MapMetadata, TerrainGrid};
 use crate::types::{
     clamp_team_count, nearest_map_size, ActiveMapPing, MapPingFxEvent, MatchConfig, MatchStatus,
     MechanicsCounters, Noise, PendingArtilleryStrike, PlayerState, SmokeCloud, UnitKind,
-    WorldFxQueue, BLDG_FLAG_ALIVE, MAP_PING_DURATION_TICKS, MAX_PLAYERS, MAX_TEAMS, NEUTRAL_ID,
-    SIM_TICK_DT, UNIT_FLAG_ALIVE,
+    WorldFxQueue, MAP_PING_DURATION_TICKS, MAX_PLAYERS, MAX_TEAMS, NEUTRAL_ID, SIM_TICK_DT,
+    UNIT_FLAG_ALIVE,
 };
 use crate::vars::{defaults, GameVars};
 use std::collections::HashMap;
@@ -64,6 +64,13 @@ struct UnitStepOut {
 }
 
 /// Complete authoritative/client simulation world state.
+///
+/// Architectural invariant: serialized fields (`vars`, `tick`, `players`, `units`, `buildings`,
+/// `scrap`, `projectiles`, `flattened_crops`, `fow`, `terrain.{heights,cells,bridges,obstacle_version}`,
+/// `pending_artillery`, `smoke_clouds`, `map_pings`, `noises`, `pending_map_ping_fx`, alert/ping
+/// throttles, `last_seen_civ`) are the sole source of simulation truth. Derived caches (`spatial`,
+/// `flow_fields`, `terrain.{building_occ,river_sdf,fow}`, and `*_scratch` vectors) must remain
+/// strictly pure functions of authoritative state so checkpoint restore and rewind never diverge.
 #[derive(Debug, Clone)]
 pub struct World {
     /// Game variables. Change them with [`World::set_vars`].
@@ -443,21 +450,7 @@ impl World {
         if cp.map_features.junctions.is_empty() && !cp.map_features.roads.is_empty() {
             cp.map_features.compute_road_junctions();
         }
-        let saved_obstacle_version = cp.terrain.obstacle_version;
-        cp.terrain.building_occ = vec![0; cells_n];
-        for bi in 0..cp.buildings.len() {
-            if (cp.buildings.flags[bi] & BLDG_FLAG_ALIVE) != 0 {
-                cp.terrain.set_building_footprint(
-                    cp.buildings.ids[bi],
-                    cp.buildings.pos_x[bi],
-                    cp.buildings.pos_z[bi],
-                    cp.buildings.footprint_x[bi],
-                    cp.buildings.footprint_z[bi],
-                    true,
-                );
-            }
-        }
-        cp.terrain.obstacle_version = saved_obstacle_version;
+        cp.terrain.rebuild_building_occ(&cp.buildings);
         let mut last_bldg_alert_tick = [0; MAX_PLAYERS];
         for (dst, &src) in last_bldg_alert_tick
             .iter_mut()

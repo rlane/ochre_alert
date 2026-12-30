@@ -571,6 +571,33 @@ impl TerrainGrid {
         self.obstacle_version = self.obstacle_version.wrapping_add(1).max(1);
     }
 
+    /// Rebuilds derived `building_occ` from live buildings without mutating `obstacle_version`.
+    pub fn rebuild_building_occ(&mut self, buildings: &crate::soa::BuildingStore) {
+        let cells_n = (self.width as usize) * (self.height as usize);
+        self.building_occ.clear();
+        self.building_occ.resize(cells_n, 0);
+        for bi in 0..buildings.len() {
+            if (buildings.flags[bi] & crate::types::BLDG_FLAG_ALIVE) == 0 {
+                continue;
+            }
+            let building_id = buildings.ids[bi];
+            let (min_x, max_x, min_z, max_z) = footprint_tile_bounds(
+                buildings.pos_x[bi],
+                buildings.pos_z[bi],
+                buildings.footprint_x[bi],
+                buildings.footprint_z[bi],
+            );
+            for iz in min_z..=max_z {
+                for ix in min_x..=max_x {
+                    if self.in_bounds(ix, iz) {
+                        let idx = self.index(ix as u32, iz as u32);
+                        self.building_occ[idx] = building_id;
+                    }
+                }
+            }
+        }
+    }
+
     /// Finds the nearest passable world coordinate within `max_radius` tiles.
     pub fn find_nearest_passable(
         &self,

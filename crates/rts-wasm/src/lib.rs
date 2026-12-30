@@ -3830,4 +3830,146 @@ mod tests {
         assert_eq!(gameplay_digest(&b.world), gameplay_digest(&replayed.world));
         assert_eq!(b.world.state_hash(), replayed.world.state_hash());
     }
+
+    #[test]
+    fn chaos_rewind_with_random_commands_selections_cheats_and_loads_matches_oracle() {
+        let mut rng: u64 = 0xCAFE_BABE_1234_5678;
+        let mut next = || {
+            rng = rng
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            rng >> 32
+        };
+
+        let mut b = SimBridge::new_skirmish(4242, 2, 2);
+        b.allow_cheats();
+        b.run_console_command("credits 9000").unwrap();
+        let eng_i = (0..b.world.units.len())
+            .find(|&i| b.world.units.owner[i] == 0)
+            .unwrap();
+        let eng_id = b.world.units.ids[eng_i];
+        let (ex, ez) = (b.world.units.pos_x[eng_i], b.world.units.pos_z[eng_i]);
+
+        // Keep an uninterrupted snapshot of (tick, digest, hash) at every tick we may inspect.
+        type OracleEntry = (Vec<(&'static str, u64)>, u64);
+        let mut oracles: std::collections::HashMap<u32, OracleEntry> =
+            std::collections::HashMap::new();
+        let mut bldg_id = 0u32;
+
+        for t in 0..1400u32 {
+            // Mix deterministic random selections, ring commands, and cheats during 0..800 so
+            // forward +45 oracle checks on rewinds into 800..1400 have zero truncated future inputs.
+            if t < 800 {
+                match next() % 17 {
+                    0 => {
+                        b.select_entity_ids(&[eng_id]);
+                    }
+                    1 => {
+                        let dx = ((next() % 24) as f32) - 8.0;
+                        let dz = ((next() % 24) as f32) - 8.0;
+                        let _ = b.command_ring.push(&rts_sim::abi::SimCommand {
+                            cmd_type: CommandType::Move,
+                            player_id: 0,
+                            team_id: 0,
+                            flags: 0,
+                            target_entity_id: 0,
+                            param0: 0,
+                            arg0: (ex + dx).clamp(16.0, 240.0),
+                            arg1: (ez + dz).clamp(16.0, 240.0),
+                            arg2: 0.0,
+                            arg3: 0.0,
+                        });
+                    }
+                    2 if bldg_id != 0 => {
+                        let _ = b.command_ring.push(&rts_sim::abi::SimCommand {
+                            cmd_type: CommandType::QueueUnit,
+                            player_id: 0,
+                            team_id: 0,
+                            flags: 0,
+                            target_entity_id: bldg_id,
+                            param0: rts_sim::types::UnitKind::Infantry as u32,
+                            arg0: 0.0,
+                            arg1: 0.0,
+                            arg2: 0.0,
+                            arg3: 0.0,
+                        });
+                    }
+                    3 if bldg_id != 0 => {
+                        let _ = b.command_ring.push(&rts_sim::abi::SimCommand {
+                            cmd_type: CommandType::SetRally,
+                            player_id: 0,
+                            team_id: 0,
+                            flags: 0,
+                            target_entity_id: bldg_id,
+                            param0: 0,
+                            arg0: (ex + 18.0).clamp(16.0, 240.0),
+                            arg1: (ez + 10.0).clamp(16.0, 240.0),
+                            arg2: 0.0,
+                            arg3: 0.0,
+                        });
+                    }
+                    4 if t > 100 && t % 200 < 20 => {
+                        b.run_console_command("credits 6000").unwrap();
+                    }
+                    _ => {}
+                }
+            }
+            if t == 150 {
+                bldg_id =
+                    b.world
+                        .spawn_match_building(BuildingKind::Barracks, 0, 0, ex + 5.0, ez, 1.0);
+                b.select_building_ids(&[bldg_id]);
+            }
+            b.tick();
+            oracles.insert(
+                b.world.tick,
+                (gameplay_digest(&b.world), b.world.state_hash()),
+            );
+        }
+
+        // Verify multiple unaligned rewinds match the uninterrupted oracle after stepping +100 ticks.
+        for back in [173u32, 319u32, 247u32] {
+            let target = b.world.tick.saturating_sub(back);
+            b.rewind_ticks_inner(back, false).expect("chaos rewind");
+            assert_eq!(b.world.tick, target);
+            let (exp_d, exp_h) = &oracles[&target];
+            assert_eq!(
+                &gameplay_digest(&b.world),
+                exp_d,
+                "digest at rewind {target}"
+            );
+            assert_eq!(b.world.state_hash(), *exp_h, "hash at rewind {target}");
+            b.step_ticks(45);
+            if target >= 800 {
+                let (exp_d2, exp_h2) = &oracles[&b.world.tick];
+                assert_eq!(
+                    &gameplay_digest(&b.world),
+                    exp_d2,
+                    "digest +45 at {}",
+                    b.world.tick
+                );
+                assert_eq!(
+                    b.world.state_hash(),
+                    *exp_h2,
+                    "hash +45 at {}",
+                    b.world.tick
+                );
+            }
+        }
+
+        // Verify save_game -> load_game -> advance -> rewind clamp matches identically.
+        let save_tick = b.world.tick;
+        let save_digest = gameplay_digest(&b.world);
+        let save_hash = b.world.state_hash();
+        let saved = b.save_game("{}").expect("save");
+        let mut loaded = SimBridge::new(1, 16);
+        loaded.load_game(&saved).expect("load");
+        loaded.set_paused(false);
+        loaded.step_ticks(120);
+        let sync: serde_json::Value =
+            serde_json::from_str(&loaded.rewind_ticks_inner(600, false).unwrap()).unwrap();
+        assert_eq!(sync["tick"].as_u64(), Some(save_tick as u64));
+        assert_eq!(gameplay_digest(&loaded.world), save_digest);
+        assert_eq!(loaded.world.state_hash(), save_hash);
+    }
 }
