@@ -97,8 +97,8 @@ pub(super) fn recipe(dice: &Dice, teams: u8, size: u32) -> Result<Recipe, &'stat
     let central_per_team = if two && per_team >= 5 { 2 } else { 1 };
     let shore_per_team = per_team.saturating_sub(air_per_team + central_per_team);
 
-    let hwy_hw = 3.2;
-    let bridge_width = if two { 9.0 } else { 9.2 };
+    let hwy_hw = 3.9;
+    let bridge_width = 8.4;
 
     // -------------------------------------------------------------------------
     // 1. Massive central deep lake + central derrick island + Air-only islets
@@ -108,8 +108,9 @@ pub(super) fn recipe(dice: &Dice, teams: u8, size: u32) -> Result<Recipe, &'stat
     let islet_rad: f64;
 
     if two {
-        let lake_a = (85.0 * scale * dice.knob("lake length", 0.97, 1.03))
-            .min(base_r - 27.0 * scale.max(0.86));
+        let lake_a_base = if size <= 192 { 81.5 } else { 85.0 };
+        let lake_a = (lake_a_base * scale * dice.knob("lake length", 0.97, 1.03))
+            .min(base_r - 27.5 * scale.max(0.86));
         let lake_b = 105.5 * scale * dice.knob("lake width", 0.97, 1.03);
         d.push_water_body(WaterBodySpec::ellipse(
             [0.0, 0.0],
@@ -127,8 +128,8 @@ pub(super) fn recipe(dice: &Dice, teams: u8, size: u32) -> Result<Recipe, &'stat
         d.add_water_body(WaterBodySpec::circle(pt(0.0, bay_r), bay_rad, false));
 
         // Central derrick island (wider across flank axis to carry twin parallel bridges cleanly).
-        ci_a = (26.0 * scale).clamp(21.0, 38.0);
-        ci_b = (32.0 * scale).clamp(26.5, 46.0);
+        ci_a = (26.0 * scale).clamp(21.5, 38.0);
+        ci_b = (32.0 * scale).clamp(27.5, 46.0);
         d.push_water_body(WaterBodySpec::ellipse(
             [0.0, 0.0],
             ci_a,
@@ -146,7 +147,7 @@ pub(super) fn recipe(dice: &Dice, teams: u8, size: u32) -> Result<Recipe, &'stat
         }
 
         // Twin long destructible highway bridges per side (4 spans total).
-        let bridge_sep = (13.5 * scale).clamp(11.5, 19.0);
+        let bridge_sep = (14.2 * scale).clamp(13.4, 20.0);
         let a_island = ci_a * (1.0 - (bridge_sep / ci_b).powi(2)).max(0.25).sqrt();
         let a_outer = lake_a * (1.0 - (bridge_sep / lake_b).powi(2)).max(0.25).sqrt();
         let inland = 4.4;
@@ -154,20 +155,37 @@ pub(super) fn recipe(dice: &Dice, teams: u8, size: u32) -> Result<Recipe, &'stat
         let a_out = a_outer + inland;
         let span_len = a_out - a_in;
         let span_mid = (a_in + a_out) * 0.5;
-        let ramp_straight = a_out + 3.2 + 2.0;
+        let ramp_straight = a_out + 3.2 + 1.8;
 
-        let next_base = d.rotate(1, base);
-        let gap_len = (base_r - ramp_straight).max(8.0);
-        let lead = (gap_len * 0.45).max(6.0);
-        let make_approach = |sep: f64| {
-            let b_in = pt(ramp_straight, sep);
-            let c1_in = pt(base_r - lead, sep * 0.35);
-            let c2_in = pt(ramp_straight + lead, sep);
-            cubic_bezier(base, c1_in, c2_in, b_in, 10)
+        // Clean 90° T-collector ahead of each base so no two highway arms ever meet at < 40°:
+        // base -> cross_pt (single straight trunk), perpendicular crossbar out to ±bridge_sep,
+        // smooth 90° quarter-circle Bezier bend into dead-straight twin bridge decks.
+        // Keep r_arc >= 7.2 so inner curb radius (r_arc - hwy_hw >= 3.3) never pinches on 192.
+        let r_arc = (7.8 * scale).clamp(7.2, 11.0);
+        let cross_a = (ramp_straight + r_arc + 1.4).min(base_r - 12.0);
+        let cross_pt = pt(cross_a, 0.0);
+        d.add_road(&[base, cross_pt], hwy_hw, RoadKind::Highway);
+
+        // Quarter-circle cubic Bezier constant k ≈ 0.5523 for a C1-smooth 90° bend.
+        let k = 0.552_284_75;
+        let make_arm = |sep: f64| {
+            let s_sign = sep.signum();
+            let p_turn_start = pt(cross_a, sep - s_sign * r_arc);
+            let p_turn_end = pt(cross_a - r_arc, sep);
+            let c1 = pt(cross_a, sep - s_sign * r_arc * (1.0 - k));
+            let c2 = pt(cross_a - r_arc * (1.0 - k), sep);
+            let mut pts = vec![cross_pt];
+            if (sep.abs() - r_arc) > 0.5 {
+                pts.push(p_turn_start);
+            }
+            let arc = cubic_bezier(p_turn_start, c1, c2, p_turn_end, 12);
+            pts.extend(arc.into_iter().skip(1));
+            pts.push(pt(ramp_straight, sep));
+            pts
         };
-        let app_pos = make_approach(bridge_sep);
-        let app_neg = make_approach(-bridge_sep);
-        for (sign, app_in, app_opp) in [(1.0, &app_pos, &app_neg), (-1.0, &app_neg, &app_pos)] {
+        let arm_pos = make_arm(bridge_sep);
+        let arm_neg = make_arm(-bridge_sep);
+        for (sign, arm_in, arm_opp) in [(1.0, &arm_pos, &arm_neg), (-1.0, &arm_neg, &arm_pos)] {
             let sep = sign * bridge_sep;
             d.add_bridge_ex(
                 pt(span_mid, sep),
@@ -179,10 +197,9 @@ pub(super) fn recipe(dice: &Dice, teams: u8, size: u32) -> Result<Recipe, &'stat
             );
             // Single continuous highway with dead-straight [b_in, b_out] span across BOTH bridges
             // and the central island (0.0° angle error, 0.0m lateral offset) + exact 180°-symmetric
-            // tangent-aligned Bezier approaches into each peninsula base.
-            let mut hwy_pts = app_in.clone();
-            hwy_pts.extend(app_opp.iter().rev().map(|&p| d.rotate(1, p)));
-            let _ = next_base;
+            // 90° collector arms from each peninsula's T-junction.
+            let mut hwy_pts = arm_in.clone();
+            hwy_pts.extend(arm_opp.iter().rev().map(|&p| d.rotate(1, p)));
             d.push_road(hwy_pts, hwy_hw, RoadKind::Highway, false);
         }
     } else if three {
@@ -290,17 +307,33 @@ pub(super) fn recipe(dice: &Dice, teams: u8, size: u32) -> Result<Recipe, &'stat
         } else {
             &[0.24, 0.50, 0.76]
         };
-        let mut ring_pts = Vec::with_capacity(fracs.len() + 2);
+        let mut ring_pts = Vec::with_capacity(fracs.len() + 4);
         ring_pts.push(base);
+        if two {
+            // Leave `base` broadly (~75°) from the central trunk so the 3-way base junction
+            // stays crisp with zero acute-angle curb overlap.
+            let lead_s = 16.0 * scale.max(0.85);
+            let p_out = pt(base_r - 3.5 * scale.max(0.85), lead_s);
+            if d.in_map(p_out, 11.0) && d.shore_distance(p_out) > 8.0 {
+                ring_pts.push(p_out);
+            }
+        }
         for &f in fracs {
             let ang = base_angle + turn * f;
             let shore_r = outer_shore_radius(&d, ang, ci_a + 4.0);
             let edge_r = d.edge(ang);
             let mid_r = (shore_r + edge_r) * 0.5;
-            let min_r = shore_r + 8.5 * scale.max(0.82);
-            let max_r = edge_r - 10.0 * scale.max(0.82);
+            let min_r = shore_r + 9.0 * scale.max(0.82);
+            let max_r = edge_r - 10.5 * scale.max(0.82);
             let target_r = mid_r.clamp(min_r.min(max_r), max_r);
             ring_pts.push(polar(target_r, ang));
+        }
+        if two {
+            let lead_s = 16.0 * scale.max(0.85);
+            let p_in = pt(-(base_r - 3.5 * scale.max(0.85)), lead_s);
+            if d.in_map(p_in, 11.0) && d.shore_distance(p_in) > 8.0 {
+                ring_pts.push(p_in);
+            }
         }
         ring_pts.push(next_base);
         let smoothed = smooth(&ring_pts);
@@ -322,29 +355,29 @@ pub(super) fn recipe(dice: &Dice, teams: u8, size: u32) -> Result<Recipe, &'stat
     if size >= 256 {
         let mut hill_rng = dice.scatter("bluffs");
         let h_rx = match size {
-            256 => 11.5,
-            320 => 15.0,
-            _ => 19.0,
+            256 => 11.0,
+            320 => 13.5,
+            _ => 16.0,
         };
         let h_rz = match size {
-            256 => 7.2,
-            320 => 9.2,
-            _ => 11.5,
+            256 => 6.8,
+            320 => 7.8,
+            _ => 9.0,
         };
-        let portal_hw = if size >= 320 { 6.6 } else { 5.8 };
+        let portal_hw = if size >= 320 { 6.2 } else { 5.6 };
         let target_bluffs = if size >= 320 { 2 } else { 1 };
         let mut bluffs_placed = 0usize;
-        for _ in 0..1600 {
+        for _ in 0..2400 {
             if bluffs_placed >= target_bluffs {
                 break;
             }
             let ang = base_angle + hill_rng.range(0.18 * turn, 0.82 * turn);
             let edge_r = d.edge(ang);
             let shore_r = outer_shore_radius(&d, ang, ci_a + 4.0);
-            if edge_r - shore_r < h_rz * 2.4 + 10.0 {
+            if edge_r - shore_r < h_rz * 2.2 + 9.0 {
                 continue;
             }
-            let r = hill_rng.range(shore_r + h_rz + 4.5, edge_r - h_rz - 6.0);
+            let r = hill_rng.range(shore_r + h_rz + 4.0, edge_r - h_rz - 5.0);
             let hp = polar(r, ang);
             let tangent = ang + PI / 2.0;
             let poly = oval_oct_polygon(hp, h_rx, h_rz, tangent);
@@ -354,10 +387,10 @@ pub(super) fn recipe(dice: &Dice, teams: u8, size: u32) -> Result<Recipe, &'stat
                 [hp[0] - portal_off[0], hp[1] - portal_off[1]],
             ];
             let ok = d.orbit(hp).iter().all(|&q| {
-                d.in_map(q, h_rz + 4.5)
-                    && d.shore_distance(q) > h_rz + 2.5
-                    && d.road_distance(q) > h_rz + 2.2
-                    && d.base_distance(q) > h_rx + 30.0
+                d.in_map(q, h_rz + 4.8)
+                    && d.shore_distance(q) > h_rz + 2.8
+                    && d.road_distance(q) > h_rz + 4.4
+                    && d.base_distance(q) > h_rx + 28.0
                     && !d.near_bridge(q, h_rx + 4.0, h_rx + 4.0)
                     && !d
                         .cliffs
@@ -365,12 +398,12 @@ pub(super) fn recipe(dice: &Dice, teams: u8, size: u32) -> Result<Recipe, &'stat
                         .any(|c| dist(q, c.p) < c.rx.max(c.rz) + h_rx + 8.0)
             }) && poly.iter().all(|&v| {
                 d.orbit(v).iter().all(|&ov| {
-                    d.in_map(ov, 4.5) && d.shore_distance(ov) > 2.5 && d.road_distance(ov) > 1.8
+                    d.in_map(ov, 4.5) && d.shore_distance(ov) > 2.8 && d.road_distance(ov) > 4.2
                 })
             }) && portals.iter().all(|&pt_p| {
-                d.orbit(pt_p)
-                    .iter()
-                    .all(|&op| d.in_map(op, 5.5) && d.shore_distance(op) > 3.0)
+                d.orbit(pt_p).iter().all(|&op| {
+                    d.in_map(op, 5.5) && d.shore_distance(op) > 3.2 && d.road_distance(op) > 3.8
+                })
             });
             if ok {
                 d.add_cliff_spec(CliffSpec {
