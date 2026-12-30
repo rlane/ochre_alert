@@ -1426,3 +1426,227 @@ fn all_map_biomes_map_to_biome_kind_and_roundtrip_json() {
         assert_eq!(parsed, expected);
     }
 }
+
+#[test]
+fn industrial_canals_standard_layouts_have_bridges_footbridges_infantry_derricks_and_bridgeheads() {
+    use crate::map_check::{distances, open_tiles_for};
+    use crate::map_layout::Reachability;
+
+    let cases = [
+        (2u8, 192u32, 8usize, 4usize, 2usize),
+        (2, 256, 8, 4, 2),
+        (3, 256, 6, 3, 3),
+        (4, 192, 12, 4, 0),
+        (4, 256, 12, 4, 4),
+        (2, 384, 8, 4, 2),
+        (4, 384, 12, 4, 4),
+    ];
+
+    for (teams, size, want_veh, want_foot, want_inf_derricks) in cases {
+        let layout = standard_layout(MapId::IndustrialCanals, teams, size)
+            .unwrap_or_else(|| panic!("missing industrial_canals {teams}t {size}"));
+        crate::map_check::check(&layout)
+            .unwrap_or_else(|e| panic!("industrial_canals {teams}t {size} failed map_check: {e}"));
+
+        let veh_bridges: Vec<_> = layout.bridges.iter().filter(|b| !b.infantry_only).collect();
+        let foot_bridges: Vec<_> = layout.bridges.iter().filter(|b| b.infantry_only).collect();
+        assert_eq!(
+            veh_bridges.len(),
+            want_veh,
+            "industrial_canals {teams}t {size}: unexpected vehicle bridge count"
+        );
+        assert!(
+            veh_bridges.iter().all(|b| b.destructible),
+            "industrial_canals {teams}t {size}: all vehicle bridges must be destructible"
+        );
+        assert_eq!(
+            foot_bridges.len(),
+            want_foot,
+            "industrial_canals {teams}t {size}: unexpected timber footbridge count"
+        );
+        assert!(
+            foot_bridges.iter().all(|b| !b.destructible),
+            "industrial_canals {teams}t {size}: timber footbridges should stay passable even if spans blow"
+        );
+
+        let towers = layout
+            .buildings
+            .iter()
+            .filter(|b| b.kind == BuildingKind::CivilianTower)
+            .count();
+        let blocks = layout
+            .buildings
+            .iter()
+            .filter(|b| b.kind == BuildingKind::CivilianBlock)
+            .count();
+        assert!(
+            towers >= usize::from(teams),
+            "industrial_canals {teams}t {size}: expected bridgehead CivilianTowers, got {towers}"
+        );
+        assert!(
+            blocks >= usize::from(teams),
+            "industrial_canals {teams}t {size}: expected bridgehead CivilianBlocks, got {blocks}"
+        );
+
+        let (grid, meta, _) = crate::map_layout::build(&layout);
+        assert_eq!(meta.biome, crate::types::MapBiome::IndustrialQuays);
+        let side = grid.width;
+        let tile = |x: f32, z: f32| (z as u32 * side + x as u32) as usize;
+        let base = &meta.spawn_regions[0];
+        let tank_r = UnitKind::Tank.radius() + UnitKind::Tank.footprint_clearance_margin();
+        let inf_r = UnitKind::Infantry.radius() + UnitKind::Infantry.footprint_clearance_margin();
+        let tank_dist = distances(
+            &open_tiles_for(&grid, tank_r, NavLayer::Tank),
+            side,
+            tile(base.center_x, base.center_z),
+        );
+        let inf_dist = distances(
+            &open_tiles_for(&grid, inf_r, NavLayer::Infantry),
+            side,
+            tile(base.center_x, base.center_z),
+        );
+
+        // Footbridge centers must pass Infantry and block Tanks.
+        for fb in &foot_bridges {
+            let (mx, mz) = ((fb.a[0] + fb.b[0]) * 0.5, (fb.a[1] + fb.b[1]) * 0.5);
+            assert!(
+                grid.is_terrain_passable(UnitKind::Infantry, mx, mz),
+                "industrial_canals {teams}t {size}: footbridge center ({mx}, {mz}) blocked Infantry"
+            );
+            assert!(
+                !grid.is_terrain_passable(UnitKind::Tank, mx, mz),
+                "industrial_canals {teams}t {size}: footbridge center ({mx}, {mz}) allowed Tank"
+            );
+        }
+
+        let near = |dist_map: &[u32], bx: f32, bz: f32| {
+            let r = 5i32;
+            (-r..=r)
+                .flat_map(|dz| (-r..=r).map(move |dx| (bx as i32 + dx, bz as i32 + dz)))
+                .filter(|&(x, z)| grid.in_bounds(x, z))
+                .map(|(x, z)| dist_map[grid.index(x as u32, z as u32)])
+                .min()
+                .unwrap_or(u32::MAX)
+        };
+
+        let mut inf_count = 0usize;
+        let mut tank_count = 0usize;
+        for (bi, b) in meta.civilian_buildings.iter().enumerate() {
+            if !b.kind.is_oil_derrick() {
+                continue;
+            }
+            if layout.reachability_of(bi) == Reachability::Infantry {
+                inf_count += 1;
+                assert_eq!(
+                    near(&tank_dist, b.x, b.z),
+                    u32::MAX,
+                    "industrial_canals {teams}t {size}: infantry-only derrick at ({}, {}) must be sealed from Tanks",
+                    b.x,
+                    b.z
+                );
+                assert_ne!(
+                    near(&inf_dist, b.x, b.z),
+                    u32::MAX,
+                    "industrial_canals {teams}t {size}: infantry-only derrick at ({}, {}) must be reachable by Infantry",
+                    b.x,
+                    b.z
+                );
+            } else {
+                tank_count += 1;
+                assert_ne!(
+                    near(&tank_dist, b.x, b.z),
+                    u32::MAX,
+                    "industrial_canals {teams}t {size}: tank derrick at ({}, {}) must be reachable by Tank",
+                    b.x,
+                    b.z
+                );
+            }
+        }
+        assert_eq!(
+            inf_count, want_inf_derricks,
+            "industrial_canals {teams}t {size}: unexpected Infantry-only derrick count"
+        );
+        assert!(
+            tank_count >= usize::from(teams),
+            "industrial_canals {teams}t {size}: expected >= {teams} Tank derricks, got {tank_count}"
+        );
+    }
+}
+
+#[test]
+fn industrial_canals_highway_roads_align_with_bridges() {
+    use crate::map_features::RoadKind;
+
+    let max_angle_rad = 1.0_f32.to_radians();
+    let min_cos = max_angle_rad.cos();
+    let max_perp_offset = 0.15_f32;
+
+    for teams in [2u8, 3, 4] {
+        for size in [192u32, 256, 320, 384] {
+            let layout = standard_layout(MapId::IndustrialCanals, teams, size)
+                .unwrap_or_else(|| panic!("missing industrial_canals {teams}t {size} layout"));
+            let vehicle_bridges: Vec<_> =
+                layout.bridges.iter().filter(|b| !b.infantry_only).collect();
+            assert!(
+                !vehicle_bridges.is_empty(),
+                "industrial_canals {teams}t {size}: expected vehicle bridges"
+            );
+            for (bi, b) in vehicle_bridges.iter().enumerate() {
+                let cx = (b.a[0] + b.b[0]) * 0.5;
+                let cz = (b.a[1] + b.b[1]) * 0.5;
+                let len = (b.b[0] - b.a[0]).hypot(b.b[1] - b.a[1]);
+                assert!(
+                    len > 1.0,
+                    "industrial_canals {teams}t {size} bridge {bi} too short"
+                );
+                let fx = (b.b[0] - b.a[0]) / len;
+                let fz = (b.b[1] - b.a[1]) / len;
+                let mut crossing_segs = 0usize;
+                for road in &layout.roads {
+                    if road.kind != RoadKind::Highway {
+                        continue;
+                    }
+                    for pair in road.points.windows(2) {
+                        let [p, q] = [pair[0], pair[1]];
+                        let mx = (p[0] + q[0]) * 0.5;
+                        let mz = (p[1] + q[1]) * 0.5;
+                        // Check either midpoint near deck or segment crossing deck center.
+                        let near_mid = (mx - cx).hypot(mz - cz) < len * 0.55;
+                        let dx = q[0] - p[0];
+                        let dz = q[1] - p[1];
+                        let rl = dx.hypot(dz);
+                        if rl < 1e-4 {
+                            continue;
+                        }
+                        let t = (((cx - p[0]) * dx + (cz - p[1]) * dz) / (rl * rl)).clamp(0.0, 1.0);
+                        let proj_x = p[0] + dx * t;
+                        let proj_z = p[1] + dz * t;
+                        let crosses_center =
+                            (proj_x - cx).hypot(proj_z - cz) < 2.0 && t > 0.0 && t < 1.0;
+                        if !near_mid && !crosses_center {
+                            continue;
+                        }
+                        crossing_segs += 1;
+                        let rx = dx / rl;
+                        let rz = dz / rl;
+                        let abs_dot = (fx * rx + fz * rz).abs().min(1.0);
+                        let perp = ((proj_x - cx) * -fz + (proj_z - cz) * fx).abs();
+                        assert!(
+                            abs_dot >= min_cos,
+                            "industrial_canals {teams}t {size} bridge {bi}: angle error {:.3}° exceeds 1.0°",
+                            abs_dot.acos().to_degrees()
+                        );
+                        assert!(
+                            perp <= max_perp_offset,
+                            "industrial_canals {teams}t {size} bridge {bi}: perp offset {perp:.3}m exceeds {max_perp_offset}m"
+                        );
+                    }
+                }
+                assert!(
+                    crossing_segs >= 1,
+                    "industrial_canals {teams}t {size} bridge {bi}: no Highway segment crosses deck"
+                );
+            }
+        }
+    }
+}
