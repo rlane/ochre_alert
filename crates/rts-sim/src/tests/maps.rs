@@ -289,6 +289,7 @@ fn zero_ramp_crag_ridge_is_impassable_across_crest() {
         polygon: Vec::new(),
         ramp_portals: Vec::new(),
         allow_spawn: false,
+        flat_top: false,
     };
     let (center_h, center_cliff) = crag.evaluate(100.0, 100.0);
     assert!(center_h > 3.5);
@@ -311,6 +312,7 @@ fn multi_ramp_ellipse_allows_both_ramps_and_blocks_rim() {
         polygon: Vec::new(),
         ramp_portals: Vec::new(),
         allow_spawn: false,
+        flat_top: false,
     };
     let (_, top_cliff) = hill.evaluate(128.0, 128.0);
     assert!(!top_cliff, "multi-ramp top should be walkable");
@@ -351,6 +353,7 @@ fn polygonal_plateau_with_ramp_portals_and_allow_spawn_elevates_base() {
         polygon: poly.clone(),
         ramp_portals: vec![ramp_a, ramp_b],
         allow_spawn: true,
+        flat_top: false,
     });
     assert_eq!(
         crate::map_layout::MapLayout::decode(&layout.encode()).unwrap(),
@@ -582,6 +585,8 @@ fn minimal_symmetric_layout(size: u32) -> crate::map_layout::MapLayout {
         bases: vec![[44.0, s - 44.0], [s - 44.0, 44.0]],
         hill_phase: 0.7,
         rivers: Vec::new(),
+        ocean_base: false,
+        water_bodies: Vec::new(),
         bridges: Vec::new(),
         roads: Vec::new(),
         buildings: Vec::new(),
@@ -1138,5 +1143,286 @@ fn timberline_highway_roads_align_with_bridges() {
                 );
             }
         }
+    }
+}
+
+#[test]
+fn lake_and_dry_island_sdf_and_destructible_bridge_work_end_to_end() {
+    use crate::map_layout::{BridgeEntry, BuildingEntry, Reachability, WaterBodyEntry};
+    use crate::types::{MatchConfig, PlayerCommand, UnitKind};
+    use std::sync::Arc;
+
+    let mut layout = minimal_symmetric_layout(256);
+    // Massive central elliptical lake with a dry central island and two Air-only islets
+    layout.water_bodies = vec![
+        WaterBodyEntry {
+            c: [128.0, 128.0],
+            rx: 72.0,
+            rz: 62.0,
+            angle_rad: 0.0,
+            polygon: Vec::new(),
+            is_island: false,
+        },
+        WaterBodyEntry {
+            c: [128.0, 128.0],
+            rx: 22.0,
+            rz: 22.0,
+            angle_rad: 0.0,
+            polygon: Vec::new(),
+            is_island: true,
+        },
+        WaterBodyEntry {
+            c: [88.0, 112.0],
+            rx: 12.0,
+            rz: 12.0,
+            angle_rad: 0.0,
+            polygon: Vec::new(),
+            is_island: true,
+        },
+        WaterBodyEntry {
+            c: [168.0, 144.0],
+            rx: 12.0,
+            rz: 12.0,
+            angle_rad: 0.0,
+            polygon: Vec::new(),
+            is_island: true,
+        },
+    ];
+    // Destructible causeway linking west shore (x=54) to central island (x=108), and symmetric east copy
+    layout.bridges = vec![
+        BridgeEntry {
+            a: [54.0, 128.0],
+            b: [108.0, 128.0],
+            width: 10.0,
+            ramp_len: 3.2,
+            infantry_only: false,
+            destructible: true,
+        },
+        BridgeEntry {
+            a: [202.0, 128.0],
+            b: [148.0, 128.0],
+            width: 10.0,
+            ramp_len: 3.2,
+            infantry_only: false,
+            destructible: true,
+        },
+    ];
+    layout.buildings = vec![
+        BuildingEntry::new(BuildingKind::OilDerrick, 122.0, 128.0),
+        BuildingEntry::new(BuildingKind::OilDerrick, 134.0, 128.0),
+        BuildingEntry::new(BuildingKind::OilDerrick, 88.0, 112.0),
+        BuildingEntry::new(BuildingKind::OilDerrick, 168.0, 144.0),
+    ];
+    layout.building_reach = vec![(2, Reachability::Air), (3, Reachability::Air)];
+
+    // Roundtrip encode/decode preserves water_bodies
+    assert_eq!(
+        crate::map_layout::MapLayout::decode(&layout.encode()).unwrap(),
+        layout
+    );
+
+    let (grid, meta, features) = crate::map_layout::build(&layout);
+    assert!(features.has_water());
+    // Open lake water has negative SDF & Water cell; dry central island has positive SDF & Open cell
+    assert!(grid.sample_river_sdf(128.0, 82.0) < -10.0);
+    assert_eq!(grid.cell_at_world(128.0, 82.0), TerrainCell::Water);
+    assert!(grid.sample_river_sdf(128.0, 128.0) > 15.0);
+    assert_eq!(grid.cell_at_world(128.0, 128.0), TerrainCell::Open);
+    assert!(grid.is_terrain_passable(UnitKind::Tank, 128.0, 128.0));
+    // Air-only islet is dry and buildable
+    assert!(grid.sample_river_sdf(88.0, 112.0) > 8.0);
+    // Bridge deck over open lake is passable to Tanks while intact
+    assert!(grid.is_terrain_passable(UnitKind::Tank, 80.0, 128.0));
+
+    // Fast AABB-culled water SDF sampler matches exact sample_river_sdf everywhere
+    let river_bounds = features.river_bounds();
+    let body_bounds = features.water_body_bounds();
+    let mut nearest = 0;
+    for iz in (0..256).step_by(7) {
+        for ix in (0..256).step_by(7) {
+            let (x, z) = (ix as f32 + 0.5, iz as f32 + 0.5);
+            let exact = features.sample_river_sdf(x, z);
+            let near =
+                features.sample_water_sdf_near(&river_bounds, &body_bounds, &mut nearest, x, z);
+            assert!(
+                (exact - near).abs() < 1e-5,
+                "SDF mismatch at ({x}, {z}): exact={exact}, near={near}"
+            );
+        }
+    }
+
+    // Checkpoint restore rebuilds river_sdf identically
+    let mut restored_grid = grid.clone();
+    restored_grid.river_sdf.clear();
+    restored_grid.rebuild_river_sdf(&features, &meta.spawn_regions);
+    assert_eq!(restored_grid.river_sdf, grid.river_sdf);
+
+    // Collapsing the causeway drowns a Tank on the span; bridge becomes Water
+    let mut cfg = MatchConfig::symmetric(1, 2, 2);
+    cfg.map = MapId::Farmland;
+    cfg.layout = Some(Arc::new(layout));
+    let mut w = World::new_match(cfg);
+    let bridge_id = (0..w.buildings.len())
+        .find(|&bi| w.buildings.kind[bi] == BuildingKind::Bridge as u8 && w.buildings.look[bi] == 0)
+        .map(|bi| w.buildings.ids[bi])
+        .expect("bridge 0 entity");
+    let victim = w.spawn_match_unit(UnitKind::Tank, 1, 1, 80.0, 128.0, 0.0);
+    let attackers: Vec<u32> = (0..4)
+        .map(|i| w.spawn_match_unit(UnitKind::Tank, 0, 0, 46.0, 124.0 + i as f32 * 2.5, 0.0))
+        .collect();
+    w.refresh_spatial_and_fow();
+    w.apply_player_command(PlayerCommand::AttackEntity {
+        player_id: 0,
+        unit_ids: attackers,
+        target_id: bridge_id,
+        shift_queue: false,
+    });
+    for _ in 0..900 {
+        w.step();
+        if w.terrain.bridges[0].destroyed {
+            break;
+        }
+    }
+    assert!(w.terrain.bridges[0].destroyed);
+    assert!(
+        w.units.index_of(victim).is_none(),
+        "Tank standing over collapsed lake bridge must drown"
+    );
+    assert!(!w.terrain.is_terrain_passable(UnitKind::Tank, 80.0, 128.0));
+}
+
+#[test]
+fn ocean_base_with_polygonal_islands_survives_checkpoint_and_dries_spawns() {
+    use crate::map_layout::WaterBodyEntry;
+    use crate::types::MatchConfig;
+    use std::sync::Arc;
+
+    let mut layout = minimal_symmetric_layout(256);
+    layout.ocean_base = true;
+    let square_island = |cx: f32, cz: f32, r: f32| -> WaterBodyEntry {
+        WaterBodyEntry {
+            c: [cx, cz],
+            rx: r,
+            rz: r,
+            angle_rad: 0.0,
+            polygon: vec![
+                [cx - r, cz - r],
+                [cx + r, cz - r],
+                [cx + r, cz + r],
+                [cx - r, cz + r],
+            ],
+            is_island: true,
+        }
+    };
+    layout.water_bodies = vec![
+        square_island(44.0, 212.0, 32.0),
+        square_island(212.0, 44.0, 32.0),
+        WaterBodyEntry {
+            c: [128.0, 128.0],
+            rx: 20.0,
+            rz: 14.0,
+            angle_rad: 0.4,
+            polygon: Vec::new(),
+            is_island: true,
+        },
+    ];
+    assert_eq!(
+        crate::map_layout::MapLayout::decode(&layout.encode()).unwrap(),
+        layout
+    );
+    let mut cfg = MatchConfig::symmetric(2, 2, 2);
+    cfg.map = MapId::Farmland;
+    cfg.layout = Some(Arc::new(layout));
+    let w = World::new_match(cfg);
+
+    // Deep ocean corner is water; islands are dry land
+    assert!(w.terrain.sample_river_sdf(10.0, 10.0) < -20.0);
+    assert_eq!(w.terrain.cell_at_world(10.0, 10.0), TerrainCell::Water);
+    assert!(w.terrain.sample_river_sdf(44.0, 212.0) > 25.0);
+    assert_eq!(w.terrain.cell_at_world(44.0, 212.0), TerrainCell::Open);
+    assert!(w.terrain.sample_river_sdf(128.0, 128.0) > 10.0);
+    assert_eq!(w.terrain.cell_at_world(128.0, 128.0), TerrainCell::Open);
+
+    // Checkpoint roundtrip restores ocean + island river_sdf identically
+    let bytes = w.to_checkpoint_bytes().expect("save checkpoint");
+    let restored = World::from_checkpoint_bytes(&bytes).expect("load checkpoint");
+    assert!(restored.map_features.ocean_base);
+    assert_eq!(restored.map_features.water_bodies.len(), 3);
+    assert_eq!(restored.terrain.river_sdf, w.terrain.river_sdf);
+}
+
+#[test]
+fn flat_top_zero_ramp_spire_has_impassable_rim_and_open_landing_top() {
+    let spire = CliffRidge {
+        x: 128.0,
+        z: 128.0,
+        rx: 18.0,
+        rz: 18.0,
+        angle_rad: 0.0,
+        top_height: 4.2,
+        ramp_angle_rad: None,
+        extra_ramps: Vec::new(),
+        polygon: vec![
+            [110.0, 120.0],
+            [120.0, 110.0],
+            [136.0, 110.0],
+            [146.0, 120.0],
+            [146.0, 136.0],
+            [136.0, 146.0],
+            [120.0, 146.0],
+            [110.0, 136.0],
+        ],
+        ramp_portals: Vec::new(),
+        allow_spawn: false,
+        flat_top: true,
+    };
+    let (h, center_cliff) = spire.evaluate(128.0, 128.0);
+    assert!(h > 4.0);
+    assert!(!center_cliff, "flat_top spire top must be Open ground");
+    let (_, rim_cliff) = spire.evaluate(146.0, 128.0);
+    assert!(rim_cliff, "flat_top spire rim must be impassable Cliff");
+
+    let mut layout = minimal_symmetric_layout(256);
+    layout.cliffs.push(crate::map_layout::CliffEntry {
+        c: [128.0, 128.0],
+        rx: 18.0,
+        rz: 18.0,
+        angle_rad: 0.0,
+        top_height: 4.2,
+        ramp_angle_rad: None,
+        extra_ramps: Vec::new(),
+        polygon: spire.polygon,
+        ramp_portals: Vec::new(),
+        allow_spawn: false,
+        flat_top: true,
+    });
+    assert_eq!(
+        crate::map_layout::MapLayout::decode(&layout.encode()).unwrap(),
+        layout
+    );
+    let (grid, _, _) = crate::map_layout::build(&layout);
+    assert_eq!(grid.cell_at_world(128.0, 128.0), TerrainCell::Open);
+    assert!(grid.can_place_building(BuildingKind::OilDerrick, 128.0, 128.0));
+    assert_eq!(grid.cell_at_world(146.0, 128.0), TerrainCell::Cliff);
+}
+
+#[test]
+fn all_map_biomes_map_to_biome_kind_and_roundtrip_json() {
+    use crate::{BiomeKind, MapBiome};
+
+    let pairs = [
+        (MapBiome::TemperateTown, BiomeKind::Temperate),
+        (MapBiome::DesertIndustrial, BiomeKind::Desert),
+        (MapBiome::SnowyAlpine, BiomeKind::Snow),
+        (MapBiome::IndustrialQuays, BiomeKind::IndustrialQuays),
+        (MapBiome::Badlands, BiomeKind::Badlands),
+        (MapBiome::TropicalAtoll, BiomeKind::TropicalAtoll),
+    ];
+    for (mb, expected) in pairs {
+        let bk = BiomeKind::from(mb);
+        assert_eq!(bk, expected);
+        let json = serde_json::to_string(&bk).unwrap();
+        let parsed: BiomeKind = serde_json::from_str(&json).unwrap();
+        assert_eq!(parsed, expected);
     }
 }

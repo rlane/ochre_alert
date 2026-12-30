@@ -21,6 +21,15 @@ export interface MapLayoutData {
   size: number;
   bases: [number, number][];
   rivers: [x: number, z: number, halfWidth: number][][];
+  ocean_base?: boolean;
+  water_bodies?: {
+    c: [number, number];
+    rx: number;
+    rz: number;
+    angle_rad: number;
+    polygon?: [number, number][];
+    is_island?: boolean;
+  }[];
   bridges: {
     a: [number, number];
     b: [number, number];
@@ -44,6 +53,7 @@ export interface MapLayoutData {
     polygon?: [number, number][];
     ramp_portals?: [number, number, number][];
     allow_spawn?: boolean;
+    flat_top?: boolean;
   }[];
   squares: ([x: number, z: number] | [x: number, z: number, angleRad: number])[];
 }

@@ -21,7 +21,7 @@ use crate::map_check;
 use crate::map_features::{CropKind, RoadKind};
 use crate::map_layout::{
     standard_layout, BridgeEntry, BuildingEntry, CliffEntry, CropRuns, FieldEntry, FordEntry,
-    MapLayout, RoadEntry, SquareEntry, VillageEntry,
+    MapLayout, RoadEntry, SquareEntry, VillageEntry, WaterBodyEntry,
 };
 use crate::types::{MapId, MAP_SIZES, MAP_TEAM_COUNTS};
 use kit::{Dice, Draft, Frame, Point, Rng, HILL_HEIGHT, HILL_RADIUS};
@@ -189,6 +189,19 @@ fn finish(recipe: &Recipe, frame: Frame) -> MapLayout {
                 snapped.collect()
             })
             .collect(),
+        ocean_base: d.ocean_base,
+        water_bodies: d
+            .water_bodies
+            .iter()
+            .map(|wb| WaterBodyEntry {
+                c: point(wb.p),
+                rx: wb.rx as f32,
+                rz: wb.rz as f32,
+                angle_rad: frame.angle(wb.angle),
+                polygon: wb.polygon.iter().map(|&pt| point(pt)).collect(),
+                is_island: wb.is_island,
+            })
+            .collect(),
         bridges: d
             .bridges
             .iter()
@@ -246,6 +259,7 @@ fn finish(recipe: &Recipe, frame: Frame) -> MapLayout {
                 polygon: Vec::new(),
                 ramp_portals: Vec::new(),
                 allow_spawn: false,
+                flat_top: false,
             })
             .chain(d.cliffs.iter().map(|c| {
                 let mut ramps = c.ramps.iter().map(|&a| frame.angle(a));
@@ -269,6 +283,7 @@ fn finish(recipe: &Recipe, frame: Frame) -> MapLayout {
                         })
                         .collect(),
                     allow_spawn: c.allow_spawn,
+                    flat_top: c.flat_top,
                 }
             }))
             .collect(),

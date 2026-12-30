@@ -5,7 +5,13 @@ import { TerrainKind } from './abi';
  * `schema_version: 1`, snake_case serde JSON from `SimBridge::map_features_json()`).
  */
 
-export type BiomeKind = 'Temperate' | 'Desert' | 'Snow';
+export type BiomeKind =
+  | 'Temperate'
+  | 'Desert'
+  | 'Snow'
+  | 'IndustrialQuays'
+  | 'Badlands'
+  | 'TropicalAtoll';
 export type RoadKind = 'Highway' | 'UrbanStreet' | 'DirtTrack' | 'BrickStreet';
 export type ForestSpecies = 'Pine' | 'Broadleaf' | 'Mixed';
 
@@ -29,6 +35,16 @@ export interface RiverPoint {
 
 export interface RiverSpline {
   points: RiverPoint[];
+}
+
+export interface WaterBody {
+  x: number;
+  z: number;
+  rx: number;
+  rz: number;
+  angle_rad: number;
+  polygon?: [number, number][];
+  is_island?: boolean;
 }
 
 export interface CrosswalkMarker {
@@ -100,6 +116,7 @@ export interface CliffRidge {
   polygon?: [number, number][];
   ramp_portals?: [number, number, number][];
   allow_spawn?: boolean;
+  flat_top?: boolean;
 }
 
 /** Round brick-paved village square (visual only). */
@@ -112,7 +129,9 @@ export interface RoundSquare {
 export interface MapFeatures {
   schema_version: number;
   biome: BiomeKind;
+  ocean_base?: boolean;
   rivers: RiverSpline[];
+  water_bodies?: WaterBody[];
   roads: RoadPolyline[];
   junctions: RoadJunction[];
   bridges: BridgeSpan[];
@@ -194,7 +213,9 @@ export function parseMapFeaturesJson(json: string | null | undefined): MapFeatur
     return {
       schema_version: parsed.schema_version ?? 1,
       biome: parsed.biome ?? 'Temperate',
+      ...(parsed.ocean_base ? { ocean_base: true } : {}),
       rivers: Array.isArray(parsed.rivers) ? parsed.rivers : [],
+      ...(Array.isArray(parsed.water_bodies) ? { water_bodies: parsed.water_bodies } : {}),
       roads: Array.isArray(parsed.roads) ? parsed.roads : [],
       junctions: Array.isArray(parsed.junctions) ? parsed.junctions : [],
       bridges: Array.isArray(parsed.bridges) ? parsed.bridges : [],

@@ -261,6 +261,10 @@ export function buildTerrainVisuals(
   terrainGeo.computeVertexNormals();
   ownedGeos.push(terrainGeo);
 
+  const bankWidth = palette.bankWidth ?? 2.55;
+  const waterShoalRange = palette.waterShoalRange ?? 2.0;
+  const waterDeepRange = palette.waterDeepRange ?? 3.8;
+
   // --- 3. Multi-Layer Procedural Texture Splatting + Normal-Mapped Matte Terrain Material ---
   // Per-fragment MeshLambertMaterial avoids expensive GGX specular BRDF on matte (roughness ~0.92) ground.
   const terrainMat = new THREE.MeshLambertMaterial({
@@ -401,11 +405,11 @@ vec3 tTriW = vec3(0.0);
   }
 
   // 4. Smooth SDF Rural Sandy/Pebble Riverbank + Crisp Wet-Sand Waterline Rim (Ticket 5!)
-  if (tRiverSdf < 2.95) {
+  if (tRiverSdf < ${(bankWidth + 0.4).toFixed(2)}) {
     vec3 bankCol = texture2D(uBankTex, vTerrainXZ * 0.145).rgb;
     float shoreFbm = (tFbm(vTerrainXZ * 0.78 + vec2(3.1, 7.4)) - 0.5) * 0.24;
     float bankNoise = (medPatch - 0.5) * 0.45 + shoreFbm;
-    float sandOuter = smoothstep(2.55, 0.48, tRiverSdf + bankNoise);
+    float sandOuter = smoothstep(${bankWidth.toFixed(2)}, 0.48, tRiverSdf + bankNoise);
     // Crisp narrow wet-sand waterline rim (sdf in [0.0..0.44]) grounding water into dry beach!
     float wetSandRim = smoothstep(0.46, 0.02, tRiverSdf + shoreFbm * 0.75);
     float riverbedDark = smoothstep(0.05, -0.35, tRiverSdf);
@@ -450,7 +454,7 @@ vec3 tTriW = vec3(0.0);
     tNorm = mix(tNorm, nDirt * 0.58, clamp(tDirtMask, 0.0, 0.9));
   }
 
-  float ruralBankN = smoothstep(2.4, 0.4, tRiverSdf);
+  float ruralBankN = smoothstep(${(bankWidth - 0.15).toFixed(2)}, 0.4, tRiverSdf);
   if (ruralBankN > 0.005) {
     vec3 nBank = texture2D(uBankNorm, vTerrainXZ * 0.145).xyz * 2.0 - 1.0;
     tNorm = mix(tNorm, nBank * 0.58, ruralBankN);
@@ -575,12 +579,12 @@ vec3 tTriW = vec3(0.0);
           float sheen = ribbon * ribbon * ribbon * (0.55 + 0.45 * s2) * 0.022;
 
           // Depth-graded deep RA2 slate-navy core -> mid slate -> rural turquoise shoal
-          float deepFactor = smoothstep(0.0, 3.8, depth);
+          float deepFactor = smoothstep(0.0, ${waterDeepRange.toFixed(1)}, depth);
           vec3 col = mix(uMidCol, uDeepCol, deepFactor);
           col = mix(col, uMidCol * 1.18, clamp(0.32 + wave * 0.24, 0.0, 1.0) * 0.45);
 
           // Rural shallow shoal & delicate crisp shoreline foam/ripple lace (sdf in [-0.26..0.02])
-          float shoalT = smoothstep(2.0, 0.0, depth);
+          float shoalT = smoothstep(${waterShoalRange.toFixed(1)}, 0.0, depth);
           col = mix(col, uShoalCol, shoalT * 0.58);
 
           float laceNoise = wFbm(vWxz * 1.9 + vec2(uTime * 0.25, -uTime * 0.18));

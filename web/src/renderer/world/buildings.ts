@@ -167,7 +167,7 @@ export class BuildingRenderer {
   private readonly pools: readonly InstancedPool[];
   /** By index in `CIVILIAN_DESIGNS`. Only those of the biome. */
   private designs: (DesignModel | undefined)[] = [];
-  private designBiome: CivilianBiome | null = null;
+  private designBiome: CivilianBiome | 'industrial_quays' | null = null;
   private readonly derrickOwners = new Map<number, number>();
   private readonly building = new BuildingRecord();
   private readonly color = new THREE.Color();
@@ -240,8 +240,16 @@ export class BuildingRenderer {
 
   /** Prepares the models of a biome, unless they are there already. */
   private loadDesigns(palette: BiomePalette): void {
-    const biome: CivilianBiome =
-      palette.snowCover !== null ? 'alpine' : palette.name === 'desert' ? 'desert' : 'farmland';
+    const biome: CivilianBiome | 'industrial_quays' =
+      palette.snowCover !== null
+        ? 'alpine'
+        : palette.name === 'desert' ||
+            palette.name === 'badlands' ||
+            palette.name === 'tropical_atoll'
+          ? 'desert'
+          : palette.name === 'industrial_quays'
+            ? 'industrial_quays'
+            : 'farmland';
     if (biome === this.designBiome) return;
     this.designBiome = biome;
     for (const model of this.designs) {
@@ -250,9 +258,14 @@ export class BuildingRenderer {
       model.pool.mesh.geometry.dispose();
       model.pool.mesh.dispose();
     }
+    const allowed = new Set(
+      biome === 'industrial_quays'
+        ? [...DESIGNS.farmland, ...DESIGNS.desert.filter((d) => d.size === 'tower')]
+        : DESIGNS[biome]
+    );
     const options = { colored: true, castShadow: true, receiveShadow: true };
     this.designs = ALL_DESIGNS.map((design) => {
-      if (!DESIGNS[biome].includes(design)) return undefined;
+      if (!allowed.has(design)) return undefined;
       const geometry = buildDesign(design, palette);
       const pool = new InstancedPool(geometry, this.materials.civilian, DESIGN_CAPACITY, options);
       this.group.add(pool.mesh);

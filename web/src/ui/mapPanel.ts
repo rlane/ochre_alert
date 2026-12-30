@@ -22,6 +22,10 @@ const GROUND: Record<string, string> = {
   farmland: '#b3bd8b',
   timberline: '#8fa370',
   high_rim_basin: '#9fa67e',
+  industrial_canals: '#98a38d',
+  red_rock_mesa: '#c98c63',
+  great_lake: '#9db47d',
+  pacific_atoll: '#d8cb8d',
 };
 const ROADS: Record<string, string> = {
   DirtTrack: '#a07c4c',
@@ -280,15 +284,28 @@ function drawLayout(canvas: HTMLCanvasElement, map: MapLayoutData, mapId: string
   ctx.rect(0, 0, n, n);
   ctx.save();
   ctx.clip();
-  ctx.fillStyle = GROUND[mapId] ?? '#b3bd8b';
+  const groundColor = GROUND[mapId] ?? '#b3bd8b';
+  const waterColor = mapId === 'pacific_atoll' ? '#1c6b96' : '#3a86c0';
+  ctx.fillStyle = map.ocean_base ? waterColor : groundColor;
   ctx.fillRect(0, 0, n, n);
+  for (const body of map.water_bodies ?? []) {
+    ctx.fillStyle = body.is_island ? groundColor : waterColor;
+    ctx.beginPath();
+    if (body.polygon && body.polygon.length >= 3) {
+      for (const [px, pz] of body.polygon) ctx.lineTo(px, pz);
+      ctx.closePath();
+    } else {
+      ctx.ellipse(body.c[0], body.c[1], body.rx, body.rz, body.angle_rad, 0, Math.PI * 2);
+    }
+    ctx.fill();
+  }
   runs(map.crop_runs.grain, '#e0c458');
   runs(map.crop_runs.corn, '#8fae45');
   runs(map.forest_runs, '#2f6340');
   ctx.lineCap = ctx.lineJoin = 'round';
   for (const river of map.rivers) {
     for (let i = 1; i < river.length; i++) {
-      line([river[i - 1], river[i]], river[i - 1][2] + river[i][2], '#3a86c0');
+      line([river[i - 1], river[i]], river[i - 1][2] + river[i][2], waterColor);
     }
   }
   for (const [x, z, angle = 0] of map.squares) {

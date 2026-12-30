@@ -15,7 +15,10 @@ export interface CivilianModels {
 /** Builds the civilian buildings of one biome. Farm maps, the ones with crop fields, have barns. */
 export function createCivilianModels(palette: BiomePalette, isFarm: boolean): CivilianModels {
   const snow = palette.snowCover;
-  const isDesert = palette.name === 'desert';
+  const isDesert =
+    palette.name === 'desert' ||
+    palette.name === 'badlands' ||
+    palette.name === 'tropical_atoll';
   const models: CivilianModels = {
     small: isDesert ? createAdobeHouse() : snow === null ? createHouse() : createChalet(),
     large: isFarm ? createBarn() : snow === null ? createOffice(isDesert) : createInn(),
