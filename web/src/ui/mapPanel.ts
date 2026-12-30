@@ -343,7 +343,11 @@ function drawLayout(canvas: HTMLCanvasElement, map: MapLayoutData, mapId: string
   const reachByIdx = new Map<number, 'tank' | 'infantry' | 'air'>(map.building_reach ?? []);
   map.buildings.forEach(([kind, x, z, look = 0], idx) => {
     const [plainW, plainH, color] = BUILDINGS[kind] ?? [6, 6, DERRICK_COLOR];
-    const [w, h] = footprintOf(look) ?? [plainW, plainH];
+    const [w, h] =
+      (kind === 'OilDerrick' || kind === 'Bridge' ? undefined : footprintOf(look)) ?? [
+        plainW,
+        plainH,
+      ];
     const reach = reachByIdx.get(idx);
     if (reach === 'air' || reach === 'infantry') {
       ctx.beginPath();
