@@ -655,7 +655,7 @@ export class HudOverlay {
         if (isRuined) {
           pills.push(`<span class="unit-pill" style="border-color:#e5a93c;">Destroyed — send Engineer to repair (free)</span>`);
         } else {
-          pills.push(`<span class="unit-pill">Bridge — Ctrl+RMB with armed units to demolish</span>`);
+          pills.push(`<span class="unit-pill">Bridge — Ctrl+click with armed units to demolish</span>`);
         }
       } else if (isOilDerrickSingle) {
         if (first.team === 255) {
