@@ -1147,6 +1147,200 @@ fn timberline_highway_roads_align_with_bridges() {
 }
 
 #[test]
+fn great_lake_water_share_bridges_alignment_outer_shore_and_air_islets() {
+    use crate::map_check::{distances, open_tiles_for};
+    use crate::map_features::RoadKind;
+    use crate::map_layout::Reachability;
+
+    let max_angle_rad = 1.0_f32.to_radians();
+    let min_cos = max_angle_rad.cos();
+    let max_perp_offset = 0.15_f32;
+
+    for teams in [2u8, 3, 4] {
+        for size in [192u32, 256, 320, 384] {
+            let layout = standard_layout(MapId::GreatLake, teams, size)
+                .unwrap_or_else(|| panic!("missing great_lake {teams}t {size} standard layout"));
+            crate::map_check::check(&layout)
+                .unwrap_or_else(|e| panic!("great_lake {teams}t {size} failed map_check: {e}"));
+
+            let (mut grid, meta, _) = crate::map_layout::build(&layout);
+            let total_tiles = (size * size) as f32;
+            let water_tiles = grid
+                .cells
+                .iter()
+                .filter(|&&c| c == TerrainCell::Water as u8)
+                .count() as f32;
+            let bridge_tiles = grid
+                .cells
+                .iter()
+                .filter(|&&c| c == TerrainCell::Bridge as u8)
+                .count() as f32;
+            let water_share = (water_tiles + bridge_tiles) / total_tiles;
+            let pure_water_share = water_tiles / total_tiles;
+            eprintln!(
+                "great_lake {teams}t {size}: water={:.1}% (incl bridges={:.1}%), bridges={}, cliffs={}, fields={}",
+                pure_water_share * 100.0,
+                water_share * 100.0,
+                layout.bridges.len(),
+                layout.cliffs.len(),
+                layout.fields.len(),
+            );
+            assert!(
+                (0.32..=0.45).contains(&water_share),
+                "great_lake {teams}t {size}: lake water share {:.1}% (pure {:.1}%) outside target 32..45%",
+                water_share * 100.0,
+                pure_water_share * 100.0
+            );
+
+            // Bridge counts: 4 twin destructible spans on 2T, 3 on 3T, 4 on 4T.
+            let expected_bridges = if teams == 2 { 4 } else { usize::from(teams) };
+            assert_eq!(
+                layout.bridges.len(),
+                expected_bridges,
+                "great_lake {teams}t {size}: bridge count mismatch"
+            );
+            assert!(
+                layout
+                    .bridges
+                    .iter()
+                    .all(|b| b.destructible && !b.infantry_only),
+                "great_lake {teams}t {size}: all bridges must be destructible vehicle spans"
+            );
+
+            // Collinear road-bridge joins (<= 1.0°, <= 0.15m perpendicular offset).
+            for (bi, b) in layout.bridges.iter().enumerate() {
+                let cx = (b.a[0] + b.b[0]) * 0.5;
+                let cz = (b.a[1] + b.b[1]) * 0.5;
+                let len = (b.b[0] - b.a[0]).hypot(b.b[1] - b.a[1]);
+                assert!(
+                    len > 15.0,
+                    "great_lake {teams}t {size} bridge {bi} too short ({len:.1})"
+                );
+                let fx = (b.b[0] - b.a[0]) / len;
+                let fz = (b.b[1] - b.a[1]) / len;
+                let mut crossing_segs = 0usize;
+                for road in &layout.roads {
+                    if road.kind != RoadKind::Highway {
+                        continue;
+                    }
+                    for pair in road.points.windows(2) {
+                        let [p, q] = [pair[0], pair[1]];
+                        let (vx, vz) = (q[0] - p[0], q[1] - p[1]);
+                        let rl = vx.hypot(vz);
+                        if rl < 1e-4 {
+                            continue;
+                        }
+                        // Closest point on road segment to bridge center.
+                        let t = (((cx - p[0]) * vx + (cz - p[1]) * vz) / (rl * rl)).clamp(0.0, 1.0);
+                        let px = p[0] + vx * t;
+                        let pz = p[1] + vz * t;
+                        if (px - cx).hypot(pz - cz) >= 3.0 {
+                            continue;
+                        }
+                        crossing_segs += 1;
+                        let rx = vx / rl;
+                        let rz = vz / rl;
+                        let abs_dot = (fx * rx + fz * rz).abs().min(1.0);
+                        let perp = ((px - cx) * -fz + (pz - cz) * fx).abs();
+                        assert!(
+                            abs_dot >= min_cos,
+                            "great_lake {teams}t {size} bridge {bi}: angle error {:.3}° exceeds 1.0°",
+                            abs_dot.acos().to_degrees()
+                        );
+                        assert!(
+                            perp <= max_perp_offset,
+                            "great_lake {teams}t {size} bridge {bi}: perp offset {perp:.3}m exceeds {max_perp_offset}m"
+                        );
+                    }
+                }
+                assert!(
+                    crossing_segs >= 1,
+                    "great_lake {teams}t {size} bridge {bi}: no Highway segment crosses deck"
+                );
+            }
+
+            // Air-only offshore islet derricks: Tank/Infantry-unreachable, Air-reachable.
+            let side = grid.width;
+            let tile = |x: f32, z: f32| (z as u32 * side + x as u32) as usize;
+            let b0 = &meta.spawn_regions[0];
+            let tank_r = UnitKind::Tank.radius() + UnitKind::Tank.footprint_clearance_margin();
+            let inf_r =
+                UnitKind::Infantry.radius() + UnitKind::Infantry.footprint_clearance_margin();
+            let tank_dist = distances(
+                &open_tiles_for(&grid, tank_r, NavLayer::Tank),
+                side,
+                tile(b0.center_x, b0.center_z),
+            );
+            let inf_dist = distances(
+                &open_tiles_for(&grid, inf_r, NavLayer::Infantry),
+                side,
+                tile(b0.center_x, b0.center_z),
+            );
+            let mut air_count = 0usize;
+            for (bi, b) in meta.civilian_buildings.iter().enumerate() {
+                if layout.reachability_of(bi) != Reachability::Air {
+                    continue;
+                }
+                assert!(
+                    b.kind.is_oil_derrick(),
+                    "great_lake {teams}t {size}: non-derrick Air override"
+                );
+                air_count += 1;
+                let near = |dist_map: &[u32]| {
+                    let r = 5i32;
+                    (-r..=r)
+                        .flat_map(|dz| (-r..=r).map(move |dx| (b.x as i32 + dx, b.z as i32 + dz)))
+                        .filter(|&(x, z)| grid.in_bounds(x, z))
+                        .map(|(x, z)| dist_map[grid.index(x as u32, z as u32)])
+                        .min()
+                        .unwrap_or(u32::MAX)
+                };
+                assert_eq!(
+                    near(&tank_dist),
+                    u32::MAX,
+                    "great_lake {teams}t {size}: Air islet derrick at ({}, {}) must be Tank-unreachable",
+                    b.x,
+                    b.z
+                );
+                assert_eq!(
+                    near(&inf_dist),
+                    u32::MAX,
+                    "great_lake {teams}t {size}: Air islet derrick at ({}, {}) must be Infantry-unreachable",
+                    b.x,
+                    b.z
+                );
+            }
+            let expected_air = if teams == 2 || size >= 256 {
+                usize::from(teams)
+            } else {
+                0
+            };
+            assert_eq!(
+                air_count, expected_air,
+                "great_lake {teams}t {size}: Air islet derrick count mismatch"
+            );
+
+            // Outer-shore Tank route MUST survive even when EVERY bridge is destroyed!
+            for bi in 0..grid.bridges.len() {
+                grid.set_bridge_destroyed(bi, true);
+            }
+            let shore_dist = distances(
+                &open_tiles_for(&grid, tank_r, NavLayer::Tank),
+                side,
+                tile(b0.center_x, b0.center_z),
+            );
+            for (ti, region) in meta.spawn_regions.iter().enumerate().skip(1) {
+                assert_ne!(
+                    shore_dist[tile(region.center_x, region.center_z)],
+                    u32::MAX,
+                    "great_lake {teams}t {size}: team 0 must still have an unbroken outer-shore Tank route to team {ti} when all bridges are collapsed"
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn lake_and_dry_island_sdf_and_destructible_bridge_work_end_to_end() {
     use crate::map_layout::{BridgeEntry, BuildingEntry, Reachability, WaterBodyEntry};
     use crate::types::{MatchConfig, PlayerCommand, UnitKind};

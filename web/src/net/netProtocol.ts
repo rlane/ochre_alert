@@ -90,6 +90,7 @@ export const SUPPORTED_MAPS: readonly MapSpec[] = [
   { id: 'farmland', label: 'Farmland' },
   { id: 'timberline', label: 'Timberline' },
   { id: 'high_rim_basin', label: 'High-Rim Basin' },
+  { id: 'great_lake', label: 'Great Lake' },
 ];
 
 export function getMapSpecByLabel(label: string): MapSpec {
