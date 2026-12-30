@@ -2093,6 +2093,7 @@ async fn maps_launch_on_the_layout_of_their_seed_with_corrected_settings() {
     let server = GameServer::spawn(ServerConfig {
         bind_addr: "127.0.0.1:0".parse().unwrap(),
         tick_interval: Duration::from_millis(10),
+        max_matches: SUPPORTED_MAP_TYPES.len() as u32,
         record_replay: false,
         ..ServerConfig::default()
     })
