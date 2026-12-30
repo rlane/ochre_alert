@@ -11,7 +11,7 @@ mod setup;
 
 pub use inputs::{InputQueue, Inputs};
 pub use recording::{RecordingError, SkirmishRecording, MAX_TICKS, MIN_TICKS};
-pub use save::{SaveGame, SaveMeta, SAVE_MAGIC, SAVE_VERSION};
+pub use save::{SaveGame, SaveMeta, SAVE_MAGIC, SAVE_SCHEMA_VERSION, SAVE_VERSION};
 pub use setup::{follow_plans, make_bots, select_starting_engineer, skirmish_config};
 
 /// The player of a skirmish. All others are bots.

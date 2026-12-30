@@ -255,9 +255,14 @@ pub struct ManagedBotState {
     pub thought: Option<SavedBotThought>,
 }
 
+/// Schema version embedded in [`BotManagerState`] so incompatible bot snapshots fail cleanly.
+pub const BOT_STATE_SCHEMA_VERSION: u16 = 1;
+
 /// Serializable snapshot of a [`BotManager`].
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct BotManagerState {
+    #[serde(default)]
+    pub schema_version: u16,
     pub bots: Vec<ManagedBotState>,
 }
 
@@ -506,10 +511,19 @@ impl BotManager {
             .iter()
             .map(ManagedBot::to_state)
             .collect::<Result<Vec<_>, _>>()?;
-        Ok(BotManagerState { bots })
+        Ok(BotManagerState {
+            schema_version: BOT_STATE_SCHEMA_VERSION,
+            bots,
+        })
     }
 
     pub fn from_state(state: BotManagerState) -> Result<Self, String> {
+        if state.schema_version != 0 && state.schema_version != BOT_STATE_SCHEMA_VERSION {
+            return Err(format!(
+                "incompatible bot state schema version {} (expected {BOT_STATE_SCHEMA_VERSION})",
+                state.schema_version
+            ));
+        }
         let bots = state
             .bots
             .into_iter()

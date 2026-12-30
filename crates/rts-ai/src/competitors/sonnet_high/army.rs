@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use rts_sim::types::{MapPingKind, UnitKind};
 
 use crate::apm::CommandPriority;
-use crate::narrator::WaveCall;
+use crate::narrator::{WaveCall, WaveReason};
 use crate::observe::{BotObservation, ObservedUnit};
 
 use super::assault::rifles;
@@ -43,7 +43,7 @@ const FLAK_WAVE: usize = 30;
 /// A finishing strike presses on until this share of its Tanks is gone and they are strong.
 const FINISH_LOSS: f32 = 0.7;
 /// `WaveCall` reason for calling a strike off to save the base.
-pub const BASE_RECALL: &str = "base cannot hold alone";
+pub const BASE_RECALL: WaveReason = WaveReason::BaseCannotHoldAlone;
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Army {
@@ -406,11 +406,11 @@ impl Army {
                 };
                 self.enlist(&reserve, 0, march);
                 let reason = match (join, finish) {
-                    (true, _) => "joining ally push",
-                    _ if press => "their wave is spent",
+                    (true, _) => WaveReason::JoiningAllyPush,
+                    _ if press => WaveReason::TheirWaveIsSpent,
                     (_, Some(why)) => why,
-                    _ if near_cap => "near supply cap",
-                    _ => "wave ready",
+                    _ if near_cap => WaveReason::NearSupplyCap,
+                    _ => WaveReason::WaveReady,
                 };
                 self.wave_call = WaveCall { reason, ours: ready, against: Some(needed) };
             }
@@ -452,7 +452,7 @@ impl Army {
         if (outgunned || bled) && dist(cx, cz, hx, hz) > 60.0 {
             self.strike.clear();
             self.regroup_until = obs.tick + REGROUP_TICKS;
-            let reason = if bled { "losing too many" } else { "outgunned at the front" };
+            let reason = if bled { WaveReason::LosingTooMany } else { WaveReason::OutgunnedAtFront };
             self.wave_call = WaveCall { reason, ours: local_own, against: Some(local_enemy) };
         } else if power(&strikers) < 5.0 {
             self.strike.clear();
@@ -475,14 +475,14 @@ impl Army {
         tanks: usize,
         foot: usize,
         ready: f32,
-    ) -> Option<&'static str> {
+    ) -> Option<WaveReason> {
         let theirs = intel.enemy_strength();
         if intel.gunships && foot >= FLAK_WAVE + HOME_GUARD && ready >= theirs * BROKEN_LEAD {
-            return Some("bazookas to their nest");
+            return Some(WaveReason::BazookasToTheirNest);
         }
         // Late in a long war, finish it: go again as soon as a new tank park stands ready.
         (obs.tick >= GREAT_STRIKE_TICK && tanks >= FINISH_TANKS && ready >= theirs * BROKEN_LEAD)
-            .then_some("time to end it")
+            .then_some(WaveReason::TimeToEndIt)
     }
 
     /// Where the strike force is heading: visible buildings, remembered bases, then the mirror.

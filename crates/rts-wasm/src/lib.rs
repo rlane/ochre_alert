@@ -74,7 +74,7 @@ impl RewindHistory {
     }
 
     fn should_capture(&self, tick: u32) -> bool {
-        tick > 0 && tick % REWIND_TIER1_STEP == 0
+        tick > 0 && tick.is_multiple_of(REWIND_TIER1_STEP)
     }
 
     fn push(&mut self, snap: RewindSnapshot) {
@@ -98,13 +98,14 @@ impl RewindHistory {
             }
             let age = latest_tick.saturating_sub(s.tick);
             if age <= REWIND_TIER1_WINDOW {
-                s.tick % REWIND_TIER1_STEP == 0
+                s.tick.is_multiple_of(REWIND_TIER1_STEP)
             } else if age <= REWIND_TIER2A_WINDOW {
-                s.tick % REWIND_TIER2A_STEP == 0
+                s.tick.is_multiple_of(REWIND_TIER2A_STEP)
             } else if age <= REWIND_TIER2B_WINDOW {
-                s.tick % REWIND_TIER2B_STEP == 0 || s.tick % REWIND_TIER2C_STEP == 0
+                s.tick.is_multiple_of(REWIND_TIER2B_STEP)
+                    || s.tick.is_multiple_of(REWIND_TIER2C_STEP)
             } else {
-                s.tick % REWIND_TIER2C_STEP == 0
+                s.tick.is_multiple_of(REWIND_TIER2C_STEP)
             }
         });
     }
@@ -1550,7 +1551,7 @@ impl SimBridge {
                 if world.tick == t {
                     break;
                 }
-                if world.tick < target_tick && world.tick % REWIND_TIER2A_STEP == 0 {
+                if world.tick < target_tick && world.tick.is_multiple_of(REWIND_TIER2A_STEP) {
                     let mid_meta = SaveMeta {
                         tick: world.tick,
                         was_rewound: true,
@@ -1596,6 +1597,8 @@ impl SimBridge {
             tick: self.world.tick,
             human_player_id: self.world.local_player_id,
             difficulty: BotDifficulty::from_u8(self.recording.initial_setup.ai_difficulty),
+            schema_version: rts_skirmish::SAVE_SCHEMA_VERSION,
+            build_id: option_env!("OA_GIT_COMMIT").map(str::to_string),
             was_rewound: self.recording.was_rewound,
             was_restored: self.recording.was_restored,
             cheats_allowed: self.world.cheats_allowed,

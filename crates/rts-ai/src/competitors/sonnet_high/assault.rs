@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use rts_sim::types::{BuildingKind, FowState, TerrainCell, UnitKind};
 
 use crate::apm::CommandPriority;
-use crate::narrator::WaveCall;
+use crate::narrator::{WaveCall, WaveReason};
 use crate::observe::{BotObservation, ObservedUnit};
 
 use super::army::{ally_call, centroid, core, power, Army};
@@ -157,7 +157,7 @@ impl Army {
                     self.strike.insert(u.id);
                     self.committed.insert(u.id);
                 }
-                let reason = if join { "joining ally push" } else { "wave ready" };
+                let reason = if join { WaveReason::JoiningAllyPush } else { WaveReason::WaveReady };
                 self.wave_call = WaveCall { reason, ours: ready, against: None };
             }
             return;
@@ -182,7 +182,7 @@ impl Army {
             self.lost_waves += 1;
             self.regroup_until = obs.tick + REGROUP;
             self.wave_call =
-                WaveCall { reason: "outgunned at the front", ours: own, against: Some(enemy) };
+                WaveCall { reason: WaveReason::OutgunnedAtFront, ours: own, against: Some(enemy) };
         } else if power(&reserve) >= PACKET && threat < 4.0 {
             for u in &reserve {
                 self.strike.insert(u.id);

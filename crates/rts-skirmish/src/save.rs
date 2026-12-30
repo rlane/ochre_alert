@@ -9,6 +9,7 @@ use crate::Inputs;
 
 pub const SAVE_MAGIC: &[u8; 4] = b"OASV";
 pub const SAVE_VERSION: u16 = 1;
+pub const SAVE_SCHEMA_VERSION: u16 = 1;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SaveMeta {
@@ -16,6 +17,10 @@ pub struct SaveMeta {
     pub tick: u32,
     pub human_player_id: u8,
     pub difficulty: BotDifficulty,
+    #[serde(default)]
+    pub schema_version: u16,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub build_id: Option<String>,
     #[serde(default)]
     pub was_rewound: bool,
     #[serde(default)]
@@ -47,9 +52,12 @@ impl SaveGame {
         world: &World,
         bots: &BotManager,
         inputs: Inputs,
-        meta: SaveMeta,
+        mut meta: SaveMeta,
         ui_state_json: String,
     ) -> Result<Self, String> {
+        if meta.schema_version == 0 {
+            meta.schema_version = SAVE_SCHEMA_VERSION;
+        }
         Ok(Self {
             version: SAVE_VERSION,
             meta,
@@ -74,6 +82,12 @@ impl SaveGame {
             return Err(format!(
                 "unsupported save game version {} (expected {SAVE_VERSION})",
                 save.version
+            ));
+        }
+        if save.meta.schema_version != 0 && save.meta.schema_version != SAVE_SCHEMA_VERSION {
+            return Err(format!(
+                "incompatible save schema version {} (expected {SAVE_SCHEMA_VERSION})",
+                save.meta.schema_version
             ));
         }
         Ok(save)
@@ -144,6 +158,8 @@ mod tests {
                 tick: w1.tick,
                 human_player_id: 0,
                 difficulty: BotDifficulty::Hard,
+                schema_version: SAVE_SCHEMA_VERSION,
+                build_id: None,
                 was_rewound: false,
                 was_restored: false,
                 cheats_allowed: true,
@@ -333,6 +349,8 @@ mod tests {
             tick: w1.tick,
             human_player_id: 0,
             difficulty: BotDifficulty::Hard,
+            schema_version: SAVE_SCHEMA_VERSION,
+            build_id: None,
             was_rewound: false,
             was_restored: false,
             cheats_allowed: true,
@@ -398,6 +416,8 @@ mod tests {
             tick: w.tick,
             human_player_id: 0,
             difficulty: BotDifficulty::Normal,
+            schema_version: SAVE_SCHEMA_VERSION,
+            build_id: None,
             was_rewound: false,
             was_restored: false,
             cheats_allowed: false,
@@ -439,5 +459,41 @@ mod tests {
         let bad_heights_bytes = bad_heights.to_bytes().unwrap();
         let parsed_h = SaveGame::from_bytes(&bad_heights_bytes).unwrap();
         assert!(parsed_h.into_runtime().is_err());
+    }
+
+    #[test]
+    fn incompatible_schema_versions_return_clear_errors() {
+        let cfg = skirmish_config(7, 2, 2, 128, 128, 1);
+        let w = World::new_match(cfg.clone());
+        let b = make_bots(&cfg, &[], 1);
+        let meta = SaveMeta {
+            mode: "skirmish".to_string(),
+            tick: w.tick,
+            human_player_id: 0,
+            difficulty: BotDifficulty::Normal,
+            schema_version: SAVE_SCHEMA_VERSION,
+            build_id: None,
+            was_rewound: false,
+            was_restored: false,
+            cheats_allowed: false,
+            map_seed: 7,
+            initial_state_bytes: None,
+            initial_setup_json: None,
+        };
+        let save = SaveGame::capture(&w, &b, Inputs::default(), meta, "{}".to_string()).unwrap();
+
+        let mut bad_meta = save.clone();
+        bad_meta.meta.schema_version = SAVE_SCHEMA_VERSION + 1;
+        let err = SaveGame::from_bytes(&bad_meta.to_bytes().unwrap()).unwrap_err();
+        assert!(err.contains("incompatible save schema version"), "{err}");
+
+        let mut bad_bot_schema = save;
+        bad_bot_schema.bots.schema_version = rts_ai::BOT_STATE_SCHEMA_VERSION + 1;
+        let parsed = SaveGame::from_bytes(&bad_bot_schema.to_bytes().unwrap()).unwrap();
+        let bot_err = parsed.into_runtime().unwrap_err();
+        assert!(
+            bot_err.contains("incompatible bot state schema version"),
+            "{bot_err}"
+        );
     }
 }

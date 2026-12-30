@@ -495,48 +495,72 @@ impl FieldWatch {
     }
 }
 
-fn map_wave_reason(s: &str) -> &'static str {
-    match s {
-        "wave ready" => "wave ready",
-        "pressing below target" => "pressing below target",
-        "outgunned at the front" => "outgunned at the front",
-        "wave depleted" => "wave depleted",
-        "base cannot hold alone" => "base cannot hold alone",
-        "joining ally push" => "joining ally push",
-        "their wave is spent" => "their wave is spent",
-        "near supply cap" => "near supply cap",
-        "losing too many" => "losing too many",
-        "bazookas to their nest" => "bazookas to their nest",
-        "time to end it" => "time to end it",
-        _ => "",
+/// Reason behind a bot's latest decision to attack or fall back.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum WaveReason {
+    #[default]
+    None,
+    WaveReady,
+    PressingBelowTarget,
+    OutgunnedAtFront,
+    WaveDepleted,
+    BaseCannotHoldAlone,
+    JoiningAllyPush,
+    TheirWaveIsSpent,
+    NearSupplyCap,
+    LosingTooMany,
+    BazookasToTheirNest,
+    TimeToEndIt,
+}
+
+impl WaveReason {
+    pub const ALL: &'static [WaveReason] = &[
+        WaveReason::None,
+        WaveReason::WaveReady,
+        WaveReason::PressingBelowTarget,
+        WaveReason::OutgunnedAtFront,
+        WaveReason::WaveDepleted,
+        WaveReason::BaseCannotHoldAlone,
+        WaveReason::JoiningAllyPush,
+        WaveReason::TheirWaveIsSpent,
+        WaveReason::NearSupplyCap,
+        WaveReason::LosingTooMany,
+        WaveReason::BazookasToTheirNest,
+        WaveReason::TimeToEndIt,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            WaveReason::None => "",
+            WaveReason::WaveReady => "wave ready",
+            WaveReason::PressingBelowTarget => "pressing below target",
+            WaveReason::OutgunnedAtFront => "outgunned at the front",
+            WaveReason::WaveDepleted => "wave depleted",
+            WaveReason::BaseCannotHoldAlone => "base cannot hold alone",
+            WaveReason::JoiningAllyPush => "joining ally push",
+            WaveReason::TheirWaveIsSpent => "their wave is spent",
+            WaveReason::NearSupplyCap => "near supply cap",
+            WaveReason::LosingTooMany => "losing too many",
+            WaveReason::BazookasToTheirNest => "bazookas to their nest",
+            WaveReason::TimeToEndIt => "time to end it",
+        }
+    }
+}
+
+impl std::fmt::Display for WaveReason {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
     }
 }
 
 /// The numbers behind a bot's latest decision to attack or fall back.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
 pub struct WaveCall {
-    pub reason: &'static str,
+    pub reason: WaveReason,
     /// Our strength on the bot's own scale.
     pub ours: f32,
     /// The strength it was weighed against, if the decision compared any.
     pub against: Option<f32>,
-}
-
-impl<'de> Deserialize<'de> for WaveCall {
-    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        #[derive(Deserialize)]
-        struct Wire {
-            reason: String,
-            ours: f32,
-            against: Option<f32>,
-        }
-        let w = Wire::deserialize(d)?;
-        Ok(Self {
-            reason: map_wave_reason(&w.reason),
-            ours: w.ours,
-            against: w.against,
-        })
-    }
 }
 
 impl std::fmt::Display for WaveCall {
@@ -676,20 +700,7 @@ mod tests {
 
     #[test]
     fn wave_call_all_known_reasons_roundtrip() {
-        const REASONS: &[&str] = &[
-            "wave ready",
-            "pressing below target",
-            "outgunned at the front",
-            "wave depleted",
-            "base cannot hold alone",
-            "joining ally push",
-            "their wave is spent",
-            "near supply cap",
-            "losing too many",
-            "bazookas to their nest",
-            "time to end it",
-        ];
-        for &reason in REASONS {
+        for &reason in WaveReason::ALL {
             let wc = WaveCall {
                 reason,
                 ours: 12.5,
@@ -698,7 +709,7 @@ mod tests {
             let json = serde_json::to_string(&wc).expect("serialize WaveCall");
             let back: WaveCall = serde_json::from_str(&json).expect("deserialize WaveCall");
             assert_eq!(back, wc, "reason {reason:?} did not round-trip");
-            assert!(!back.reason.is_empty());
+            assert_eq!(back.reason.to_string(), reason.as_str());
         }
     }
 }
