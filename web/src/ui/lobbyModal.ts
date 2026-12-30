@@ -12,7 +12,7 @@ import {
 } from '../bridge/aiCatalog';
 import type { SavedMultiplayerSession } from '../net/mpSessionStorage';
 import { isSharingReplays, setSharingReplays } from '../net/replayUpload';
-import { DEFAULT_GAME_SERVER_HOST, normalizeServerHost } from '../net/serverUrl';
+import { getDefaultGameServerHost, normalizeServerHost } from '../net/serverUrl';
 import type { LobbyServerStatus } from '../net/netClient';
 import { openNewestBuild } from '../net/webBuilds';
 import {
@@ -135,7 +135,7 @@ export class LobbyModal {
   private readonly multiSlotProfiles = new Map<string, string[]>();
 
   private commanderName: string;
-  private serverHost: string = DEFAULT_GAME_SERVER_HOST;
+  private serverHost: string = getDefaultGameServerHost();
   private lastConnectedServerHost = '';
   private serverStatus: LobbyServerStatus = 'offline';
   private serverEditTimer: number | null = null;
@@ -379,7 +379,7 @@ export class LobbyModal {
                   type="text"
                   id="host-server-input"
                   value="${escapeHtml(this.serverHost)}"
-                  placeholder="${escapeHtml(DEFAULT_GAME_SERVER_HOST)}"
+                  placeholder="${escapeHtml(getDefaultGameServerHost())}"
                   autocomplete="off"
                   spellcheck="false"
                 />
@@ -485,7 +485,7 @@ export class LobbyModal {
                   type="text"
                   id="join-server-input"
                   value="${escapeHtml(this.serverHost)}"
-                  placeholder="${escapeHtml(DEFAULT_GAME_SERVER_HOST)}"
+                  placeholder="${escapeHtml(getDefaultGameServerHost())}"
                   autocomplete="off"
                   spellcheck="false"
                 />
@@ -1094,7 +1094,7 @@ export class LobbyModal {
   }
 
   private syncServerHostInputs(nextHost: string, triggerReconnect: boolean, immediate = false): void {
-    const normalized = nextHost.trim() || DEFAULT_GAME_SERVER_HOST;
+    const normalized = nextHost.trim() || getDefaultGameServerHost();
     this.serverHost = nextHost;
     if (this.hostServerInput.value !== nextHost) {
       this.hostServerInput.value = nextHost;
@@ -1117,7 +1117,7 @@ export class LobbyModal {
     }
     const reconnect = () => {
       if (this.isOpen && (this.activeTab === 'host' || this.activeTab === 'join')) {
-        this.lastConnectedServerHost = this.serverHost.trim() || DEFAULT_GAME_SERVER_HOST;
+        this.lastConnectedServerHost = this.serverHost.trim() || getDefaultGameServerHost();
         this.callbacks.onEnsureServerConnected(this.serverHost);
       }
     };
@@ -1262,11 +1262,11 @@ export class LobbyModal {
         this.syncServerHostInputs(inputEl.value, true, false);
       });
       inputEl.addEventListener('change', () => {
-        this.syncServerHostInputs(inputEl.value.trim() || DEFAULT_GAME_SERVER_HOST, true, true);
+        this.syncServerHostInputs(inputEl.value.trim() || getDefaultGameServerHost(), true, true);
       });
       inputEl.addEventListener('keydown', (e) => {
         if (e.key === 'Enter') {
-          this.syncServerHostInputs(inputEl.value.trim() || DEFAULT_GAME_SERVER_HOST, true, true);
+          this.syncServerHostInputs(inputEl.value.trim() || getDefaultGameServerHost(), true, true);
         }
       });
     };

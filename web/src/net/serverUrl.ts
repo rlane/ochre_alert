@@ -8,9 +8,41 @@
 export const DEFAULT_GAME_SERVER_HOST = 'ochre-alert.snowfinch-hue.ts.net:8443';
 export const DEFAULT_GAME_SERVER_PORT = 8080;
 
+/**
+ * Derives the default Game Server host from a browser `Location` when the page is served directly
+ * by `rts-server --web-dir` (which injects `<meta name="ochre-server" content="same-origin">`).
+ */
+export function sameOriginServerHost(
+  loc: Pick<Location, 'protocol' | 'host' | 'port'>
+): string | null {
+  if (!loc.host) return null;
+  if (loc.protocol === 'https:') {
+    return loc.port ? loc.host : `${loc.host}:443`;
+  }
+  if (loc.protocol === 'http:') {
+    return `ws://${loc.port ? loc.host : `${loc.host}:80`}`;
+  }
+  return null;
+}
+
+/** True when the hosting server injected `<meta name="ochre-server" content="same-origin">`. */
+export function isSameOriginServerPage(): boolean {
+  if (typeof document === 'undefined') return false;
+  const meta = document.querySelector('meta[name="ochre-server"]');
+  return meta?.getAttribute('content')?.trim().toLowerCase() === 'same-origin';
+}
+
+/** Default Game Server host for this page (same origin when self-hosted, public Funnel otherwise). */
+export function getDefaultGameServerHost(): string {
+  if (isSameOriginServerPage() && typeof window !== 'undefined' && window.location) {
+    return sameOriginServerHost(window.location) ?? DEFAULT_GAME_SERVER_HOST;
+  }
+  return DEFAULT_GAME_SERVER_HOST;
+}
+
 export function normalizeServerHost(raw: string | null | undefined): string {
   const trimmed = (raw ?? '').trim();
-  return trimmed || DEFAULT_GAME_SERVER_HOST;
+  return trimmed || getDefaultGameServerHost();
 }
 
 /**
@@ -22,9 +54,10 @@ export function resolveGameServerUrl(
   rawHost: string,
   defaultPort = DEFAULT_GAME_SERVER_PORT
 ): string {
+  const fallbackHost = getDefaultGameServerHost();
   let trimmed = rawHost.trim();
   if (!trimmed) {
-    trimmed = DEFAULT_GAME_SERVER_HOST;
+    trimmed = fallbackHost;
   }
 
   let scheme: 'ws://' | 'wss://' = 'wss://';
@@ -44,8 +77,7 @@ export function resolveGameServerUrl(
   }
 
   const slashIdx = trimmed.indexOf('/');
-  const hostPort =
-    (slashIdx === -1 ? trimmed : trimmed.slice(0, slashIdx)) || DEFAULT_GAME_SERVER_HOST;
+  const hostPort = (slashIdx === -1 ? trimmed : trimmed.slice(0, slashIdx)) || fallbackHost;
   const path = slashIdx === -1 ? '' : trimmed.slice(slashIdx);
 
   // Detect explicit :port (supporting IPv6 brackets like [::1]:8080)

@@ -240,6 +240,10 @@ function errorText(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
 
+export function hasSingleWasmBuild(): boolean {
+  return typeof __HAS_WASM_SINGLE_PKG__ !== 'undefined' && __HAS_WASM_SINGLE_PKG__;
+}
+
 /**
  * Starts a simulation: in a worker if the page may share memory with one, or else on the main
  * thread, which needs the build without threads if the page isn't cross-origin isolated.
@@ -251,8 +255,7 @@ export async function startSimHost(
   onCrash: () => void
 ): Promise<SimHost> {
   const hasThreadedBuild = typeof __HAS_WASM_PKG__ !== 'undefined' && __HAS_WASM_PKG__;
-  const hasSingleBuild =
-    typeof __HAS_WASM_SINGLE_PKG__ !== 'undefined' && __HAS_WASM_SINGLE_PKG__;
+  const hasSingleBuild = hasSingleWasmBuild();
   if (!hasThreadedBuild) {
     throw new Error('The simulation has not been built: run scripts/build-wasm.sh.');
   }

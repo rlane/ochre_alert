@@ -4,6 +4,7 @@ import { initMenuBackdrop } from './app/matchSession';
 import { createTestHooks } from './app/testHooks';
 import { installClientDiagnostics } from './bridge/clientDiagnostics';
 import { SimBridge } from './bridge/simBridge';
+import { getEnvLabel } from './buildInfo';
 import { showLoadFailure } from './ui/loadFailure';
 
 installClientDiagnostics();
@@ -20,6 +21,10 @@ function findDom(): GameDom {
 }
 
 async function bootstrap(): Promise<void> {
+  const envLabel = getEnvLabel();
+  if (envLabel) {
+    document.title = `Ochre Alert [${envLabel.toUpperCase()}]`;
+  }
   const dom = findDom();
   const sim = new SimBridge();
   try {

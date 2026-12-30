@@ -18,6 +18,7 @@ use crate::config::ServerConfig;
 use crate::connection::{handle_ws_connection, InboundEvent};
 use crate::core::ServerCore;
 use crate::handle::{ServerHandle, Shared};
+use crate::http_assets::{handle_http_or_ws_connection, WebAssets};
 use crate::tls::load_tls_acceptor;
 
 /// Authoritative game server entry point.
@@ -26,6 +27,10 @@ pub struct GameServer;
 impl GameServer {
     /// Spawns a live authoritative WebSocket game server on the current Tokio runtime.
     pub async fn spawn(config: ServerConfig) -> std::io::Result<ServerHandle> {
+        let web_assets = match config.web_assets.as_ref() {
+            Some(cfg) => Some(Arc::new(WebAssets::new(cfg, config.allow_any_version)?)),
+            None => None,
+        };
         let tls_acceptor = match config.tls.as_ref() {
             Some(tls_cfg) => Some(load_tls_acceptor(tls_cfg)?),
             None => None,
@@ -52,14 +57,15 @@ impl GameServer {
                         next_conn_id = next_conn_id.wrapping_add(1).max(1);
                         let tx = accept_tx.clone();
                         let tls = tls_acceptor.clone();
+                        let assets = web_assets.clone();
                         match stream {
                             Stream::Tcp(stream) => {
                                 let _ = stream.set_nodelay(true);
-                                tokio::spawn(serve_connection(conn_id, stream, tls, tx));
+                                tokio::spawn(serve_connection(conn_id, stream, tls, assets, tx));
                             }
                             #[cfg(unix)]
                             Stream::Unix(stream) => {
-                                tokio::spawn(serve_connection(conn_id, stream, tls, tx));
+                                tokio::spawn(serve_connection(conn_id, stream, tls, assets, tx));
                             }
                         }
                     }
@@ -135,6 +141,7 @@ async fn serve_connection<S>(
     conn_id: u64,
     stream: S,
     tls: Option<TlsAcceptor>,
+    web_assets: Option<Arc<WebAssets>>,
     inbound_tx: mpsc::UnboundedSender<InboundEvent>,
 ) where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
@@ -143,9 +150,23 @@ async fn serve_connection<S>(
         // A failed handshake is dropped quietly (e.g., a plain ws:// probe).
         Some(tls) => {
             if let Ok(stream) = tls.accept(stream).await {
-                handle_ws_connection(conn_id, stream, inbound_tx).await;
+                dispatch_stream(conn_id, stream, web_assets, inbound_tx).await;
             }
         }
+        None => dispatch_stream(conn_id, stream, web_assets, inbound_tx).await,
+    }
+}
+
+async fn dispatch_stream<S>(
+    conn_id: u64,
+    stream: S,
+    web_assets: Option<Arc<WebAssets>>,
+    inbound_tx: mpsc::UnboundedSender<InboundEvent>,
+) where
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
+    match web_assets {
+        Some(assets) => handle_http_or_ws_connection(conn_id, stream, assets, inbound_tx).await,
         None => handle_ws_connection(conn_id, stream, inbound_tx).await,
     }
 }

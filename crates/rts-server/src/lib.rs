@@ -8,6 +8,7 @@ pub mod config;
 mod connection;
 mod core;
 mod handle;
+mod http_assets;
 mod layouts;
 mod lobby;
 mod lobby_requests;
@@ -23,7 +24,7 @@ mod skirmish_uploads;
 mod tls;
 
 pub use config::{
-    MatchSettings, ReplayStorage, ServerConfig, SkirmishUploads, TlsConfig,
+    MatchSettings, ReplayStorage, ServerConfig, SkirmishUploads, TlsConfig, WebAssetsConfig,
     DEFAULT_EMPTY_MATCH_GRACE_SECS, DEFAULT_MAX_MATCHES, DEFAULT_MAX_REPLAYS_TOTAL_BYTES,
     DEFAULT_MAX_REPLAY_BYTES, DEFAULT_MIN_FREE_DISK_BYTES,
 };

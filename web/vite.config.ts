@@ -10,6 +10,7 @@ const COOP_COEP_HEADERS = {
 } as const;
 
 const HAS_WASM_PKG =
+  process.env.OA_ASSUME_WASM === '1' ||
   fs.existsSync(path.resolve(__dirname, 'public/wasm/rts_wasm.js')) ||
   fs.existsSync(path.resolve(__dirname, 'public/wasm-single/rts_wasm.js'));
 const HAS_WASM_SINGLE_PKG = fs.existsSync(

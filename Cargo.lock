@@ -667,6 +667,7 @@ version = "0.1.0"
 dependencies = [
  "clap",
  "futures-util",
+ "httparse",
  "rand",
  "rcgen",
  "rts-ai",

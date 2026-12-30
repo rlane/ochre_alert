@@ -48,6 +48,16 @@ pub struct SkirmishUploads {
     pub storage: ReplayStorage,
 }
 
+/// Static web client assets served on the same listener as WebSockets (for dev environments).
+#[derive(Debug, Clone)]
+pub struct WebAssetsConfig {
+    /// Directory containing built web files (`index.html`, `assets/`, `wasm/`, etc.).
+    pub dir: PathBuf,
+    /// Optional environment label (e.g. `"dev"`) injected into `index.html` as
+    /// `<meta name="ochre-env" content="...">`.
+    pub env_label: Option<String>,
+}
+
 /// TLS certificate chain and private key configuration for serving `wss://`.
 #[derive(Debug, Clone)]
 pub struct TlsConfig {
@@ -66,6 +76,8 @@ pub struct ServerConfig {
     pub unix_socket: Option<PathBuf>,
     /// Optional TLS configuration (`Some` serves encrypted `wss://`, `None` serves plain `ws://`).
     pub tls: Option<TlsConfig>,
+    /// Optional static web assets served over HTTP(S) on the same listener as WebSockets.
+    pub web_assets: Option<WebAssetsConfig>,
     /// Fixed simulation tick interval (default: 50 ms = 20 Hz; tunable for fast soak tests).
     pub tick_interval: Duration,
     /// Maximum concurrent open lobbies + active running matches (default: `8`).
@@ -102,6 +114,7 @@ impl Default for ServerConfig {
             bind_addr: "127.0.0.1:8080".parse().expect("valid default bind addr"),
             unix_socket: None,
             tls: None,
+            web_assets: None,
             tick_interval: Duration::from_millis(50),
             max_matches: DEFAULT_MAX_MATCHES,
             empty_match_grace: Duration::from_secs(DEFAULT_EMPTY_MATCH_GRACE_SECS),

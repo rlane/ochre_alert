@@ -87,6 +87,12 @@ impl ServerHandle {
         format!("{scheme}://{}", self.addr)
     }
 
+    /// HTTP URL (`https://<addr>` when TLS is enabled, `http://<addr>` otherwise).
+    pub fn http_url(&self) -> String {
+        let scheme = if self.tls_enabled { "https" } else { "http" };
+        format!("{scheme}://{}", self.addr)
+    }
+
     /// The authoritative world of a match. It stays readable after the match has ended.
     pub fn match_world(&self, match_id: u32) -> Option<MatchWorld> {
         let map = self.shared.worlds.read().expect("worlds rwlock poisoned");

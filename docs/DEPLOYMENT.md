@@ -30,3 +30,23 @@ The web client and the server must come from the same commit, but they cannot be
 GitHub has to allow deployments from both `master` and `live` (repository settings, *Environments*, `github-pages`).
 
 At most 3 versions run at once, unless the website needs another one. If old versions still have matches, a release may have to wait and fail; re-run its failed jobs later. Crashes and reboots still end the matches of that server. Whoever can push to `live` can run programs as `gameserver` on the host.
+
+## Dev Environment (Local Workstation + Tailscale Funnel)
+
+For day-to-day testing without pushing to `live` or involving GitHub Pages, `rts-server` can serve the static web client and WebSockets from a single port (`--web-dir <DIR>`):
+
+```text
+ browser > Tailscale Funnel :443 > 127.0.0.1:8091 (rts-server --web-dir web/dist --env-label dev --allow-any-version)
+```
+
+- **Start the dev environment:** `./scripts/dev-server.sh` (auto-rebuilds only missing/stale artifacts, starts `rts-server`, and runs foreground `tailscale funnel --https=443 http://127.0.0.1:8091`, which tears down public access on Ctrl-C).
+- **Incremental rebuild flags:**
+  - `--web` — rebuild only `web/dist/` (no WASM rebuild; skips `wasm-single/`).
+  - `--server` — rebuild only `rts-server` (`--profile arena` by default; `debug` and `release` also supported).
+  - `--wasm` — rebuild only multi-threaded `web/public/wasm/` (`./scripts/build-wasm.sh --threads`) and sync directly to `web/dist/wasm/` without re-running Vite.
+  - `--watch` — run `vite build --watch --emptyOutDir=false` alongside the server (preserves `web/dist/wasm/`).
+  - `--all` / `--no-build` / `--no-typecheck` / `--no-funnel` / `--funnel-port <443|8443|10000>`.
+- **Native COOP/COEP headers:** `rts-server --web-dir` sets `Cross-Origin-Opener-Policy: same-origin`, `Cross-Origin-Embedder-Policy: require-corp`, and `Cross-Origin-Resource-Policy: same-origin` on every response, so `SharedArrayBuffer` and multi-threaded `WASM_RAYON` work on first load. `coi-serviceworker.js` is a no-op and `wasm-single/` is not needed.
+- **Zero-rebuild client discovery:** When serving `index.html`, `rts-server` injects `<meta name="ochre-server" content="same-origin">` (and `<meta name="ochre-env" content="dev">` when `--env-label` is set). The same web build therefore targets its own origin in dev (showing a `DEV` label and `[DEV]` title) while still defaulting to `wss://ochre-alert.snowfinch-hue.ts.net:8443` on GitHub Pages.
+- **One-time workstation Tailscale setup:** enable `funnel` for the node in your Tailscale ACL policy, and optionally run `sudo tailscale set --operator="$USER"` so `tailscale funnel` runs without `sudo`.
+- **Optional VM deployment:** the exact same `rts-server --web-dir` binary can also run persistently on a host (e.g. `ochre-alert` behind `tailscale funnel --bg --https=10000 http://127.0.0.1:8091`) if always-on access is ever needed.

@@ -27,9 +27,9 @@ use rts_proto::{BugReportBundle, PROTOCOL_VERSION};
 use rts_server::skirmish_check::{check_skirmish, limit_this_process, CheckError};
 use rts_server::{
     verify_bug_report_bundle, GameServer, ReplayReader, ReplayStorage, ServerConfig,
-    SkirmishUploads, TlsConfig, DEFAULT_EMPTY_MATCH_GRACE_SECS, DEFAULT_MAX_MATCHES,
-    DEFAULT_MAX_REPLAYS_TOTAL_BYTES, DEFAULT_MAX_REPLAY_BYTES, DEFAULT_MIN_FREE_DISK_BYTES,
-    GIT_COMMIT, INVALID_RECORDING_STATUS,
+    SkirmishUploads, TlsConfig, WebAssetsConfig, DEFAULT_EMPTY_MATCH_GRACE_SECS,
+    DEFAULT_MAX_MATCHES, DEFAULT_MAX_REPLAYS_TOTAL_BYTES, DEFAULT_MAX_REPLAY_BYTES,
+    DEFAULT_MIN_FREE_DISK_BYTES, GIT_COMMIT, INVALID_RECORDING_STATUS,
 };
 use rts_sim::{World, DEFAULT_BATTLE_UNITS, SIM_TICK_HZ};
 
@@ -126,6 +126,19 @@ struct ServeArgs {
     /// Let clients play that were built from another commit. They may show a wrong match
     #[arg(long)]
     allow_any_version: bool,
+
+    /// Serve static web client assets from this directory on the same listener as WebSockets
+    #[arg(long, value_name = "DIR", env = "OCHRE_WEB_DIR")]
+    web_dir: Option<PathBuf>,
+
+    /// Optional environment label (e.g. `dev`) injected into `index.html` when serving `--web-dir`
+    #[arg(
+        long,
+        value_name = "LABEL",
+        env = "OCHRE_ENV_LABEL",
+        requires = "web_dir"
+    )]
+    env_label: Option<String>,
 }
 
 #[derive(Debug, Subcommand)]
@@ -291,10 +304,15 @@ async fn run_serve(args: ServeArgs) {
         max_total_bytes: DEFAULT_MAX_REPLAYS_TOTAL_BYTES,
         min_free_bytes: DEFAULT_MIN_FREE_DISK_BYTES,
     };
+    let web_assets = args.web_dir.clone().map(|dir| WebAssetsConfig {
+        dir,
+        env_label: args.env_label.clone(),
+    });
     let cfg = ServerConfig {
         bind_addr,
         unix_socket: args.listen_unix.clone(),
         tls,
+        web_assets,
         max_matches: args.max_matches,
         empty_match_grace: Duration::from_secs(args.empty_match_grace_secs),
         allow_any_version: args.allow_any_version,
@@ -333,6 +351,20 @@ async fn run_serve(args: ServeArgs) {
         args.empty_match_grace_secs,
         rts_sim::PARALLEL_ENABLED,
     );
+    if let Some(dir) = &args.web_dir {
+        let env_suffix = args
+            .env_label
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map_or_else(String::new, |label| format!(" | env={label}"));
+        println!(
+            "Serving web assets from {} at {}{}",
+            dir.display(),
+            handle.http_url(),
+            env_suffix,
+        );
+    }
 
     if args.allow_any_version {
         eprintln!("Warning: clients of any version can play (--allow-any-version).");

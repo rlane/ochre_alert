@@ -20,6 +20,13 @@ function formatTimestamp(iso: string): string {
   return match ? `${match[1]} ${match[2]} UTC` : iso;
 }
 
+/** Returns the runtime environment label injected via `<meta name="ochre-env">`, if any. */
+export function getEnvLabel(): string | null {
+  if (typeof document === 'undefined') return null;
+  const raw = document.querySelector('meta[name="ochre-env"]')?.getAttribute('content')?.trim();
+  return raw ? raw : null;
+}
+
 export function getBuildInfo(): BuildInfo {
   const rawCommit =
     typeof __GIT_COMMIT__ === 'string' && __GIT_COMMIT__.trim().length > 0
@@ -30,7 +37,15 @@ export function getBuildInfo(): BuildInfo {
       ? __BUILD_TIME__.trim()
       : '';
   const commit = rawCommit === 'dev' ? 'dev' : shortCommit(rawCommit);
-  const label = rawTime ? `${commit} · ${formatTimestamp(rawTime)}` : commit;
-  const title = rawTime ? `Build ${rawCommit} (${rawTime})` : `Build ${rawCommit}`;
-  return { label, title };
+  const envLabel = getEnvLabel();
+  const baseLabel = rawTime ? `${commit} · ${formatTimestamp(rawTime)}` : commit;
+  const baseTitle = rawTime ? `Build ${rawCommit} (${rawTime})` : `Build ${rawCommit}`;
+  if (envLabel) {
+    const upper = envLabel.toUpperCase();
+    return {
+      label: `${upper} · ${baseLabel}`,
+      title: `[${upper}] ${baseTitle}`,
+    };
+  }
+  return { label: baseLabel, title: baseTitle };
 }

@@ -1,5 +1,5 @@
 import type { MapWorkerReply, MapWorkerRequest } from './mapWorker';
-import { wasmModuleUrl } from './simHost';
+import { hasSingleWasmBuild, wasmModuleUrl } from './simHost';
 
 /** Must equal `GENERATOR_VERSION` in `crates/rts-sim/src/mapgen`; `check-map-parity.mjs` compares them. */
 export const MAP_GENERATOR_VERSION = 3;
@@ -118,7 +118,9 @@ export class MapLayouts {
       this.worker ??= this.createWorker();
       this.worker.postMessage({
         id,
-        moduleUrls: [wasmModuleUrl('single'), wasmModuleUrl('threaded')],
+        moduleUrls: hasSingleWasmBuild()
+          ? [wasmModuleUrl('single'), wasmModuleUrl('threaded')]
+          : [wasmModuleUrl('threaded')],
         ...settings,
       } satisfies MapWorkerRequest);
     } catch {

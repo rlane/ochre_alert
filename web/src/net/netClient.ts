@@ -1,4 +1,4 @@
-import { DEFAULT_GAME_SERVER_HOST, resolveGameServerUrl } from './serverUrl';
+import { getDefaultGameServerHost, resolveGameServerUrl } from './serverUrl';
 import { commitOf, hasUncommittedChanges, versionedServerUrl, versionProblem } from './serverVersion';
 import {
   ABI_VERSION,
@@ -288,7 +288,7 @@ export class NetClient implements CommandSink {
   /** Tiles of flattened crops that the server told of. */
   private flattenedCrops: number[] = [];
   public phase: ConnectionPhase = 'DISCONNECTED';
-  public serverUrl = resolveGameServerUrl(DEFAULT_GAME_SERVER_HOST);
+  public serverUrl = resolveGameServerUrl(getDefaultGameServerHost());
   public serverStatus: LobbyServerStatus = 'offline';
   public playerName = 'Commander';
   public localPlayerId = 0;

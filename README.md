@@ -80,6 +80,15 @@ They depend on how the C math library rounds, so they match on glibc 2.41+ (Debi
 cd web && npm run dev
 ```
 
+**Single-origin dev environment (web assets + WebSockets + Tailscale Funnel):**
+
+```bash
+./scripts/dev-server.sh            # incremental build + local server + foreground Tailscale Funnel
+./scripts/dev-server.sh --no-funnel --watch   # localhost-only with live web rebuilds
+```
+
+See [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md) for incremental flags (`--web`, `--server`, `--wasm`, `--all`, `--no-build`) and one-time Tailscale setup.
+
 **Authoritative multiplayer server (concurrent lobbies):**
 
 TLS (`wss://`) is enabled by default and requires PEM certificate chain (`--tls-cert`) and private key (`--tls-key`) files:
