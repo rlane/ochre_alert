@@ -1,11 +1,29 @@
-//! Timberline: continuous deep-pine DMZ belts dividing the map, three paved highways with
-//! destructible bridges, shallow river fords inside the woods, and forest-locked Infantry derricks.
+//! Timberline: a wide base-to-base deep-pine Infantry stealth corridor across shallow river
+//! fords and a destructible timber footbridge, flanked by paved highways with straight, aligned
+//! destructible tank bridges and forest-locked Infantry derricks.
 
 use super::kit::*;
 use super::{derricks_per_team, Recipe};
 use crate::map_features::RoadKind;
 use crate::map_layout::Reachability;
 use crate::types::{BuildingKind, MapId};
+
+fn cubic_bezier(a: Point, b: Point, c: Point, d: Point, steps: usize) -> Vec<Point> {
+    (0..=steps)
+        .map(|i| {
+            let t = i as f64 / steps as f64;
+            let u = 1.0 - t;
+            let w0 = u * u * u;
+            let w1 = 3.0 * u * u * t;
+            let w2 = 3.0 * u * t * t;
+            let w3 = t * t * t;
+            [
+                w0 * a[0] + w1 * b[0] + w2 * c[0] + w3 * d[0],
+                w0 * a[1] + w1 * b[1] + w2 * c[1] + w3 * d[1],
+            ]
+        })
+        .collect()
+}
 
 pub(super) fn recipe(dice: &Dice, teams: u8, size: u32) -> Result<Recipe, &'static str> {
     let two = teams == 2;
@@ -35,23 +53,26 @@ pub(super) fn recipe(dice: &Dice, teams: u8, size: u32) -> Result<Recipe, &'stat
     let on = |r: f64, side: f64| [out[0] * r + across[0] * side, out[1] * r + across[1] * side];
 
     let edge = d.edge(div_ang);
-    let bridge_r = (0.64 * edge).min(base_r * 0.90).max(34.0);
+    // Keep outer flank highways well outside the wide central forest pathway.
+    let bridge_r = (0.70 * edge)
+        .min(base_r * 0.96)
+        .max(if two { 48.0 } else { 42.0 });
     let brook_hw = 4.6;
     let arm_start = if two { 0.0 } else { 18.0 * growth };
-    let ford_r = (bridge_r * 0.50).max(if two { 20.0 } else { arm_start + 12.0 });
-    let wiggle = dice.knob("brook bend", -3.2, 3.2);
+    let wiggle = dice.knob("brook bend", -2.6, 2.6);
 
-    // Forest brooks running along the inter-team dividing lines.
+    // Forest brooks running along the inter-team dividing lines, perpendicular to the pine corridor.
     if two {
         let end = edge + 16.0;
+        let ford_r = (bridge_r * 0.28).max(16.0);
         let pts = smooth(&[
             on(-end, 0.0),
             on(-bridge_r, 0.0),
             on(-(bridge_r + ford_r) * 0.5, -wiggle),
             on(-ford_r, 0.0),
-            on(-ford_r * 0.5, wiggle),
+            on(-ford_r * 0.5, wiggle * 0.5),
             [0.0, 0.0],
-            on(ford_r * 0.5, -wiggle),
+            on(ford_r * 0.5, -wiggle * 0.5),
             on(ford_r, 0.0),
             on((bridge_r + ford_r) * 0.5, wiggle),
             on(bridge_r, 0.0),
@@ -60,12 +81,13 @@ pub(super) fn recipe(dice: &Dice, teams: u8, size: u32) -> Result<Recipe, &'stat
         d.push_river(pts.into_iter().map(|[u, v]| [u, v, brook_hw]).collect());
     } else {
         let end = edge + 16.0;
+        let ford_r = (arm_start + (bridge_r - arm_start) * 0.34).max(arm_start + 10.0);
         let pts = smooth(&[
             on(arm_start, 0.0),
             on(ford_r - 4.0, 0.0),
             on(ford_r, 0.0),
             on((ford_r + bridge_r) * 0.5, wiggle),
-            on(bridge_r - 5.0, 0.0),
+            on(bridge_r - 6.0, 0.0),
             on(bridge_r, 0.0),
             on(bridge_r + 6.0, 0.0),
             on(end, 0.0),
@@ -83,50 +105,77 @@ pub(super) fn recipe(dice: &Dice, teams: u8, size: u32) -> Result<Recipe, &'stat
         }
     }
 
-    // Destructible highway bridges and shallow river fords inside the timber belt.
+    // Outer flank destructible tank bridges (cleanly sized for the highway width) plus shallow
+    // fords and a central destructible Infantry footbridge inside the wide forest pathway.
     let hwy_hw = 3.2;
-    if two {
-        // Single central bridge (do not orbit [0, 0] twice!).
-        let half_len = polar(9.5, base_angle);
-        d.bridges.push(Bridge {
-            a: [-half_len[0], -half_len[1]],
-            b: [half_len[0], half_len[1]],
-            width: 11.2,
-            infantry_only: false,
-            destructible: true,
-        });
-    }
+    let bridge_span = 19.0;
+    let bridge_width = 9.0;
     d.add_bridge_ex(
         on(bridge_r, 0.0),
         div_ang + PI / 2.0,
-        19.0,
-        10.6,
+        bridge_span,
+        bridge_width,
         false,
         true,
     );
-    d.add_ford(on(ford_r, 0.0), div_ang + PI / 2.0, 18.0, 7.6);
-
-    // Three paved highways slicing cleanly through the forest DMZ belts.
-    let next = d.rotate(1, base);
-    if two {
-        d.add_road(&[base, [0.0, 0.0]], hwy_hw, RoadKind::Highway);
+    let ford_r = if two {
+        (bridge_r * 0.28).max(16.0)
     } else {
-        d.add_road(
-            &[base, lerp(base, [0.0, 0.0], 0.5), [0.0, 0.0]],
-            hwy_hw,
-            RoadKind::Highway,
-        );
+        (arm_start + (bridge_r - arm_start) * 0.34).max(arm_start + 10.0)
+    };
+    d.add_ford(on(ford_r, 0.0), div_ang + PI / 2.0, 18.0, 8.4);
+    if two {
+        // Single central destructible footbridge inside the pine pathway (do not orbit [0, 0] twice).
+        let half_len = polar(9.0, base_angle);
+        d.bridges.push(Bridge {
+            a: [-half_len[0], -half_len[1]],
+            b: [half_len[0], half_len[1]],
+            width: 5.2,
+            infantry_only: true,
+            destructible: true,
+        });
     }
-    let b_left = on(bridge_r, -16.0);
-    let b_mid = on(bridge_r, 0.0);
-    let b_right = on(bridge_r, 16.0);
-    let mid_l = lerp(base, b_left, 0.5);
-    let mid_r = lerp(b_right, next, 0.5);
-    d.add_road(
-        &[base, mid_l, b_left, b_mid, b_right, mid_r, next],
-        hwy_hw,
-        RoadKind::Highway,
-    );
+
+    // Outer flank paved highways meeting each bridge dead-straight along the bridge deck axis
+    // (0.0° angle error across both ramps and the deck). No road splits the central pine corridor.
+    let next = d.rotate(1, base);
+    let ramp_straight = bridge_span * 0.5 + 3.2 + 1.4; // half-span + ramp_len + straight lead-in
+    let b_in = on(bridge_r, -ramp_straight);
+    let b_out = on(bridge_r, ramp_straight);
+    let lead_in = (dist(base, b_in) * 0.38).max(10.0);
+    let lead_out = (dist(b_out, next) * 0.38).max(10.0);
+    let base_dir = {
+        let vx = b_in[0] - base[0];
+        let vy = b_in[1] - base[1];
+        let l = len(vx, vy).max(1.0);
+        [vx / l, vy / l]
+    };
+    let next_dir = {
+        let vx = next[0] - b_out[0];
+        let vy = next[1] - b_out[1];
+        let l = len(vx, vy).max(1.0);
+        [vx / l, vy / l]
+    };
+    let c1_in = [
+        base[0] + base_dir[0] * lead_in,
+        base[1] + base_dir[1] * lead_in,
+    ];
+    let c2_in = [b_in[0] - across[0] * lead_in, b_in[1] - across[1] * lead_in];
+    let c1_out = [
+        b_out[0] + across[0] * lead_out,
+        b_out[1] + across[1] * lead_out,
+    ];
+    let c2_out = [
+        next[0] - next_dir[0] * lead_out,
+        next[1] - next_dir[1] * lead_out,
+    ];
+    let mut hwy_pts = cubic_bezier(base, c1_in, c2_in, b_in, 12);
+    let out_curve = cubic_bezier(b_out, c1_out, c2_out, next, 12);
+    hwy_pts.extend(out_curve);
+    for i in 0..d.teams {
+        let rotated = hwy_pts.iter().map(|&p| d.rotate(i, p)).collect();
+        d.push_road(rotated, hwy_hw, RoadKind::Highway, false);
+    }
 
     // Oil Derricks: keep exact count of the map tier.
     let per_team = derricks_per_team(MapId::Timberline, teams, size);
@@ -135,17 +184,17 @@ pub(super) fn recipe(dice: &Dice, teams: u8, size: u32) -> Result<Recipe, &'stat
     let mut inf_derricks: Vec<Point> = Vec::new();
     let mut rng = dice.scatter("derricks");
 
-    // 1. Place forest-locked Infantry-only derrick(s) sealed inside pine DMZ rings.
+    // 1. Place forest-locked Infantry-only derrick(s) tucked inside the wide base-to-base pine
+    // corridor (far from the outer paved flank highways).
     if inf_per_team > 0 {
         let mut placed = false;
-        // Prefer deterministic symmetric pockets in the forest divide between ford and outer bridge.
         let base_cands = [
-            on(ford_r, -21.0 * growth),
-            on(ford_r, 21.0 * growth),
-            on((ford_r + bridge_r) * 0.45, -19.0 * growth),
-            on((ford_r + bridge_r) * 0.45, 19.0 * growth),
-            on(ford_r * 0.72, -20.0 * growth),
-            on(ford_r * 0.72, 20.0 * growth),
+            polar(base_r * 0.44, base_angle + half * 0.14),
+            polar(base_r * 0.44, base_angle - half * 0.14),
+            polar(base_r * 0.34, base_angle + half * 0.22),
+            polar(base_r * 0.34, base_angle - half * 0.22),
+            polar(base_r * 0.56, base_angle + half * 0.12),
+            polar(base_r * 0.56, base_angle - half * 0.12),
         ];
         for min_road_gap in [15.5, 13.8, 12.2] {
             if placed {
@@ -175,7 +224,6 @@ pub(super) fn recipe(dice: &Dice, teams: u8, size: u32) -> Result<Recipe, &'stat
                     break;
                 }
             }
-            // Random fallback inside the map if deterministic candidates were crowded.
             if !placed {
                 for _ in 0..4000 {
                     let p = d.random_point(&mut rng, 18.0);
@@ -205,23 +253,28 @@ pub(super) fn recipe(dice: &Dice, teams: u8, size: u32) -> Result<Recipe, &'stat
         }
     }
 
-    // 2. Place remaining Tank-reachable derricks near clearings / highways.
+    // 2. Place remaining Tank-reachable derricks along the outer flank highways.
     let mut tank_placed = 0usize;
     let preferred_tank = [
-        polar(base_r * 0.48, base_angle + half * 0.45),
-        polar(bridge_r * 0.92, div_ang - 0.30),
-        polar(bridge_r * 0.92, div_ang + 0.30),
-        polar(base_r * 0.62, base_angle - half * 0.45),
+        polar(bridge_r * 0.94, div_ang - 0.36),
+        polar(bridge_r * 0.94, div_ang + 0.36),
+        polar(base_r * 0.72, base_angle + half * 0.62),
+        polar(base_r * 0.72, base_angle - half * 0.62),
     ];
+    let max_tank_road_dist = if teams == 3 && size <= 192 {
+        13.5
+    } else {
+        26.0
+    };
     for &p in &preferred_tank {
         if tank_placed >= tank_per_team {
             break;
         }
         let ok = d.orbit(p).iter().all(|&q| {
             d.road_distance(q) > 3.8
-                && d.road_distance(q) < 28.0
-                && d.shore_distance(q) > 7.5
-                && d.base_distance(q) >= 32.0
+                && d.road_distance(q) < max_tank_road_dist
+                && d.shore_distance(q) > 8.0
+                && d.base_distance(q) >= 30.0
                 && !inf_derricks.iter().any(|&iq| dist(q, iq) < 24.0)
         });
         if ok && d.place(BuildingKind::OilDerrick, p, Placing::default()) {
@@ -236,9 +289,9 @@ pub(super) fn recipe(dice: &Dice, teams: u8, size: u32) -> Result<Recipe, &'stat
             let p = d.random_point(&mut rng, 15.0);
             let ok = d.orbit(p).iter().all(|&q| {
                 d.road_distance(q) > 3.8
-                    && d.road_distance(q) < 28.0
-                    && d.shore_distance(q) > 6.5
-                    && d.base_distance(q) >= 30.0
+                    && d.road_distance(q) < max_tank_road_dist
+                    && d.shore_distance(q) > 7.0
+                    && d.base_distance(q) >= 28.0
                     && !inf_derricks.iter().any(|&iq| dist(q, iq) < 22.0)
             });
             if ok && d.place(BuildingKind::OilDerrick, p, Placing::default()) {
@@ -250,7 +303,7 @@ pub(super) fn recipe(dice: &Dice, teams: u8, size: u32) -> Result<Recipe, &'stat
         return Err("too few tank derricks");
     }
 
-    // Small ranger stations & logging outposts beside highway clearings.
+    // Small ranger stations & logging outposts beside the outer flank highways.
     let mut bld_rng = dice.scatter("buildings");
     let target_small = if size <= 192 { 3 } else { 5 };
     let target_large = if size <= 192 { 1 } else { 2 };
@@ -263,7 +316,7 @@ pub(super) fn recipe(dice: &Dice, teams: u8, size: u32) -> Result<Recipe, &'stat
         let p = d.random_point(&mut bld_rng, 12.0);
         let ok = d.orbit(p).iter().all(|&q| {
             d.road_distance(q) > 4.2
-                && d.road_distance(q) < 10.0
+                && d.road_distance(q) < 10.5
                 && d.shore_distance(q) > 7.5
                 && !inf_derricks.iter().any(|&iq| dist(q, iq) < 20.0)
         });
@@ -295,14 +348,14 @@ pub(super) fn recipe(dice: &Dice, teams: u8, size: u32) -> Result<Recipe, &'stat
         }
     }
 
-    // Build continuous DMZ forest belts along dividing lines + encapsulating rings around Infantry derricks.
-    let belt_half = 17.5 * scale.clamp(0.75, 1.15);
-    let ring_outer = 18.5 * scale.clamp(0.82, 1.10);
-    let mut arms: Vec<(Point, Point)> = Vec::new();
+    // Wide continuous base-to-base pine corridor letting Infantry traverse nearly from base to
+    // base inside forest stealth (plus encapsulating rings around every Infantry-only derrick).
+    let pathway_half = (24.0 * scale).clamp(18.0, 34.0);
+    let hub_r = (22.0 * scale).clamp(18.0, 34.0);
+    let ring_outer = 18.0 * scale.clamp(0.82, 1.12);
+    let mut corridors: Vec<(Point, Point)> = Vec::new();
     for i in 0..d.teams {
-        let a = d.rotate(i, on(arm_start, 0.0));
-        let b = d.rotate(i, on(edge + 10.0, 0.0));
-        arms.push((a, b));
+        corridors.push((d.rotate(i, base), [0.0, 0.0]));
     }
     let inf_rings = inf_derricks.clone();
     let tank_derricks: Vec<Point> = d
@@ -314,21 +367,19 @@ pub(super) fn recipe(dice: &Dice, teams: u8, size: u32) -> Result<Recipe, &'stat
         })
         .map(|(_, &(_, q))| q)
         .collect();
-    let center_clear = if two { 14.5 } else { 15.5 };
     let road_clear = 4.6;
-    let base_clear = 28.0;
+    let base_clear = 26.0;
 
     let forest = Box::new(move |d: &Draft, p: Point| -> bool {
         if d.base_distance(p) < base_clear
             || d.road_distance(p) < road_clear
-            || d.near_bridge(p, 5.8, 4.8)
+            || d.near_bridge(p, 5.4, 4.4)
             || d.shore_distance(p) < 1.2
-            || len(p[0], p[1]) < center_clear
             || d.near_building(p, 5.4)
         {
             return false;
         }
-        // Keep Tank-reachable derricks connected to nearby highways without forest walls sealing them.
+        // Keep Tank-reachable derricks connected to the outer flank highways.
         if tank_derricks.iter().any(|&q| dist(p, q) < 13.5) {
             return false;
         }
@@ -336,20 +387,24 @@ pub(super) fn recipe(dice: &Dice, teams: u8, size: u32) -> Result<Recipe, &'stat
         if inf_rings.iter().any(|&q| dist(p, q) <= ring_outer) {
             return true;
         }
-        // Continuous DMZ forest belt flanking every inter-team brook arm.
-        let in_belt = arms.iter().any(|&(a, b)| {
-            let (dist_seg, _) = segment(p, a, b);
-            let wob = 3.0 * sin(dist_seg * 0.22 + (p[0] + p[1]) * 0.08);
-            dist_seg <= belt_half + wob
-        });
-        if in_belt {
+        // Central pine hub connecting all base-to-base corridors (broken only by the brook/ford/footbridge).
+        let r = len(p[0], p[1]);
+        if r <= hub_r {
             return true;
         }
-        // Sparse corner pine thickets far from bases.
-        let r = len(p[0], p[1]);
+        // Wide longitudinal forest pathway running from right outside each base straight into the hub.
+        let in_corridor = corridors.iter().any(|&(a, b)| {
+            let (dist_seg, _) = segment(p, a, b);
+            let wob = 3.2 * sin(dist_seg * 0.16 + (p[0] - p[1]) * 0.07);
+            dist_seg <= pathway_half + wob
+        });
+        if in_corridor {
+            return true;
+        }
+        // Sparse flank pine groves framing the outer edges.
         r > 0.72 * d.corner
-            && d.base_distance(p) > 42.0
-            && sin(p[0] * 0.14) * cos(p[1] * 0.14) > 0.25
+            && d.base_distance(p) > 40.0
+            && sin(p[0] * 0.13) * cos(p[1] * 0.13) > 0.22
     });
 
     Ok(Recipe {
