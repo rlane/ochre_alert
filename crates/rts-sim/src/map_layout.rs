@@ -292,6 +292,7 @@ const URBAN_DESERT: &[Layout] = all_layouts!("urban_desert");
 const FARMLAND: &[Layout] = all_layouts!("farmland");
 const TIMBERLINE: &[Layout] = all_layouts!("timberline");
 const HIGH_RIM_BASIN: &[Layout] = all_layouts!("high_rim_basin");
+const INDUSTRIAL_CANALS: &[Layout] = all_layouts!("industrial_canals");
 
 fn map_layouts(map: MapId) -> &'static [Layout] {
     match map {
@@ -300,6 +301,7 @@ fn map_layouts(map: MapId) -> &'static [Layout] {
         MapId::Farmland => FARMLAND,
         MapId::Timberline => TIMBERLINE,
         MapId::HighRimBasin => HIGH_RIM_BASIN,
+        MapId::IndustrialCanals => INDUSTRIAL_CANALS,
     }
 }
 
@@ -322,12 +324,17 @@ fn map_style(map: MapId) -> MapStyle {
             MapBiome::TemperateTown,
             ForestSpecies::Pine,
         ),
+        MapId::IndustrialCanals => (
+            "Industrial Canals",
+            MapBiome::IndustrialQuays,
+            ForestSpecies::Broadleaf,
+        ),
     };
     MapStyle {
         name,
         biome,
         forest_species,
-        level_ground: (map == MapId::UrbanDesert).then_some(1.0),
+        level_ground: matches!(map, MapId::UrbanDesert | MapId::IndustrialCanals).then_some(1.0),
     }
 }
 

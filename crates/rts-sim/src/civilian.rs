@@ -193,6 +193,7 @@ fn designs_of(map: MapId) -> &'static [std::ops::Range<usize>] {
         MapId::AlpineVillage => &[0..24],
         MapId::Farmland | MapId::Timberline | MapId::HighRimBasin => &[24..48],
         MapId::UrbanDesert => &[48..80],
+        MapId::IndustrialCanals => &[24..48, 72..80],
     }
 }
 
