@@ -20,6 +20,7 @@ pub const SUPPORTED_MAP_TYPES: &[(&str, MapId)] = &[
     ("High-Rim Basin", MapId::HighRimBasin),
     ("Industrial Canals", MapId::IndustrialCanals),
     ("Red-Rock Mesa", MapId::RedRockMesa),
+    ("Great Lake", MapId::GreatLake),
 ];
 
 /// Default canonical map size tier (`256×256`).
