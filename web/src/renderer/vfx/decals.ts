@@ -123,4 +123,23 @@ export class Decals {
     this.rubble.clear();
     this.treads.clear();
   }
+
+  /** Removes craters, rubble, and tread tracks matching `(x, z, radius)` (e.g. a collapsed bridge). */
+  public clearArea(shouldRemove: (x: number, z: number, radius: number) => boolean): void {
+    this.craters.removeWhere((e, o) => {
+      const radius = Math.hypot(e[o], e[o + 2]) * 1.3;
+      return shouldRemove(e[o + 12], e[o + 14], radius);
+    });
+    this.rubble.removeWhere(
+      (e, o) => {
+        const radius = Math.hypot(e[o], e[o + 2]);
+        return shouldRemove(e[o + 12], e[o + 14], radius);
+      },
+      (from, to) => {
+        this.rubbleXZ[to * 2] = this.rubbleXZ[from * 2];
+        this.rubbleXZ[to * 2 + 1] = this.rubbleXZ[from * 2 + 1];
+      }
+    );
+    this.treads.removeWhere((e, o) => shouldRemove(e[o + 12], e[o + 14], 0.6));
+  }
 }

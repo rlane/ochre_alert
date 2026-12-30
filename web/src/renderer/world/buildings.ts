@@ -537,13 +537,17 @@ export class BuildingRenderer {
   }
 
   /** Leaves rubble where a building was, unless the event for its collapse already has. */
-  private collapse({ x, y, z, sizeX, sizeZ, wasVisible }: WatchedBuilding): void {
+  private collapse({ kind, x, y, z, sizeX, sizeZ, wasVisible }: WatchedBuilding): void {
     const { frame, vfx, sfx } = this.context;
-    if (!frame.isExplored(x, z) || vfx.decals.hasRubbleNear(x, z, 1.8)) return;
-    vfx.decals.addRubble(x, y, z, Math.max(0.92, Math.min(2.35, Math.max(sizeX, sizeZ) / 3.4)));
+    if (!frame.isExplored(x, z)) return;
+    const isBridge = kind === BuildingKind.Bridge;
+    if (!isBridge) {
+      if (vfx.decals.hasRubbleNear(x, z, 1.8)) return;
+      vfx.decals.addRubble(x, y, z, Math.max(0.92, Math.min(2.35, Math.max(sizeX, sizeZ) / 3.4)));
+    }
     // What vanished out of sight fell some time ago.
     if (frame.isMuted || !wasVisible) return;
-    const crater = this.surface.placeCrater(x, z, COLLAPSE_RADIUS);
+    const crater = isBridge ? null : this.surface.placeCrater(x, z, COLLAPSE_RADIUS);
     vfx.spawnExplosion(x, y + 0.4, z, COLLAPSE_RADIUS, 0xff4d4d, crater);
     sfx.playWorld('collapse', x, z, 1.15);
   }
