@@ -82,3 +82,17 @@ industrial_canals 384 6p 3t seed=0 terrain=508e92f19e9045a5 features=086e60eaffd
 industrial_canals 384 8p 4t seed=0 terrain=e43c272ac62a3dfb features=5502b5b8c8476882 metadata=c38afad6a9107eee buildings=0101153127374898 units=042aec877473a46d
 industrial_canals 256 32p 2t seed=1 terrain=ac66112d150b96bf features=0fffac30d840d17d metadata=cfd06da5a66c906f buildings=964514e8bd3c4e07 units=30e960a816f6b744
 industrial_canals 256 32p 4t seed=2 terrain=7c41f26fbdc100d9 features=500cc56900d61c3c metadata=261a5bd412e96ca5 buildings=2ed72dd6748f954e units=de9f631ab5d3f546
+red_rock_mesa 192 4p 2t seed=0 terrain=04cf17b6b45ab9bc features=5350a05cbf65a237 metadata=72fb98be6011547b buildings=624087b15c41af5d units=294b0a8bd03ae1ad
+red_rock_mesa 192 6p 3t seed=0 terrain=b09d86c573401531 features=a9c4bf7414ba102b metadata=ad2d2024a8c8cfc0 buildings=085f1a9a3fa0b07f units=c4098449d2d05cee
+red_rock_mesa 192 8p 4t seed=0 terrain=d93250603f14e490 features=b9a18856ff59940e metadata=5c7555373e81772a buildings=392c75863ffd1236 units=2cafed9680d814d7
+red_rock_mesa 256 4p 2t seed=0 terrain=f2245aaff1fd451e features=63f3532c8e118ec4 metadata=9b91b5506ed6b6ff buildings=ae1ccc929c4cf043 units=816d7fa9fe1fd6c9
+red_rock_mesa 256 6p 3t seed=0 terrain=ad9b9cb2f72b0f8b features=ca4ee6fa8f070a44 metadata=83dc0620275f03ac buildings=8d7dfa9966e0180a units=e39b4081b5d5d0cc
+red_rock_mesa 256 8p 4t seed=0 terrain=a1f961418817f7a2 features=d59c10e3810f564d metadata=15db29413c6fda7e buildings=d4a76c512c8a7365 units=2e05b99107ed860b
+red_rock_mesa 320 4p 2t seed=0 terrain=eb7f8a2b6bb9741c features=257b959a9cf550be metadata=0f3cc1acb573c5d3 buildings=ff5826efb008f31a units=f96c453cf41efc32
+red_rock_mesa 320 6p 3t seed=0 terrain=2343b25d502fdb05 features=43af9df4af1332c2 metadata=5ddab27a862e8634 buildings=30b27ce487e37232 units=b4bdaad3babb7bb9
+red_rock_mesa 320 8p 4t seed=0 terrain=0a40451e526bd243 features=f9a8ec24e902209c metadata=97d9a2d7f0aa52da buildings=7fb14a3f0df49384 units=d744fcebecce23d9
+red_rock_mesa 384 4p 2t seed=0 terrain=8745dae34a6ef7a4 features=1dcd8fe058f6f5c7 metadata=244b80fc6af2eaa9 buildings=f182fb5a893b70b0 units=3efd27f52228fcc3
+red_rock_mesa 384 6p 3t seed=0 terrain=b4395cf8ef05d21a features=6039a81a7c97311b metadata=be822f5f65709ccb buildings=4d0da511578a2c05 units=943e1fde1a7a6cf4
+red_rock_mesa 384 8p 4t seed=0 terrain=d46a0545adb7d92f features=83eabb3462c08f31 metadata=cc43d6c2a37d2e81 buildings=39cddd9f0fd574e0 units=75e954522c4121d2
+red_rock_mesa 256 32p 2t seed=1 terrain=f2245aaff1fd451e features=63f3532c8e118ec4 metadata=efed11bdf7587613 buildings=c67e6ee82f747a6e units=1ee8eb90aeced5d2
+red_rock_mesa 256 32p 4t seed=2 terrain=7de12c5b30c86bb2 features=9a394b80e4f439ba metadata=aad1fcf768ae68e0 buildings=558c6e71e976e056 units=77d41356ee580fba

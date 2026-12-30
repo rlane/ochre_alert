@@ -293,6 +293,7 @@ const FARMLAND: &[Layout] = all_layouts!("farmland");
 const TIMBERLINE: &[Layout] = all_layouts!("timberline");
 const HIGH_RIM_BASIN: &[Layout] = all_layouts!("high_rim_basin");
 const INDUSTRIAL_CANALS: &[Layout] = all_layouts!("industrial_canals");
+const RED_ROCK_MESA: &[Layout] = all_layouts!("red_rock_mesa");
 
 fn map_layouts(map: MapId) -> &'static [Layout] {
     match map {
@@ -302,6 +303,7 @@ fn map_layouts(map: MapId) -> &'static [Layout] {
         MapId::Timberline => TIMBERLINE,
         MapId::HighRimBasin => HIGH_RIM_BASIN,
         MapId::IndustrialCanals => INDUSTRIAL_CANALS,
+        MapId::RedRockMesa => RED_ROCK_MESA,
     }
 }
 
@@ -329,6 +331,7 @@ fn map_style(map: MapId) -> MapStyle {
             MapBiome::IndustrialQuays,
             ForestSpecies::Broadleaf,
         ),
+        MapId::RedRockMesa => ("Red-Rock Mesa", MapBiome::Badlands, ForestSpecies::Mixed),
     };
     MapStyle {
         name,
