@@ -7,6 +7,18 @@ use super::{derricks_per_team, Recipe};
 use crate::map_features::{CropKind, RoadKind};
 use crate::types::{BuildingKind, MapId};
 
+fn oval_oct_polygon(center: Point, rx: f64, rz: f64, angle: f64) -> Vec<Point> {
+    let (c, s) = (cos(angle), sin(angle));
+    (0..8)
+        .map(|k| {
+            let a = (f64::from(k) + 0.5) * TAU / 8.0;
+            let lx = cos(a) * rx;
+            let lz = sin(a) * rz;
+            [center[0] + lx * c - lz * s, center[1] + lx * s + lz * c]
+        })
+        .collect()
+}
+
 pub(super) fn recipe(dice: &Dice, teams: u8, size: u32) -> Result<Recipe, &'static str> {
     let scale = f64::from(size) / 256.0;
     let plateau_r = match size {
@@ -54,13 +66,13 @@ pub(super) fn recipe(dice: &Dice, teams: u8, size: u32) -> Result<Recipe, &'stat
         base[0] + cos(right_ang) * portal_r,
         base[1] + sin(right_ang) * portal_r,
     ];
-    let portal_hw = 10.5;
+    let portal_hw = 8.2;
     d.add_cliff_spec(CliffSpec {
         p: base,
         rx: plateau_r,
         rz: plateau_r,
         angle: base_angle,
-        top_height: 3.4,
+        top_height: 3.8,
         ramps: Vec::new(),
         polygon,
         ramp_portals: vec![
@@ -131,15 +143,19 @@ pub(super) fn recipe(dice: &Dice, teams: u8, size: u32) -> Result<Recipe, &'stat
         });
         if ok {
             let rim_ang = div_ang + PI / 2.0;
+            let portal_off = polar(ov_rx * 0.90, rim_ang);
             d.add_cliff_spec(CliffSpec {
                 p: ov_p,
                 rx: ov_rx,
                 rz: ov_rz,
                 angle: rim_ang,
-                top_height: 3.3,
-                ramps: vec![rim_ang, rim_ang + PI],
-                polygon: Vec::new(),
-                ramp_portals: Vec::new(),
+                top_height: 4.0,
+                ramps: Vec::new(),
+                polygon: oval_oct_polygon(ov_p, ov_rx, ov_rz, rim_ang),
+                ramp_portals: vec![
+                    [ov_p[0] + portal_off[0], ov_p[1] + portal_off[1], 7.2],
+                    [ov_p[0] - portal_off[0], ov_p[1] - portal_off[1], 7.2],
+                ],
                 allow_spawn: false,
             });
             overlook_placed = true;
@@ -165,15 +181,19 @@ pub(super) fn recipe(dice: &Dice, teams: u8, size: u32) -> Result<Recipe, &'stat
             });
             if ok {
                 let to_center = atan2(-hp[1], -hp[0]);
+                let portal_off = polar(h_rz * 0.88, to_center);
                 d.add_cliff_spec(CliffSpec {
                     p: hp,
                     rx: h_rx,
                     rz: h_rz,
                     angle: to_center + PI / 2.0,
-                    top_height: 3.4,
-                    ramps: vec![to_center, to_center + PI],
-                    polygon: Vec::new(),
-                    ramp_portals: Vec::new(),
+                    top_height: 4.0,
+                    ramps: Vec::new(),
+                    polygon: oval_oct_polygon(hp, h_rx, h_rz, to_center + PI / 2.0),
+                    ramp_portals: vec![
+                        [hp[0] + portal_off[0], hp[1] + portal_off[1], 6.8],
+                        [hp[0] - portal_off[0], hp[1] - portal_off[1], 6.8],
+                    ],
                     allow_spawn: false,
                 });
             }
