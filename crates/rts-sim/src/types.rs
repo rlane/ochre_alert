@@ -655,10 +655,11 @@ pub enum MapId {
     IndustrialCanals,
     RedRockMesa,
     GreatLake,
+    PacificAtoll,
 }
 
 impl MapId {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::AlpineVillage,
         Self::UrbanDesert,
         Self::Farmland,
@@ -667,6 +668,7 @@ impl MapId {
         Self::IndustrialCanals,
         Self::RedRockMesa,
         Self::GreatLake,
+        Self::PacificAtoll,
     ];
 
     /// Stable identifier used on the wire, in replays, and in bug reports.
@@ -680,6 +682,7 @@ impl MapId {
             Self::IndustrialCanals => "industrial_canals",
             Self::RedRockMesa => "red_rock_mesa",
             Self::GreatLake => "great_lake",
+            Self::PacificAtoll => "pacific_atoll",
         }
     }
 
