@@ -1,7 +1,13 @@
 import * as THREE from 'three';
 import { TerrainKind } from '../bridge/abi';
 import { computeFallbackRiverSdf, emptyMapFeatures, type MapFeatures } from '../bridge/mapFeatures';
-import { GroundDecor, type GroundDecorSnapshot } from './decor/groundDecor';
+import {
+  GROUND_FADE_END,
+  GROUND_FADE_MAX,
+  GROUND_FADE_START,
+  GroundDecor,
+  type GroundDecorSnapshot,
+} from './decor/groundDecor';
 import {
   buildFoliagePropsVisuals,
   type FoliageCrushedSnapshot,
@@ -18,11 +24,6 @@ import { RoadSurface } from './roads/roadSurface';
 
 const WATER_LEVEL_Y = 0.28;
 const RIVERBED_MIN_Y = -0.62;
-// Zoom (the camera's vertical half-extent) at which the grass texture starts and stops giving way to
-// its average colour and noise that doesn't repeat. Zoomed out further, its tiling would show.
-const GRASS_FADE_START = 24;
-const GRASS_FADE_END = 90;
-const GRASS_FADE_MAX = 0.85;
 const SDF_ENCODE_RANGE = 10.0; // maps [-10..+10] -> [0..1] in splatMap.R
 
 export interface DecorVisualState {
@@ -298,7 +299,7 @@ vWorldNorm = normalize(normal);
 vTerrainNoise = aTerrainNoise;
 // The camera is orthographic, so this is its vertical half-extent. It doesn't depend on the resolution.
 float tZoom = 1.0 / projectionMatrix[1][1];
-vGrassFade = ${GRASS_FADE_MAX.toFixed(2)} * smoothstep(${GRASS_FADE_START.toFixed(1)}, ${GRASS_FADE_END.toFixed(1)}, tZoom);`
+vGrassFade = ${GROUND_FADE_MAX.toFixed(2)} * smoothstep(${GROUND_FADE_START.toFixed(1)}, ${GROUND_FADE_END.toFixed(1)}, tZoom);`
       );
 
     shader.fragmentShader = shader.fragmentShader
