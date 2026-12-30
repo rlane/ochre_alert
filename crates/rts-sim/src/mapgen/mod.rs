@@ -15,6 +15,7 @@ mod great_lake;
 mod high_rim_basin;
 mod industrial_canals;
 mod kit;
+mod pacific_atoll;
 mod red_rock_mesa;
 mod timberline;
 
@@ -132,6 +133,7 @@ fn draft_attempt(
         MapId::IndustrialCanals => industrial_canals::recipe(&dice, teams, size)?,
         MapId::RedRockMesa => red_rock_mesa::recipe(&dice, teams, size)?,
         MapId::GreatLake => great_lake::recipe(&dice, teams, size)?,
+        MapId::PacificAtoll => pacific_atoll::recipe(&dice, teams, size)?,
     };
     let frame = Frame {
         centre: f64::from(size) * 0.5,
