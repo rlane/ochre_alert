@@ -11,6 +11,7 @@
 mod alpine;
 mod city;
 mod farm;
+mod great_lake;
 mod high_rim_basin;
 mod industrial_canals;
 mod kit;
@@ -130,6 +131,7 @@ fn draft_attempt(
         MapId::HighRimBasin => high_rim_basin::recipe(&dice, teams, size)?,
         MapId::IndustrialCanals => industrial_canals::recipe(&dice, teams, size)?,
         MapId::RedRockMesa => red_rock_mesa::recipe(&dice, teams, size)?,
+        MapId::GreatLake => great_lake::recipe(&dice, teams, size)?,
     };
     let frame = Frame {
         centre: f64::from(size) * 0.5,

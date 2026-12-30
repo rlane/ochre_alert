@@ -92,6 +92,7 @@ export const SUPPORTED_MAPS: readonly MapSpec[] = [
   { id: 'high_rim_basin', label: 'High-Rim Basin' },
   { id: 'industrial_canals', label: 'Industrial Canals' },
   { id: 'red_rock_mesa', label: 'Red-Rock Mesa' },
+  { id: 'great_lake', label: 'Great Lake' },
 ];
 
 export function getMapSpecByLabel(label: string): MapSpec {

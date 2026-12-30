@@ -191,7 +191,7 @@ const BLOCKS_PER_TEAM: usize = 2;
 fn designs_of(map: MapId) -> &'static [std::ops::Range<usize>] {
     match map {
         MapId::AlpineVillage => &[0..24],
-        MapId::Farmland | MapId::Timberline | MapId::HighRimBasin => &[24..48],
+        MapId::Farmland | MapId::Timberline | MapId::HighRimBasin | MapId::GreatLake => &[24..48],
         MapId::UrbanDesert | MapId::RedRockMesa => &[48..80],
         MapId::IndustrialCanals => &[24..48, 72..80],
     }

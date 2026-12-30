@@ -96,3 +96,17 @@ red_rock_mesa 384 6p 3t seed=0 terrain=b4395cf8ef05d21a features=6039a81a7c97311
 red_rock_mesa 384 8p 4t seed=0 terrain=d46a0545adb7d92f features=83eabb3462c08f31 metadata=cc43d6c2a37d2e81 buildings=39cddd9f0fd574e0 units=75e954522c4121d2
 red_rock_mesa 256 32p 2t seed=1 terrain=f2245aaff1fd451e features=63f3532c8e118ec4 metadata=efed11bdf7587613 buildings=c67e6ee82f747a6e units=1ee8eb90aeced5d2
 red_rock_mesa 256 32p 4t seed=2 terrain=7de12c5b30c86bb2 features=9a394b80e4f439ba metadata=aad1fcf768ae68e0 buildings=558c6e71e976e056 units=77d41356ee580fba
+great_lake 192 4p 2t seed=0 terrain=41af4535ffd4e1bc features=c0b7e219335907fc metadata=c7a7d5731d8a787f buildings=3c8b6ffc24ab117d units=baab8c2237c89a16
+great_lake 192 6p 3t seed=0 terrain=fd8b8f336a7ff286 features=f7cffec5e6e83717 metadata=a29d929ababd1cbd buildings=5d80fd6de8735ff1 units=564b1d65e9136221
+great_lake 192 8p 4t seed=0 terrain=006f73c69ca0bda8 features=369d66510b2c2c9c metadata=2100f9659938ef9e buildings=e25b9eea6de01a33 units=c4f95e88cc81abde
+great_lake 256 4p 2t seed=0 terrain=4e8837a79ac506a1 features=4fe1ab5204d72fdf metadata=97877a62ddf5a26d buildings=c19a2eae4c6db6f9 units=bcc20d748dad03b4
+great_lake 256 6p 3t seed=0 terrain=2140cdc898012281 features=698b78a0961799c9 metadata=3989d38374597000 buildings=8a0c40b7d24bee67 units=3b1a13e71e114ecb
+great_lake 256 8p 4t seed=0 terrain=0eca167043fb3be8 features=ceb3e8588ea14249 metadata=afc1663bee0e86d7 buildings=69c32b0172d72a49 units=69c94fcc8a2c3ed3
+great_lake 320 4p 2t seed=0 terrain=ca65483ff63eba16 features=23a77136618acaf7 metadata=2238e5d3d51e49d2 buildings=280b286f3b4faf30 units=44d2ed1103a95f35
+great_lake 320 6p 3t seed=0 terrain=6b3045e3a505a654 features=29ce7b58717e144c metadata=49d7382d3a4612ce buildings=6c5e659b0374ae15 units=2c4c8f25e2e6c0bf
+great_lake 320 8p 4t seed=0 terrain=46cbfb11e47f9978 features=0edb0601cb526850 metadata=f5bc34d242f5d79a buildings=1826f8877b5aac48 units=dfa8bc9f3efe1c49
+great_lake 384 4p 2t seed=0 terrain=cc82a5f509c1f408 features=db4b2a2da0b97391 metadata=93e5fc77affb6959 buildings=4162bbd5c4ad2461 units=943e52a18c5795fa
+great_lake 384 6p 3t seed=0 terrain=6f9fd8dbd3280cb2 features=325fde1ce79e4cc8 metadata=431f17aa1801a986 buildings=3041f1a069e633da units=28f23d12c5c658af
+great_lake 384 8p 4t seed=0 terrain=2eba6a70de91d005 features=13c7fcffb034266d metadata=2e845da36f69bf89 buildings=e8dd70d3ce4bc1fe units=d4bd6146fba1ae63
+great_lake 256 32p 2t seed=1 terrain=4e8837a79ac506a1 features=4fe1ab5204d72fdf metadata=3322c160ff9ddef5 buildings=d018282703087ed0 units=198ecfad50c7f453
+great_lake 256 32p 4t seed=2 terrain=7c8faa165ba85b41 features=4a5fefd763f8c76f metadata=872b379c4eabac87 buildings=a64dce86b3db4391 units=4beb95131dead6ac
