@@ -1426,3 +1426,214 @@ fn all_map_biomes_map_to_biome_kind_and_roundtrip_json() {
         assert_eq!(parsed, expected);
     }
 }
+
+#[test]
+fn pacific_atoll_causeways_are_destructible_and_collinear_with_highways() {
+    use crate::map_features::RoadKind;
+
+    let max_angle_rad = 1.0_f32.to_radians();
+    let min_cos = max_angle_rad.cos();
+    let max_perp_offset = 0.15_f32;
+
+    for teams in [2u8, 3, 4] {
+        for size in [192u32, 256, 320, 384] {
+            let layout = standard_layout(MapId::PacificAtoll, teams, size)
+                .unwrap_or_else(|| panic!("missing pacific_atoll {teams}t {size} standard layout"));
+            crate::map_check::check(&layout)
+                .unwrap_or_else(|e| panic!("pacific_atoll {teams}t {size} failed map_check: {e}"));
+            assert!(
+                layout.ocean_base,
+                "pacific_atoll {teams}t {size} must set ocean_base = true"
+            );
+            let min_bridges = usize::from(teams) * 3;
+            assert!(
+                layout.bridges.len() >= min_bridges,
+                "pacific_atoll {teams}t {size}: expected >= {min_bridges} causeways, got {}",
+                layout.bridges.len()
+            );
+            for (bi, b) in layout.bridges.iter().enumerate() {
+                assert!(
+                    b.destructible,
+                    "pacific_atoll {teams}t {size} causeway {bi} must be destructible"
+                );
+                assert!(
+                    !b.infantry_only,
+                    "pacific_atoll {teams}t {size} causeway {bi} must allow Tanks"
+                );
+                assert!(
+                    b.width >= 9.0,
+                    "pacific_atoll {teams}t {size} causeway {bi} width {:.2} < 9.0",
+                    b.width
+                );
+                let cx = (b.a[0] + b.b[0]) * 0.5;
+                let cz = (b.a[1] + b.b[1]) * 0.5;
+                let len = (b.b[0] - b.a[0]).hypot(b.b[1] - b.a[1]);
+                assert!(
+                    len > 8.0,
+                    "pacific_atoll {teams}t {size} causeway {bi} span too short ({len:.1})"
+                );
+                let fx = (b.b[0] - b.a[0]) / len;
+                let fz = (b.b[1] - b.a[1]) / len;
+                let mut crossing_segs = 0usize;
+                for road in &layout.roads {
+                    if road.kind != RoadKind::Highway {
+                        continue;
+                    }
+                    for pair in road.points.windows(2) {
+                        let [p, q] = [pair[0], pair[1]];
+                        let rl = (q[0] - p[0]).hypot(q[1] - p[1]);
+                        if rl < 1e-4 {
+                            continue;
+                        }
+                        let rx = (q[0] - p[0]) / rl;
+                        let rz = (q[1] - p[1]) / rl;
+                        // Distance from bridge center to road segment
+                        let t = (((cx - p[0]) * rx + (cz - p[1]) * rz) / rl).clamp(0.0, 1.0);
+                        let near_x = p[0] + (q[0] - p[0]) * t;
+                        let near_z = p[1] + (q[1] - p[1]) * t;
+                        if (near_x - cx).hypot(near_z - cz) > 1.5 {
+                            continue;
+                        }
+                        crossing_segs += 1;
+                        let abs_dot = (fx * rx + fz * rz).abs().min(1.0);
+                        let perp = ((cx - p[0]) * -rz + (cz - p[1]) * rx).abs();
+                        assert!(
+                            abs_dot >= min_cos,
+                            "pacific_atoll {teams}t {size} causeway {bi}: angle error {:.3}° exceeds 1.0°",
+                            abs_dot.acos().to_degrees()
+                        );
+                        assert!(
+                            perp <= max_perp_offset,
+                            "pacific_atoll {teams}t {size} causeway {bi}: perp offset {perp:.3}m exceeds {max_perp_offset}m"
+                        );
+                    }
+                }
+                assert!(
+                    crossing_segs >= 1,
+                    "pacific_atoll {teams}t {size} causeway {bi}: no Highway segment crosses deck"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn pacific_atoll_bases_have_zero_dry_land_path_without_bridges() {
+    use crate::map_check::{distances, open_tiles_for};
+
+    for teams in [2u8, 3, 4] {
+        for size in [192u32, 256, 320, 384] {
+            let mut layout = standard_layout(MapId::PacificAtoll, teams, size).unwrap();
+            layout.bridges.clear();
+            let (grid, meta, _) = crate::map_layout::build(&layout);
+            let side = grid.width;
+            let tile = |x: f32, z: f32| (z as u32 * side + x as u32) as usize;
+            let tank_r = UnitKind::Tank.radius() + UnitKind::Tank.footprint_clearance_margin();
+            let inf_r =
+                UnitKind::Infantry.radius() + UnitKind::Infantry.footprint_clearance_margin();
+            let tank_open = open_tiles_for(&grid, tank_r, NavLayer::Tank);
+            let inf_open = open_tiles_for(&grid, inf_r, NavLayer::Infantry);
+            let b0 = &meta.spawn_regions[0];
+            let tank_dist = distances(&tank_open, side, tile(b0.center_x, b0.center_z));
+            let inf_dist = distances(&inf_open, side, tile(b0.center_x, b0.center_z));
+            for (t, other) in meta.spawn_regions.iter().enumerate().skip(1) {
+                let dst = tile(other.center_x, other.center_z);
+                assert_eq!(
+                    tank_dist[dst], u32::MAX,
+                    "pacific_atoll {teams}t {size}: Tank reached team {t} base with all bridges removed!"
+                );
+                assert_eq!(
+                    inf_dist[dst], u32::MAX,
+                    "pacific_atoll {teams}t {size}: Infantry reached team {t} base with all bridges removed!"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn pacific_atoll_air_islet_derricks_are_air_only_and_tank_infantry_unreachable() {
+    use crate::map_check::{distances, open_tiles_for};
+    use crate::map_layout::Reachability;
+
+    for teams in [2u8, 3, 4] {
+        for size in [192u32, 256, 320, 384] {
+            let layout = standard_layout(MapId::PacificAtoll, teams, size).unwrap();
+            let (grid, meta, _) = crate::map_layout::build(&layout);
+            let side = grid.width;
+            let tile = |x: f32, z: f32| (z as u32 * side + x as u32) as usize;
+            let b0 = &meta.spawn_regions[0];
+            let tank_r = UnitKind::Tank.radius() + UnitKind::Tank.footprint_clearance_margin();
+            let inf_r =
+                UnitKind::Infantry.radius() + UnitKind::Infantry.footprint_clearance_margin();
+            let tank_open = open_tiles_for(&grid, tank_r, NavLayer::Tank);
+            let inf_open = open_tiles_for(&grid, inf_r, NavLayer::Infantry);
+            let tank_dist = distances(&tank_open, side, tile(b0.center_x, b0.center_z));
+            let inf_dist = distances(&inf_open, side, tile(b0.center_x, b0.center_z));
+
+            let mut air_count = 0usize;
+            for (bi, b) in meta.civilian_buildings.iter().enumerate() {
+                if layout.reachability_of(bi) != Reachability::Air {
+                    continue;
+                }
+                assert!(
+                    b.kind.is_oil_derrick(),
+                    "pacific_atoll {teams}t {size}: non-derrick marked Air"
+                );
+                air_count += 1;
+                let near = |dist_map: &[u32]| {
+                    let r = 6i32;
+                    (-r..=r)
+                        .flat_map(|dz| (-r..=r).map(move |dx| (b.x as i32 + dx, b.z as i32 + dz)))
+                        .filter(|&(x, z)| grid.in_bounds(x, z))
+                        .map(|(x, z)| dist_map[grid.index(x as u32, z as u32)])
+                        .min()
+                        .unwrap_or(u32::MAX)
+                };
+                assert_eq!(
+                    near(&tank_dist),
+                    u32::MAX,
+                    "pacific_atoll {teams}t {size}: Air islet derrick at ({}, {}) must be Tank-unreachable",
+                    b.x,
+                    b.z
+                );
+                assert_eq!(
+                    near(&inf_dist),
+                    u32::MAX,
+                    "pacific_atoll {teams}t {size}: Air islet derrick at ({}, {}) must be Infantry-unreachable",
+                    b.x,
+                    b.z
+                );
+                // Confirm Helicopter landing pad exists on the sandy islet around the derrick.
+                let has_pad = (-12i32..=12).any(|dz| {
+                    (-12i32..=12).any(|dx| {
+                        if dx * dx + dz * dz > 144 {
+                            return false;
+                        }
+                        let (tx, tz) = (b.x as i32 + dx, b.z as i32 + dz);
+                        if !grid.in_bounds(tx, tz) {
+                            return false;
+                        }
+                        let idx = grid.index(tx as u32, tz as u32);
+                        tank_open[idx] && grid.cells[idx] == TerrainCell::Open as u8
+                    })
+                });
+                assert!(
+                    has_pad,
+                    "pacific_atoll {teams}t {size}: Air islet derrick at ({}, {}) lacks Helicopter landing spot",
+                    b.x,
+                    b.z
+                );
+            }
+            let expected_air = if teams == 2 || size >= 256 {
+                usize::from(teams)
+            } else {
+                0
+            };
+            assert_eq!(
+                air_count, expected_air,
+                "pacific_atoll {teams}t {size}: expected {expected_air} Air-only coral islet derricks, got {air_count}"
+            );
+        }
+    }
+}

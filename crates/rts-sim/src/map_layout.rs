@@ -292,6 +292,7 @@ const URBAN_DESERT: &[Layout] = all_layouts!("urban_desert");
 const FARMLAND: &[Layout] = all_layouts!("farmland");
 const TIMBERLINE: &[Layout] = all_layouts!("timberline");
 const HIGH_RIM_BASIN: &[Layout] = all_layouts!("high_rim_basin");
+const PACIFIC_ATOLL: &[Layout] = all_layouts!("pacific_atoll");
 
 fn map_layouts(map: MapId) -> &'static [Layout] {
     match map {
@@ -300,6 +301,7 @@ fn map_layouts(map: MapId) -> &'static [Layout] {
         MapId::Farmland => FARMLAND,
         MapId::Timberline => TIMBERLINE,
         MapId::HighRimBasin => HIGH_RIM_BASIN,
+        MapId::PacificAtoll => PACIFIC_ATOLL,
     }
 }
 
@@ -321,6 +323,11 @@ fn map_style(map: MapId) -> MapStyle {
             "High-Rim Basin",
             MapBiome::TemperateTown,
             ForestSpecies::Pine,
+        ),
+        MapId::PacificAtoll => (
+            "Pacific Atoll",
+            MapBiome::TropicalAtoll,
+            ForestSpecies::Broadleaf,
         ),
     };
     MapStyle {

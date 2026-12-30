@@ -13,6 +13,7 @@ mod city;
 mod farm;
 mod high_rim_basin;
 mod kit;
+mod pacific_atoll;
 mod timberline;
 
 use crate::civilian;
@@ -126,6 +127,7 @@ fn draft_attempt(
         MapId::Farmland => farm::recipe(&dice, teams, size)?,
         MapId::Timberline => timberline::recipe(&dice, teams, size)?,
         MapId::HighRimBasin => high_rim_basin::recipe(&dice, teams, size)?,
+        MapId::PacificAtoll => pacific_atoll::recipe(&dice, teams, size)?,
     };
     let frame = Frame {
         centre: f64::from(size) * 0.5,

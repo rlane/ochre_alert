@@ -68,3 +68,17 @@ high_rim_basin 384 6p 3t seed=0 terrain=3b4000614a3311f7 features=d135f69bebd00c
 high_rim_basin 384 8p 4t seed=0 terrain=094ad07e9dcc7cc2 features=2a73ec1da8be3c65 metadata=866cfa1e26327c65 buildings=55ae550f1b375d7b units=29cb9b7631096aa6
 high_rim_basin 256 32p 2t seed=1 terrain=80716b988fd7984c features=dc1b9c423e7bd907 metadata=0873090484e9b5fd buildings=e5e2c64983c9c258 units=f0005d67cdf4fb09
 high_rim_basin 256 32p 4t seed=2 terrain=89d4b6d65196e829 features=95950424007ab25b metadata=ee9a81935e6978ef buildings=aa368a8a0a8cf62b units=a92c599bb51d433d
+pacific_atoll 192 4p 2t seed=0 terrain=3200efb69ba8d2c8 features=5b5188842363b62c metadata=c8b68dba59c0196b buildings=251504f53fd4c011 units=6fc4a5935924424a
+pacific_atoll 192 6p 3t seed=0 terrain=52ab4df918a63119 features=c11b8d1589a9679a metadata=33042e8b1823bc0d buildings=c6d03a75d202616b units=933ebf84c819ed74
+pacific_atoll 192 8p 4t seed=0 terrain=1fa2e44cb8b0ac29 features=48eddcc03e0178b0 metadata=98db1d08756afb3d buildings=7a0f5ae177035870 units=4aefde69132693a6
+pacific_atoll 256 4p 2t seed=0 terrain=ec3c07e390373603 features=9ccc78ce7ba617ec metadata=78306b9009ef711f buildings=e50ecc35741a10ef units=934b7145805f41ae
+pacific_atoll 256 6p 3t seed=0 terrain=545c665cf498e20b features=85cfe987343c1768 metadata=6d504a637f435305 buildings=81f95231be0cb818 units=94c62db3fbf27248
+pacific_atoll 256 8p 4t seed=0 terrain=b3e7b05f66eb0eec features=da0c3238b6de937e metadata=d61370866334012e buildings=0afd95e68589a704 units=8e0e872c45145b3c
+pacific_atoll 320 4p 2t seed=0 terrain=86c1ac20e7bcf5ba features=6c3052be7c4a3ec2 metadata=a955ae1ede2c2b3e buildings=4b2377dd03a8569d units=ea6228f1c3c0127f
+pacific_atoll 320 6p 3t seed=0 terrain=f4994e8fbf2fd389 features=ebdf8e988fb4c7a1 metadata=1670229a3353103d buildings=bccf46012b6b9124 units=547c3ce778e2e6c0
+pacific_atoll 320 8p 4t seed=0 terrain=af626e7187b813c1 features=b00060ffbd1a14d6 metadata=c9fad4dc6e236713 buildings=32f8ac378969dca8 units=add5c3d287a5e996
+pacific_atoll 384 4p 2t seed=0 terrain=82eb6d61b33109d9 features=c7a57099ab570649 metadata=7b5f74bed7469482 buildings=4c45cd0d859bd9cc units=d5268e24cd055228
+pacific_atoll 384 6p 3t seed=0 terrain=4d9ba7d608612752 features=b9755a7b89301c3c metadata=c8b4449e1a60d60a buildings=458f51e042baa1c8 units=f87d3eebbe951440
+pacific_atoll 384 8p 4t seed=0 terrain=267a4312ac9b2c3a features=6c4527b30384467a metadata=94ca2d75431821c3 buildings=c1ffe2ef1b8bdebc units=a8fd780ebcd2f8b3
+pacific_atoll 256 32p 2t seed=1 terrain=ec3c07e390373603 features=9ccc78ce7ba617ec metadata=80570a810eeedb08 buildings=91b41fdd3bf42756 units=4180fa5a1f8d4640
+pacific_atoll 256 32p 4t seed=2 terrain=c47f05cf5d82d7b9 features=647965960318dc58 metadata=913f39721a8f9cde buildings=679f0e62503c3bff units=cf94a2d3ca719bfc

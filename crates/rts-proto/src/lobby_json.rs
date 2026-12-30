@@ -18,6 +18,7 @@ pub const SUPPORTED_MAP_TYPES: &[(&str, MapId)] = &[
     ("Farmland", MapId::Farmland),
     ("Timberline", MapId::Timberline),
     ("High-Rim Basin", MapId::HighRimBasin),
+    ("Pacific Atoll", MapId::PacificAtoll),
 ];
 
 /// Default canonical map size tier (`256×256`).
