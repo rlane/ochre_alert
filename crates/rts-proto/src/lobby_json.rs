@@ -125,15 +125,33 @@ pub fn compute_slot_team_id(slot_index: u8, max_players: u8, team_count: u8) -> 
     }
 }
 
-/// Normalizes an incoming map type label to a supported map type string.
-pub fn normalize_map_type(raw: Option<&str>) -> String {
+/// Returns true for experimental maps that are only enabled when running on a dev server
+/// (`--web-dir` with `--env-label dev`).
+pub const fn is_dev_only_map(map: MapId) -> bool {
+    !matches!(
+        map,
+        MapId::AlpineVillage | MapId::UrbanDesert | MapId::Farmland
+    )
+}
+
+/// Normalizes an incoming map type label to a supported map type string, restricting dev-only
+/// maps to `DEFAULT_MAP_TYPE` when `allow_dev_maps` is false.
+pub fn normalize_map_type_for_env(raw: Option<&str>, allow_dev_maps: bool) -> String {
     let trimmed = raw.unwrap_or("").trim();
-    for &(supported, _) in SUPPORTED_MAP_TYPES {
+    for &(supported, map) in SUPPORTED_MAP_TYPES {
         if trimmed.eq_ignore_ascii_case(supported) {
-            return supported.to_string();
+            if allow_dev_maps || !is_dev_only_map(map) {
+                return supported.to_string();
+            }
+            break;
         }
     }
     DEFAULT_MAP_TYPE.to_string()
+}
+
+/// Normalizes an incoming map type label to a supported map type string (all maps allowed).
+pub fn normalize_map_type(raw: Option<&str>) -> String {
+    normalize_map_type_for_env(raw, true)
 }
 
 /// Maps a lobby map type label to the simulation's map layout.
@@ -342,5 +360,37 @@ impl ServerLobbyMsg {
 
     pub fn from_json(json: &str) -> Result<Self, serde_json::Error> {
         serde_json::from_str(json)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dev_only_map_gating() {
+        for &(label, map) in SUPPORTED_MAP_TYPES {
+            let expected_dev_only = !matches!(
+                map,
+                MapId::AlpineVillage | MapId::UrbanDesert | MapId::Farmland
+            );
+            assert_eq!(is_dev_only_map(map), expected_dev_only, "{label}");
+            assert_eq!(normalize_map_type_for_env(Some(label), true), label);
+            assert_eq!(normalize_map_type(Some(label)), label);
+            let non_dev = normalize_map_type_for_env(Some(label), false);
+            if expected_dev_only {
+                assert_eq!(non_dev, DEFAULT_MAP_TYPE, "{label} should be gated");
+            } else {
+                assert_eq!(non_dev, label, "{label} should always be allowed");
+            }
+        }
+        assert_eq!(
+            normalize_map_type_for_env(Some("timberline"), false),
+            DEFAULT_MAP_TYPE
+        );
+        assert_eq!(
+            normalize_map_type_for_env(Some("timberline"), true),
+            "Timberline"
+        );
     }
 }

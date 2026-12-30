@@ -27,6 +27,11 @@ export function getEnvLabel(): string | null {
   return raw ? raw : null;
 }
 
+/** True when served by a dev server (`<meta name="ochre-env" content="dev">`). */
+export function isDevServer(): boolean {
+  return getEnvLabel()?.toLowerCase() === 'dev';
+}
+
 export function getBuildInfo(): BuildInfo {
   const rawCommit =
     typeof __GIT_COMMIT__ === 'string' && __GIT_COMMIT__.trim().length > 0

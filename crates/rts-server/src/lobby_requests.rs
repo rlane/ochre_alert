@@ -132,7 +132,9 @@ impl ServerCore {
         }
         self.leave_for_another_lobby(conn_id)?;
         let spectators = self.config.max_spectators;
-        let Some(match_id) = self.add_lobby(|id| Lobby::hosted(id, conn_id, new, spectators))
+        let allow_dev_maps = self.config.is_dev_server();
+        let Some(match_id) =
+            self.add_lobby(|id| Lobby::hosted(id, conn_id, new, spectators, allow_dev_maps))
         else {
             let limit = self.config.max_matches.max(1);
             return Err(LobbyError::new(

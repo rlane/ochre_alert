@@ -3,10 +3,10 @@
 // that the match runs on that layout. The menu offers two and four teams, not three. Then checks the
 // random layouts and the map codes, comparing the terrain with what the WASM build makes in Node.
 // The window is small because the match behind the menu is drawn in software.
-// usage: node tools/playtest/map-menu-verify.mjs [outDir] [mapId] [standard|random]   (needs scripts/build-wasm.sh --both and `npm run build`)
+// usage: node tools/playtest/map-menu-verify.mjs [--dev] [outDir] [mapId] [standard|random]   (needs scripts/build-wasm.sh --both and `npm run build`)
 import fs from 'node:fs';
 import path from 'node:path';
-import { createInstrumentedPage, launchPlaytestBrowser, startVitePreview } from './lib/browser.mjs';
+import { launchPlaytestBrowser, startVitePreview } from './lib/browser.mjs';
 
 const hashes = JSON.parse(
   fs.readFileSync(new URL('../../crates/rts-sim/maps/cell-hashes.json', import.meta.url), 'utf8')
@@ -23,14 +23,52 @@ const hashOf = (mapId, teams, size, seed) => {
   bridge.free();
   return h.toString(16).padStart(16, '0');
 };
-const [outDir, onlyMap, onlyPart] = process.argv.slice(2);
+const DEV_ONLY_MAPS = new Set([
+  'timberline',
+  'high_rim_basin',
+  'industrial_canals',
+  'red_rock_mesa',
+  'great_lake',
+  'pacific_atoll',
+]);
+const rawArgs = process.argv.slice(2);
+const devFlag = rawArgs.includes('--dev');
+const [outDir, onlyMap, onlyPart] = rawArgs.filter((a) => a !== '--dev');
+const useDevEnv = devFlag || Boolean(onlyMap && DEV_ONLY_MAPS.has(onlyMap));
 if (outDir) fs.mkdirSync(outDir, { recursive: true });
 const server = await startVitePreview();
 const browser = await launchPlaytestBrowser();
 const problems = [];
 try {
-  const session = await createInstrumentedPage(browser, server.url, { width: 800, height: 500 });
-  const { page, waitFrames } = session;
+  const context = await browser.newContext({ viewport: { width: 800, height: 500 }, deviceScaleFactor: 1 });
+  if (useDevEnv) {
+    await context.route(server.url, async (route) => {
+      const response = await route.fetch();
+      const body = (await response.text()).replace(
+        '</head>',
+        '<meta name="ochre-env" content="dev" /></head>'
+      );
+      await route.fulfill({ response, body });
+    });
+  }
+  const page = await context.newPage();
+  const consoleErrors = [];
+  const pageErrors = [];
+  page.on('console', (m) => m.type() === 'error' && consoleErrors.push(m.text()));
+  page.on('pageerror', (e) => pageErrors.push(e.stack || e.message || String(e)));
+  await page.goto(server.url, { waitUntil: 'domcontentloaded', timeout: 25000 });
+  await page.waitForFunction(() => Boolean(window.__RTS__ && typeof window.__RTS__.getStatus === 'function'), null, { timeout: 25000 });
+  const waitFrames = (n = 3) =>
+    page.evaluate(
+      (count) =>
+        new Promise((resolve) => {
+          let left = count;
+          const step = () => (--left <= 0 ? resolve(true) : requestAnimationFrame(step));
+          requestAnimationFrame(step);
+        }),
+      n
+    );
+  const session = { page, waitFrames, pageErrors, consoleErrors };
   const openMenu = async () => {
     await page.evaluate(() => window.__RTS__.openLobby('skirmish'));
     await page.click('button[data-tab="skirmish"]');
@@ -124,6 +162,7 @@ try {
     ['farmland-3-320-v4-81732', /two or four teams/],
     ['atlantis-2-256-v4-5', /does not have/],
     ['farmland-2-200-v4-5', /does not have/],
+    ...(!useDevEnv ? [['timberline-2-256-v4-5', /does not have/]] : []),
   ]) {
     await pasteCode(code);
     check(`code ${code} is refused`, message.test((await panel()).error), true);

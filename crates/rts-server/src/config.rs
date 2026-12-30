@@ -162,6 +162,17 @@ pub struct ServerConfig {
     pub bug_reports: Option<BugReportConfig>,
 }
 
+impl ServerConfig {
+    /// True when serving a dev environment (`--web-dir` with `--env-label dev`, as launched by
+    /// `scripts/dev-server.sh`).
+    pub fn is_dev_server(&self) -> bool {
+        self.web_assets
+            .as_ref()
+            .and_then(|w| w.env_label.as_deref())
+            .is_some_and(|label| label.trim().eq_ignore_ascii_case("dev"))
+    }
+}
+
 impl Default for ServerConfig {
     fn default() -> Self {
         Self {

@@ -31,11 +31,12 @@ pub use fow::{
     FowPatchRun,
 };
 pub use lobby_json::{
-    compute_slot_team_id, default_map_size_for_players, map_size_dimensions, map_size_from_dims,
-    map_type_to_map_id, normalize_map_size, normalize_map_type, ClientLobbyMsg, LobbyHumanInfo,
-    LobbySlotView, LobbySummary, ServerLobbyMsg, SlotAssignTarget, SlotOccupant,
-    DEFAULT_AI_DIFFICULTY, DEFAULT_MAP_DIM, DEFAULT_MAP_SIZE, DEFAULT_MAP_TYPE,
-    MAX_LOBBY_JSON_BYTES, SUPPORTED_MAP_SIZES, SUPPORTED_MAP_TYPES,
+    compute_slot_team_id, default_map_size_for_players, is_dev_only_map, map_size_dimensions,
+    map_size_from_dims, map_type_to_map_id, normalize_map_size, normalize_map_type,
+    normalize_map_type_for_env, ClientLobbyMsg, LobbyHumanInfo, LobbySlotView, LobbySummary,
+    ServerLobbyMsg, SlotAssignTarget, SlotOccupant, DEFAULT_AI_DIFFICULTY, DEFAULT_MAP_DIM,
+    DEFAULT_MAP_SIZE, DEFAULT_MAP_TYPE, MAX_LOBBY_JSON_BYTES, SUPPORTED_MAP_SIZES,
+    SUPPORTED_MAP_TYPES,
 };
 pub use messages::{
     ArtilleryFlareFxEvent, BazookaLaserFxEvent, BuildingDelta, BuildingQueueState, ClientMessage,
