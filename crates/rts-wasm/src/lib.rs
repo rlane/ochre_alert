@@ -17,7 +17,11 @@ use rts_sim::abi::{
     DEFAULT_COMMAND_RING_CAPACITY,
 };
 use rts_sim::map_layout::{self, MapLayout};
-use rts_sim::types::{FowState, ARTILLERY_FLIGHT_SEC, BLDG_FLAG_ALIVE, SIM_TICK_HZ};
+use rts_sim::types::{
+    FowState, ARTILLERY_FLIGHT_SEC, BLDG_FLAG_ALIVE, REWIND_TIER1_STEP, REWIND_TIER1_WINDOW,
+    REWIND_TIER2A_STEP, REWIND_TIER2A_WINDOW, REWIND_TIER2B_STEP, REWIND_TIER2B_WINDOW,
+    REWIND_TIER2C_STEP, SIM_TICK_HZ,
+};
 use rts_sim::vars::defaults;
 use rts_sim::{
     BuildingKind, MapId, MatchConfig, World, DEFAULT_BATTLE_UNITS, NEUTRAL_ID, PARALLEL_ENABLED,
@@ -42,14 +46,6 @@ struct RecordingState {
     was_rewound: bool,
     was_restored: bool,
 }
-
-const REWIND_TIER1_WINDOW: u32 = 1200; // 60s at 20 Hz
-const REWIND_TIER1_STEP: u32 = 100; // 5s
-const REWIND_TIER2A_WINDOW: u32 = 6000; // 5 min
-const REWIND_TIER2A_STEP: u32 = 600; // 30s
-const REWIND_TIER2B_WINDOW: u32 = 24_000; // 20 min
-const REWIND_TIER2B_STEP: u32 = 2400; // 2 min
-const REWIND_TIER2C_STEP: u32 = 6000; // 5 min
 
 #[derive(Clone)]
 struct RewindSnapshot {

@@ -70,7 +70,7 @@ export class GroundDecor {
   public items: readonly DecorItem[] = [];
   public currentSimTick = 0;
   private readonly wear: WearMap;
-  private readonly wearPressLog: Array<{ x: number; z: number; tick: number }> = [];
+  private readonly wearCells = new Map<number, number>();
   private readonly heights: THREE.DataTexture;
   private readonly layers: Layer[] = [];
   private readonly geometries: THREE.BufferGeometry[] = [];
@@ -147,7 +147,8 @@ export class GroundDecor {
   public crushUnder(x: number, z: number, heading: number, simTick = this.currentSimTick): void {
     if (!this.wear.isWorthAt(x, z)) return;
     if (this.wear.press(x, z)) {
-      this.wearPressLog.push({ x, z, tick: simTick });
+      const key = this.wear.cellKeyAt(x, z);
+      if (!this.wearCells.has(key)) this.wearCells.set(key, simTick);
     }
     for (const layer of this.layers) {
       if (!layer.isTree) continue;
@@ -161,16 +162,19 @@ export class GroundDecor {
   }
 
   public rewindToTick(maxTick: number): void {
-    let keep = 0;
-    for (let i = 0; i < this.wearPressLog.length; i++) {
-      const entry = this.wearPressLog[i];
-      if (entry.tick <= maxTick) this.wearPressLog[keep++] = entry;
+    let wearChanged = false;
+    for (const [key, tick] of this.wearCells) {
+      if (tick > maxTick) {
+        this.wearCells.delete(key);
+        wearChanged = true;
+      }
     }
-    const wearChanged = keep !== this.wearPressLog.length;
-    this.wearPressLog.length = keep;
     if (wearChanged) {
       this.wear.clearPressed();
-      for (const p of this.wearPressLog) this.wear.press(p.x, p.z);
+      for (const key of this.wearCells.keys()) {
+        const [x, z] = this.wear.cellCenter(key);
+        this.wear.press(x, z);
+      }
     }
     for (const layer of this.layers) {
       if (!layer.isTree) continue;
@@ -200,15 +204,19 @@ export class GroundDecor {
         }
       });
     });
+    const wearPresses = Array.from(this.wearCells, ([key, tick]) => {
+      const [x, z] = this.wear.cellCenter(key);
+      return { x, z, tick };
+    });
     return {
-      wearPresses: this.wearPressLog.map((p) => ({ ...p })),
+      wearPresses,
       fallenTrees,
     };
   }
 
   public restoreState(snap: GroundDecorSnapshot | undefined): void {
     this.wear.clearPressed();
-    this.wearPressLog.length = 0;
+    this.wearCells.clear();
     for (const layer of this.layers) {
       if (!layer.isTree) continue;
       for (const item of layer.items) {
@@ -221,7 +229,11 @@ export class GroundDecor {
     }
     if (!snap) return;
     for (const p of snap.wearPresses) {
-      if (this.wear.press(p.x, p.z)) this.wearPressLog.push({ ...p });
+      if (this.wear.press(p.x, p.z)) {
+        const key = this.wear.cellKeyAt(p.x, p.z);
+        const prev = this.wearCells.get(key);
+        if (prev === undefined || p.tick < prev) this.wearCells.set(key, p.tick);
+      }
     }
     for (const f of snap.fallenTrees) {
       const layer = this.layers[f.layerIdx];
@@ -365,6 +377,18 @@ export class WearMap {
         this.isWorth[iz * this.width + ix] = 1;
       }
     }
+  }
+
+  public cellKeyAt(x: number, z: number): number {
+    const ix = Math.max(0, Math.min(this.columns - 1, Math.floor(x * DETAIL)));
+    const iz = Math.max(0, Math.min(this.rows - 1, Math.floor(z * DETAIL)));
+    return iz * this.columns + ix;
+  }
+
+  public cellCenter(key: number): [number, number] {
+    const ix = key % this.columns;
+    const iz = Math.floor(key / this.columns);
+    return [(ix + 0.5) / DETAIL, (iz + 0.5) / DETAIL];
   }
 
   public isWorthAt(x: number, z: number): boolean {

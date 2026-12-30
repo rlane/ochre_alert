@@ -11,6 +11,13 @@ export const STARTING_CREDITS = 1500;
 export const TANK_SHELL_GRAVITY = 18;
 export const SAME_TEAM_BUILDING_KEEPOUT_TILES = 6;
 export const UNIT_SIZE_SCALE = 0.67;
+export const REWIND_TIER1_WINDOW = 1200;
+export const REWIND_TIER1_STEP = 100;
+export const REWIND_TIER2A_WINDOW = 6000;
+export const REWIND_TIER2A_STEP = 600;
+export const REWIND_TIER2B_WINDOW = 24000;
+export const REWIND_TIER2B_STEP = 2400;
+export const REWIND_TIER2C_STEP = 6000;
 
 /** Indexed by AI difficulty. */
 export const AI_INCOME_MULTIPLIERS = [0.7, 1.0, 1.3, 1.6];

@@ -58,6 +58,15 @@ pub const MAP_PING_MAX_PER_TEAM: usize = 32;
 /// Minimum per-player cooldown between map pings (`40` ticks = `2.0 s` at 20 Hz).
 pub const MAP_PING_RATE_LIMIT_TICKS: u32 = 40;
 
+/// Offline skirmish rewind snapshot thinning cadence (shared between `rts-wasm` and web client).
+pub const REWIND_TIER1_WINDOW: u32 = 1200; // 60s at 20 Hz
+pub const REWIND_TIER1_STEP: u32 = 100; // 5s
+pub const REWIND_TIER2A_WINDOW: u32 = 6000; // 5 min
+pub const REWIND_TIER2A_STEP: u32 = 600; // 30s
+pub const REWIND_TIER2B_WINDOW: u32 = 24_000; // 20 min
+pub const REWIND_TIER2B_STEP: u32 = 2400; // 2 min
+pub const REWIND_TIER2C_STEP: u32 = 6000; // 5 min
+
 /// Starting credits per player (enough to immediately order a Barracks).
 pub const STARTING_CREDITS: f32 = 1500.0;
 

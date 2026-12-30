@@ -1,4 +1,13 @@
 import type { FormationMemorySnapshot } from '../bridge/formationMemory';
+import {
+  REWIND_TIER1_STEP,
+  REWIND_TIER1_WINDOW,
+  REWIND_TIER2A_STEP,
+  REWIND_TIER2A_WINDOW,
+  REWIND_TIER2B_STEP,
+  REWIND_TIER2B_WINDOW,
+  REWIND_TIER2C_STEP,
+} from '../bridge/generated/balance';
 import type { ControlGroupSnapshot } from '../input/inputController';
 import type { SavedVisualState } from '../renderer/sceneRenderer';
 import type { SavedBotThoughtsState } from '../ui/botThoughts';
@@ -30,14 +39,6 @@ export interface ClientRewindEntry {
   botThoughts: SavedBotThoughtsState;
 }
 
-const TIER1_WINDOW = 1200;
-const TIER1_STEP = 100;
-const TIER2A_WINDOW = 6000;
-const TIER2A_STEP = 600;
-const TIER2B_WINDOW = 24000;
-const TIER2B_STEP = 2400;
-const TIER2C_STEP = 6000;
-
 /**
  * Mirrors the WASM `RewindHistory` thinning cadence for client-only state
  * (control groups, last alert pos, formation memory, bot thoughts) so rewinding
@@ -63,7 +64,7 @@ export class ClientRewindHistory {
   }
 
   public nextCaptureTick(simTick: number): number | null {
-    const bucket = Math.floor(simTick / TIER1_STEP) * TIER1_STEP;
+    const bucket = Math.floor(simTick / REWIND_TIER1_STEP) * REWIND_TIER1_STEP;
     if (bucket <= this.anchorTick) return null;
     const last = this.entries[this.entries.length - 1];
     return !last || bucket > last.tick ? bucket : null;
@@ -106,13 +107,13 @@ export class ClientRewindHistory {
       if (t === this.anchorTick) continue;
       const age = Math.max(0, latestTick - t);
       const keep =
-        age <= TIER1_WINDOW
-          ? t % TIER1_STEP === 0
-          : age <= TIER2A_WINDOW
-            ? t % TIER2A_STEP === 0
-            : age <= TIER2B_WINDOW
-              ? t % TIER2B_STEP === 0 || t % TIER2C_STEP === 0
-              : t % TIER2C_STEP === 0;
+        age <= REWIND_TIER1_WINDOW
+          ? t % REWIND_TIER1_STEP === 0
+          : age <= REWIND_TIER2A_WINDOW
+            ? t % REWIND_TIER2A_STEP === 0
+            : age <= REWIND_TIER2B_WINDOW
+              ? t % REWIND_TIER2B_STEP === 0 || t % REWIND_TIER2C_STEP === 0
+              : t % REWIND_TIER2C_STEP === 0;
       if (!keep) this.entries.splice(i, 1);
     }
   }

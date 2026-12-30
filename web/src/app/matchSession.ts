@@ -89,8 +89,7 @@ export class MatchSession {
     const { sim, lobby, sceneRenderer, skirmishReplays } = this.game;
     const { seed, layout, ...rest } = setup;
     this.lastSkirmish = rest;
-    await skirmishReplays.share();
-    this.leaveMatch();
+    await this.teardownActiveMatch({ shareReplay: true, closeLobby: true });
     sim.localPlayerId = 0;
     sim.localTeamId = 0;
     this.setOmniscient(false);
@@ -143,8 +142,7 @@ export class MatchSession {
 
   private async loadBenchmark(seed: number, unitCount: number): Promise<void> {
     const { sim, sceneRenderer } = this.game;
-    await this.game.skirmishReplays.share();
-    this.leaveMatch();
+    await this.teardownActiveMatch({ shareReplay: true, closeLobby: true });
     sim.localPlayerId = 0;
     sim.localTeamId = 0;
     this.isBenchmark = true;
@@ -165,8 +163,7 @@ export class MatchSession {
 
   private async showScenario(name: string): Promise<boolean> {
     const { sim, input, sceneRenderer, hud } = this.game;
-    await this.game.skirmishReplays.share();
-    this.leaveMatch();
+    await this.teardownActiveMatch({ shareReplay: true, closeLobby: true });
     if (!(await this.tryLoad(() => sim.loadScenario(name)))) return false;
     await this.game.pause.set(true);
     this.setOmniscient(name === 'strategic_zoom_32p');
@@ -188,8 +185,7 @@ export class MatchSession {
 
   private async showCheckpoint(bytes: Uint8Array): Promise<boolean> {
     const { sim, input, sceneRenderer, hud } = this.game;
-    await this.game.skirmishReplays.share();
-    this.leaveMatch();
+    await this.teardownActiveMatch({ shareReplay: true, closeLobby: true });
     if (!(await this.tryLoad(() => sim.loadCheckpoint(bytes)))) return false;
     await this.game.pause.set(true);
     this.setOmniscient(false);
@@ -236,7 +232,7 @@ export class MatchSession {
     if (this.restoring) return false;
     this.restoring = true;
     try {
-      const { sim, input, sceneRenderer, hud, sfx, frames, replay, lobby } = this.game;
+      const { sim, input, sceneRenderer, hud, sfx, frames } = this.game;
       const hadLocalSim = sim.hasLocalSim;
       if (!hadLocalSim) {
         await sim.init(1337, 0, 2, 2);
@@ -254,10 +250,7 @@ export class MatchSession {
         return false;
       }
 
-      await this.game.skirmishReplays.share();
-      lobby.close();
-      this.leaveServerMatch();
-      replay.playing = false;
+      await this.teardownActiveMatch({ shareReplay: true, closeLobby: true });
       sfx.stopWorldVoices();
       input.resetTransientState();
 
@@ -297,7 +290,7 @@ export class MatchSession {
       input.setLastAlertPos(ui?.lastAlertPos);
       sim.commands.formationMemory.restoreState(ui?.formationMemory);
       hud.botThoughts.restoreState(ui?.botThoughts);
-      replay.truncateAfterTick(loaded.simUiSync.tick);
+      this.game.replay.truncateAfterTick(loaded.simUiSync.tick);
       sceneRenderer.syncAfterRestore(loaded.simUiSync, ui?.visuals, {
         isRewind: false,
         targetTick: loaded.simUiSync.tick,
@@ -396,8 +389,7 @@ export class MatchSession {
 
   private async showBugReport(json: string): Promise<boolean> {
     const { sim, input, sceneRenderer } = this.game;
-    await this.game.skirmishReplays.share();
-    this.leaveMatch();
+    await this.teardownActiveMatch({ shareReplay: true, closeLobby: true });
     if (!(await sim.loadBugReportState(json))) return false;
 
     let view: BugReportView | null;
@@ -421,14 +413,14 @@ export class MatchSession {
     } else {
       input.jumpToHomeBase(true);
     }
+    this.seedClientRewindAnchor();
     this.game.frames.drawSoon();
     return true;
   }
 
   public async playReplay(): Promise<void> {
     const { sim, replay, sceneRenderer } = this.game;
-    await this.game.skirmishReplays.share();
-    this.leaveMatch();
+    await this.teardownActiveMatch({ shareReplay: true, closeLobby: true });
     replay.playing = true;
     sceneRenderer.omniscientView = true;
     sim.attachExternalMode('REPLAY', replay.views, null, (dt) => replay.step(dt));
@@ -566,7 +558,7 @@ export class MatchSession {
    * user, who can rejoin it from there.
    */
   public async leaveToLobby(): Promise<void> {
-    const { sim, netClient, sceneRenderer, lobby, input, replay } = this.game;
+    const { sim, netClient, sceneRenderer, lobby, input } = this.game;
     const isOnServer =
       sim.dataSource === 'MULTIPLAYER' ||
       sim.dataSource === 'SPECTATOR' ||
@@ -577,9 +569,7 @@ export class MatchSession {
       this.serverMapSeed = -1;
       this.serverMapId = '';
     }
-    replay.playing = false;
-    await this.game.skirmishReplays.share();
-    this.resetMatchState();
+    await this.teardownActiveMatch({ shareReplay: true, closeLobby: false });
     sim.localPlayerId = 0;
     sim.localTeamId = 0;
     this.setOmniscient(false);
@@ -604,8 +594,17 @@ export class MatchSession {
     }
   }
 
-  private leaveMatch(): void {
-    this.game.lobby.close();
+  /** Single owner of match teardown so every transition clears lobby, server, replay, and UI state. */
+  private async teardownActiveMatch(opts: {
+    shareReplay?: boolean;
+    closeLobby?: boolean;
+  } = {}): Promise<void> {
+    if (opts.shareReplay) {
+      await this.game.skirmishReplays.share();
+    }
+    if (opts.closeLobby) {
+      this.game.lobby.close();
+    }
     this.leaveServerMatch();
     this.resetMatchState();
   }
