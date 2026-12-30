@@ -627,6 +627,9 @@ pub enum MapBiome {
     TemperateTown,
     DesertIndustrial,
     SnowyAlpine,
+    IndustrialQuays,
+    Badlands,
+    TropicalAtoll,
 }
 
 /// Which map a match is played on. Each comes in many layouts, see

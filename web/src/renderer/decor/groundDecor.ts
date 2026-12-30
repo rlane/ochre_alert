@@ -17,6 +17,9 @@ const BIOMES: Record<DecorMap['features']['biome'], DecorBiome> = {
   Snow: 'alpine',
   Temperate: 'farmland',
   Desert: 'desert',
+  IndustrialQuays: 'farmland',
+  Badlands: 'desert',
+  TropicalAtoll: 'farmland',
 };
 /** Tiles along a side of the squares whose patches are drawn together. */
 const CHUNK = 64;

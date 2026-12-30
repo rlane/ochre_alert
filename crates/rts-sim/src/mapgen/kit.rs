@@ -178,6 +178,49 @@ pub(super) struct Ford {
     pub width: f64,
 }
 
+/// Deterministic signed distance to a closed 2D polygon (`< 0` inside, `> 0` outside).
+pub(super) fn polygon_signed_distance(poly: &[Point], p: Point) -> f64 {
+    let mut min_dist_sq = f64::MAX;
+    let mut inside = false;
+    let n = poly.len();
+    if n < 3 {
+        return FAR;
+    }
+    let mut j = n - 1;
+    for i in 0..n {
+        let [ax, ay] = poly[j];
+        let [bx, by] = poly[i];
+        let vx = bx - ax;
+        let vy = by - ay;
+        let len_sq = vx * vx + vy * vy;
+        let t = if len_sq > 1e-9 {
+            (((p[0] - ax) * vx + (p[1] - ay) * vy) / len_sq).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let dx = p[0] - (ax + vx * t);
+        let dy = p[1] - (ay + vy * t);
+        let d_sq = dx * dx + dy * dy;
+        if d_sq < min_dist_sq {
+            min_dist_sq = d_sq;
+        }
+        let crosses = (ay > p[1]) != (by > p[1]);
+        if crosses {
+            let hit_x = ax + (p[1] - ay) * vx / (by - ay);
+            if p[0] < hit_x {
+                inside = !inside;
+            }
+        }
+        j = i;
+    }
+    let dist = min_dist_sq.sqrt();
+    if inside {
+        -dist
+    } else {
+        dist
+    }
+}
+
 /// Optional multi-ramp, 0-ramp crag, or polygonal cliff plateau in `(u, v)` coordinates.
 pub(super) struct CliffSpec {
     pub p: Point,
@@ -189,6 +232,89 @@ pub(super) struct CliffSpec {
     pub polygon: Vec<Point>,
     pub ramp_portals: Vec<[f64; 3]>,
     pub allow_spawn: bool,
+    pub flat_top: bool,
+}
+
+/// Closed water basin (lake/pond/harbor) or dry island punched out of water, in `(u, v)` coordinates.
+pub(super) struct WaterBodySpec {
+    pub p: Point,
+    pub rx: f64,
+    pub rz: f64,
+    pub angle: f64,
+    pub polygon: Vec<Point>,
+    pub is_island: bool,
+    bounds: [f64; 4],
+}
+
+impl WaterBodySpec {
+    #[allow(dead_code)]
+    pub fn ellipse(p: Point, rx: f64, rz: f64, angle: f64, is_island: bool) -> Self {
+        let (c, s) = (cos(angle), sin(angle));
+        let ex = len(rx * c, rz * s);
+        let ez = len(rx * s, rz * c);
+        Self {
+            p,
+            rx,
+            rz,
+            angle,
+            polygon: Vec::new(),
+            is_island,
+            bounds: [p[0] - ex, p[0] + ex, p[1] - ez, p[1] + ez],
+        }
+    }
+
+    #[allow(dead_code)]
+    pub fn circle(p: Point, radius: f64, is_island: bool) -> Self {
+        Self::ellipse(p, radius, radius, 0.0, is_island)
+    }
+
+    #[allow(dead_code)]
+    pub fn polygon(polygon: Vec<Point>, is_island: bool) -> Self {
+        let b = if polygon.is_empty() {
+            [0.0, 0.0, 0.0, 0.0]
+        } else {
+            bounds(&polygon)
+        };
+        let p = [(b[0] + b[1]) * 0.5, (b[2] + b[3]) * 0.5];
+        let rx = ((b[1] - b[0]) * 0.5).max(0.5);
+        let rz = ((b[3] - b[2]) * 0.5).max(0.5);
+        Self {
+            p,
+            rx,
+            rz,
+            angle: 0.0,
+            polygon,
+            is_island,
+            bounds: b,
+        }
+    }
+
+    pub fn signed_distance(&self, q: Point) -> f64 {
+        if self.polygon.len() >= 3 {
+            return polygon_signed_distance(&self.polygon, q);
+        }
+        let dx = q[0] - self.p[0];
+        let dy = q[1] - self.p[1];
+        let a = self.rx.max(0.5);
+        let b = self.rz.max(0.5);
+        if (a - b).abs() < 1e-4 {
+            return len(dx, dy) - a;
+        }
+        let (c, s) = (cos(self.angle), sin(self.angle));
+        let lx = (dx * c + dy * s).abs();
+        let ly = (-dx * s + dy * c).abs();
+        let k0 = len(lx / a, ly / b);
+        if k0 < 1e-6 {
+            return -a.min(b);
+        }
+        let k1 = len(lx / (a * a), ly / (b * b));
+        let sd = k0 * (k0 - 1.0) / k1;
+        if k0 < 1.0 {
+            sd.max(-a.min(b))
+        } else {
+            sd
+        }
+    }
 }
 
 /// A round hill with one ramp.
@@ -252,7 +378,9 @@ pub(super) struct Draft {
     /// Distance from the centre to a corner of the map.
     pub corner: f64,
     pub bases: Vec<Point>,
+    pub ocean_base: bool,
     pub rivers: Vec<River>,
+    pub water_bodies: Vec<WaterBodySpec>,
     pub bridges: Vec<Bridge>,
     pub fords: Vec<Ford>,
     pub roads: Vec<Road>,
@@ -285,7 +413,9 @@ impl Draft {
             scale,
             corner: 181.0 * scale,
             bases: Vec::new(),
+            ocean_base: false,
             rivers: Vec::new(),
+            water_bodies: Vec::new(),
             bridges: Vec::new(),
             fords: Vec::new(),
             roads: Vec::new(),
@@ -420,6 +550,37 @@ impl Draft {
         }
     }
 
+    #[allow(dead_code)]
+    pub fn push_water_body(&mut self, spec: WaterBodySpec) {
+        self.water_bodies.push(spec);
+    }
+
+    #[allow(dead_code)]
+    pub fn add_water_body(&mut self, spec: WaterBodySpec) {
+        for i in 0..self.teams {
+            let turn = self.rotate(i, [1.0, 0.0]);
+            let rot_ang = atan2(turn[1], turn[0]);
+            if spec.polygon.len() >= 3 {
+                let poly: Vec<Point> = spec.polygon.iter().map(|&pt| self.rotate(i, pt)).collect();
+                self.water_bodies
+                    .push(WaterBodySpec::polygon(poly, spec.is_island));
+            } else {
+                self.water_bodies.push(WaterBodySpec::ellipse(
+                    self.rotate(i, spec.p),
+                    spec.rx,
+                    spec.rz,
+                    spec.angle + rot_ang,
+                    spec.is_island,
+                ));
+            }
+        }
+    }
+
+    #[allow(dead_code)]
+    pub fn push_cliff_spec(&mut self, spec: CliffSpec) {
+        self.cliffs.push(spec);
+    }
+
     pub fn add_cliff_spec(&mut self, spec: CliffSpec) {
         for i in 0..self.teams {
             let turn = self.rotate(i, [1.0, 0.0]);
@@ -445,6 +606,7 @@ impl Draft {
                     })
                     .collect(),
                 allow_spawn: spec.allow_spawn,
+                flat_top: spec.flat_top,
             });
         }
     }
@@ -487,14 +649,29 @@ impl Draft {
 
     /// Distance to the nearest shore, negative in the water.
     pub fn shore_distance(&self, p: Point) -> f64 {
-        let mut best = FAR;
-        for r in &self.rivers {
-            if outside(p, &r.bounds, best + 14.0) {
-                continue;
+        let mut best = if self.ocean_base { -FAR } else { FAR };
+        if !self.ocean_base {
+            for r in &self.rivers {
+                if outside(p, &r.bounds, best + 14.0) {
+                    continue;
+                }
+                for w in r.points.windows(2) {
+                    let (d, t) = segment(p, [w[0][0], w[0][1]], [w[1][0], w[1][1]]);
+                    best = best.min(d - (w[0][2] + (w[1][2] - w[0][2]) * t));
+                }
             }
-            for w in r.points.windows(2) {
-                let (d, t) = segment(p, [w[0][0], w[0][1]], [w[1][0], w[1][1]]);
-                best = best.min(d - (w[0][2] + (w[1][2] - w[0][2]) * t));
+        }
+        for wb in &self.water_bodies {
+            if wb.is_island {
+                if outside(p, &wb.bounds, (-best).max(0.0) + 1.0) {
+                    continue;
+                }
+                best = best.max(-wb.signed_distance(p));
+            } else {
+                if outside(p, &wb.bounds, best.max(0.0) + 1.0) {
+                    continue;
+                }
+                best = best.min(wb.signed_distance(p));
             }
         }
         best
@@ -545,12 +722,30 @@ impl Draft {
             let d = dist(p, h.p);
             d > HILL_RADIUS * 0.68 - margin && d < HILL_RADIUS * 1.05 + margin
         }) || self.cliffs.iter().any(|c| {
-            let d = dist(p, c.p);
-            let r = c.rx.max(c.rz);
-            if c.allow_spawn {
-                d > r * 0.72 - margin && d < r * 1.15 + margin
+            if c.flat_top {
+                if c.polygon.len() >= 3 {
+                    let sd = polygon_signed_distance(&c.polygon, p);
+                    sd > -(4.5 * 0.4 + margin) && sd < 4.5 * 0.92 + margin
+                } else {
+                    let dx = p[0] - c.p[0];
+                    let dy = p[1] - c.p[1];
+                    let (co, si) = (cos(c.angle), sin(c.angle));
+                    let lx = dx * co + dy * si;
+                    let ly = -dx * si + dy * co;
+                    let rx = c.rx.max(1.0);
+                    let rz = c.rz.max(1.0);
+                    let r_norm = len(lx / rx, ly / rz);
+                    let r_min = rx.min(rz);
+                    r_norm > 0.68 - margin / r_min && r_norm < 1.05 + margin / r_min
+                }
             } else {
-                d < r * 1.12 + margin
+                let d = dist(p, c.p);
+                let r = c.rx.max(c.rz);
+                if c.allow_spawn {
+                    d > r * 0.72 - margin && d < r * 1.15 + margin
+                } else {
+                    d < r * 1.12 + margin
+                }
             }
         })
     }

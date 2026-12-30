@@ -57,6 +57,9 @@ pub enum BiomeKind {
     Temperate,
     Desert,
     Snow,
+    IndustrialQuays,
+    Badlands,
+    TropicalAtoll,
 }
 
 impl From<MapBiome> for BiomeKind {
@@ -65,7 +68,130 @@ impl From<MapBiome> for BiomeKind {
             MapBiome::TemperateTown => Self::Temperate,
             MapBiome::DesertIndustrial => Self::Desert,
             MapBiome::SnowyAlpine => Self::Snow,
+            MapBiome::IndustrialQuays => Self::IndustrialQuays,
+            MapBiome::Badlands => Self::Badlands,
+            MapBiome::TropicalAtoll => Self::TropicalAtoll,
         }
+    }
+}
+
+/// Closed 2D water basin (lake/pond/harbor) or dry island punched out of surrounding water.
+///
+/// Mirrors [`CliffRidge`]: when `polygon` has `>= 3` vertices, its exact signed distance is used;
+/// otherwise an oriented ellipse centered at `(x, z)` with semi-axes `(rx, rz)` rotated by
+/// `angle_rad` is used. Uses `libm` exclusively so native and WASM builds match bit-for-bit.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WaterBody {
+    pub x: f32,
+    pub z: f32,
+    pub rx: f32,
+    pub rz: f32,
+    pub angle_rad: f32,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub polygon: Vec<[f32; 2]>,
+    /// When `true`, carves dry land (an island) out of surrounding water (`sdf = max(sdf, -d)`).
+    /// When `false`, adds open water (`sdf = min(sdf, d)`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_island: bool,
+}
+
+impl WaterBody {
+    /// Oriented elliptical lake (`is_island = false`) or island (`is_island = true`).
+    pub fn ellipse(x: f32, z: f32, rx: f32, rz: f32, angle_rad: f32, is_island: bool) -> Self {
+        Self {
+            x,
+            z,
+            rx,
+            rz,
+            angle_rad,
+            polygon: Vec::new(),
+            is_island,
+        }
+    }
+
+    /// Circular lake (`is_island = false`) or island (`is_island = true`).
+    pub fn circle(x: f32, z: f32, radius: f32, is_island: bool) -> Self {
+        Self::ellipse(x, z, radius, radius, 0.0, is_island)
+    }
+
+    /// Polygonal lake (`is_island = false`) or island (`is_island = true`).
+    pub fn polygon(polygon: Vec<[f32; 2]>, is_island: bool) -> Self {
+        let mut min_x = f32::MAX;
+        let mut max_x = f32::MIN;
+        let mut min_z = f32::MAX;
+        let mut max_z = f32::MIN;
+        for &[px, pz] in &polygon {
+            min_x = min_x.min(px);
+            max_x = max_x.max(px);
+            min_z = min_z.min(pz);
+            max_z = max_z.max(pz);
+        }
+        let (x, z, rx, rz) = if polygon.is_empty() {
+            (0.0, 0.0, 0.0, 0.0)
+        } else {
+            (
+                (min_x + max_x) * 0.5,
+                (min_z + max_z) * 0.5,
+                ((max_x - min_x) * 0.5).max(0.5),
+                ((max_z - min_z) * 0.5).max(0.5),
+            )
+        };
+        Self {
+            x,
+            z,
+            rx,
+            rz,
+            angle_rad: 0.0,
+            polygon,
+            is_island,
+        }
+    }
+
+    /// Signed distance to this shape's boundary (`< 0.0` inside, `0.0` on boundary, `> 0.0` outside).
+    #[inline]
+    pub fn signed_distance(&self, x: f32, z: f32) -> f32 {
+        if self.polygon.len() >= 3 {
+            return polygon_signed_distance(&self.polygon, x, z);
+        }
+        let dx = x - self.x;
+        let dz = z - self.z;
+        let a = self.rx.max(0.5);
+        let b = self.rz.max(0.5);
+        if (a - b).abs() < 1e-4 {
+            return libm::hypotf(dx, dz) - a;
+        }
+        let c = libm::cosf(self.angle_rad);
+        let s = libm::sinf(self.angle_rad);
+        let lx = (dx * c + dz * s).abs();
+        let lz = (-dx * s + dz * c).abs();
+        let k0 = libm::hypotf(lx / a, lz / b);
+        if k0 < 1e-6 {
+            return -a.min(b);
+        }
+        let k1 = libm::hypotf(lx / (a * a), lz / (b * b));
+        let sd = k0 * (k0 - 1.0) / k1;
+        if k0 < 1.0 {
+            sd.max(-a.min(b))
+        } else {
+            sd
+        }
+    }
+
+    /// Axis-aligned bounding box `[min_x, max_x, min_z, max_z]` enclosing this shape.
+    pub fn bounds(&self) -> [f32; 4] {
+        if self.polygon.len() >= 3 {
+            return self
+                .polygon
+                .iter()
+                .fold([f32::MAX, f32::MIN, f32::MAX, f32::MIN], |b, &[px, pz]| {
+                    [b[0].min(px), b[1].max(px), b[2].min(pz), b[3].max(pz)]
+                });
+        }
+        let c = libm::cosf(self.angle_rad);
+        let s = libm::sinf(self.angle_rad);
+        let ex = libm::hypotf(self.rx * c, self.rz * s);
+        let ez = libm::hypotf(self.rx * s, self.rz * c);
+        [self.x - ex, self.x + ex, self.z - ez, self.z + ez]
     }
 }
 
@@ -350,6 +476,10 @@ pub struct CliffRidge {
     pub ramp_portals: Vec<[f32; 3]>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub allow_spawn: bool,
+    /// When `true`, leaves the flat plateau top walkable (`Open`) with an impassable rim even if
+    /// there are zero ramps (used for Air-only flat-top spires and mesa derrick tops).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub flat_top: bool,
 }
 
 impl CliffRidge {
@@ -426,7 +556,7 @@ impl CliffRidge {
             // Steep striated cliff rim between r_norm ∈ [0.68, 1.08], flat plateau top inside 0.68
             let t = (1.0 - ((r_norm - 0.68) / 0.40).clamp(0.0, 1.0)).clamp(0.0, 1.0);
             let smooth = t * t * (3.0 - 2.0 * t);
-            let is_cliff = if self.has_ramps() {
+            let is_cliff = if self.has_ramps() || self.flat_top {
                 // Walkable plateau top with impassable cliff rim!
                 (0.68..1.05).contains(&r_norm)
             } else {
@@ -454,7 +584,7 @@ impl CliffRidge {
         } else {
             let t = (1.0 - ((sd + RIM * 0.4) / (RIM * 1.4)).clamp(0.0, 1.0)).clamp(0.0, 1.0);
             let smooth = t * t * (3.0 - 2.0 * t);
-            let is_cliff = if self.has_ramps() {
+            let is_cliff = if self.has_ramps() || self.flat_top {
                 (-RIM * 0.4..RIM * 0.92).contains(&sd)
             } else {
                 sd < RIM * 0.85
@@ -589,7 +719,13 @@ impl FordSpan {
 pub struct MapFeatures {
     pub schema_version: u32,
     pub biome: BiomeKind,
+    /// When `true`, the map base outside all islands is open deep ocean (`sdf < 0`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ocean_base: bool,
     pub rivers: Vec<RiverSpline>,
+    /// Ordered open-water basins (`is_island: false`) and dry islands (`is_island: true`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub water_bodies: Vec<WaterBody>,
     pub roads: Vec<RoadPolyline>,
     #[serde(default)]
     pub junctions: Vec<RoadJunction>,
@@ -613,12 +749,30 @@ impl MapFeatures {
         serde_json::to_string(self)
     }
 
+    /// True when this map defines any water (ocean base, rivers, or open-water basins).
+    pub fn has_water(&self) -> bool {
+        self.ocean_base || !self.rivers.is_empty() || self.water_bodies.iter().any(|b| !b.is_island)
+    }
+
     /// Signed distance to the nearest shore at `(x, z)`, negative in the water.
     pub fn sample_river_sdf(&self, x: f32, z: f32) -> f32 {
-        self.rivers
-            .iter()
-            .map(|river| river.signed_distance(x, z))
-            .fold(1e4, f32::min)
+        let mut sdf = if self.ocean_base {
+            -1e4_f32
+        } else {
+            self.rivers
+                .iter()
+                .map(|river| river.signed_distance(x, z))
+                .fold(1e4_f32, f32::min)
+        };
+        for body in &self.water_bodies {
+            let d = body.signed_distance(x, z);
+            sdf = if body.is_island {
+                sdf.max(-d)
+            } else {
+                sdf.min(d)
+            };
+        }
+        sdf
     }
 
     /// `[min_x, max_x, min_z, max_z]` of each river's water, for [`Self::sample_river_sdf_near`].
@@ -640,6 +794,11 @@ impl MapFeatures {
         self.rivers.iter().map(bounds).collect()
     }
 
+    /// `[min_x, max_x, min_z, max_z]` of each entry in [`Self::water_bodies`].
+    pub fn water_body_bounds(&self) -> Vec<[f32; 4]> {
+        self.water_bodies.iter().map(WaterBody::bounds).collect()
+    }
+
     /// Same result as [`Self::sample_river_sdf`], but quick on maps with many rivers and ponds. `nearest`
     /// carries the nearest river from one point to the next.
     pub fn sample_river_sdf_near(
@@ -649,24 +808,94 @@ impl MapFeatures {
         x: f32,
         z: f32,
     ) -> f32 {
-        let mut best = 1e4_f32;
-        let first = *nearest;
-        for i in std::iter::once(first).chain((0..self.rivers.len()).filter(|&i| i != first)) {
-            let (Some(river), Some(b)) = (self.rivers.get(i), bounds.get(i)) else {
-                continue;
-            };
-            // No water of this river is closer than its bounds
-            let (dx, dz) = (
-                (b[0] - x).max(x - b[1]).max(0.0),
-                (b[2] - z).max(z - b[3]).max(0.0),
-            );
-            if dx * dx + dz * dz > (best.max(0.0) + 0.1).powi(2) {
-                continue;
+        let mut best = if self.ocean_base {
+            -1e4_f32
+        } else {
+            let mut b_sdf = 1e4_f32;
+            let first = *nearest;
+            for i in std::iter::once(first).chain((0..self.rivers.len()).filter(|&i| i != first)) {
+                let (Some(river), Some(b)) = (self.rivers.get(i), bounds.get(i)) else {
+                    continue;
+                };
+                // No water of this river is closer than its bounds
+                let (dx, dz) = (
+                    (b[0] - x).max(x - b[1]).max(0.0),
+                    (b[2] - z).max(z - b[3]).max(0.0),
+                );
+                if dx * dx + dz * dz > (b_sdf.max(0.0) + 0.1).powi(2) {
+                    continue;
+                }
+                let d = river.signed_distance(x, z);
+                if d < b_sdf || (d == b_sdf && i < *nearest) {
+                    b_sdf = d;
+                    *nearest = i;
+                }
             }
-            let d = river.signed_distance(x, z);
-            if d < best || (d == best && i < *nearest) {
-                best = d;
-                *nearest = i;
+            b_sdf
+        };
+        for body in &self.water_bodies {
+            let d = body.signed_distance(x, z);
+            best = if body.is_island {
+                best.max(-d)
+            } else {
+                best.min(d)
+            };
+        }
+        best
+    }
+
+    /// Same result as [`Self::sample_river_sdf`], using precomputed river and water-body AABBs.
+    pub fn sample_water_sdf_near(
+        &self,
+        river_bounds: &[[f32; 4]],
+        body_bounds: &[[f32; 4]],
+        nearest: &mut usize,
+        x: f32,
+        z: f32,
+    ) -> f32 {
+        if self.water_bodies.is_empty() {
+            return self.sample_river_sdf_near(river_bounds, nearest, x, z);
+        }
+        let mut best = if self.ocean_base {
+            -1e4_f32
+        } else {
+            let mut b_sdf = 1e4_f32;
+            let first = *nearest;
+            for i in std::iter::once(first).chain((0..self.rivers.len()).filter(|&i| i != first)) {
+                let (Some(river), Some(b)) = (self.rivers.get(i), river_bounds.get(i)) else {
+                    continue;
+                };
+                let (dx, dz) = (
+                    (b[0] - x).max(x - b[1]).max(0.0),
+                    (b[2] - z).max(z - b[3]).max(0.0),
+                );
+                if dx * dx + dz * dz > (b_sdf.max(0.0) + 0.1).powi(2) {
+                    continue;
+                }
+                let d = river.signed_distance(x, z);
+                if d < b_sdf || (d == b_sdf && i < *nearest) {
+                    b_sdf = d;
+                    *nearest = i;
+                }
+            }
+            b_sdf
+        };
+        for (body, b) in self.water_bodies.iter().zip(body_bounds) {
+            let dx = (b[0] - x).max(x - b[1]).max(0.0);
+            let dz = (b[2] - z).max(z - b[3]).max(0.0);
+            let dist_sq = dx * dx + dz * dz;
+            if body.is_island {
+                let thresh = (-best).max(0.0) + 0.1;
+                if dist_sq > thresh * thresh {
+                    continue;
+                }
+                best = best.max(-body.signed_distance(x, z));
+            } else {
+                let thresh = best.max(0.0) + 0.1;
+                if dist_sq > thresh * thresh {
+                    continue;
+                }
+                best = best.min(body.signed_distance(x, z));
             }
         }
         best

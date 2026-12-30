@@ -94,6 +94,7 @@ pub fn layout() -> MapLayout {
         polygon: Vec::new(),
         ramp_portals: Vec::new(),
         allow_spawn: false,
+        flat_top: false,
     };
     let (hill_x, hill_z) = HILLTOP;
     MapLayout {
@@ -110,6 +111,8 @@ pub fn layout() -> MapLayout {
             [SIDE * 0.5, SIDE * 0.5, RIVER_HALF_WIDTH],
             [SIDE + 10.0, SIDE + 10.0, RIVER_HALF_WIDTH],
         ]],
+        ocean_base: false,
+        water_bodies: Vec::new(),
         bridges: bridges.into(),
         roads,
         buildings: BUILDINGS
@@ -293,6 +296,8 @@ pub fn terrain_mechanics_layout() -> MapLayout {
             circular_moat(38.0, 120.0, 22.0, 5.5),
             circular_moat(218.0, 136.0, 22.0, 5.5),
         ],
+        ocean_base: false,
+        water_bodies: Vec::new(),
         bridges: vec![
             bridge(98.0, 12.0, false, true),
             bridge(128.0, 4.6, true, true),
@@ -328,6 +333,7 @@ pub fn terrain_mechanics_layout() -> MapLayout {
                 polygon: sw_poly,
                 ramp_portals: sw_portals,
                 allow_spawn: true,
+                flat_top: false,
             },
             CliffEntry {
                 c: turned(44.0, 212.0),
@@ -340,6 +346,7 @@ pub fn terrain_mechanics_layout() -> MapLayout {
                 polygon: ne_poly,
                 ramp_portals: ne_portals,
                 allow_spawn: true,
+                flat_top: false,
             },
             // 2-ramp oval overlook hills holding Tank-reachable Oil Derricks.
             CliffEntry {
@@ -353,6 +360,7 @@ pub fn terrain_mechanics_layout() -> MapLayout {
                 polygon: Vec::new(),
                 ramp_portals: Vec::new(),
                 allow_spawn: false,
+                flat_top: false,
             },
             CliffEntry {
                 c: turned(106.0, 174.0),
@@ -365,6 +373,7 @@ pub fn terrain_mechanics_layout() -> MapLayout {
                 polygon: Vec::new(),
                 ramp_portals: Vec::new(),
                 allow_spawn: false,
+                flat_top: false,
             },
             // 0-ramp impassable crag ridges.
             CliffEntry {
@@ -378,6 +387,7 @@ pub fn terrain_mechanics_layout() -> MapLayout {
                 polygon: Vec::new(),
                 ramp_portals: Vec::new(),
                 allow_spawn: false,
+                flat_top: false,
             },
             CliffEntry {
                 c: turned(94.0, 226.0),
@@ -390,6 +400,7 @@ pub fn terrain_mechanics_layout() -> MapLayout {
                 polygon: Vec::new(),
                 ramp_portals: Vec::new(),
                 allow_spawn: false,
+                flat_top: false,
             },
         ],
         squares: Vec::new(),

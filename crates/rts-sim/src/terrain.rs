@@ -320,32 +320,46 @@ impl TerrainGrid {
         true
     }
 
-    /// Rebuilds the continuous `river_sdf` grid deterministically from [`MapFeatures::rivers`].
+    /// Rebuilds the continuous `river_sdf` grid deterministically from [`MapFeatures`].
     pub fn rebuild_river_sdf(&mut self, features: &MapFeatures, spawn_regions: &[SpawnRegion]) {
         let len = (self.width as usize) * (self.height as usize);
         if self.river_sdf.len() != len {
             self.river_sdf.resize(len, 32.0);
         }
-        if features.rivers.is_empty() {
+        if !features.has_water() {
             self.river_sdf.fill(32.0);
             return;
         }
+        let clamp_spawns = !features.ocean_base && features.water_bodies.is_empty();
         let spawn_dry_r = if MapTier::from_dims(self.width, self.height) == MapTier::Small {
             21.0
         } else {
             28.0
         };
+        let river_bounds = features.river_bounds();
+        let body_bounds = features.water_body_bounds();
+        let mut nearest_river = 0;
         for iz in 0..self.height {
             let z = iz as f32 + 0.5;
             for ix in 0..self.width {
                 let x = ix as f32 + 0.5;
-                let raw_sdf = features.sample_river_sdf(x, z);
-                let min_spawn_dist = spawn_regions
-                    .iter()
-                    .map(|sr| ((x - sr.center_x).powi(2) + (z - sr.center_z).powi(2)).sqrt())
-                    .fold(f32::MAX, f32::min);
-                let sdf = if min_spawn_dist <= spawn_dry_r {
-                    raw_sdf.max(6.0)
+                let raw_sdf = features.sample_water_sdf_near(
+                    &river_bounds,
+                    &body_bounds,
+                    &mut nearest_river,
+                    x,
+                    z,
+                );
+                let sdf = if clamp_spawns {
+                    let min_spawn_dist = spawn_regions
+                        .iter()
+                        .map(|sr| ((x - sr.center_x).powi(2) + (z - sr.center_z).powi(2)).sqrt())
+                        .fold(f32::MAX, f32::min);
+                    if min_spawn_dist <= spawn_dry_r {
+                        raw_sdf.max(6.0)
+                    } else {
+                        raw_sdf
+                    }
                 } else {
                     raw_sdf
                 };
@@ -827,7 +841,9 @@ pub(crate) fn sculpt_ground(
     } else {
         28.0
     };
+    let clamp_spawns = !features.ocean_base && features.water_bodies.is_empty();
     let river_bounds = features.river_bounds();
+    let body_bounds = features.water_body_bounds();
     let mut nearest_river = 0;
 
     for iz in 0..height {
@@ -883,10 +899,17 @@ pub(crate) fn sculpt_ground(
                 }
             }
 
-            // Smooth continuous river Signed Distance Field (zero staircase edges!)
-            let raw_sdf = features.sample_river_sdf_near(&river_bounds, &mut nearest_river, x, z);
-            // Keep spawn regions guaranteed dry
-            let sdf = if min_spawn_dist <= spawn_dry_r {
+            // Smooth continuous water Signed Distance Field (rivers, lakes, ocean, islands)
+            let raw_sdf = features.sample_water_sdf_near(
+                &river_bounds,
+                &body_bounds,
+                &mut nearest_river,
+                x,
+                z,
+            );
+            // Keep legacy river-only maps guaranteed dry around spawns; water-body/island maps
+            // define explicit island coastlines directly without artificial circular clamping.
+            let sdf = if clamp_spawns && min_spawn_dist <= spawn_dry_r {
                 raw_sdf.max(6.0)
             } else {
                 raw_sdf

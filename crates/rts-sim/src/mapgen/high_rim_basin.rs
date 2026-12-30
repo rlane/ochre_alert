@@ -80,6 +80,7 @@ pub(super) fn recipe(dice: &Dice, teams: u8, size: u32) -> Result<Recipe, &'stat
             [portal_r_pt[0], portal_r_pt[1], portal_hw],
         ],
         allow_spawn: true,
+        flat_top: false,
     });
 
     // Roads: razor-straight exits across each ramp portal so smoothing never touches cliff rims.
@@ -157,6 +158,7 @@ pub(super) fn recipe(dice: &Dice, teams: u8, size: u32) -> Result<Recipe, &'stat
                     [ov_p[0] - portal_off[0], ov_p[1] - portal_off[1], 7.2],
                 ],
                 allow_spawn: false,
+                flat_top: false,
             });
             overlook_placed = true;
         }
@@ -195,6 +197,7 @@ pub(super) fn recipe(dice: &Dice, teams: u8, size: u32) -> Result<Recipe, &'stat
                         [hp[0] - portal_off[0], hp[1] - portal_off[1], 6.8],
                     ],
                     allow_spawn: false,
+                    flat_top: false,
                 });
             }
         }
@@ -239,6 +242,7 @@ pub(super) fn recipe(dice: &Dice, teams: u8, size: u32) -> Result<Recipe, &'stat
             polygon: Vec::new(),
             ramp_portals: Vec::new(),
             allow_spawn: false,
+            flat_top: false,
         });
     }
 

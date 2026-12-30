@@ -19,7 +19,7 @@ use crate::farm_roads;
 use crate::map_features::{
     BiomeKind, BridgeSpan, CliffRidge, CropField, CropKind, CrosswalkMarker, FordSpan,
     ForestSpecies, MapFeatures, RiverPoint, RiverSpline, RoadKind, RoadPolyline, RoundSquare,
-    UrbanPlaza, BRIDGE_DECK_HEIGHT, SCREEN_0_DEG, SCREEN_90_DEG,
+    UrbanPlaza, WaterBody, BRIDGE_DECK_HEIGHT, SCREEN_0_DEG, SCREEN_90_DEG,
 };
 use crate::mapgen;
 use crate::terrain::{
@@ -69,6 +69,12 @@ pub struct MapLayout {
     pub hill_phase: f32,
     /// Smoothed `[x, z, half_width]` centrelines.
     pub rivers: Vec<Vec<[f32; 3]>>,
+    /// When `true`, the map base outside all islands is open deep ocean (`sdf < 0`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ocean_base: bool,
+    /// Ordered open-water basins (`is_island: false`) and dry islands (`is_island: true`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub water_bodies: Vec<WaterBodyEntry>,
     pub bridges: Vec<BridgeEntry>,
     pub roads: Vec<RoadEntry>,
     pub buildings: Vec<BuildingEntry>,
@@ -213,6 +219,18 @@ pub struct VillageEntry {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WaterBodyEntry {
+    pub c: [f32; 2],
+    pub rx: f32,
+    pub rz: f32,
+    pub angle_rad: f32,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub polygon: Vec<[f32; 2]>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_island: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CliffEntry {
     pub c: [f32; 2],
     pub rx: f32,
@@ -229,6 +247,8 @@ pub struct CliffEntry {
     pub ramp_portals: Vec<[f32; 3]>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub allow_spawn: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub flat_top: bool,
 }
 
 /// What every layout of a map has in common.
@@ -400,6 +420,17 @@ impl MapLayout {
                 .all(|p| near(p[0]) && near(p[1]) && small(p[2]))
         {
             return bad("rivers");
+        }
+        let water_ok = |w: &WaterBodyEntry| {
+            w.c.iter().all(|&v| near(v))
+                && (0.0..=side * 2.0).contains(&w.rx)
+                && (0.0..=side * 2.0).contains(&w.rz)
+                && angle(w.angle_rad)
+                && (w.polygon.is_empty() || (3..=128).contains(&w.polygon.len()))
+                && w.polygon.iter().flatten().all(|&v| near(v))
+        };
+        if self.water_bodies.len() > 64 || !self.water_bodies.iter().all(water_ok) {
+            return bad("water_bodies");
         }
         let road_ok = |r: &RoadEntry| small(r.width) && r.points.iter().flatten().all(|&c| near(c));
         if road_points > 8000 || !self.roads.iter().all(road_ok) {
@@ -641,6 +672,19 @@ fn map_features(file: &MapLayout, spec: &MapStyle) -> MapFeatures {
                 .filter(|&[x, z]| !has_derrick(x, z)),
         )
         .collect();
+    let water_bodies = file
+        .water_bodies
+        .iter()
+        .map(|w| WaterBody {
+            x: w.c[0],
+            z: w.c[1],
+            rx: w.rx,
+            rz: w.rz,
+            angle_rad: w.angle_rad,
+            polygon: w.polygon.clone(),
+            is_island: w.is_island,
+        })
+        .collect();
     let cliffs = file
         .cliffs
         .iter()
@@ -656,6 +700,7 @@ fn map_features(file: &MapLayout, spec: &MapStyle) -> MapFeatures {
             polygon: c.polygon.clone(),
             ramp_portals: c.ramp_portals.clone(),
             allow_spawn: c.allow_spawn,
+            flat_top: c.flat_top,
         })
         .collect();
 
@@ -675,7 +720,9 @@ fn map_features(file: &MapLayout, spec: &MapStyle) -> MapFeatures {
     let mut features = MapFeatures {
         schema_version: 1,
         biome: BiomeKind::from(spec.biome),
+        ocean_base: file.ocean_base,
         rivers,
+        water_bodies,
         roads,
         bridges,
         fords,

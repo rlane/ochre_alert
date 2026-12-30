@@ -187,12 +187,22 @@ const MARGIN: i32 = 1;
 /// How many large buildings of each team may become blocks, on maps whose recipe has no blocks.
 const BLOCKS_PER_TEAM: usize = 2;
 
-fn designs_of(map: MapId) -> std::ops::Range<usize> {
+#[allow(clippy::single_range_in_vec_init)]
+fn designs_of(map: MapId) -> &'static [std::ops::Range<usize>] {
     match map {
-        MapId::AlpineVillage => 0..24,
-        MapId::Farmland | MapId::Timberline | MapId::HighRimBasin => 24..48,
-        MapId::UrbanDesert => 48..80,
+        MapId::AlpineVillage => &[0..24],
+        MapId::Farmland | MapId::Timberline | MapId::HighRimBasin => &[24..48],
+        MapId::UrbanDesert => &[48..80],
     }
+}
+
+fn design_indices(map: MapId) -> impl Iterator<Item = usize> + Clone {
+    designs_of(map).iter().cloned().flatten()
+}
+
+#[cfg(test)]
+fn has_design(map: MapId, idx: usize) -> bool {
+    designs_of(map).iter().any(|r| r.contains(&idx))
 }
 
 /// Gives every civilian building of `layout` a model, and turns a few large buildings of villages and
@@ -210,12 +220,10 @@ pub fn dress(layout: &mut MapLayout) {
         .filter(|&i| layout.buildings[i].kind.is_civilian())
         .collect();
     rng.shuffle(&mut order);
-    let designs = designs_of(layout.map);
     let mut uses = [0usize; DESIGNS.len()];
 
     // Landmarks first, while there is most room. Each stands on a map only once
-    let mut landmarks: Vec<usize> = designs
-        .clone()
+    let mut landmarks: Vec<usize> = design_indices(layout.map)
         .filter(|&d| DESIGNS[d].is_landmark)
         .collect();
     rng.shuffle(&mut landmarks);
@@ -307,7 +315,7 @@ fn choices(
 ) -> Vec<Choice> {
     let b = layout.buildings[i];
     let mut found = Vec::new();
-    for d in designs_of(layout.map) {
+    for d in design_indices(layout.map) {
         if DESIGNS[d].is_landmark || DESIGNS[d].kind != b.kind {
             continue;
         }
@@ -488,14 +496,15 @@ mod tests {
     #[test]
     fn every_kind_has_models_of_the_plain_size() {
         for map in MapId::ALL {
-            let designs = &DESIGNS[designs_of(map)];
+            let has_towers = design_indices(map).any(|d| DESIGNS[d].kind == Tower);
             for kind in [Small, Large, Block, Tower] {
-                let of_kind = || designs.iter().filter(|d| d.kind == kind);
+                let of_kind = || design_indices(map).filter(|&d| DESIGNS[d].kind == kind);
                 if of_kind().count() == 0 {
-                    assert_eq!((kind, map != MapId::UrbanDesert), (Tower, true));
+                    assert_eq!((kind, !has_towers), (Tower, true));
                     continue;
                 }
-                assert!(of_kind().any(|d| !d.is_landmark && d.footprint == kind.footprint()));
+                assert!(of_kind()
+                    .any(|d| !DESIGNS[d].is_landmark && DESIGNS[d].footprint == kind.footprint()));
             }
         }
         for d in &DESIGNS {
@@ -517,7 +526,7 @@ mod tests {
             for b in &civilians {
                 assert!(!b.look.is_plain() && b.look.suits(b.kind), "{name}: {b:?}");
                 let index = b.look.index().unwrap();
-                assert!(designs_of(layout.map).contains(&index), "{name}: {b:?}");
+                assert!(has_design(layout.map, index), "{name}: {b:?}");
                 uses[index] += 1;
             }
             let landmarks = || (0..DESIGNS.len()).filter(|&d| DESIGNS[d].is_landmark);
