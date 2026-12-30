@@ -14,6 +14,7 @@ mod farm;
 mod high_rim_basin;
 mod industrial_canals;
 mod kit;
+mod red_rock_mesa;
 mod timberline;
 
 use crate::civilian;
@@ -128,6 +129,7 @@ fn draft_attempt(
         MapId::Timberline => timberline::recipe(&dice, teams, size)?,
         MapId::HighRimBasin => high_rim_basin::recipe(&dice, teams, size)?,
         MapId::IndustrialCanals => industrial_canals::recipe(&dice, teams, size)?,
+        MapId::RedRockMesa => red_rock_mesa::recipe(&dice, teams, size)?,
     };
     let frame = Frame {
         centre: f64::from(size) * 0.5,
