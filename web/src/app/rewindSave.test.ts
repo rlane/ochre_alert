@@ -8,19 +8,28 @@ import {
   FowState,
   HeaderWord,
   ProjectileKind,
+  TerrainKind,
   UNIT_STRIDE_WORDS,
   UnitFlags,
   UnitWord,
   createLocalSnapshotViews,
 } from '../bridge/abi';
+import {
+  REWIND_TIER1_STEP,
+  REWIND_TIER2C_STEP,
+} from '../bridge/generated/balance';
 import { FormationMemory } from '../bridge/formationMemory';
 import { emptyMapFeatures } from '../bridge/mapFeatures';
 import { Selection } from '../bridge/selection';
 import { SimBridge } from '../bridge/simBridge';
 import type { SimHost } from '../bridge/simHost';
 import { TEMPERATE_BIOME } from '../renderer/biomes';
+import { DECOR } from '../renderer/decor/designs';
+import { GroundDecor } from '../renderer/decor/groundDecor';
+import { buildFoliagePropsVisuals } from '../renderer/foliageProps';
 import { FowGhostTracker } from '../renderer/fowGhosts';
 import { FowOverlay } from '../renderer/fowOverlay';
+import { createConifer } from '../renderer/geometries';
 import { ArtilleryFlares } from '../renderer/vfx/artilleryFlares';
 import { Decals } from '../renderer/vfx/decals';
 import { NoisePulses } from '../renderer/vfx/noisePulses';
@@ -542,4 +551,131 @@ test('SimBridge uses captured host in finally even if host is cleared mid-reques
 
   await expect(bridge.rewindTicks(600, true)).rejects.toThrow('worker crashed');
   expect(calls).toEqual(['ignore:true', 'ignore:false']);
+});
+
+test('SimBridge.applySimUiSync restores selection, queues, rallies, paused, and canRewind on real views', async () => {
+  const bridge = new SimBridge();
+  const views = createLocalSnapshotViews(true);
+  // Populate one selected unit and one selected barracks in real snapshot views.
+  views.headerU32[HeaderWord.UnitCount] = 1;
+  views.unitsU32[UnitWord.EntityId] = 101;
+  views.unitsU32[UnitWord.Flags] = UnitFlags.Alive | UnitFlags.Selected;
+  views.headerU32[HeaderWord.BuildingCount] = 1;
+  views.buildingsU32[BuildingWord.EntityId] = 202;
+  views.buildingsU32[BuildingWord.FlagsSize] = BuildingFlags.Alive | BuildingFlags.Selected;
+  (bridge as unknown as { views: typeof views }).views = views;
+
+  const sync = {
+    tick: 900,
+    winnerTeam: null,
+    paused: true,
+    canRewind: true,
+    buildingQueues: [{ buildingId: 202, items: Array.from({ length: 10 }, () => 1), progress: 0.4 }],
+    buildingRallyPoints: [{ buildingId: 202, x: 33, z: 44 }],
+    activeFlares: [],
+    activePings: [],
+    recentNoises: [],
+  };
+  const mockHost = {
+    setIgnoreTicks: () => {},
+    syncPaused: () => {},
+    request: () => Promise.resolve(JSON.stringify(sync)),
+  } as unknown as SimHost;
+  (bridge as unknown as { host: SimHost }).host = mockHost;
+
+  await bridge.rewindTicks(600, true);
+  expect(bridge.selection.buildingIds).toEqual([202]);
+  expect(bridge.selection.unitIds()).toEqual([101]);
+  expect(bridge.buildingQueues.get(202)).toHaveLength(10);
+  expect(bridge.buildingQueues.get(202)?.[0].progress).toBeCloseTo(0.4);
+  expect(bridge.buildingRallyPoints.get(202)).toEqual({ x: 33, z: 44 });
+  expect(bridge.isPaused).toBe(true);
+  expect(bridge.canRewind).toBe(true);
+});
+
+test('ArtilleryFlares cross-tick restore ordering keeps flares alive until sim expiration', () => {
+  const smoke = new SmokePuffs();
+  const flares = new ArtilleryFlares(smoke);
+  // Simulate coming from an old match at tick 120 into a restored save at tick 901.
+  flares.currentSimTick = 120;
+  // Sync ordering invariant: update currentSimTick BEFORE spawnAtAge.
+  flares.currentSimTick = 901;
+  flares.spawnAtAge(50, 0, 50, 15, 0.05, false);
+  flares.spawnAtAge(60, 0, 60, 6, 0.05, true);
+
+  flares.advanceToSimTick(901);
+  expect(flares.all.filter((f) => f.active)).toHaveLength(2);
+  flares.advanceToSimTick(901 + 20 * 10); // +10s: smoke (6s) expired, explosive (15s) alive
+  expect(flares.all.filter((f) => f.active)).toHaveLength(1);
+  flares.advanceToSimTick(2101); // +60s: both expired
+  expect(flares.all.filter((f) => f.active)).toHaveLength(0);
+});
+
+test('1000-idle-frame soak bounds GroundDecor, FoliageProps, Decals, and ClientRewindHistory', () => {
+  const size = 64;
+  const n = size * size;
+  const types = new Uint8Array(n).fill(TerrainKind.Open);
+  const decor = new GroundDecor(
+    {
+      width: size,
+      height: size,
+      types,
+      features: emptyMapFeatures(),
+      heightAt: () => 1,
+      occupied: [],
+    },
+    TEMPERATE_BIOME,
+    []
+  );
+  const target = decor.items.find((it) => DECOR.farmland.includes(it.design)) ?? decor.items[0];
+  for (let i = 0; i < 1000; i++) {
+    if (target) decor.crushUnder(target.x, target.z, 0, i);
+  }
+  expect(decor.exportState().wearPresses.length).toBeLessThanOrEqual(25);
+
+  const foliage = buildFoliagePropsVisuals(
+    size,
+    size,
+    new Float32Array(n).fill(1),
+    types,
+    new Float32Array(n).fill(20),
+    emptyMapFeatures(),
+    createConifer(null),
+    TEMPERATE_BIOME
+  );
+  for (let i = 0; i < 1000; i++) {
+    foliage.crushUnder(32, 32, 0, i);
+  }
+  expect(foliage.exportCrushed().items.length).toBeLessThanOrEqual(25);
+
+  const geo = new THREE.BoxGeometry(1, 1, 1);
+  const tex = new THREE.Texture();
+  const decals = new Decals({ rubblePile: geo, treadTrack: geo } as never, tex);
+  for (let i = 0; i < 1000; i++) {
+    decals.currentSimTick = i;
+    decals.addCrater(i % 64, 0.5, (i * 3) % 64, 2);
+    decals.addRubble((i * 5) % 64, 0.5, (i * 7) % 64, 1);
+    decals.addTreadTrack(i % 64, 0.5, 10, 0);
+  }
+  expect(decals.craterCount).toBeLessThanOrEqual(512);
+  expect(decals.rubbleCount).toBeLessThanOrEqual(128);
+  expect(decals.exportState().treads.length).toBeLessThanOrEqual(384);
+  geo.dispose();
+  tex.dispose();
+
+  const hist = new ClientRewindHistory();
+  const mk = (tick: number) => ({
+    tick,
+    controlGroups: [],
+    lastAlertPos: null,
+    formationMemory: { nextGroupId: 1, byUnitId: [], lastQueuedDest: [] },
+    botThoughts: { lines: [], waiting: [], shownTexts: [] },
+  });
+  hist.seedAnchor(mk(0));
+  for (let t = REWIND_TIER1_STEP; t <= 30_000; t += REWIND_TIER1_STEP) {
+    const b = hist.nextCaptureTick(t);
+    if (b !== null) hist.push(mk(b));
+  }
+  expect(hist.length).toBeLessThan(40);
+  expect(hist.bestAtOrBefore(REWIND_TIER2C_STEP)?.tick).toBe(REWIND_TIER2C_STEP);
 });

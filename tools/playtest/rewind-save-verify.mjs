@@ -36,32 +36,35 @@ import {
 async function captureThumb(page) {
   return page.evaluate(async () => {
     const canvas = document.querySelector('canvas');
-    assertCanvas: {
-      if (!canvas) throw new Error('canvas not found');
-      break assertCanvas;
-    }
-    const dataUrl = await new Promise((resolve) =>
-      requestAnimationFrame(() => resolve(canvas.toDataURL('image/png')))
-    );
-    const img = new Image();
-    await new Promise((resolve, reject) => {
-      img.onload = resolve;
-      img.onerror = reject;
-      img.src = dataUrl;
-    });
+    if (!canvas) throw new Error('canvas not found');
     const w = 160;
     const h = 90;
     const off = document.createElement('canvas');
     off.width = w;
     off.height = h;
     const ctx = off.getContext('2d');
-    ctx.drawImage(img, 0, 0, w, h);
-    const data = ctx.getImageData(0, 0, w, h).data;
-    const rgb = new Array(w * h * 3);
-    for (let i = 0, j = 0; i < data.length; i += 4, j += 3) {
-      rgb[j] = data[i];
-      rgb[j + 1] = data[i + 1];
-      rgb[j + 2] = data[i + 2];
+    let rgb = new Array(w * h * 3).fill(0);
+    // Retry briefly if rAF fires between WebGL buffer swap/clear and FrameLoop draw.
+    for (let attempt = 0; attempt < 5; attempt++) {
+      const dataUrl = await new Promise((resolve) =>
+        requestAnimationFrame(() => resolve(canvas.toDataURL('image/png')))
+      );
+      const img = new Image();
+      await new Promise((resolve, reject) => {
+        img.onload = resolve;
+        img.onerror = reject;
+        img.src = dataUrl;
+      });
+      ctx.drawImage(img, 0, 0, w, h);
+      const data = ctx.getImageData(0, 0, w, h).data;
+      let nonZero = false;
+      for (let i = 0, j = 0; i < data.length; i += 4, j += 3) {
+        rgb[j] = data[i];
+        rgb[j + 1] = data[i + 1];
+        rgb[j + 2] = data[i + 2];
+        if (data[i] | data[i + 1] | data[i + 2]) nonZero = true;
+      }
+      if (nonZero) break;
     }
     return rgb;
   });
@@ -256,6 +259,7 @@ async function main() {
 
       const beforeSave = await page.evaluate(async () => {
         const status = window.__RTS__.getStatus();
+        const hud = window.__RTS__.getHudSummary();
         const terrainHash = window.__RTS__.getTerrainHash();
         const ui = window.__RTS__.exportUiState();
         const queues = window.__RTS__.getBuildingQueues();
@@ -269,6 +273,7 @@ async function main() {
         const saveMs = performance.now() - t0;
         return {
           status,
+          hud,
           terrainHash,
           ui,
           queues,
@@ -282,6 +287,7 @@ async function main() {
         };
       });
       assert.ok(beforeSave.bytes && beforeSave.bytes.length > 0, 'saveGame must return bytes');
+      assert.ok(beforeSave.bytes.length < 1_000_000, `saveGame blob too large: ${beforeSave.bytes.length}`);
       assert.ok(beforeSave.status.tick >= 640, 'tick should have advanced');
       assert.ok(beforeSave.pingCount >= 1, 'ping should be active before save');
       assert.ok(beforeSave.drawingCount >= 1, 'drawing should be active before save');
@@ -365,6 +371,7 @@ async function main() {
         'camera zoom restored'
       );
       assert.equal(afterLoad.canRewind, false, 'cannot rewind behind loaded save anchor');
+      assert.equal(afterLoad.hud.credits, beforeSave.hud.credits, 'HUD credits text restored');
       assert.equal(afterLoad.hud.rewindDisabled, true, '#btn-rewind must be disabled right after loadGame');
       assert.deepEqual(afterLoad.ui.controlGroups, beforeSave.ui.controlGroups);
       assert.equal(afterLoad.queues.length, beforeSave.queues.length, 'building queues count restored');
@@ -383,9 +390,20 @@ async function main() {
       );
 
       const thumbAfter = await captureThumb(page);
+      const meanRgb = (arr) => {
+        let r = 0, g = 0, b = 0;
+        const px = arr.length / 3;
+        for (let i = 0; i < arr.length; i += 3) {
+          r += arr[i]; g += arr[i + 1]; b += arr[i + 2];
+        }
+        return [r / px, g / px, b / px].map((v) => Number(v.toFixed(1)));
+      };
       const imgDiff = meanChannelDiff(thumbBefore, thumbAfter);
-      console.log(`Canvas 160x90 mean per-channel diff after cross-biome loadGame: ${imgDiff.toFixed(2)}`);
-      assert.ok(imgDiff < 8, `canvas visual parity diff too high: ${imgDiff.toFixed(2)}`);
+      console.log(
+        `Canvas 160x90 mean per-channel diff after cross-biome loadGame: ${imgDiff.toFixed(2)} ` +
+          `(before=${JSON.stringify(meanRgb(thumbBefore))}, after=${JSON.stringify(meanRgb(thumbAfter))})`
+      );
+      assert.ok(imgDiff < 3, `canvas visual parity diff too high: ${imgDiff.toFixed(2)}`);
 
       // Forward step 100 ticks cleanly after loadGame.
       await stepAndRender(sess, 100);
@@ -502,6 +520,33 @@ async function main() {
       assert.equal(afterRace.paused, true, 'concurrent P during rewind must stay paused (M2)');
       assert.equal(afterRace.hud.pausedBannerVisible, true, 'PAUSED banner must match sim');
       assert.equal(tickB, afterRace.tickA, 'sim must remain paused (no drift)');
+
+      // Live unpaused worker concurrency: let real-time ticks stream, then fire concurrent P + rapid double-click rewind.
+      await page.evaluate(async () => {
+        await window.__RTS__.setPaused(false);
+      });
+      await page.waitForTimeout(400);
+      const tickBeforeLive = await page.evaluate(() => window.__RTS__.getStatus().tick);
+      await page.evaluate(() => {
+        const btn = document.querySelector('#btn-rewind');
+        document.body.dispatchEvent(
+          new KeyboardEvent('keydown', { key: 'p', code: 'KeyP', bubbles: true })
+        );
+        btn?.click();
+        btn?.click();
+      });
+      await sess.waitFrames(6);
+      const liveAfter = await page.evaluate(() => ({
+        paused: window.__RTS__.isPaused(),
+        hud: window.__RTS__.getHudSummary(),
+        tickA: window.__RTS__.getStatus().tick,
+      }));
+      await page.waitForTimeout(250);
+      const liveTickB = await page.evaluate(() => window.__RTS__.getStatus().tick);
+      assert.equal(liveAfter.paused, true, 'live unpaused rewind + P must end paused');
+      assert.equal(liveAfter.hud.pausedBannerVisible, true, 'PAUSED banner must show after live rewind');
+      assert.ok(liveAfter.tickA <= tickBeforeLive, 'live rewind must not jump forward');
+      assert.equal(liveTickB, liveAfter.tickA, 'live sim must stay paused after rewind');
 
       // 6. Victory overlay rewind button
       await stepAndRender(sess, 100);

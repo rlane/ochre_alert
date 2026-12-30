@@ -70,3 +70,39 @@ jobs:
       - run: npm run lint
       - run: npm test
       - run: npx vite build
+
+  e2e-rewind-save:
+    name: E2E (rewind & save)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: wasm-e2e
+      - run: rustup show active-toolchain || rustup toolchain install
+      - name: Install wasm-pack
+        run: |
+          if ! command -v wasm-pack >/dev/null 2>&1; then
+            if ! (curl --proto '=https' --tlsv1.2 -sSf https://drager.github.io/wasm-pack/installer/init.sh | sh); then
+              cargo install --locked wasm-pack
+            fi
+          fi
+      - name: Build WASM bundles
+        run: ./scripts/build-wasm.sh --both
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: web/package-lock.json
+      - name: Install and build web client
+        working-directory: web
+        run: |
+          npm ci
+          npm run build
+      - name: Ensure Chromium is installed
+        run: |
+          if [ ! -x /usr/bin/google-chrome ] && [ ! -x /usr/bin/chromium ]; then
+            (cd web && npx playwright-core install chromium --with-deps)
+          fi
+      - name: Run rewind/save Playwright E2E
+        run: node tools/playtest/rewind-save-verify.mjs
