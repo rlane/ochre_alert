@@ -33,6 +33,13 @@ const BUILDING_MARGIN = 0.4;
 const SHROUD_LIGHT = 0.44;
 /** Lower things are covered by the fog's own surface. */
 const FOG_HEIGHT = 1;
+/**
+ * Zoom (the camera's vertical half-extent) at which the terrain detail texture and ground-cover
+ * patches start and stop fading out so they don't clutter strategic views.
+ */
+export const GROUND_FADE_START = 24;
+export const GROUND_FADE_END = 90;
+export const GROUND_FADE_MAX = 0.85;
 
 /** Things of one design. */
 interface Layer {
@@ -104,13 +111,25 @@ export class GroundDecor {
     this.patchMaterial.onBeforeCompile = (shader) => {
       Object.assign(shader.uniforms, uniforms);
       shader.vertexShader = shader.vertexShader
-        .replace('#include <common>', '#include <common>\nuniform vec2 uDecorMap;\nvarying vec2 vDecorAt;')
-        .replace('#include <begin_vertex>', '#include <begin_vertex>\nvDecorAt = position.xz / uDecorMap;');
+        .replace(
+          '#include <common>',
+          '#include <common>\nuniform vec2 uDecorMap;\nvarying vec2 vDecorAt;\nvarying float vDecorFade;'
+        )
+        .replace(
+          '#include <begin_vertex>',
+          `#include <begin_vertex>
+vDecorAt = position.xz / uDecorMap;
+float tZoom = 1.0 / projectionMatrix[1][1];
+vDecorFade = 1.0 - ${GROUND_FADE_MAX.toFixed(2)} * smoothstep(${GROUND_FADE_START.toFixed(1)}, ${GROUND_FADE_END.toFixed(1)}, tZoom);`
+        );
       shader.fragmentShader = shader.fragmentShader
-        .replace('#include <common>', '#include <common>\nuniform sampler2D uDecorWear;\nvarying vec2 vDecorAt;')
+        .replace(
+          '#include <common>',
+          '#include <common>\nuniform sampler2D uDecorWear;\nvarying vec2 vDecorAt;\nvarying float vDecorFade;'
+        )
         .replace(
           '#include <color_fragment>',
-          '#include <color_fragment>\ndiffuseColor.a *= 1.0 - smoothstep(0.3, 0.7, texture2D(uDecorWear, vDecorAt).g);'
+          '#include <color_fragment>\ndiffuseColor.a *= vDecorFade * (1.0 - smoothstep(0.3, 0.7, texture2D(uDecorWear, vDecorAt).g));'
         );
     };
     this.patchMaterial.customProgramCacheKey = () => 'ground-decor-patch';
