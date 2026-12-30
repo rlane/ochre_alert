@@ -98,12 +98,12 @@ export function addBridgeDeckSpan(
   addRails(bridge, builders.rails);
 }
 
-/** Short broken deck stubs plunging into the water at each end of a collapsed bridge. */
+/** Short broken deck stubs tilting slightly downward at each end of a collapsed bridge. */
 export function addRuinedBridgeStubs(bridge: BridgeShape, builders: RoadBuilders): void {
-  const stubLen = Math.min(2.6, bridge.length * 0.22);
+  const stubLen = Math.min(2.2, bridge.length * 0.18);
   const hw = bridge.halfWidth;
-  const dropY = 0.08;
   const topY = bridge.deckY;
+  const endY = Math.max(0.32, topY - 0.32);
   const wallTint: Rgb = [0.48, 0.46, 0.43];
   const deckTint: Rgb = [0.38, 0.36, 0.33];
 
@@ -119,14 +119,14 @@ export function addRuinedBridgeStubs(bridge: BridgeShape, builders: RoadBuilders
     builders.curbs.quad(
       vertex(aL, topY),
       vertex(aR, topY),
-      vertex(bR, dropY),
-      vertex(bL, dropY),
+      vertex(bR, endY),
+      vertex(bL, endY),
       deckTint
     );
     builders.masonry.quad(
       vertex(aL, WALL_BOTTOM, 0, 0),
       vertex(bL, WALL_BOTTOM, 0.6, 0),
-      vertex(bL, dropY, 0.6, 0.5),
+      vertex(bL, endY, 0.6, 0.5),
       vertex(aL, topY, 0, 1),
       wallTint,
       bridge.left
@@ -135,9 +135,17 @@ export function addRuinedBridgeStubs(bridge: BridgeShape, builders: RoadBuilders
       vertex(bR, WALL_BOTTOM, 0, 0),
       vertex(aR, WALL_BOTTOM, 0.6, 0),
       vertex(aR, topY, 0, 1),
-      vertex(bR, dropY, 0.6, 0.5),
+      vertex(bR, endY, 0.6, 0.5),
       wallTint,
       reverse(bridge.left)
+    );
+    builders.masonry.quad(
+      vertex(bL, WALL_BOTTOM, 0, 0),
+      vertex(bR, WALL_BOTTOM, 1.0, 0),
+      vertex(bR, endY, 1.0, 0.5),
+      vertex(bL, endY, 0, 0.5),
+      wallTint,
+      dir > 0 ? bridge.forward : reverse(bridge.forward)
     );
   }
 }
