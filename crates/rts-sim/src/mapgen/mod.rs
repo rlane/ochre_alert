@@ -12,6 +12,7 @@ mod alpine;
 mod city;
 mod farm;
 mod high_rim_basin;
+mod industrial_canals;
 mod kit;
 mod timberline;
 
@@ -126,6 +127,7 @@ fn draft_attempt(
         MapId::Farmland => farm::recipe(&dice, teams, size)?,
         MapId::Timberline => timberline::recipe(&dice, teams, size)?,
         MapId::HighRimBasin => high_rim_basin::recipe(&dice, teams, size)?,
+        MapId::IndustrialCanals => industrial_canals::recipe(&dice, teams, size)?,
     };
     let frame = Frame {
         centre: f64::from(size) * 0.5,

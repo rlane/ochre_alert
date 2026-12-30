@@ -68,3 +68,17 @@ high_rim_basin 384 6p 3t seed=0 terrain=3b4000614a3311f7 features=d135f69bebd00c
 high_rim_basin 384 8p 4t seed=0 terrain=094ad07e9dcc7cc2 features=2a73ec1da8be3c65 metadata=866cfa1e26327c65 buildings=55ae550f1b375d7b units=29cb9b7631096aa6
 high_rim_basin 256 32p 2t seed=1 terrain=80716b988fd7984c features=dc1b9c423e7bd907 metadata=0873090484e9b5fd buildings=e5e2c64983c9c258 units=f0005d67cdf4fb09
 high_rim_basin 256 32p 4t seed=2 terrain=89d4b6d65196e829 features=95950424007ab25b metadata=ee9a81935e6978ef buildings=aa368a8a0a8cf62b units=a92c599bb51d433d
+industrial_canals 192 4p 2t seed=0 terrain=466a2eb804edf354 features=caf5f74179dd0c7d metadata=ef12c60205152843 buildings=2f33acc34384a03a units=0faed8a75f22d90b
+industrial_canals 192 6p 3t seed=0 terrain=64fa411b51194b07 features=798ba23d33de3877 metadata=2a292e3596be0219 buildings=d54fba5b03cda929 units=412830a415af342d
+industrial_canals 192 8p 4t seed=0 terrain=c00ecd7e53d8c6ee features=1d2ce545f48b0fde metadata=27ffa66dd85593b5 buildings=362b9f20242fd28a units=03f82e8590902752
+industrial_canals 256 4p 2t seed=0 terrain=ac66112d150b96bf features=0fffac30d840d17d metadata=b56f32b074c8bb8e buildings=6b1a7f856cf9a771 units=7d532c4d9670d435
+industrial_canals 256 6p 3t seed=0 terrain=b249dc6707c60051 features=677c96748e82e7ca metadata=1d120746ff1ecaf9 buildings=f29479b3346b089a units=a118c2ffa9222891
+industrial_canals 256 8p 4t seed=0 terrain=3571d0a95d186613 features=97939c77640698ac metadata=8b07d509e40f07e7 buildings=e22fea201ecb1cc2 units=72f954c7ccef4224
+industrial_canals 320 4p 2t seed=0 terrain=19a302e31c0105d5 features=325883ba0e02be4e metadata=24aebc5b45ff21a2 buildings=7977c09b0de19eb1 units=75fcc38675baa5e3
+industrial_canals 320 6p 3t seed=0 terrain=11feef6feaf3c327 features=8da6bb264ad85e3c metadata=3d00e58a6905bad5 buildings=2431ef2fc056f75a units=0c961fa441623e8b
+industrial_canals 320 8p 4t seed=0 terrain=308627511a044af2 features=dc15e478713f2ac2 metadata=35ba0c42e0643a85 buildings=4984c0bf3c8a7793 units=0f9a28f58e4ab73a
+industrial_canals 384 4p 2t seed=0 terrain=6b60df039b208684 features=3bb004a53b2bf266 metadata=f9e4a600a1fa8c25 buildings=d15da6ce1579e5dd units=d60187e0a00a20e1
+industrial_canals 384 6p 3t seed=0 terrain=508e92f19e9045a5 features=086e60eaffd93348 metadata=1e4e15edb0d796a5 buildings=d1128b6301829a87 units=fd6960d618ee4827
+industrial_canals 384 8p 4t seed=0 terrain=e43c272ac62a3dfb features=5502b5b8c8476882 metadata=c38afad6a9107eee buildings=0101153127374898 units=042aec877473a46d
+industrial_canals 256 32p 2t seed=1 terrain=ac66112d150b96bf features=0fffac30d840d17d metadata=cfd06da5a66c906f buildings=964514e8bd3c4e07 units=30e960a816f6b744
+industrial_canals 256 32p 4t seed=2 terrain=7c41f26fbdc100d9 features=500cc56900d61c3c metadata=261a5bd412e96ca5 buildings=2ed72dd6748f954e units=de9f631ab5d3f546
