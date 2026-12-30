@@ -1426,3 +1426,181 @@ fn all_map_biomes_map_to_biome_kind_and_roundtrip_json() {
         assert_eq!(parsed, expected);
     }
 }
+
+#[test]
+fn red_rock_mesa_standard_layouts_have_dual_ramp_mesas_crags_and_air_spires() {
+    use crate::map_check::{distances, open_tiles_for};
+    use crate::map_layout::Reachability;
+
+    for teams in [2u8, 3, 4] {
+        for size in [192u32, 256, 320, 384] {
+            let layout = standard_layout(MapId::RedRockMesa, teams, size)
+                .unwrap_or_else(|| panic!("missing red_rock_mesa {teams}t {size}"));
+            crate::map_check::check(&layout)
+                .unwrap_or_else(|e| panic!("red_rock_mesa {teams}t {size} failed map_check: {e}"));
+
+            // Badlands canyon map: zero water, zero bridges, zero fords, low staging bases.
+            assert!(layout.rivers.is_empty());
+            assert!(layout.bridges.is_empty());
+            assert!(layout.fords.is_empty());
+            assert!(layout.cliffs.iter().all(|c| !c.allow_spawn));
+            assert!(
+                layout
+                    .cliffs
+                    .iter()
+                    .all(|c| c.polygon.len() >= 3 && c.ramp_angle_rad.is_none() && c.extra_ramps.is_empty()),
+                "red_rock_mesa {teams}t {size}: all mesas/crags/spires must use polygonal footprints + ramp_portals"
+            );
+
+            let (grid, meta, _) = crate::map_layout::build(&layout);
+            assert_eq!(meta.biome, MapBiome::Badlands);
+            assert!(
+                grid.cells.iter().all(|&c| c != TerrainCell::Water as u8),
+                "red_rock_mesa {teams}t {size} must have no water tiles"
+            );
+            for sr in &meta.spawn_regions {
+                assert!(
+                    grid.sample_height(sr.center_x, sr.center_z) < 2.5,
+                    "red_rock_mesa {teams}t {size}: bases must sit low on canyon floor"
+                );
+            }
+
+            // Elevated multi-ramp polygonal overlook mesas with Tank-passable ramp portals.
+            let ramp_mesas: Vec<_> = layout
+                .cliffs
+                .iter()
+                .filter(|c| c.flat_top && c.ramp_portals.len() >= 2)
+                .collect();
+            assert!(
+                !ramp_mesas.is_empty(),
+                "red_rock_mesa {teams}t {size}: expected elevated multi-ramp polygonal mesa(s)"
+            );
+            for m in &ramp_mesas {
+                assert!(m.top_height >= 3.8);
+                for &[rx, rz, _] in &m.ramp_portals {
+                    assert!(
+                        grid.is_terrain_passable(UnitKind::Tank, rx, rz),
+                        "red_rock_mesa {teams}t {size}: ramp portal ({rx}, {rz}) must be Tank-passable"
+                    );
+                }
+            }
+
+            // 0-ramp impassable crag ridge walls blocking both Tank and Infantry across crest.
+            let crags: Vec<_> = layout
+                .cliffs
+                .iter()
+                .filter(|c| !c.flat_top && c.ramp_portals.is_empty())
+                .collect();
+            assert!(
+                crags.len() >= usize::from(teams),
+                "red_rock_mesa {teams}t {size}: expected >= {teams} 0-ramp crag walls"
+            );
+            for c in &crags {
+                assert_eq!(
+                    grid.cell_at_world(c.c[0], c.c[1]),
+                    TerrainCell::Cliff,
+                    "red_rock_mesa {teams}t {size}: 0-ramp crag center must be TerrainCell::Cliff"
+                );
+                assert!(!grid.is_terrain_passable(UnitKind::Tank, c.c[0], c.c[1]));
+                assert!(!grid.is_terrain_passable(UnitKind::Infantry, c.c[0], c.c[1]));
+            }
+
+            // Verify Air-only spire derricks (present on all 2T tiers and all Medium+ tiers).
+            let side = grid.width;
+            let tile = |x: f32, z: f32| (z as u32 * side + x as u32) as usize;
+            let base = &meta.spawn_regions[0];
+            let tank_r = UnitKind::Tank.radius() + UnitKind::Tank.footprint_clearance_margin();
+            let inf_r =
+                UnitKind::Infantry.radius() + UnitKind::Infantry.footprint_clearance_margin();
+            let tank_open = open_tiles_for(&grid, tank_r, NavLayer::Tank);
+            let tank_dist = distances(&tank_open, side, tile(base.center_x, base.center_z));
+            let inf_dist = distances(
+                &open_tiles_for(&grid, inf_r, NavLayer::Infantry),
+                side,
+                tile(base.center_x, base.center_z),
+            );
+
+            let mut air_count = 0usize;
+            let mut elevated_tank_derricks = 0usize;
+            for (bi, b) in meta.civilian_buildings.iter().enumerate() {
+                if !b.kind.is_oil_derrick() {
+                    continue;
+                }
+                let near = |dist_map: &[u32]| {
+                    let r = 5i32;
+                    (-r..=r)
+                        .flat_map(|dz| (-r..=r).map(move |dx| (b.x as i32 + dx, b.z as i32 + dz)))
+                        .filter(|&(x, z)| grid.in_bounds(x, z))
+                        .map(|(x, z)| dist_map[grid.index(x as u32, z as u32)])
+                        .min()
+                        .unwrap_or(u32::MAX)
+                };
+                match layout.reachability_of(bi) {
+                    Reachability::Air => {
+                        air_count += 1;
+                        assert!(
+                            grid.sample_height(b.x, b.z) > 4.5,
+                            "red_rock_mesa {teams}t {size}: Air spire derrick must sit on elevated flat-top spire"
+                        );
+                        assert_eq!(
+                            near(&tank_dist),
+                            u32::MAX,
+                            "red_rock_mesa {teams}t {size}: Air spire derrick at ({}, {}) must be unreachable by Tanks",
+                            b.x,
+                            b.z
+                        );
+                        assert_eq!(
+                            near(&inf_dist),
+                            u32::MAX,
+                            "red_rock_mesa {teams}t {size}: Air spire derrick at ({}, {}) must be unreachable by Infantry",
+                            b.x,
+                            b.z
+                        );
+                        // Confirm generous Helicopter landing clearance within 12 tiles on spire top.
+                        let landing_tiles: usize = (-12i32..=12)
+                            .flat_map(|dz| (-12i32..=12).map(move |dx| (dx, dz)))
+                            .filter(|&(dx, dz)| dx * dx + dz * dz <= 144)
+                            .filter(|&(dx, dz)| {
+                                let (tx, tz) = (b.x as i32 + dx, b.z as i32 + dz);
+                                grid.in_bounds(tx, tz)
+                                    && tank_open[grid.index(tx as u32, tz as u32)]
+                                    && grid.cell_at(tx as u32, tz as u32) == TerrainCell::Open
+                            })
+                            .count();
+                        assert!(
+                            landing_tiles >= 60,
+                            "red_rock_mesa {teams}t {size}: Air spire top needs generous heli landing room, got {landing_tiles} tiles"
+                        );
+                    }
+                    Reachability::Tank => {
+                        assert_ne!(
+                            near(&tank_dist),
+                            u32::MAX,
+                            "red_rock_mesa {teams}t {size}: Tank derrick at ({}, {}) must be Tank-reachable",
+                            b.x,
+                            b.z
+                        );
+                        if grid.sample_height(b.x, b.z) > 4.2 {
+                            elevated_tank_derricks += 1;
+                        }
+                    }
+                    Reachability::Infantry => {
+                        panic!("red_rock_mesa should not use Infantry-only derricks");
+                    }
+                }
+            }
+
+            if teams == 2 || size >= 256 {
+                assert_eq!(
+                    air_count,
+                    usize::from(teams),
+                    "red_rock_mesa {teams}t {size}: expected {teams} Air-only spire derricks"
+                );
+            }
+            assert!(
+                elevated_tank_derricks >= usize::from(teams),
+                "red_rock_mesa {teams}t {size}: expected >= {teams} elevated mesa Tank derricks, got {elevated_tank_derricks}"
+            );
+        }
+    }
+}

@@ -643,15 +643,17 @@ pub enum MapId {
     Farmland,
     Timberline,
     HighRimBasin,
+    RedRockMesa,
 }
 
 impl MapId {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::AlpineVillage,
         Self::UrbanDesert,
         Self::Farmland,
         Self::Timberline,
         Self::HighRimBasin,
+        Self::RedRockMesa,
     ];
 
     /// Stable identifier used on the wire, in replays, and in bug reports.
@@ -662,6 +664,7 @@ impl MapId {
             Self::Farmland => "farmland",
             Self::Timberline => "timberline",
             Self::HighRimBasin => "high_rim_basin",
+            Self::RedRockMesa => "red_rock_mesa",
         }
     }
 
