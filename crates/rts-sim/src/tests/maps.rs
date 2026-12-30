@@ -1071,3 +1071,72 @@ fn high_rim_basin_standard_layout_has_elevated_dual_ramp_plateaus_and_exposed_ce
         "expected >= 4 central bowl oil derricks on 2t 256, got {central_derricks}"
     );
 }
+
+#[test]
+fn timberline_highway_roads_align_with_bridges() {
+    use crate::map_features::RoadKind;
+
+    let max_angle_rad = 1.0_f32.to_radians();
+    let min_cos = max_angle_rad.cos();
+    let max_perp_offset = 0.15_f32;
+
+    for teams in [2u8, 3, 4] {
+        for size in [192u32, 256, 320, 384] {
+            let layout = standard_layout(MapId::Timberline, teams, size)
+                .unwrap_or_else(|| panic!("missing timberline {teams}t {size} standard layout"));
+            let vehicle_bridges: Vec<_> =
+                layout.bridges.iter().filter(|b| !b.infantry_only).collect();
+            assert!(
+                !vehicle_bridges.is_empty(),
+                "timberline {teams}t {size}: expected at least one vehicle bridge"
+            );
+            for (bi, b) in vehicle_bridges.iter().enumerate() {
+                let cx = (b.a[0] + b.b[0]) * 0.5;
+                let cz = (b.a[1] + b.b[1]) * 0.5;
+                let len = (b.b[0] - b.a[0]).hypot(b.b[1] - b.a[1]);
+                assert!(
+                    len > 1.0,
+                    "timberline {teams}t {size} bridge {bi} too short"
+                );
+                let fx = (b.b[0] - b.a[0]) / len;
+                let fz = (b.b[1] - b.a[1]) / len;
+                let mut crossing_segs = 0usize;
+                for road in &layout.roads {
+                    if road.kind != RoadKind::Highway {
+                        continue;
+                    }
+                    for pair in road.points.windows(2) {
+                        let [p, q] = [pair[0], pair[1]];
+                        let mx = (p[0] + q[0]) * 0.5;
+                        let mz = (p[1] + q[1]) * 0.5;
+                        if (mx - cx).hypot(mz - cz) >= len * 0.55 {
+                            continue;
+                        }
+                        let rl = (q[0] - p[0]).hypot(q[1] - p[1]);
+                        if rl < 1e-4 {
+                            continue;
+                        }
+                        crossing_segs += 1;
+                        let rx = (q[0] - p[0]) / rl;
+                        let rz = (q[1] - p[1]) / rl;
+                        let abs_dot = (fx * rx + fz * rz).abs().min(1.0);
+                        let perp = ((mx - cx) * -fz + (mz - cz) * fx).abs();
+                        assert!(
+                            abs_dot >= min_cos,
+                            "timberline {teams}t {size} bridge {bi}: angle error {:.3}° exceeds 1.0°",
+                            abs_dot.acos().to_degrees()
+                        );
+                        assert!(
+                            perp <= max_perp_offset,
+                            "timberline {teams}t {size} bridge {bi}: perp offset {perp:.3}m exceeds {max_perp_offset}m"
+                        );
+                    }
+                }
+                assert!(
+                    crossing_segs >= 1,
+                    "timberline {teams}t {size} bridge {bi}: no Highway segment crosses deck"
+                );
+            }
+        }
+    }
+}

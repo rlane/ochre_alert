@@ -274,8 +274,8 @@ export class BuildingRenderer {
     });
   }
 
-  private designOf({ look }: BuildingRecord): DesignModel | undefined {
-    return look === 0 ? undefined : this.designs[designIndexOf(look)];
+  private designOf({ kind, look }: BuildingRecord): DesignModel | undefined {
+    return !isCivilian(kind) || look === 0 ? undefined : this.designs[designIndexOf(look)];
   }
 
   private lookOf(building: BuildingRecord): BuildingLook {

@@ -1,4 +1,4 @@
-import { BuildingFlags, BuildingKind, UnitKind } from './abi';
+import { BuildingFlags, BuildingKind, isCivilian, UnitKind } from './abi';
 import { roofHeightOf } from './looks';
 import { BuildingRecord } from './records';
 import type { SimBridge } from './simBridge';
@@ -71,7 +71,7 @@ export class TallBuildings {
     const count = this.sim.getBuildingCount();
     for (let i = 0; i < count; i++) {
       const b = this.record.read(this.sim.views, i);
-      const roofY = roofHeightOf(b.look) ?? ROOF_Y[b.kind];
+      const roofY = isCivilian(b.kind) ? (roofHeightOf(b.look) ?? ROOF_Y[b.kind]) : ROOF_Y[b.kind];
       if (!roofY || !b.has(BuildingFlags.Alive) || b.has(BuildingFlags.Ruined)) continue;
       this.buildings.set(b.id, {
         x: b.x,
