@@ -54,6 +54,28 @@ struct RewindSnapshot {
     input_cursors: (usize, usize, usize),
 }
 
+const TICK_DEADLINE_MS: f64 = (SIM_TICK_DT as f64) * 1000.0;
+
+fn format_rewind_deadline_warning(
+    tick: u32,
+    sim_ms: f64,
+    snapshot_ms: f64,
+    blob_bytes: usize,
+) -> Option<String> {
+    let total_ms = sim_ms + snapshot_ms;
+    if total_ms <= TICK_DEADLINE_MS {
+        return None;
+    }
+    let cause = if sim_ms <= TICK_DEADLINE_MS {
+        "rewind snapshot pushed tick over deadline"
+    } else {
+        "rewind snapshot added to over-budget tick"
+    };
+    Some(format!(
+        "[rewind] {cause} at tick {tick}: total={total_ms:.1}ms (sim={sim_ms:.1}ms + snapshot={snapshot_ms:.1}ms > {TICK_DEADLINE_MS:.0}ms budget, blob={blob_bytes} B)"
+    ))
+}
+
 #[derive(Clone, Default)]
 struct RewindHistory {
     snapshots: Vec<RewindSnapshot>,
@@ -143,6 +165,12 @@ fn bot_profile_ids(bots: &BotManager) -> Vec<String> {
 extern "C" {
     #[wasm_bindgen(js_namespace = Math, js_name = random)]
     fn js_random() -> f64;
+
+    #[wasm_bindgen(js_namespace = performance, js_name = now)]
+    fn js_now_ms() -> f64;
+
+    #[wasm_bindgen(js_namespace = console, js_name = warn)]
+    fn js_console_warn(msg: &str);
 }
 
 /// Gives each bot of a new match a plan: the one that its entry in `specs` names, such as
@@ -1202,6 +1230,13 @@ impl SimBridge {
         let start = std::time::Instant::now();
 
         let tick_before = self.world.tick;
+        #[cfg(target_arch = "wasm32")]
+        let wasm_tick_start_ms = (!self.world.paused
+            && self.is_skirmish()
+            && self
+                .rewind_history
+                .should_capture(tick_before.wrapping_add(1)))
+        .then(js_now_ms);
         if !self.world.paused {
             self.bots.step_world(&mut self.world);
         }
@@ -1217,8 +1252,35 @@ impl SimBridge {
             && self.is_skirmish()
             && self.rewind_history.should_capture(self.world.tick)
         {
+            #[cfg(not(target_arch = "wasm32"))]
+            let (sim_ms, snap_start) = (
+                start.elapsed().as_secs_f64() * 1000.0,
+                std::time::Instant::now(),
+            );
+            #[cfg(target_arch = "wasm32")]
+            let snap_start_ms = js_now_ms();
+            #[cfg(target_arch = "wasm32")]
+            let sim_ms = wasm_tick_start_ms
+                .map(|t0| (snap_start_ms - t0).max(0.0))
+                .unwrap_or(0.0);
+
             if let Ok(snap) = self.capture_rewind_snapshot() {
+                let blob_bytes = snap.blob.len();
                 self.rewind_history.push(snap);
+
+                #[cfg(not(target_arch = "wasm32"))]
+                let snapshot_ms = snap_start.elapsed().as_secs_f64() * 1000.0;
+                #[cfg(target_arch = "wasm32")]
+                let snapshot_ms = (js_now_ms() - snap_start_ms).max(0.0);
+
+                if let Some(msg) =
+                    format_rewind_deadline_warning(self.world.tick, sim_ms, snapshot_ms, blob_bytes)
+                {
+                    #[cfg(target_arch = "wasm32")]
+                    js_console_warn(&msg);
+                    #[cfg(not(target_arch = "wasm32"))]
+                    let _ = msg;
+                }
             }
         }
     }
@@ -3548,6 +3610,27 @@ mod tests {
         cp_bridge.load_checkpoint(&cp).unwrap();
         assert!(!cp_bridge.can_rewind());
         assert!(cp_bridge.rewind_ticks_inner(600, true).is_err());
+    }
+
+    #[test]
+    fn rewind_deadline_warning_formats_only_when_over_budget() {
+        assert_eq!(format_rewind_deadline_warning(100, 10.0, 20.0, 1024), None);
+        assert_eq!(format_rewind_deadline_warning(100, 20.0, 30.0, 1024), None);
+
+        let pushed = format_rewind_deadline_warning(200, 18.0, 35.0, 320_000)
+            .expect("expected warning when snapshot pushes tick over deadline");
+        assert!(pushed.contains("pushed tick over deadline"), "{pushed}");
+        assert!(pushed.contains("tick 200"), "{pushed}");
+        assert!(pushed.contains("53.0ms"), "{pushed}");
+        assert!(pushed.contains("18.0ms"), "{pushed}");
+        assert!(pushed.contains("35.0ms"), "{pushed}");
+        assert!(pushed.contains("320000 B"), "{pushed}");
+
+        let added = format_rewind_deadline_warning(300, 55.0, 25.0, 400_000)
+            .expect("expected warning when snapshot adds to over-budget tick");
+        assert!(added.contains("added to over-budget tick"), "{added}");
+        assert!(added.contains("tick 300"), "{added}");
+        assert!(added.contains("80.0ms"), "{added}");
     }
 
     #[test]
