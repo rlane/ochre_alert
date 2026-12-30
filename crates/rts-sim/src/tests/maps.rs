@@ -115,10 +115,23 @@ fn bridge_decks_are_flat_and_passable() {
                         (height - BRIDGE_DECK_HEIGHT).abs() < 1e-4,
                         "{name}: deck at ({x:.1}, {z:.1}) has height {height}"
                     );
-                    assert!(
-                        w.terrain.is_terrain_passable(UnitKind::Tank, x, z),
-                        "{name}: deck at ({x:.1}, {z:.1}) stops a Tank"
-                    );
+                    if b.infantry_only {
+                        assert!(
+                            w.terrain.is_terrain_passable(UnitKind::Infantry, x, z),
+                            "{name}: footbridge deck at ({x:.1}, {z:.1}) stops Infantry"
+                        );
+                        if (3..=7).contains(&step) && across.abs() <= 0.2 {
+                            assert!(
+                                !w.terrain.is_terrain_passable(UnitKind::Tank, x, z),
+                                "{name}: footbridge span at ({x:.1}, {z:.1}) allows a Tank"
+                            );
+                        }
+                    } else {
+                        assert!(
+                            w.terrain.is_terrain_passable(UnitKind::Tank, x, z),
+                            "{name}: deck at ({x:.1}, {z:.1}) stops a Tank"
+                        );
+                    }
                 }
             }
         }
