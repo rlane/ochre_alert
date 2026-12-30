@@ -19,7 +19,10 @@ import { coverWithSnow } from './roads/snowCover';
 
 export interface RoadBridgeVisuals {
   group: THREE.Group;
-  setBridgeDestroyed: (bridgeIndex: number, destroyed: boolean) => void;
+  setBridgeDestroyed: (bridgeIndex: number, destroyed: boolean) => boolean;
+  bridgeDecalClearer: (
+    bridgeIndex: number
+  ) => ((x: number, z: number, radius: number) => boolean) | null;
   dispose: () => void;
 }
 
@@ -192,12 +195,29 @@ export function buildRoadBridgeVisuals(
 
   return {
     group,
-    setBridgeDestroyed: (bridgeIndex: number, destroyed: boolean) => {
+    setBridgeDestroyed: (bridgeIndex: number, destroyed: boolean): boolean => {
       const entry = dynamicBridges.get(bridgeIndex);
-      if (!entry || entry.shape.destroyed === destroyed) return;
+      if (!entry || entry.shape.destroyed === destroyed) return false;
       entry.shape.destroyed = destroyed;
       entry.intactGroup.visible = !destroyed;
       entry.ruinedGroup.visible = destroyed;
+      return true;
+    },
+    bridgeDecalClearer: (bridgeIndex: number) => {
+      const entry = dynamicBridges.get(bridgeIndex);
+      if (!entry) return null;
+      const { shape } = entry;
+      return (x: number, z: number, radius: number) => {
+        const p = { x, z };
+        if (shape.isInRectangle(p, { margin: 0.8, widthShare: 0.72, withRamps: false })) {
+          return true;
+        }
+        return (
+          shape.isInRectangle(p, { margin: 2.5 + radius, widthShare: 0.85, withRamps: true }) &&
+          (layout.ground.isWaterCell(p) ||
+            layout.ground.distanceToRiver(p) < Math.max(0.25, radius * 0.65))
+        );
+      };
     },
     dispose: () => {
       for (const each of owned) each.dispose();

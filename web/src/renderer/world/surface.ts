@@ -41,6 +41,12 @@ export class VisibleSurface {
     }
   }
 
+  /** True on dry land outside open water and off bridge decks. */
+  public isDryGround(x: number, z: number): boolean {
+    const sample = this.getSurface().sample({ x, z });
+    return sample !== null && sample.bridgeEdgeClearance === null;
+  }
+
   /**
    * Fits the crater of an explosion to the surface. Null on water, and when there were too many
    * craters in this frame.
