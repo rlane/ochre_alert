@@ -43,6 +43,45 @@ fn cubic_bezier(a: Point, b: Point, c: Point, d: Point, steps: usize) -> Vec<Poi
         .collect()
 }
 
+fn seg_dist(p: Point, a: Point, b: Point) -> f64 {
+    let (dx, dz) = (b[0] - a[0], b[1] - a[1]);
+    let t =
+        (((p[0] - a[0]) * dx + (p[1] - a[1]) * dz) / (dx * dx + dz * dz).max(1e-9)).clamp(0.0, 1.0);
+    len(p[0] - a[0] - dx * t, p[1] - a[1] - dz * t)
+}
+
+/// Generates evenly spaced street line coordinates starting at `start` (with an initial step
+/// `first_step` so blocks adjacent to a wider Highway still fit `CivilianTower`s) and running to
+/// `limit` without creating narrow sliver blocks.
+fn extend_lines(
+    start: f64,
+    first_step: f64,
+    limit: f64,
+    target_step: f64,
+    min_step: f64,
+) -> Vec<f64> {
+    let mut lines = vec![start];
+    if start + first_step > limit {
+        if limit - start >= min_step {
+            lines.push(limit);
+        }
+        return lines;
+    }
+    let first = start + first_step;
+    lines.push(first);
+    let rem = limit - first;
+    if rem >= min_step {
+        let mut n = ((rem / target_step).round() as usize).max(1);
+        while n > 1 && rem / (n as f64) < min_step {
+            n -= 1;
+        }
+        for k in 1..=n {
+            lines.push(first + rem * (k as f64 / n as f64));
+        }
+    }
+    lines
+}
+
 /// Exact axis-aligned footprint half-extent + safety margin so buildings sit right at bridgeheads
 /// without ever touching bridge ramps (`ramp_len = 3.2`) or canal walls.
 fn bridge_clear(d: &Draft, kind: BuildingKind, p: Point) -> bool {
@@ -207,8 +246,9 @@ fn recipe_2t(dice: &Dice, size: u32) -> Result<Recipe, &'static str> {
         RoadKind::Highway,
         false,
     );
-    // Secondary orthogonal industrial UrbanStreet grid weaving between building blocks across all
-    // sizes (192..384), terminating cleanly at highways (zero stubs into canals or bridges).
+    // Secondary orthogonal industrial UrbanStreet grid extending across the entire home district
+    // (192..384) so every civilian building sits right beside a street or highway, with clean 90°
+    // intersections and zero stubs into canals or bridges.
     let street_clear = |d: &Draft, a: Point, b: Point| {
         let steps = (dist(a, b) / 4.0).ceil().max(2.0) as usize;
         (0..=steps).all(|k| {
@@ -216,94 +256,110 @@ fn recipe_2t(dice: &Dice, size: u32) -> Result<Recipe, &'static str> {
             d.in_map(q, 8.5) && d.shore_distance(q) > STREET_HW + 2.4 && !d.near_bridge(q, 4.8, 4.0)
         })
     };
-    let mut street_block_centers: Vec<Point> = Vec::new();
-    let sx1 = (home_ring_x + 21.6 * scale.max(1.0)).min(half - 11.0);
-    if sx1 > home_ring_x + 14.0 {
-        let mut z_stops: Vec<f64> = vec![-outer_z];
-        if outer_z - inner_z >= 38.0 {
-            z_stops.push(-(outer_z + inner_z) * 0.5);
-        }
-        z_stops.push(-inner_z);
-        if inner_z >= 20.0 {
-            z_stops.push(0.0);
-        }
-        z_stops.push(inner_z);
-        let z_lo = z_stops[0];
-        let z_hi = *z_stops.last().unwrap();
-        let trunk_ok = d
-            .orbit(grid(sx1, z_lo))
+    let all_orbit_clear = |d: &Draft, a: Point, b: Point| {
+        d.orbit(a)
             .iter()
-            .zip(d.orbit(grid(sx1, z_hi)).iter())
-            .all(|(&a, &b)| street_clear(&d, a, b));
-        if trunk_ok {
-            d.add_road(
-                &[grid(sx1, z_lo), grid(sx1, z_hi)],
-                STREET_HW,
-                RoadKind::UrbanStreet,
-            );
-            for &zs in &z_stops {
-                let a = grid(home_ring_x, zs);
-                let b = grid(sx1, zs);
-                if d.orbit(a)
-                    .iter()
-                    .zip(d.orbit(b).iter())
-                    .all(|(&qa, &qb)| street_clear(&d, qa, qb))
-                {
+            .zip(d.orbit(b).iter())
+            .all(|(&qa, &qb)| street_clear(d, qa, qb))
+    };
+    let mut street_block_centers: Vec<Point> = Vec::new();
+    let grid_limit = half - 9.5;
+    let x_cols = extend_lines(home_ring_x, 21.6 * scale.max(1.0), grid_limit, 22.0, 17.5);
+    let mut z_pos = vec![inner_z, outer_z];
+    if outer_z - inner_z >= 36.0 {
+        z_pos.push((inner_z + outer_z) * 0.5);
+    }
+    z_pos.extend(
+        extend_lines(outer_z, 21.0, grid_limit, 21.5, 17.0)
+            .into_iter()
+            .skip(1),
+    );
+    z_pos.sort_by(|a, b| a.total_cmp(b));
+    let mut z_rows: Vec<f64> = z_pos.iter().rev().map(|&z| -z).collect();
+    if inner_z >= 18.0 {
+        z_rows.push(0.0);
+    }
+    z_rows.extend(z_pos.iter().copied());
+
+    let z_min = z_rows[0];
+    let z_max = *z_rows.last().unwrap();
+    let x_last = *x_cols.last().unwrap();
+    if x_cols.len() >= 2 {
+        // Outer vertical streets spanning the full district height (mirrored to -x by add_road).
+        for &x in &x_cols[1..] {
+            let a = grid(x, z_min);
+            let b = grid(x, z_max);
+            if all_orbit_clear(&d, a, b) {
+                d.add_road(&[a, b], STREET_HW, RoadKind::UrbanStreet);
+            }
+        }
+        // North/south UrbanStreet extensions of the home_ring_x coastal highway past ±outer_z.
+        if z_max > outer_z + 1.0 {
+            for (za, zb) in [(outer_z, z_max), (-outer_z, z_min)] {
+                let a = grid(home_ring_x, za);
+                let b = grid(home_ring_x, zb);
+                if all_orbit_clear(&d, a, b) {
                     d.add_road(&[a, b], STREET_HW, RoadKind::UrbanStreet);
                 }
             }
-            let mid_x = (home_ring_x + HWY_HW + sx1 - STREET_HW) * 0.5;
-            for pair in z_stops.windows(2) {
-                let span = pair[1] - pair[0];
-                if span >= 28.0 {
-                    street_block_centers.push(grid(mid_x, pair[0] + span * 0.32));
-                    street_block_centers.push(grid(mid_x, pair[0] + span * 0.68));
-                } else {
-                    street_block_centers.push(grid(mid_x, (pair[0] + pair[1]) * 0.5));
-                }
+        }
+        // Horizontal cross-streets linking home_ring_x out to x_last across every row.
+        for &z in &z_rows {
+            let a = grid(home_ring_x, z);
+            let b = grid(x_last, z);
+            if all_orbit_clear(&d, a, b) {
+                d.add_road(&[a, b], STREET_HW, RoadKind::UrbanStreet);
             }
         }
-        // Extra outer parallel avenue on Large/Huge home districts.
-        let sx2 = sx1 + 19.5 * scale.max(0.92);
-        if size >= 256 && sx2 <= half - 11.0 {
-            let z2_lo = -outer_z;
-            let z2_hi = -inner_z;
-            if street_clear(&d, grid(sx2, z2_lo), grid(sx2, z2_hi))
-                && street_clear(&d, grid(sx1, z2_lo), grid(sx2, z2_lo))
-                && street_clear(&d, grid(sx1, z2_hi), grid(sx2, z2_hi))
-            {
-                d.add_road(
-                    &[grid(sx2, z2_lo), grid(sx2, z2_hi)],
-                    STREET_HW,
-                    RoadKind::UrbanStreet,
-                );
-                d.add_road(
-                    &[grid(sx1, z2_lo), grid(sx2, z2_lo)],
-                    STREET_HW,
-                    RoadKind::UrbanStreet,
-                );
-                d.add_road(
-                    &[grid(sx1, z2_hi), grid(sx2, z2_hi)],
-                    STREET_HW,
-                    RoadKind::UrbanStreet,
-                );
-                let mid_x2 = (sx1 + sx2) * 0.5;
-                let span = z2_hi - z2_lo;
-                if span >= 28.0 {
-                    street_block_centers.push(grid(mid_x2, z2_lo + span * 0.32));
-                    street_block_centers.push(grid(mid_x2, z2_lo + span * 0.68));
+        // Collect balanced interior centers for every closed block cell.
+        let is_hwy_z =
+            |z: f64| (z.abs() - inner_z).abs() < 0.05 || (z.abs() - outer_z).abs() < 0.05;
+        for (xi, pair_x) in x_cols.windows(2).enumerate() {
+            let mid_x = if xi == 0 {
+                (pair_x[0] + HWY_HW + pair_x[1] - STREET_HW) * 0.5
+            } else {
+                (pair_x[0] + pair_x[1]) * 0.5
+            };
+            for pair_z in z_rows.windows(2) {
+                let lo_hw = if is_hwy_z(pair_z[0]) {
+                    HWY_HW
                 } else {
-                    street_block_centers.push(grid(mid_x2, (z2_lo + z2_hi) * 0.5));
+                    STREET_HW
+                };
+                let hi_hw = if is_hwy_z(pair_z[1]) {
+                    HWY_HW
+                } else {
+                    STREET_HW
+                };
+                let span = pair_z[1] - pair_z[0];
+                if span >= 30.0 {
+                    street_block_centers.push(grid(mid_x, pair_z[0] + span * 0.30));
+                    street_block_centers.push(grid(mid_x, pair_z[0] + span * 0.70));
+                } else {
+                    let mid_z = (pair_z[0] + lo_hw + pair_z[1] - hi_hw) * 0.5;
+                    street_block_centers.push(grid(mid_x, mid_z));
                 }
             }
         }
     }
-    // Waterfront quay service street behind the canal bridgeheads when there is ample block width.
+    // Waterfront quay service street behind the canal bridgeheads (terminating on ±outer_z).
     let dock_x = (canal_x + canal_hw + home_ring_x) * 0.5;
     if dock_x > canal_x + bridge_span * 0.5 + 7.2 && home_ring_x - dock_x > 7.2 {
-        let a = grid(dock_x, -inner_z);
-        let b = grid(dock_x, inner_z);
-        if street_clear(&d, a, b) {
+        let a = grid(dock_x, -outer_z);
+        let b = grid(dock_x, outer_z);
+        if all_orbit_clear(&d, a, b) {
+            d.add_road(&[a, b], STREET_HW, RoadKind::UrbanStreet);
+        }
+    }
+    // Central port island service street on Large/Huge maps when wide enough clear of bridges.
+    if size >= 320 && canal_x - canal_hw >= 34.0 {
+        let island_sx = (canal_x - canal_hw) * 0.5;
+        let a = grid(island_sx, -inner_z);
+        let b = grid(island_sx, inner_z);
+        if island_sx > HWY_HW + STREET_HW + 8.0
+            && canal_x - bridge_span * 0.5 - 3.2 - island_sx > STREET_HW + 2.4
+            && all_orbit_clear(&d, a, b)
+        {
             d.add_road(&[a, b], STREET_HW, RoadKind::UrbanStreet);
         }
     }
@@ -430,9 +486,11 @@ fn recipe_2t(dice: &Dice, size: u32) -> Result<Recipe, &'static str> {
     };
     let try_place = |d: &mut Draft, kind: BuildingKind, p: Point, how: Placing| -> bool {
         d.buildings.len() + d.teams <= MAX_BUILDINGS
-            && d.orbit(p)
-                .iter()
-                .all(|&q| not_in_park(q) && bridge_clear(d, kind, q))
+            && d.orbit(p).iter().all(|&q| {
+                not_in_park(q)
+                    && bridge_clear(d, kind, q)
+                    && d.road_distance(q) <= reach(kind) + 6.0
+            })
             && d.place(kind, p, how)
     };
 
@@ -440,8 +498,8 @@ fn recipe_2t(dice: &Dice, size: u32) -> Result<Recipe, &'static str> {
     let island_bh_x = (canal_x - canal_hw - 9.8).max(11.4);
     let home_bh_x = (canal_x + canal_hw + 10.2).min(home_ring_x - 11.2);
     let island_outer_z = (inner_z + HWY_HW + cross_z - canal_hw) * 0.5;
-    let home_block_x = if sx1 > home_ring_x + 14.0 {
-        (home_ring_x + HWY_HW + sx1 - STREET_HW) * 0.5
+    let home_block_x = if x_cols.len() >= 2 {
+        (x_cols[0] + HWY_HW + x_cols[1] - STREET_HW) * 0.5
     } else {
         home_ring_x + 12.6
     };
@@ -482,13 +540,33 @@ fn recipe_2t(dice: &Dice, size: u32) -> Result<Recipe, &'static str> {
     ];
     // Fill every UrbanStreet city block interior first so streets weave between dense buildings.
     for &p in &street_block_centers {
-        let need_tower = d
+        let tower_count = d
             .buildings
             .iter()
             .filter(|(k, _)| *k == BuildingKind::CivilianTower)
-            .count()
-            < d.teams;
-        let _ = (need_tower && try_place(&mut d, BuildingKind::CivilianTower, p, tight_gap))
+            .count();
+        let block_count = d
+            .buildings
+            .iter()
+            .filter(|(k, _)| *k == BuildingKind::CivilianBlock)
+            .count();
+        let preferred = if tower_count < d.teams {
+            BuildingKind::CivilianTower
+        } else if block_count < d.teams {
+            BuildingKind::CivilianBlock
+        } else {
+            let roll = bld_rng.unit();
+            if roll < 0.15 {
+                BuildingKind::CivilianTower
+            } else if roll < 0.55 {
+                BuildingKind::CivilianBlock
+            } else if roll < 0.85 {
+                BuildingKind::CivilianLarge
+            } else {
+                BuildingKind::CivilianSmall
+            }
+        };
+        let _ = try_place(&mut d, preferred, p, tight_gap)
             || try_place(&mut d, BuildingKind::CivilianBlock, p, tight_gap)
             || try_place(&mut d, BuildingKind::CivilianLarge, p, tight_gap)
             || try_place(&mut d, BuildingKind::CivilianSmall, p, tight_gap);
@@ -734,38 +812,144 @@ fn recipe_3t(dice: &Dice, size: u32) -> Result<Recipe, &'static str> {
             );
         }
     }
-    // UrbanStreet cross-grid flanking each sector's building blocks (clearing canals & bridges).
+    // Extended orthogonal sector UrbanStreet grid (aligned with base_angle / spoke_perp) so
+    // every civilian building sits next to a street or highway, staying clear of canals, bridges,
+    // and oblique crossings of the curved outer highway.
+    let mut street_block_centers_3t: Vec<Point> = Vec::new();
     {
-        let street_clear = |d: &Draft, a: Point, b: Point| {
+        let hwy_segs: Vec<(Point, Point, f64)> = d
+            .roads
+            .iter()
+            .flat_map(|r| {
+                let hw = r.half_width;
+                r.points.windows(2).map(move |w| (w[0], w[1], hw))
+            })
+            .collect();
+        let hwy_dist = |q: Point| {
+            hwy_segs
+                .iter()
+                .map(|&(a, b, hw)| seg_dist(q, a, b) - hw)
+                .fold(f64::INFINITY, f64::min)
+        };
+        let spoke = polar(1.0, base_angle);
+        let spoke_perp = polar(1.0, base_angle + PI / 2.0);
+        let sector_pt = |along: f64, side: f64| {
+            [
+                spoke[0] * along + spoke_perp[0] * side,
+                spoke[1] * along + spoke_perp[1] * side,
+            ]
+        };
+        let sector_ok = |a: Point, b: Point| {
             let steps = (dist(a, b) / 4.0).ceil().max(2.0) as usize;
             (0..=steps).all(|k| {
                 let q = lerp(a, b, k as f64 / steps as f64);
-                d.in_map(q, 8.5)
-                    && d.shore_distance(q) > STREET_HW + 2.6
-                    && !d.near_bridge(q, 4.8, 4.0)
+                let ang = (q[1].atan2(q[0]) - base_angle).rem_euclid(TAU);
+                ang.min(TAU - ang) <= 0.74
             })
         };
-        let spoke_perp = polar(1.0, base_angle + PI / 2.0);
-        let r_a = (2.0 * r_inner * 0.72).max(r_inner + 9.0);
-        let r_b = (2.0 * r_inner * 1.12).min(base_r - 12.0);
-        let side = (14.5 * scale.max(0.84)).clamp(12.0, 22.0);
-        if r_b - r_a > 10.0 {
+        let street_clear = |d: &Draft, a: Point, b: Point, check_hwy: bool| {
+            let steps = (dist(a, b) / 4.0).ceil().max(2.0) as usize;
+            (0..=steps).all(|k| {
+                let t = k as f64 / steps as f64;
+                let q = lerp(a, b, t);
+                let clear_hwy =
+                    !check_hwy || !(0.18..=0.82).contains(&t) || hwy_dist(q) > STREET_HW + 2.0;
+                d.in_map(q, 9.0)
+                    && d.shore_distance(q) > STREET_HW + 2.8
+                    && !d.near_bridge(q, 5.2, 4.4)
+                    && clear_hwy
+            })
+        };
+        let edge_ok = |d: &Draft, a: Point, b: Point, check_hwy: bool| {
+            sector_ok(a, b)
+                && d.orbit(a)
+                    .iter()
+                    .zip(d.orbit(b).iter())
+                    .all(|(&qa, &qb)| street_clear(d, qa, qb, check_hwy))
+        };
+        let outer_hub_r = len(outer_hub[0], outer_hub[1]);
+        let edge_min = (0..3)
+            .map(|i| d.edge(base_angle + i as f64 * turn))
+            .fold(f64::INFINITY, f64::min);
+        let along_max = edge_min - 10.5;
+        let grid_start_r = (outer_hub_r + 16.0).min(along_max);
+        let along_stops = extend_lines(grid_start_r, 21.5, along_max, 22.0, 17.5);
+        let side_max = (edge_min * 0.68).min(f64::from(size) * 0.5 - 10.5);
+        let side_pos = extend_lines(0.0, 21.5, side_max, 22.0, 17.5);
+
+        let mut added_edges = std::collections::BTreeSet::<(i32, i32, i32, i32)>::new();
+        let mut push_edge =
+            |d: &mut Draft, ai: i32, si: i32, aj: i32, sj: i32, a: Point, b: Point| {
+                let key = if (ai, si) <= (aj, sj) {
+                    (ai, si, aj, sj)
+                } else {
+                    (aj, sj, ai, si)
+                };
+                if added_edges.insert(key) {
+                    d.add_road(&[a, b], STREET_HW, RoadKind::UrbanStreet);
+                }
+            };
+
+        // Closed rectangular UrbanStreet blocks on both sides of the radial spine (starting past
+        // the curved outer highway so no oblique intersections occur).
+        let mut max_used_ai: Option<usize> = None;
+        for (ai, aw) in along_stops.windows(2).enumerate() {
+            for sign in [-1.0_f64, 1.0_f64] {
+                for (si, sw) in side_pos.windows(2).enumerate() {
+                    let s0 = sw[0] * sign;
+                    let s1 = sw[1] * sign;
+                    let p00 = sector_pt(aw[0], s0);
+                    let p01 = sector_pt(aw[0], s1);
+                    let p10 = sector_pt(aw[1], s0);
+                    let p11 = sector_pt(aw[1], s1);
+                    let ok = [(p00, p01), (p01, p11), (p11, p10), (p10, p00)]
+                        .iter()
+                        .all(|&(a, b)| edge_ok(&d, a, b, true));
+                    if ok {
+                        let si0 = (si as i32) * (sign as i32);
+                        let si1 = ((si + 1) as i32) * (sign as i32);
+                        push_edge(&mut d, ai as i32, si0, ai as i32, si1, p00, p01);
+                        push_edge(&mut d, ai as i32, si1, (ai + 1) as i32, si1, p01, p11);
+                        push_edge(&mut d, (ai + 1) as i32, si1, (ai + 1) as i32, si0, p11, p10);
+                        push_edge(&mut d, (ai + 1) as i32, si0, ai as i32, si0, p10, p00);
+                        street_block_centers_3t
+                            .push(sector_pt((aw[0] + aw[1]) * 0.5, (s0 + s1) * 0.5));
+                        max_used_ai = Some(max_used_ai.map_or(ai, |m| m.max(ai)));
+                    }
+                }
+            }
+        }
+        // Connect outer_hub to the placed grid rows along the radial spine without dangling stubs.
+        if let Some(last_ai) = max_used_ai {
+            let entry = sector_pt(along_stops[0], 0.0);
+            if edge_ok(&d, outer_hub, entry, false) {
+                push_edge(&mut d, -1, 0, 0, 0, outer_hub, entry);
+            }
+            for ai in 0..=last_ai {
+                let a = sector_pt(along_stops[ai], 0.0);
+                let b = sector_pt(along_stops[ai + 1], 0.0);
+                if edge_ok(&d, a, b, false) {
+                    push_edge(&mut d, ai as i32, 0, (ai + 1) as i32, 0, a, b);
+                }
+            }
+        }
+        // Inner flanking UrbanStreet loops beside the radial spine strictly between the inner
+        // triangle and outer highway when clear of canals, bridges, and oblique crossings.
+        let r_a = (2.0 * r_inner + 4.0).max(r_inner + 10.0);
+        let r_b = (outer_hub_r - 4.0).min(base_r - 12.0);
+        let side = (16.5 * scale.max(0.84)).clamp(12.5, 22.0);
+        if r_b - r_a >= 16.0 {
             for sign in [-1.0, 1.0] {
-                let c_a = polar(r_a, base_angle);
-                let c_b = polar(r_b, base_angle);
-                let s_a = [
-                    c_a[0] + spoke_perp[0] * side * sign,
-                    c_a[1] + spoke_perp[1] * side * sign,
-                ];
-                let s_b = [
-                    c_b[0] + spoke_perp[0] * side * sign,
-                    c_b[1] + spoke_perp[1] * side * sign,
-                ];
-                if street_clear(&d, c_a, s_a)
-                    && street_clear(&d, s_a, s_b)
-                    && street_clear(&d, s_b, c_b)
+                let c_a = sector_pt(r_a, 0.0);
+                let c_b = sector_pt(r_b, 0.0);
+                let s_a = sector_pt(r_a, side * sign);
+                let s_b = sector_pt(r_b, side * sign);
+                if edge_ok(&d, c_a, s_a, true)
+                    && edge_ok(&d, s_a, s_b, true)
+                    && edge_ok(&d, s_b, c_b, true)
                 {
                     d.add_road(&[c_a, s_a, s_b, c_b], STREET_HW, RoadKind::UrbanStreet);
+                    street_block_centers_3t.push(sector_pt((r_a + r_b) * 0.5, side * 0.5 * sign));
                 }
             }
         }
@@ -907,9 +1091,48 @@ fn recipe_3t(dice: &Dice, size: u32) -> Result<Recipe, &'static str> {
     };
     let clear_of_inf = |d: &Draft, kind: BuildingKind, p: Point| {
         d.orbit(p).iter().all(|&q| {
-            !inf_derricks.iter().any(|&iq| dist(q, iq) < 19.0) && bridge_clear(d, kind, q)
+            !inf_derricks.iter().any(|&iq| dist(q, iq) < 19.0)
+                && bridge_clear(d, kind, q)
+                && d.road_distance(q) <= reach(kind) + 6.0
         })
     };
+
+    // Populate every 3T UrbanStreet block interior first so streets weave directly through buildings.
+    for &p in &street_block_centers_3t {
+        let tower_count = d
+            .buildings
+            .iter()
+            .filter(|(k, _)| *k == BuildingKind::CivilianTower)
+            .count();
+        let block_count = d
+            .buildings
+            .iter()
+            .filter(|(k, _)| *k == BuildingKind::CivilianBlock)
+            .count();
+        let preferred = if tower_count < d.teams {
+            BuildingKind::CivilianTower
+        } else if block_count < d.teams {
+            BuildingKind::CivilianBlock
+        } else {
+            let roll = bld_rng.unit();
+            if roll < 0.15 {
+                BuildingKind::CivilianTower
+            } else if roll < 0.55 {
+                BuildingKind::CivilianBlock
+            } else if roll < 0.85 {
+                BuildingKind::CivilianLarge
+            } else {
+                BuildingKind::CivilianSmall
+            }
+        };
+        let _ = (clear_of_inf(&d, preferred, p) && d.place(preferred, p, tight_gap))
+            || (clear_of_inf(&d, BuildingKind::CivilianBlock, p)
+                && d.place(BuildingKind::CivilianBlock, p, tight_gap))
+            || (clear_of_inf(&d, BuildingKind::CivilianLarge, p)
+                && d.place(BuildingKind::CivilianLarge, p, tight_gap))
+            || (clear_of_inf(&d, BuildingKind::CivilianSmall, p)
+                && d.place(BuildingKind::CivilianSmall, p, tight_gap));
+    }
 
     for &p in &[
         on(r_inner + 12.0, -16.5),
@@ -1129,8 +1352,10 @@ fn recipe_4t(dice: &Dice, size: u32) -> Result<Recipe, &'static str> {
             false,
         );
     }
-    // Orthogonal UrbanStreet loops weaving between side-dock & corner-quadrant building blocks.
+    // Orthogonal UrbanStreet grid extending across every corner base quadrant (192..384), plus
+    // optional side-dock and inner-waterfront loops clearing canals, bridges, and forest parks.
     let mut street_block_centers_4t: Vec<Point> = Vec::new();
+    let has_inf = derricks_per_team(MapId::IndustrialCanals, 4, size) >= 2;
     {
         let street_clear = |d: &Draft, a: Point, b: Point| {
             let steps = (dist(a, b) / 4.0).ceil().max(2.0) as usize;
@@ -1141,26 +1366,80 @@ fn recipe_4t(dice: &Dice, size: u32) -> Result<Recipe, &'static str> {
                     && !d.near_bridge(q, 4.8, 4.0)
             })
         };
-        let sx = (ring_c + 16.0 * scale.max(0.84)).min(half - 11.5);
-        let gz_end = (canal_c - canal_hw - 6.2).max(0.0);
-        if sx >= ring_c + 10.5 && gz_end >= 7.5 {
-            let p0 = grid(ring_c, 0.0);
-            let p1 = grid(sx, 0.0);
-            let p2 = grid(sx, gz_end);
-            let p3 = grid(ring_c, gz_end);
-            if street_clear(&d, p1, p2) && street_clear(&d, p2, p3) && street_clear(&d, p0, p1) {
-                d.add_road(&[p0, p1, p2, p3], STREET_HW, RoadKind::UrbanStreet);
-                street_block_centers_4t.push(grid((ring_c + sx) * 0.5, gz_end * 0.5));
+        let all_orbit_clear = |d: &Draft, a: Point, b: Point| {
+            d.orbit(a)
+                .iter()
+                .zip(d.orbit(b).iter())
+                .all(|(&qa, &qb)| street_clear(d, qa, qb))
+        };
+        let grid_limit = half - 9.5;
+        let q_coords = extend_lines(ring_c, 21.6 * scale.max(1.0), grid_limit, 22.0, 17.5);
+        if q_coords.len() >= 2 {
+            let q_last = *q_coords.last().unwrap();
+            // Extensions of ring_c highways out to the quadrant edge.
+            for (a, b) in [
+                (grid(ring_c, ring_c), grid(ring_c, q_last)),
+                (grid(ring_c, ring_c), grid(q_last, ring_c)),
+            ] {
+                if all_orbit_clear(&d, a, b) {
+                    d.add_road(&[a, b], STREET_HW, RoadKind::UrbanStreet);
+                }
+            }
+            for &c in &q_coords[1..] {
+                for (a, b) in [
+                    (grid(c, ring_c), grid(c, q_last)),
+                    (grid(ring_c, c), grid(q_last, c)),
+                ] {
+                    if all_orbit_clear(&d, a, b) {
+                        d.add_road(&[a, b], STREET_HW, RoadKind::UrbanStreet);
+                    }
+                }
+            }
+            for (xi, px) in q_coords.windows(2).enumerate() {
+                let mid_x = if xi == 0 {
+                    (px[0] + HWY_HW + px[1] - STREET_HW) * 0.5
+                } else {
+                    (px[0] + px[1]) * 0.5
+                };
+                for (zi, pz) in q_coords.windows(2).enumerate() {
+                    let mid_z = if zi == 0 {
+                        (pz[0] + HWY_HW + pz[1] - STREET_HW) * 0.5
+                    } else {
+                        (pz[0] + pz[1]) * 0.5
+                    };
+                    street_block_centers_4t.push(grid(mid_x, mid_z));
+                }
             }
         }
-        let sq = (ring_c + 15.0 * scale.max(0.82)).min(base_c - 10.5);
-        if sq >= ring_c + 10.0 {
-            let c0 = grid(ring_c, sq);
-            let c1 = grid(sq, sq);
-            let c2 = grid(sq, ring_c);
-            if street_clear(&d, c0, c1) && street_clear(&d, c1, c2) {
-                d.add_road(&[c0, c1, c2], STREET_HW, RoadKind::UrbanStreet);
-                street_block_centers_4t.push(grid((ring_c + sq) * 0.5, (ring_c + sq) * 0.5));
+        // Side-dock loop when there is no forest-sealed infantry derrick park (4T 192).
+        if !has_inf {
+            let sx = (ring_c + 16.0 * scale.max(0.84)).min(half - 11.5);
+            let gz_end = (canal_c - canal_hw - 6.2).max(0.0);
+            if sx >= ring_c + 10.5 && gz_end >= 7.5 {
+                let p0 = grid(ring_c, 0.0);
+                let p1 = grid(sx, 0.0);
+                let p2 = grid(sx, gz_end);
+                let p3 = grid(ring_c, gz_end);
+                if all_orbit_clear(&d, p0, p1)
+                    && all_orbit_clear(&d, p1, p2)
+                    && all_orbit_clear(&d, p2, p3)
+                {
+                    d.add_road(&[p0, p1, p2, p3], STREET_HW, RoadKind::UrbanStreet);
+                    street_block_centers_4t.push(grid((ring_c + sx) * 0.5, gz_end * 0.5));
+                }
+            }
+        }
+        // Inner waterfront quay service street on Large/Huge maps clear of canals and bridges.
+        if size >= 320 && ring_c - (canal_c + bridge_span * 0.5) >= 16.0 {
+            let inner_s = (canal_c + canal_hw + ring_c) * 0.5;
+            let inner_z_end = (canal_c - canal_hw - 6.2).max(0.0);
+            if inner_z_end >= 12.0 {
+                let a = grid(inner_s, 0.0);
+                let b = grid(inner_s, inner_z_end);
+                let c = grid(ring_c, inner_z_end);
+                if all_orbit_clear(&d, a, b) && all_orbit_clear(&d, b, c) {
+                    d.add_road(&[a, b, c], STREET_HW, RoadKind::UrbanStreet);
+                }
             }
         }
     }
@@ -1283,15 +1562,44 @@ fn recipe_4t(dice: &Dice, size: u32) -> Result<Recipe, &'static str> {
     };
     let try_place = |d: &mut Draft, kind: BuildingKind, p: Point, how: Placing| -> bool {
         d.buildings.len() + d.teams <= MAX_BUILDINGS
-            && d.orbit(p)
-                .iter()
-                .all(|&q| not_in_park(q) && bridge_clear(d, kind, q))
+            && d.orbit(p).iter().all(|&q| {
+                not_in_park(q)
+                    && bridge_clear(d, kind, q)
+                    && d.road_distance(q) <= reach(kind) + 6.0
+            })
             && d.place(kind, p, how)
     };
 
     // Fill 4T UrbanStreet block interiors so small streets weave directly between urban buildings.
     for &p in &street_block_centers_4t {
-        let _ = try_place(&mut d, BuildingKind::CivilianBlock, p, tight_gap)
+        let tower_count = d
+            .buildings
+            .iter()
+            .filter(|(k, _)| *k == BuildingKind::CivilianTower)
+            .count();
+        let block_count = d
+            .buildings
+            .iter()
+            .filter(|(k, _)| *k == BuildingKind::CivilianBlock)
+            .count();
+        let preferred = if tower_count < d.teams {
+            BuildingKind::CivilianTower
+        } else if block_count < d.teams {
+            BuildingKind::CivilianBlock
+        } else {
+            let roll = bld_rng.unit();
+            if roll < 0.15 {
+                BuildingKind::CivilianTower
+            } else if roll < 0.55 {
+                BuildingKind::CivilianBlock
+            } else if roll < 0.85 {
+                BuildingKind::CivilianLarge
+            } else {
+                BuildingKind::CivilianSmall
+            }
+        };
+        let _ = try_place(&mut d, preferred, p, tight_gap)
+            || try_place(&mut d, BuildingKind::CivilianBlock, p, tight_gap)
             || try_place(&mut d, BuildingKind::CivilianLarge, p, tight_gap)
             || try_place(&mut d, BuildingKind::CivilianSmall, p, tight_gap);
     }
@@ -1311,6 +1619,10 @@ fn recipe_4t(dice: &Dice, size: u32) -> Result<Recipe, &'static str> {
             || try_place(&mut d, BuildingKind::CivilianBlock, p, tight_gap);
     }
     for &p in &[
+        grid(ring_c + 12.0, 10.0),
+        grid(ring_c + 12.0, -10.0),
+        grid(10.0, ring_c + 12.0),
+        grid(-10.0, ring_c + 12.0),
         grid(bh_out, -12.2),
         grid(ring_c - 11.0, bh_out),
         grid(ring_c + 11.6, canal_c + canal_hw + 22.0),

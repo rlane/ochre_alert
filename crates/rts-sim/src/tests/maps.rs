@@ -1768,6 +1768,44 @@ fn industrial_canals_standard_layouts_have_bridges_footbridges_infantry_derricks
 }
 
 #[test]
+fn industrial_canals_all_civilian_buildings_sit_next_to_a_street() {
+    for teams in [2u8, 3, 4] {
+        for size in [192u32, 256, 320, 384] {
+            let layout = standard_layout(MapId::IndustrialCanals, teams, size)
+                .unwrap_or_else(|| panic!("missing industrial_canals {teams}t {size} layout"));
+            for b in layout.buildings.iter().filter(|b| !b.kind.is_oil_derrick()) {
+                let (fx, fz) = b.kind.footprint();
+                let half_diag =
+                    ((f32::from(fx) * 0.5).powi(2) + (f32::from(fz) * 0.5).powi(2)).sqrt();
+                let min_edge_dist = layout
+                    .roads
+                    .iter()
+                    .flat_map(|r| {
+                        let hw = r.width * 0.5;
+                        r.points.windows(2).map(move |w| {
+                            let (ax, az, bx, bz) = (w[0][0], w[0][1], w[1][0], w[1][1]);
+                            let (dx, dz) = (bx - ax, bz - az);
+                            let t = (((b.x - ax) * dx + (b.z - az) * dz)
+                                / (dx * dx + dz * dz).max(1e-6))
+                            .clamp(0.0, 1.0);
+                            ((b.x - ax - dx * t).powi(2) + (b.z - az - dz * t).powi(2)).sqrt() - hw
+                        })
+                    })
+                    .fold(f32::INFINITY, f32::min);
+                assert!(
+                    min_edge_dist <= half_diag + 6.5,
+                    "industrial_canals {teams}t {size}: {:?} at ({}, {}) is too far from any road ({min_edge_dist:.2} > {:.2})",
+                    b.kind,
+                    b.x,
+                    b.z,
+                    half_diag + 6.5
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn industrial_canals_highway_roads_align_with_bridges() {
     use crate::map_features::RoadKind;
 
