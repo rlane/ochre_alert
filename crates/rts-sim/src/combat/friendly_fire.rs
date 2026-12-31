@@ -199,11 +199,12 @@ impl<'a> Shot<'a> {
         // Tank shells pass over infantry and engineers. The blast check covers the impact.
         // Match the projectile collision radius (`radius + 0.45`) from the muzzle for Infantry
         // Bazookas so a rocket never detonates immediately on a teammate crowding beside it.
-        let (min_t, margin) = if self.shooter.kind == UnitKind::Infantry && self.splash_radius > 0.01 {
-            (0.0, 0.45)
-        } else {
-            (0.35, 0.28)
-        };
+        let (min_t, margin) =
+            if self.shooter.kind == UnitKind::Infantry && self.splash_radius > 0.01 {
+                (0.0, 0.45)
+            } else {
+                (0.35, 0.28)
+            };
         let flies_over_foot = self.shooter.kind == UnitKind::Tank;
         let (min_x, max_x, min_z, max_z) = self.lane_bounds();
         let mut found = false;

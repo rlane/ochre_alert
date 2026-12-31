@@ -650,7 +650,10 @@ impl World {
                                 (report.x, report.z)
                             } else {
                                 let (rx, rz) = extrapolate_report(&self.vars, report, self.tick);
-                                (rx + self.units.lay_bias_x[ui], rz + self.units.lay_bias_z[ui])
+                                (
+                                    rx + self.units.lay_bias_x[ui],
+                                    rz + self.units.lay_bias_z[ui],
+                                )
                             };
                             let dist = (report.x - ux).hypot(report.z - uz);
                             let range = match kind {
@@ -658,7 +661,8 @@ impl World {
                                 _ => self.vars.weapons.bazooka.range,
                             } * self.vars.reach_mult(&self.units, ui, &self.buildings)
                                 * self.vars.fog.range_mult(kind, uy);
-                            let dist_share = (dist / range.max(1.0)).clamp(sp.near_error_share, 1.0);
+                            let dist_share =
+                                (dist / range.max(1.0)).clamp(sp.near_error_share, 1.0);
                             let smoke_mult = if in_smoke {
                                 sp.shooter_in_smoke_error_mult
                             } else {
@@ -669,14 +673,13 @@ impl World {
                             let error_radius = if pending_call_in {
                                 initial_error_radius
                             } else {
-                                let lay_r = self.units.lay_bias_x[ui]
-                                    .hypot(self.units.lay_bias_z[ui]);
+                                let lay_r =
+                                    self.units.lay_bias_x[ui].hypot(self.units.lay_bias_z[ui]);
                                 report.error_radius + lay_r
                             };
                             let primary_spotter_id = track.spotters.first().copied().unwrap_or(0);
                             let (primary_spotter_x, primary_spotter_z) =
-                                entity_pos(primary_spotter_id)
-                                    .map_or((ux, uz), |(x, _, z)| (x, z));
+                                entity_pos(primary_spotter_id).map_or((ux, uz), |(x, _, z)| (x, z));
                             let raw_bsid = self.units.bracket_spotter_id[ui];
                             let bsid = if pending_call_in { 0 } else { raw_bsid };
                             let report_age_sec = if pending_call_in {

@@ -1152,11 +1152,8 @@ impl SimBridge {
 
     /// Exports live spotting telemetry for the selected friendly units and buildings as JSON.
     pub fn selected_spotting_info_json(&self, unit_ids: &[u32], building_ids: &[u32]) -> String {
-        self.world.selected_spotting_info_json(
-            self.world.local_player_id,
-            unit_ids,
-            building_ids,
-        )
+        self.world
+            .selected_spotting_info_json(self.world.local_player_id, unit_ids, building_ids)
     }
 
     /// Atomically replaces the local player's unit selection with the exact surviving live owned

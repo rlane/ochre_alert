@@ -35,12 +35,12 @@ pub(super) fn attack_stop_radius(
     let my_team = units.team[i];
     let (px, py, pz) = (units.pos_x[i], units.pos_y[i], units.pos_z[i]);
     let is_airborne = units.is_airborne(i);
-    let in_smoke = !is_airborne && !smoke_clouds.is_empty() && is_pos_in_smoke(smoke_clouds, px, pz);
+    let in_smoke =
+        !is_airborne && !smoke_clouds.is_empty() && is_pos_in_smoke(smoke_clouds, px, pz);
 
     let (tx, tz, target_flags, reveal_timer, half_extent, is_building, is_baz_target, fow_vis) =
         if let Some(ti) = units.index_of(target_id) {
-            if (units.flags[ti] & UNIT_FLAG_ALIVE) == 0
-                || (units.flags[ti] & UNIT_FLAG_DOCKED) != 0
+            if (units.flags[ti] & UNIT_FLAG_ALIVE) == 0 || (units.flags[ti] & UNIT_FLAG_DOCKED) != 0
             {
                 return 10.0;
             }
@@ -67,20 +67,18 @@ pub(super) fn attack_stop_radius(
             let bdx = bx - px;
             let bdz = bz - pz;
             let bdist = bdx.hypot(bdz);
-            let bvis = fow.is_live_visible(my_team, bx, bz)
-                || bdist <= half_ext
-                || {
-                    let t = (bdist - half_ext) / bdist;
-                    fow.is_live_visible(my_team, px + bdx * t, pz + bdz * t)
-                };
+            let bvis = fow.is_live_visible(my_team, bx, bz) || bdist <= half_ext || {
+                let t = (bdist - half_ext) / bdist;
+                fow.is_live_visible(my_team, px + bdx * t, pz + bdz * t)
+            };
             (bx, bz, 0, 1.0, half_ext, true, true, bvis)
         } else {
             return 10.0;
         };
 
     let dist = (tx - px).hypot(tz - pz);
-    let unit_vision =
-        vars.unit(kind).vision * vars.reach_mult(units, i, buildings) + vars.fog.vision_bonus(kind, py);
+    let unit_vision = vars.unit(kind).vision * vars.reach_mult(units, i, buildings)
+        + vars.fog.vision_bonus(kind, py);
     let target_in_smoke = !smoke_clouds.is_empty() && is_pos_in_smoke(smoke_clouds, tx, tz);
     let is_unrevealed_stealth = !is_building
         && (target_flags & (UNIT_FLAG_STEALTH | UNIT_FLAG_GARRISONED)) != 0
@@ -103,7 +101,13 @@ pub(super) fn attack_stop_radius(
             smoke_clouds,
             vars.smoke.vision,
         );
-    if !has_direct && fow_vis && !in_smoke && !is_unrevealed_stealth && !is_building && !target_in_smoke {
+    if !has_direct
+        && fow_vis
+        && !in_smoke
+        && !is_unrevealed_stealth
+        && !is_building
+        && !target_in_smoke
+    {
         let cell_cx = (tx * 0.5).floor() * 2.0 + 1.0;
         let cell_cz = (tz * 0.5).floor() * 2.0 + 1.0;
         has_direct = fow.has_direct_los(
@@ -120,17 +124,19 @@ pub(super) fn attack_stop_radius(
         );
     }
 
-    let can_use_spotting =
-        kind == UnitKind::Tank || (kind == UnitKind::Infantry && is_baz_target);
+    let can_use_spotting = kind == UnitKind::Tank || (kind == UnitKind::Infantry && is_baz_target);
     let has_spot_coverage = can_use_spotting
         && fow_vis
         && !target_in_smoke
         && spotting.has_spot_coverage(my_team, target_id);
 
-    if target_in_smoke && !is_airborne {
+    if target_in_smoke {
+        if is_airborne {
+            return (vars.weapons.heli_gun.range - 10.0).max(12.0);
+        }
         return (vars.smoke.vision - 0.5).max(1.5) + half_extent;
     }
-    if is_unrevealed_stealth && !has_direct {
+    if is_unrevealed_stealth && !has_direct && !has_spot_coverage {
         return (vars.stealth_detect_radius_for(kind, target_flags) - 0.8).max(2.0);
     }
     if has_direct || has_spot_coverage {

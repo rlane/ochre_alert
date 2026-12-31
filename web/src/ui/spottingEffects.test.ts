@@ -107,7 +107,7 @@ test('single bracketed triangulated shooter and saturated spotter', () => {
   };
   const lines = collectSpottingEffects(sim, info).map((l) => formatSelectionEffectText(l, 2));
   expect(lines).toEqual([
-    '1x Spotted Fire (Bracketed 2/4): ±1.2t error, 0.8s lag, 2 spotters (triangulated), from smoke',
+    '1x Spotted Fire (Bracketed 2/4): ±1.2t error, 0.8s lag, 2 spotters (fused), from smoke',
     '1x Spotter (Fortified): 3/3 targets (FULL), 2/2 brackets (FULL), supporting 3 shooters, suppressed +45% err',
   ]);
 });

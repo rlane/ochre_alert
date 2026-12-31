@@ -29,8 +29,8 @@ tick 2250 orders=102,106 digest=e0ec6d42c8c1b8c0,5ead57dc9235e4a2
 tick 2500 orders=119,123 digest=4ea00b336ca9c2b0,f7a98364698f3c51
 tick 2750 orders=145,149 digest=beefae313410ddc0,9b4750c0eea760e7
 tick 3000 orders=163,165 digest=d4e183c0127bdc95,5c62e5fb54f54a67
-tick 3250 orders=175,177 digest=74296bb1ef69bcaa,d3a403f419eb80ac
-tick 3500 orders=182,189 digest=a52eb5c495417b2d,9720050ea72c6647
-tick 3750 orders=195,204 digest=fde8c6fece1fb69e,fefc2f97420b95a1
-tick 4000 orders=226,230 digest=95dbe4792ffe675d,49530f9b1ffe3cb6
+tick 3250 orders=175,177 digest=311c417ff896ae3f,d3a403f419eb80ac
+tick 3500 orders=184,189 digest=a5a6eb3c1ca77aee,2c7c06fda1601820
+tick 3750 orders=195,205 digest=1667db20dbd8847d,92a3b0f365087713
+tick 4000 orders=226,230 digest=912884e42c9bfdee,8522795dd3055ec0
 ended at tick 4000: InProgress

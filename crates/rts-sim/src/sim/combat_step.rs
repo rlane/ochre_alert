@@ -291,7 +291,10 @@ impl World {
         let tick = self.tick;
         let plan = |(i, (slot, demands)): (
             usize,
-            (&mut Option<PlannedCombat>, &mut Vec<crate::spotting::SpotDemand>),
+            (
+                &mut Option<PlannedCombat>,
+                &mut Vec<crate::spotting::SpotDemand>,
+            ),
         )| {
             let forced = match units.order_queue[i].front() {
                 Some(UnitOrder::AttackEntity { target_id }) => *target_id,
@@ -345,7 +348,7 @@ impl World {
                         .is_some_and(|ds| ds.iter().any(|d| d.target_id == tid));
                     if !has_demand
                         && (self.spotting.track(team, tid).is_none()
-                            || self.units.no_target_sec[i] >= 0.5)
+                            || self.units.no_target_sec[i] >= self.vars.spotting.memory_grace)
                     {
                         self.units.spot_target_id[i] = 0;
                         self.units.bracket_spotter_id[i] = 0;

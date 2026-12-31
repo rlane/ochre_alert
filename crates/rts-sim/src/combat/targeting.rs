@@ -528,6 +528,10 @@ impl<'a> Shooter<'a> {
             || (self.kind == UnitKind::Infantry && self.bazooka_state == BAZOOKA_STATE_BAZOOKA)
     }
 
+    pub(super) fn keep_bazooka_demands(&self) -> bool {
+        self.kind == UnitKind::Infantry && self.bazooka_state != BAZOOKA_STATE_BAZOOKA
+    }
+
     /// True if this shooter has direct, unassisted line of sight to `target`.
     fn has_direct_sight_to(&self, target: &Target) -> bool {
         let vision = self.vars.unit(self.kind).vision

@@ -71,7 +71,7 @@ function describeShooters(shooters: readonly SpottedShooterInfo[]): SelectionEff
 
   if (bracketed.length === 1) {
     const s = bracketed[0];
-    const spotWord = s.spotter_count === 1 ? '1 spotter' : `${s.spotter_count} spotters (triangulated)`;
+    const spotWord = s.spotter_count === 1 ? '1 spotter' : `${s.spotter_count} spotters (fused)`;
     const smokeNote = s.in_smoke ? ', from smoke' : '';
     out.push({
       count: 1,

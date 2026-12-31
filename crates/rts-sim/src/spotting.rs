@@ -188,7 +188,10 @@ pub(crate) fn spotted_spread_mult(vars: &GameVars, bracket_steps: u8, in_smoke: 
 pub(crate) fn extrapolate_report(vars: &GameVars, report: &SpotReport, tick: u32) -> (f32, f32) {
     let staleness = (tick.saturating_sub(report.obs_tick) as f32 * SIM_TICK_DT)
         .min(vars.spotting.max_extrap_sec);
-    (report.x + report.vx * staleness, report.z + report.vz * staleness)
+    (
+        report.x + report.vx * staleness,
+        report.z + report.vz * staleness,
+    )
 }
 
 impl SpottingSystem {
@@ -206,26 +209,38 @@ impl SpottingSystem {
     #[inline]
     pub fn active_report(&self, team: u8, target_id: u32) -> Option<&SpotReport> {
         let tracks = self.teams.get(team as usize)?;
-        let idx = tracks.binary_search_by_key(&target_id, |t| t.target_id).ok()?;
+        let idx = tracks
+            .binary_search_by_key(&target_id, |t| t.target_id)
+            .ok()?;
         tracks[idx].active.as_ref()
     }
 
     #[inline]
     pub fn track(&self, team: u8, target_id: u32) -> Option<&SpotTrack> {
         let tracks = self.teams.get(team as usize)?;
-        let idx = tracks.binary_search_by_key(&target_id, |t| t.target_id).ok()?;
+        let idx = tracks
+            .binary_search_by_key(&target_id, |t| t.target_id)
+            .ok()?;
         Some(&tracks[idx])
     }
 
     #[inline]
     fn track_mut(&mut self, team: u8, target_id: u32) -> Option<&mut SpotTrack> {
         let tracks = self.teams.get_mut(team as usize)?;
-        let idx = tracks.binary_search_by_key(&target_id, |t| t.target_id).ok()?;
+        let idx = tracks
+            .binary_search_by_key(&target_id, |t| t.target_id)
+            .ok()?;
         Some(&mut tracks[idx])
     }
 
     #[inline]
-    fn ensure_track(&mut self, team: usize, target_id: u32, is_building: bool, tick: u32) -> (usize, bool) {
+    fn ensure_track(
+        &mut self,
+        team: usize,
+        target_id: u32,
+        is_building: bool,
+        tick: u32,
+    ) -> (usize, bool) {
         let tracks = &mut self.teams[team];
         match tracks.binary_search_by_key(&target_id, |t| t.target_id) {
             Ok(idx) => (idx, false),
@@ -336,9 +351,7 @@ impl SpottingSystem {
             let sdz = units.pos_z[i] - units.shooter_anchor_z[i];
             let tdx = tinfo.x - units.bracket_anchor_x[i];
             let tdz = tinfo.z - units.bracket_anchor_z[i];
-            if sdx * sdx + sdz * sdz > shooter_reset_sq
-                || tdx * tdx + tdz * tdz > target_reset_sq
-            {
+            if sdx * sdx + sdz * sdz > shooter_reset_sq || tdx * tdx + tdz * tdz > target_reset_sq {
                 units.bracket_steps[i] = 0;
                 units.shooter_anchor_x[i] = units.pos_x[i];
                 units.shooter_anchor_z[i] = units.pos_z[i];
@@ -351,8 +364,8 @@ impl SpottingSystem {
                     _ => vars.weapons.bazooka.range,
                 } * vars.reach_mult(units, i, buildings)
                     * vars.fog.range_mult(kind, units.pos_y[i]);
-                let in_smoke =
-                    !units.is_airborne(i) && is_pos_in_smoke(smoke_clouds, units.pos_x[i], units.pos_z[i]);
+                let in_smoke = !units.is_airborne(i)
+                    && is_pos_in_smoke(smoke_clouds, units.pos_x[i], units.pos_z[i]);
                 let (bx, bz) = initial_lay_bias(
                     vars,
                     units.ids[i].wrapping_add(tick),
@@ -368,7 +381,15 @@ impl SpottingSystem {
             let bsid = units.bracket_spotter_id[i];
             if bsid != 0
                 && spotter_candidate(
-                    vars, fow, terrain, units, buildings, smoke_clouds, team, bsid, &tinfo,
+                    vars,
+                    fow,
+                    terrain,
+                    units,
+                    buildings,
+                    smoke_clouds,
+                    team,
+                    bsid,
+                    &tinfo,
                 )
                 .is_none()
             {
@@ -524,7 +545,8 @@ impl SpottingSystem {
 
             if need_assign && !demands.is_empty() {
                 // Collect candidate observing spotters for each demanded target.
-                let mut candidates_by_target: BTreeMap<u32, Vec<SpotterCandidate>> = BTreeMap::new();
+                let mut candidates_by_target: BTreeMap<u32, Vec<SpotterCandidate>> =
+                    BTreeMap::new();
                 for (&target_id, _demand) in demands {
                     let Some(tinfo) = lookup_target(target_id, team, fow, units, buildings) else {
                         continue;
@@ -577,7 +599,8 @@ impl SpottingSystem {
 
                     let kept = prev_primary.and_then(|pid| {
                         cands.iter().copied().find(|c| {
-                            c.id == pid && used_targets.get(&c.id).copied().unwrap_or(0) < c.target_cap
+                            c.id == pid
+                                && used_targets.get(&c.id).copied().unwrap_or(0) < c.target_cap
                         })
                     });
 
@@ -585,7 +608,9 @@ impl SpottingSystem {
                         cands
                             .iter()
                             .copied()
-                            .filter(|c| used_targets.get(&c.id).copied().unwrap_or(0) < c.target_cap)
+                            .filter(|c| {
+                                used_targets.get(&c.id).copied().unwrap_or(0) < c.target_cap
+                            })
                             .min_by(|a, b| {
                                 let la = used_targets.get(&a.id).copied().unwrap_or(0) as f32;
                                 let lb = used_targets.get(&b.id).copied().unwrap_or(0) as f32;
@@ -607,50 +632,64 @@ impl SpottingSystem {
 
                 // Pass 1b: 1-hop augmenting swap for any uncovered target whose candidate spotter
                 // currently covers another target that has a spare alternative spotter.
-                let mut swap_done = true;
-                while swap_done {
-                    swap_done = false;
-                    for &t_un in &target_order {
-                        let un_idx = self.teams[team_idx]
-                            .binary_search_by_key(&t_un, |t| t.target_id)
+                let has_spare_cap = candidates_by_target
+                    .values()
+                    .flatten()
+                    .any(|c| used_targets.get(&c.id).copied().unwrap_or(0) < c.target_cap);
+                if has_spare_cap {
+                    let mut primary_of: BTreeMap<u32, Vec<usize>> = BTreeMap::new();
+                    for &tid in &target_order {
+                        let idx = self.teams[team_idx]
+                            .binary_search_by_key(&tid, |t| t.target_id)
                             .expect("track ensured");
-                        if !self.teams[team_idx][un_idx].spotters.is_empty() {
-                            continue;
+                        if let Some(&pid) = self.teams[team_idx][idx].spotters.first() {
+                            primary_of.entry(pid).or_default().push(idx);
                         }
-                        let Some(un_cands) = candidates_by_target.get(&t_un) else {
-                            continue;
-                        };
-                        let mut found: Option<(u32, usize, u32)> = None;
-                        'search: for cand in un_cands {
-                            for &t_prev in &target_order {
-                                if t_prev == t_un {
-                                    continue;
-                                }
-                                let prev_idx = self.teams[team_idx]
-                                    .binary_search_by_key(&t_prev, |t| t.target_id)
-                                    .expect("track ensured");
-                                if self.teams[team_idx][prev_idx].spotters.first() != Some(&cand.id)
-                                {
-                                    continue;
-                                }
-                                let Some(prev_cands) = candidates_by_target.get(&t_prev) else {
+                    }
+                    let mut swap_done = true;
+                    while swap_done {
+                        swap_done = false;
+                        for &t_un in &target_order {
+                            let un_idx = self.teams[team_idx]
+                                .binary_search_by_key(&t_un, |t| t.target_id)
+                                .expect("track ensured");
+                            if !self.teams[team_idx][un_idx].spotters.is_empty() {
+                                continue;
+                            }
+                            let Some(un_cands) = candidates_by_target.get(&t_un) else {
+                                continue;
+                            };
+                            let mut found: Option<(u32, usize, u32)> = None;
+                            'search: for cand in un_cands {
+                                let Some(owned) = primary_of.get(&cand.id) else {
                                     continue;
                                 };
-                                if let Some(alt) = prev_cands.iter().find(|c2| {
-                                    c2.id != cand.id
-                                        && used_targets.get(&c2.id).copied().unwrap_or(0)
-                                            < c2.target_cap
-                                }) {
-                                    found = Some((cand.id, prev_idx, alt.id));
-                                    break 'search;
+                                for &prev_idx in owned {
+                                    let t_prev = self.teams[team_idx][prev_idx].target_id;
+                                    let Some(prev_cands) = candidates_by_target.get(&t_prev) else {
+                                        continue;
+                                    };
+                                    if let Some(alt) = prev_cands.iter().find(|c2| {
+                                        c2.id != cand.id
+                                            && used_targets.get(&c2.id).copied().unwrap_or(0)
+                                                < c2.target_cap
+                                    }) {
+                                        found = Some((cand.id, prev_idx, alt.id));
+                                        break 'search;
+                                    }
                                 }
                             }
-                        }
-                        if let Some((s_id, prev_idx, s2_id)) = found {
-                            self.teams[team_idx][prev_idx].spotters[0] = s2_id;
-                            self.teams[team_idx][un_idx].spotters.push(s_id);
-                            *used_targets.entry(s2_id).or_default() += 1;
-                            swap_done = true;
+                            if let Some((s_id, prev_idx, s2_id)) = found {
+                                self.teams[team_idx][prev_idx].spotters[0] = s2_id;
+                                self.teams[team_idx][un_idx].spotters.push(s_id);
+                                *used_targets.entry(s2_id).or_default() += 1;
+                                if let Some(list) = primary_of.get_mut(&s_id) {
+                                    list.retain(|&idx| idx != prev_idx);
+                                    list.push(un_idx);
+                                }
+                                primary_of.entry(s2_id).or_default().push(prev_idx);
+                                swap_done = true;
+                            }
                         }
                     }
                 }
@@ -689,9 +728,7 @@ impl SpottingSystem {
                                     (1.0 + sp.triangulation_bonus * max_sin)
                                         / c.error_sigma.max(0.05)
                                 };
-                                score(a)
-                                    .total_cmp(&score(b))
-                                    .then_with(|| b.id.cmp(&a.id))
+                                score(a).total_cmp(&score(b)).then_with(|| b.id.cmp(&a.id))
                             });
                         let Some(extra) = best_extra else {
                             break;
@@ -715,7 +752,11 @@ impl SpottingSystem {
                         continue;
                     }
                     for &(si, sid, is_ordered, is_tank, in_range) in &demand.requesters {
-                        let matches_active_target = units.spot_target_id[si] == target_id;
+                        let active_tid = units.spot_target_id[si];
+                        if active_tid != 0 && target_id != active_tid && !is_ordered {
+                            continue;
+                        }
+                        let matches_active_target = active_tid == target_id;
                         let already_paired =
                             matches_active_target && units.bracket_spotter_id[si] != 0;
                         shooter_reqs.push((
@@ -750,16 +791,22 @@ impl SpottingSystem {
                         continue;
                     };
                     let prev_bs = units.bracket_spotter_id[si];
-                    let kept = (prev_bs != 0 && units.spot_target_id[si] == target_id).then_some(prev_bs).and_then(|pid| {
-                        cands.iter().copied().find(|c| {
-                            c.id == pid && used_brackets.get(&c.id).copied().unwrap_or(0) < c.bracket_cap
-                        })
-                    });
+                    let kept = (prev_bs != 0 && units.spot_target_id[si] == target_id)
+                        .then_some(prev_bs)
+                        .and_then(|pid| {
+                            cands.iter().copied().find(|c| {
+                                c.id == pid
+                                    && used_brackets.get(&c.id).copied().unwrap_or(0)
+                                        < c.bracket_cap
+                            })
+                        });
                     let chosen = kept.or_else(|| {
                         cands
                             .iter()
                             .copied()
-                            .filter(|c| used_brackets.get(&c.id).copied().unwrap_or(0) < c.bracket_cap)
+                            .filter(|c| {
+                                used_brackets.get(&c.id).copied().unwrap_or(0) < c.bracket_cap
+                            })
                             .min_by(|a, b| {
                                 a.error_sigma
                                     .total_cmp(&b.error_sigma)
@@ -776,7 +823,10 @@ impl SpottingSystem {
                 }
                 // Apply Pass 3 assignments; clear any unpaired team shooter whose target wasn't in demands.
                 for i in 0..units.len() {
-                    if units.team[i] == team && units.bracket_spotter_id[i] != 0 && !seen_shooters.contains_key(&units.ids[i]) {
+                    if units.team[i] == team
+                        && units.bracket_spotter_id[i] != 0
+                        && !seen_shooters.contains_key(&units.ids[i])
+                    {
                         units.bracket_spotter_id[i] = 0;
                     }
                 }
@@ -812,9 +862,7 @@ impl SpottingSystem {
                     let t = &self.teams[team_idx][ti];
                     (
                         t.target_id,
-                        !t.spotters.is_empty()
-                            && t.pending.is_none()
-                            && t.next_sample_tick <= tick,
+                        !t.spotters.is_empty() && t.pending.is_none() && t.next_sample_tick <= tick,
                         t.spotters.clone(),
                     )
                 };
@@ -827,7 +875,15 @@ impl SpottingSystem {
                 let mut valid_cands: Vec<SpotterCandidate> = Vec::new();
                 for sid in spotter_ids {
                     if let Some(c) = spotter_candidate(
-                        vars, fow, terrain, units, buildings, smoke_clouds, team, sid, &tinfo,
+                        vars,
+                        fow,
+                        terrain,
+                        units,
+                        buildings,
+                        smoke_clouds,
+                        team,
+                        sid,
+                        &tinfo,
                     ) {
                         valid_cands.push(c);
                     }
@@ -867,9 +923,7 @@ impl SpottingSystem {
                     .and_then(|c| primary_target_load.get(&c.id).copied())
                     .unwrap_or(1);
 
-                let warm_handoff = demands
-                    .get(&target_id)
-                    .is_some_and(|d| d.warm_handoff);
+                let warm_handoff = demands.get(&target_id).is_some_and(|d| d.warm_handoff);
 
                 let track = &mut self.teams[team_idx][ti];
                 track.report_seq = track.report_seq.wrapping_add(1);
@@ -902,7 +956,8 @@ impl SpottingSystem {
                     (0.0, 0.0)
                 } else {
                     let d_ang = det_signed(target_id, seed_b ^ VEL_SALT_ANG) * sp.vel_angle_noise;
-                    let d_spd = 1.0 + det_signed(target_id, seed_b ^ VEL_SALT_SPD) * sp.vel_speed_noise;
+                    let d_spd =
+                        1.0 + det_signed(target_id, seed_b ^ VEL_SALT_SPD) * sp.vel_speed_noise;
                     let scale = sp.vel_trust * d_spd;
                     let (sa, ca) = d_ang.sin_cos();
                     (
@@ -918,7 +973,8 @@ impl SpottingSystem {
                 } else {
                     sp.relay_latency
                 };
-                let delay_ticks = u32::from(ticks((base_delay * best_latency).max(SIM_TICK_DT))).max(1);
+                let delay_ticks =
+                    u32::from(ticks((base_delay * best_latency).max(SIM_TICK_DT))).max(1);
                 let deliver_tick = tick.saturating_add(delay_ticks);
 
                 let cadence_sec = (sp.report_interval
@@ -984,7 +1040,9 @@ impl SpottingSystem {
         }
         let sp = &vars.spotting;
         let min_iv = u32::from(ticks(sp.bracket_min_interval));
-        if units.last_bracket_tick[si] != 0 && tick.saturating_sub(units.last_bracket_tick[si]) < min_iv {
+        if units.last_bracket_tick[si] != 0
+            && tick.saturating_sub(units.last_bracket_tick[si]) < min_iv
+        {
             return;
         }
 
@@ -1027,7 +1085,9 @@ impl SpottingSystem {
         }
 
         // Shrink this shooter's lay bias toward `bracket_min_error`.
-        units.bracket_steps[si] = units.bracket_steps[si].saturating_add(1).min(sp.bracket_max_steps);
+        units.bracket_steps[si] = units.bracket_steps[si]
+            .saturating_add(1)
+            .min(sp.bracket_max_steps);
         let len = units.lay_bias_x[si].hypot(units.lay_bias_z[si]);
         if len > sp.bracket_min_error && len > 1e-4 {
             let new_len = (len * sp.bracket_decay).max(sp.bracket_min_error);
@@ -1160,23 +1220,7 @@ pub(crate) fn has_target_los(
         if is_air {
             return false;
         }
-        if edge_dist > vision.min(close_smoke_vision) {
-            return false;
-        }
-        // Check cliffs only (smoke edge distance already verified above).
-        return edge_dist <= 4.0
-            || fow.has_direct_los(
-                terrain,
-                ox,
-                oy,
-                oz,
-                vision + half_extent,
-                false,
-                tx,
-                tz,
-                &[],
-                close_smoke_vision,
-            );
+        return edge_dist <= vision.min(close_smoke_vision);
     }
     let obs_smoked = !is_air && !smoke_clouds.is_empty() && is_pos_in_smoke(smoke_clouds, ox, oz);
     if obs_smoked {
@@ -1263,7 +1307,12 @@ fn spotter_candidate(
         let dist_share = sp.near_error_share
             + (1.0 - sp.near_error_share) * (dist / vision.max(1.0)).clamp(0.0, 1.0);
         let moving = (flags & UNIT_FLAG_MOVING) != 0;
-        let supp = units.suppression.get(ui).copied().unwrap_or(0.0).clamp(0.0, 1.0);
+        let supp = units
+            .suppression
+            .get(ui)
+            .copied()
+            .unwrap_or(0.0)
+            .clamp(0.0, 1.0);
         let err_state = (if moving { sp.moving_error_mult } else { 1.0 })
             * (1.0 + sp.suppressed_error_inc * supp);
         let lat_state = (if moving { sp.moving_latency_mult } else { 1.0 })
