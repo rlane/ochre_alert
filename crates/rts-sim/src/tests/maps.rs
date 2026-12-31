@@ -424,8 +424,8 @@ fn infantry_only_footbridge_and_shallow_ford_block_tanks_and_allow_foot_units() 
         .terrain
         .can_place_building(BuildingKind::Barracks, 100.0, 100.0));
     assert!(
-        (TerrainCell::Ford.speed_multiplier(UnitKind::Infantry) - 0.72).abs() < 1e-4
-            && (TerrainCell::Ford.speed_multiplier(UnitKind::Engineer) - 0.72).abs() < 1e-4
+        (TerrainCell::Ford.speed_multiplier(UnitKind::Infantry) - 0.45).abs() < 1e-4
+            && (TerrainCell::Ford.speed_multiplier(UnitKind::Engineer) - 0.45).abs() < 1e-4
     );
 
     // Vehicle flank bridge (73, 73) remains passable to Tanks

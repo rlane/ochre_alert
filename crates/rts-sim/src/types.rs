@@ -463,7 +463,7 @@ impl TerrainCell {
             (Self::Road | Self::Bridge, UnitKind::Tank) => 1.28,
             (Self::Road | Self::Bridge, _) => 1.2,
             (Self::Forest, UnitKind::Infantry | UnitKind::Engineer) => 0.85,
-            (Self::Ford, UnitKind::Infantry | UnitKind::Engineer) => 0.72,
+            (Self::Ford, UnitKind::Infantry | UnitKind::Engineer) => 0.45,
             _ => 1.0,
         }
     }
