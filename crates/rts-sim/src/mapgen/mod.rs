@@ -31,7 +31,7 @@ use crate::types::{MapId, MAP_SIZES, MAP_TEAM_COUNTS};
 use kit::{Dice, Draft, Frame, Point, Rng, HILL_HEIGHT, HILL_RADIUS};
 
 /// Part of every share code. The same seed may give a different map under another version.
-pub const GENERATOR_VERSION: u8 = 4;
+pub const GENERATOR_VERSION: u8 = 5;
 
 /// Each attempt as `(structure, scatter, cautious)`: first other furniture on the same map, then other
 /// maps, and at last maps closer to the middle of every range.

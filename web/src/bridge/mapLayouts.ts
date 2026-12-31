@@ -2,7 +2,7 @@ import type { MapWorkerReply, MapWorkerRequest } from './mapWorker';
 import { hasSingleWasmBuild, wasmModuleUrl } from './simHost';
 
 /** Must equal `GENERATOR_VERSION` in `crates/rts-sim/src/mapgen`; `check-map-parity.mjs` compares them. */
-export const MAP_GENERATOR_VERSION = 4;
+export const MAP_GENERATOR_VERSION = 5;
 
 /** Seed that stands for a map's standard layout. */
 export const STANDARD_LAYOUT_SEED = 0;
