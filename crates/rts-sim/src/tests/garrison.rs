@@ -41,10 +41,10 @@ fn civilian_garrison_stealth_and_collapse_ejection() {
         BuildingKind::from_u8(world.buildings.kind[civ_bi]),
         world.units.order_queue[ui]
     );
-    assert_ne!(world.units.flags[ui] & UNIT_FLAG_STEALTH, 0);
+    assert_eq!(world.units.flags[ui] & UNIT_FLAG_STEALTH, 0);
     assert!(world.counters.garrisons_entered >= 1);
 
-    // Enemy Team 1 cannot see stealthed garrisoned Infantry (anti-maphack FoW!)
+    // Individual garrisoned Infantry unit record stays culled from enemy FoW (occupancy is exposed via building view)
     assert!(!world.is_unit_visible_to_team(ui, 1));
 
     // Demolish civilian building -> surviving Infantry ejected at low HP (25%)

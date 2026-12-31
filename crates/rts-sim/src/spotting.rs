@@ -1278,9 +1278,7 @@ fn spotter_candidate(
     let dx = target.x - ox;
     let dz = target.z - oz;
     let dist = dx.hypot(dz);
-    if !target.is_building
-        && (target.flags & (UNIT_FLAG_STEALTH | UNIT_FLAG_GARRISONED)) != 0
-        && target.reveal_timer <= 0.0
+    if !target.is_building && (target.flags & UNIT_FLAG_STEALTH) != 0 && target.reveal_timer <= 0.0
     {
         let det_r = vars.stealth_detect_radius_for(kind, target.flags);
         if dist > det_r {

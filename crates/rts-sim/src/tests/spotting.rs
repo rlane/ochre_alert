@@ -1548,3 +1548,49 @@ fn tank_uses_spotter_when_only_far_edge_of_garrisoned_building_is_visible() {
         );
     }
 }
+
+#[test]
+fn tank_auto_attacks_enemy_garrisoned_building_without_fire_reveal() {
+    use crate::types::UNIT_FLAG_GARRISONED;
+    let mut w = new_open_arena();
+    let (bx, bz) = (140.0_f32, 128.0_f32);
+    let bldg = w.spawn_match_building(
+        BuildingKind::CivilianSmall,
+        NEUTRAL_ID,
+        NEUTRAL_ID,
+        bx,
+        bz,
+        1.0,
+    );
+    let bi = w.buildings.index_of(bldg).unwrap();
+    let enemy = w.spawn_match_unit(UnitKind::Infantry, 1, 1, bx, bz, 0.0);
+    let ei = w.units.index_of(enemy).unwrap();
+    // Garrisoned enemy holds fire and has NEVER revealed itself via firing or proximity.
+    w.units.flags[ei] |= UNIT_FLAG_GARRISONED | UNIT_FLAG_HOLD_FIRE;
+    w.units.garrison_building_id[ei] = bldg;
+    w.buildings.garrison_units[bi].push(enemy);
+    w.buildings.garrison_count[bi] = 1;
+
+    let scout = w.spawn_match_unit(UnitKind::Infantry, 0, 0, bx - 14.0, bz + 8.0, 0.0);
+    let si = w.units.index_of(scout).unwrap();
+    w.units.flags[si] |= UNIT_FLAG_FORTIFIED | UNIT_FLAG_HOLD_FIRE;
+    let tank = w.spawn_match_unit(UnitKind::Tank, 0, 0, bx - 45.0, bz, 0.0);
+    w.refresh_spatial_and_fow();
+
+    let mut covered = false;
+    let mut fired = false;
+    for _ in 0..80 {
+        w.step();
+        covered |= w.spotting.has_spot_coverage(0, bldg);
+        let ti = w.units.index_of(tank).unwrap();
+        fired |= w.units.weapon_cd[ti] > 0.0;
+    }
+    assert!(
+        covered,
+        "Tank must acquire spot coverage on live-visible enemy-garrisoned building"
+    );
+    assert!(
+        fired,
+        "Tank must auto-attack live-visible enemy-garrisoned building without waiting for fire reveal"
+    );
+}

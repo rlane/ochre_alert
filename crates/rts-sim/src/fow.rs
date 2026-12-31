@@ -359,8 +359,10 @@ impl FowSystem {
     /// Enforces DESIGN.md Section 5:
     /// - Friendly units are always visible.
     /// - Enemy units outside live vision are NEVER visible.
-    /// - Enemy stealthed Infantry (in forest or garrisoned) are NEVER visible unless
+    /// - Enemy stealthed Infantry (in forest or crops) are NEVER visible unless
     ///   temporarily `UNIT_FLAG_REVEALED` (firing or proximity-detected).
+    /// - Individual docked or garrisoned enemy unit records stay hidden (occupied civilian
+    ///   buildings expose their team and garrison count via the building view itself).
     #[inline]
     pub fn is_unit_visible_to_team(
         &self,
@@ -375,13 +377,13 @@ impl FowSystem {
         if units.team[unit_idx] == viewer_team || viewer_team == NEUTRAL_ID {
             return true;
         }
-        if (flags & UNIT_FLAG_DOCKED) != 0 {
+        if (flags & (UNIT_FLAG_DOCKED | UNIT_FLAG_GARRISONED)) != 0 {
             return false;
         }
         if !self.is_live_visible(viewer_team, units.pos_x[unit_idx], units.pos_z[unit_idx]) {
             return false;
         }
-        let stealthed = (flags & (UNIT_FLAG_STEALTH | UNIT_FLAG_GARRISONED)) != 0;
+        let stealthed = (flags & UNIT_FLAG_STEALTH) != 0;
         !(stealthed && (flags & UNIT_FLAG_REVEALED) == 0)
     }
 

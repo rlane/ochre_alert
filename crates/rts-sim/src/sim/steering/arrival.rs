@@ -81,9 +81,8 @@ pub(super) fn attack_stop_radius(
     let unit_vision = vars.unit(kind).vision * vars.reach_mult(units, i, buildings)
         + vars.fog.vision_bonus(kind, py);
     let target_in_smoke = !smoke_clouds.is_empty() && is_pos_in_smoke(smoke_clouds, tx, tz);
-    let is_unrevealed_stealth = !is_building
-        && (target_flags & (UNIT_FLAG_STEALTH | UNIT_FLAG_GARRISONED)) != 0
-        && reveal_timer <= 0.0;
+    let is_unrevealed_stealth =
+        !is_building && (target_flags & UNIT_FLAG_STEALTH) != 0 && reveal_timer <= 0.0;
 
     let mut has_direct = fow_vis
         && (!is_unrevealed_stealth || dist <= vars.stealth_detect_radius_for(kind, target_flags))

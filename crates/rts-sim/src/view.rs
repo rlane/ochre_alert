@@ -93,8 +93,9 @@ impl World {
                 b.pos_z[i],
             )
         } else {
+            let half_ext = b.footprint_x[i].max(b.footprint_z[i]) as f32 * 0.5;
             self.fow
-                .is_live_visible(viewer_team, b.pos_x[i], b.pos_z[i])
+                .is_building_live_visible(viewer_team, b.pos_x[i], b.pos_z[i], half_ext)
         };
         let sight = if is_live {
             BuildingSight::Live

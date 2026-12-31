@@ -4,8 +4,7 @@ use super::Goal;
 use crate::sim::World;
 use crate::types::{
     BuildingKind, UnitKind, BLDG_FLAG_ALIVE, UNIT_COVER_FLAGS, UNIT_FLAG_FORTIFIED,
-    UNIT_FLAG_FORTIFYING, UNIT_FLAG_GARRISONED, UNIT_FLAG_LIGHT_COVER, UNIT_FLAG_MOVING,
-    UNIT_FLAG_REVEALED, UNIT_FLAG_STEALTH,
+    UNIT_FLAG_FORTIFYING, UNIT_FLAG_GARRISONED, UNIT_FLAG_MOVING,
 };
 
 /// How much further out than the entrance a unit notices that it can't get in.
@@ -18,7 +17,7 @@ struct Occupancy {
     full: bool,
     friendly: bool,
     enemy: bool,
-    enemy_revealed: bool,
+    live_visible: bool,
     /// Distance from the building's center at which units enter.
     enter_radius: f32,
 }
@@ -29,13 +28,19 @@ impl World {
             BuildingKind::from_u8(self.buildings.kind[bi]).unwrap_or(BuildingKind::Barracks);
         let garrison = &self.buildings.garrison_units[bi];
         let footprint = self.buildings.footprint_x[bi].max(self.buildings.footprint_z[bi]);
+        let half_ext = (footprint as f32) * 0.5;
         let mut occupancy = Occupancy {
             usable: (self.buildings.flags[bi] & BLDG_FLAG_ALIVE) != 0 && bkind.is_civilian(),
             full: garrison.len() >= self.vars.building(bkind).garrison as usize,
             friendly: false,
             enemy: false,
-            enemy_revealed: false,
-            enter_radius: (footprint as f32) * 0.5 + 3.0,
+            live_visible: self.fow.is_building_live_visible(
+                my_team,
+                self.buildings.pos_x[bi],
+                self.buildings.pos_z[bi],
+                half_ext,
+            ),
+            enter_radius: half_ext + 3.0,
         };
         for &uid in garrison {
             if let Some(oi) = self.units.index_of(uid) {
@@ -43,21 +48,21 @@ impl World {
                     occupancy.friendly = true;
                 } else {
                     occupancy.enemy = true;
-                    occupancy.enemy_revealed |= (self.units.flags[oi] & UNIT_FLAG_REVEALED) != 0;
                 }
             }
         }
         occupancy
     }
 
-    /// Units only learn that hidden enemies are inside, or that the building is full, up close.
+    /// Units see enemy occupancy whenever the building is live-visible; full friendly/unseen
+    /// buildings cancel up close.
     pub(super) fn garrison_goal(&mut self, i: usize, building_id: u32) -> Goal {
         if let Some(bi) = self.buildings.index_of(building_id) {
             let occupancy = self.garrison_occupancy(bi, self.units.team[i]);
             let probe_r = occupancy.enter_radius + PROBE_MARGIN;
             let known_blocked = !occupancy.usable
                 || (occupancy.friendly && occupancy.full)
-                || (occupancy.enemy && occupancy.enemy_revealed)
+                || (occupancy.enemy && occupancy.live_visible)
                 || (self.dist_sq_to_building(i, bi) <= probe_r * probe_r
                     && (occupancy.full || occupancy.enemy));
             if !known_blocked {
@@ -102,9 +107,8 @@ impl World {
         self.units.pos_z[i] = self.buildings.pos_z[bi];
         self.units.vel_x[i] = 0.0;
         self.units.vel_z[i] = 0.0;
-        self.units.flags[i] |= UNIT_FLAG_GARRISONED | UNIT_FLAG_STEALTH;
-        self.units.flags[i] &=
-            !(UNIT_FLAG_FORTIFIED | UNIT_FLAG_FORTIFYING | UNIT_FLAG_LIGHT_COVER);
+        self.units.flags[i] |= UNIT_FLAG_GARRISONED;
+        self.units.flags[i] &= !(UNIT_FLAG_FORTIFIED | UNIT_FLAG_FORTIFYING | UNIT_COVER_FLAGS);
         self.units.fortify_target[i] = 0;
         self.units.fortify_timer[i] = 0.0;
         self.reset_bazooka_to_rifle(i);

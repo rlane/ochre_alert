@@ -18,7 +18,7 @@ use crate::terrain::TerrainGrid;
 use crate::types::{
     is_pos_in_smoke, wrap_angle, BuildingKind, ProjectileKind, SmokeCloud, UnitKind, UnitOrder,
     BLDG_FLAG_ALIVE, BLDG_FLAG_RUINED, NEUTRAL_ID, UNIT_FLAG_ALIVE, UNIT_FLAG_DOCKED,
-    UNIT_FLAG_FORTIFIED, UNIT_FLAG_FORTIFYING, UNIT_FLAG_GARRISONED, UNIT_FLAG_HOLD_FIRE,
+    UNIT_FLAG_FORTIFIED, UNIT_FLAG_FORTIFYING, UNIT_FLAG_HOLD_FIRE,
     UNIT_FLAG_MOVING, UNIT_FLAG_REVEALED, UNIT_FLAG_STEALTH,
 };
 use crate::vars::GameVars;
@@ -262,7 +262,7 @@ pub(crate) fn bazooka_target_demand(
         if BuildingKind::from_u8(buildings.kind[bi]).is_some_and(BuildingKind::is_bridge) {
             return;
         }
-        if buildings.team[bi] == NEUTRAL_ID && !shooter.has_revealed_enemy_inside(bi) {
+        if buildings.team[bi] == NEUTRAL_ID && !shooter.has_enemy_inside(bi) {
             return;
         }
         if shooter.can_engage_building(bi) {
@@ -521,7 +521,7 @@ impl<'a> Shooter<'a> {
         let dz = target.z - self.pz;
         let dist_sq = dx * dx + dz * dz;
         let is_unrevealed_stealth = !target.is_building
-            && (target.flags & (UNIT_FLAG_STEALTH | UNIT_FLAG_GARRISONED)) != 0
+            && (target.flags & UNIT_FLAG_STEALTH) != 0
             && target.reveal_timer <= 0.0;
         if is_unrevealed_stealth {
             let det_r = self.vars.stealth_detect_radius_for(self.kind, target.flags);
@@ -604,8 +604,7 @@ impl<'a> Shooter<'a> {
             let dx = tx - self.px;
             let dz = tz - self.pz;
             let is_close = dx * dx + dz * dz <= self.vars.smoke.vision * self.vars.smoke.vision;
-            let is_hidden = (flags & (UNIT_FLAG_STEALTH | UNIT_FLAG_GARRISONED)) != 0
-                && (flags & UNIT_FLAG_REVEALED) == 0;
+            let is_hidden = (flags & UNIT_FLAG_STEALTH) != 0 && (flags & UNIT_FLAG_REVEALED) == 0;
             return is_close && !is_hidden;
         }
         self.fow.is_unit_visible_to_team(units, ti, self.team)
@@ -656,18 +655,6 @@ impl<'a> Shooter<'a> {
                 (self.units.flags[ui] & UNIT_FLAG_ALIVE) != 0
                     && self.units.hp[ui] > 0.0
                     && self.units.team[ui] != self.team
-            })
-        })
-    }
-
-    /// Whether an enemy inside building `bi` has given itself away.
-    fn has_revealed_enemy_inside(&self, bi: usize) -> bool {
-        self.buildings.garrison_units[bi].iter().any(|&uid| {
-            self.units.index_of(uid).is_some_and(|ui| {
-                (self.units.flags[ui] & UNIT_FLAG_ALIVE) != 0
-                    && self.units.hp[ui] > 0.0
-                    && self.units.team[ui] != self.team
-                    && (self.units.flags[ui] & UNIT_FLAG_REVEALED) != 0
             })
         })
     }
@@ -791,7 +778,7 @@ impl<'a> Search<'_, 'a> {
                 return;
             }
             // Civilian buildings are only worth shooting at with an enemy inside.
-            if s.buildings.team[bi] == NEUTRAL_ID && !s.has_revealed_enemy_inside(bi) {
+            if s.buildings.team[bi] == NEUTRAL_ID && !s.has_enemy_inside(bi) {
                 return;
             }
             if s.can_engage_building(bi) {

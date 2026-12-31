@@ -128,7 +128,10 @@ impl World {
                 if !has_close_observer {
                     return false;
                 }
-                let stealthed = (flags & (UNIT_FLAG_STEALTH | UNIT_FLAG_GARRISONED)) != 0;
+                if (flags & UNIT_FLAG_GARRISONED) != 0 {
+                    return false;
+                }
+                let stealthed = (flags & UNIT_FLAG_STEALTH) != 0;
                 return !(stealthed && (flags & UNIT_FLAG_REVEALED) == 0);
             }
         }
@@ -232,7 +235,10 @@ impl World {
                         bz,
                     )
                 } else {
-                    self.fow.is_live_visible(team_id, bx, bz)
+                    let half_ext =
+                        self.buildings.footprint_x[bi].max(self.buildings.footprint_z[bi]) as f32
+                            * 0.5;
+                    self.fow.is_building_live_visible(team_id, bx, bz, half_ext)
                 };
                 if occ_team == team_id || visible {
                     team_map.insert(bid, live_state);
@@ -264,7 +270,7 @@ impl World {
                 self.units.reveal_timer[i] = (self.units.reveal_timer[i] - dt).max(0.0);
             }
 
-            let is_stealth = (flags & (UNIT_FLAG_STEALTH | UNIT_FLAG_GARRISONED)) != 0;
+            let is_stealth = (flags & UNIT_FLAG_STEALTH) != 0;
             if is_stealth {
                 let px = self.units.pos_x[i];
                 let pz = self.units.pos_z[i];
