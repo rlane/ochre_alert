@@ -207,27 +207,83 @@ fn recipe_2t(dice: &Dice, size: u32) -> Result<Recipe, &'static str> {
         RoadKind::Highway,
         false,
     );
-    // Secondary industrial district urban street loop in the home quarters (closed loop, no stubs).
-    let outer_x = (home_ring_x + 25.0 * scale).min(half - 14.0);
-    if size >= 256 && outer_x > home_ring_x + 15.0 {
-        let z_hi = -inner_z;
-        let z_lo = -outer_z;
-        if z_hi - z_lo > 18.0 {
+    // Secondary orthogonal industrial UrbanStreet grid weaving between building blocks across all
+    // sizes (192..384), terminating cleanly at highways (zero stubs into canals or bridges).
+    let street_clear = |d: &Draft, a: Point, b: Point| {
+        let steps = (dist(a, b) / 4.0).ceil().max(2.0) as usize;
+        (0..=steps).all(|k| {
+            let q = lerp(a, b, k as f64 / steps as f64);
+            d.in_map(q, 8.5)
+                && d.shore_distance(q) > STREET_HW + 2.4
+                && !d.near_bridge(q, 4.8, 4.0)
+        })
+    };
+    let sx1 = (home_ring_x + 17.5 * scale.max(0.84)).min(half - 12.0);
+    if sx1 > home_ring_x + 10.5 {
+        let z_stops: Vec<f64> = if size >= 256 {
+            vec![-outer_z, -(outer_z + inner_z) * 0.5, -inner_z, 0.0, inner_z]
+        } else {
+            vec![-outer_z, -inner_z, 0.0, inner_z]
+        };
+        let z_lo = z_stops[0];
+        let z_hi = *z_stops.last().unwrap();
+        let trunk_ok = d
+            .orbit(grid(sx1, z_lo))
+            .iter()
+            .zip(d.orbit(grid(sx1, z_hi)).iter())
+            .all(|(&a, &b)| street_clear(&d, a, b));
+        if trunk_ok {
             d.add_road(
-                &[grid(outer_x, z_lo), grid(outer_x, z_hi)],
+                &[grid(sx1, z_lo), grid(sx1, z_hi)],
                 STREET_HW,
                 RoadKind::UrbanStreet,
             );
-            d.add_road(
-                &[grid(home_ring_x, z_hi), grid(outer_x, z_hi)],
-                STREET_HW,
-                RoadKind::UrbanStreet,
-            );
-            d.add_road(
-                &[grid(home_ring_x, z_lo), grid(outer_x, z_lo)],
-                STREET_HW,
-                RoadKind::UrbanStreet,
-            );
+            for &zs in &z_stops {
+                let a = grid(home_ring_x, zs);
+                let b = grid(sx1, zs);
+                if d.orbit(a)
+                    .iter()
+                    .zip(d.orbit(b).iter())
+                    .all(|(&qa, &qb)| street_clear(&d, qa, qb))
+                {
+                    d.add_road(&[a, b], STREET_HW, RoadKind::UrbanStreet);
+                }
+            }
+        }
+        // Extra outer parallel avenue on Large/Huge home districts.
+        let sx2 = sx1 + 16.5 * scale.max(0.88);
+        if size >= 256 && sx2 <= half - 11.5 {
+            let z2_lo = -outer_z;
+            let z2_hi = -inner_z;
+            if street_clear(&d, grid(sx2, z2_lo), grid(sx2, z2_hi))
+                && street_clear(&d, grid(sx1, z2_lo), grid(sx2, z2_lo))
+                && street_clear(&d, grid(sx1, z2_hi), grid(sx2, z2_hi))
+            {
+                d.add_road(
+                    &[grid(sx2, z2_lo), grid(sx2, z2_hi)],
+                    STREET_HW,
+                    RoadKind::UrbanStreet,
+                );
+                d.add_road(
+                    &[grid(sx1, z2_lo), grid(sx2, z2_lo)],
+                    STREET_HW,
+                    RoadKind::UrbanStreet,
+                );
+                d.add_road(
+                    &[grid(sx1, z2_hi), grid(sx2, z2_hi)],
+                    STREET_HW,
+                    RoadKind::UrbanStreet,
+                );
+            }
+        }
+    }
+    // Waterfront quay service street behind the canal bridgeheads when there is ample block width.
+    let dock_x = (canal_x + canal_hw + home_ring_x) * 0.5;
+    if dock_x > canal_x + bridge_span * 0.5 + 7.2 && home_ring_x - dock_x > 7.2 {
+        let a = grid(dock_x, -inner_z);
+        let b = grid(dock_x, inner_z);
+        if street_clear(&d, a, b) {
+            d.add_road(&[a, b], STREET_HW, RoadKind::UrbanStreet);
         }
     }
 
@@ -638,6 +694,42 @@ fn recipe_3t(dice: &Dice, size: u32) -> Result<Recipe, &'static str> {
             );
         }
     }
+    // UrbanStreet cross-grid flanking each sector's building blocks (clearing canals & bridges).
+    {
+        let street_clear = |d: &Draft, a: Point, b: Point| {
+            let steps = (dist(a, b) / 4.0).ceil().max(2.0) as usize;
+            (0..=steps).all(|k| {
+                let q = lerp(a, b, k as f64 / steps as f64);
+                d.in_map(q, 8.5)
+                    && d.shore_distance(q) > STREET_HW + 2.6
+                    && !d.near_bridge(q, 4.8, 4.0)
+            })
+        };
+        let spoke_perp = polar(1.0, base_angle + PI / 2.0);
+        let r_a = (2.0 * r_inner * 0.72).max(r_inner + 9.0);
+        let r_b = (2.0 * r_inner * 1.12).min(base_r - 12.0);
+        let side = (14.5 * scale.max(0.84)).clamp(12.0, 22.0);
+        if r_b - r_a > 10.0 {
+            for sign in [-1.0, 1.0] {
+                let c_a = polar(r_a, base_angle);
+                let c_b = polar(r_b, base_angle);
+                let s_a = [
+                    c_a[0] + spoke_perp[0] * side * sign,
+                    c_a[1] + spoke_perp[1] * side * sign,
+                ];
+                let s_b = [
+                    c_b[0] + spoke_perp[0] * side * sign,
+                    c_b[1] + spoke_perp[1] * side * sign,
+                ];
+                if street_clear(&d, c_a, s_a)
+                    && street_clear(&d, s_a, s_b)
+                    && street_clear(&d, s_b, c_b)
+                {
+                    d.add_road(&[c_a, s_a, s_b, c_b], STREET_HW, RoadKind::UrbanStreet);
+                }
+            }
+        }
+    }
 
     // 4. Oil Derricks.
     let per_team = derricks_per_team(MapId::IndustrialCanals, 3, size);
@@ -990,6 +1082,38 @@ fn recipe_4t(dice: &Dice, size: u32) -> Result<Recipe, &'static str> {
             RoadKind::Highway,
             false,
         );
+    }
+    // Orthogonal UrbanStreet loops weaving between side-dock & corner-quadrant building blocks.
+    {
+        let street_clear = |d: &Draft, a: Point, b: Point| {
+            let steps = (dist(a, b) / 4.0).ceil().max(2.0) as usize;
+            (0..=steps).all(|k| {
+                let q = lerp(a, b, k as f64 / steps as f64);
+                d.in_map(q, 8.5)
+                    && d.shore_distance(q) > STREET_HW + 2.5
+                    && !d.near_bridge(q, 4.8, 4.0)
+            })
+        };
+        let sx = (ring_c + 16.0 * scale.max(0.84)).min(half - 11.5);
+        let gz_end = (canal_c - canal_hw - 6.2).max(0.0);
+        if sx >= ring_c + 10.5 && gz_end >= 7.5 {
+            let p0 = grid(ring_c, 0.0);
+            let p1 = grid(sx, 0.0);
+            let p2 = grid(sx, gz_end);
+            let p3 = grid(ring_c, gz_end);
+            if street_clear(&d, p1, p2) && street_clear(&d, p2, p3) && street_clear(&d, p0, p1) {
+                d.add_road(&[p0, p1, p2, p3], STREET_HW, RoadKind::UrbanStreet);
+            }
+        }
+        let sq = (ring_c + 15.0 * scale.max(0.82)).min(base_c - 10.5);
+        if sq >= ring_c + 10.0 {
+            let c0 = grid(ring_c, sq);
+            let c1 = grid(sq, sq);
+            let c2 = grid(sq, ring_c);
+            if street_clear(&d, c0, c1) && street_clear(&d, c1, c2) {
+                d.add_road(&[c0, c1, c2], STREET_HW, RoadKind::UrbanStreet);
+            }
+        }
     }
 
     // 3. Oil Derricks.

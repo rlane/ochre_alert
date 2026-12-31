@@ -5,9 +5,42 @@
 
 use super::kit::*;
 use super::{derricks_per_team, Recipe};
-use crate::map_features::RoadKind;
+use crate::map_features::{CropKind, RoadKind};
 use crate::map_layout::Reachability;
 use crate::types::{BuildingKind, MapId};
+
+struct PalmGrove {
+    p: Point,
+    r: f64,
+    phase: f64,
+}
+
+fn organic_island_polygon(
+    center: Point,
+    rx: f64,
+    rz: f64,
+    angle: f64,
+    n_verts: usize,
+    freqs: &[f64],
+    phases: &[f64],
+    amps: &[f64],
+    min_radius_floor: f64,
+) -> Vec<Point> {
+    let (ca, sa) = (cos(angle), sin(angle));
+    (0..n_verts)
+        .map(|k| {
+            let theta = (k as f64 / n_verts as f64) * TAU;
+            let mut delta = 0.0;
+            for ((&f, &ph), &amp) in freqs.iter().zip(phases.iter()).zip(amps.iter()) {
+                delta += amp * sin(f * theta + ph);
+            }
+            let mult = (1.0 + delta.clamp(-0.14, 0.14)).max(min_radius_floor / rx.min(rz).max(1.0));
+            let lx = cos(theta) * rx * mult;
+            let lz = sin(theta) * rz * mult;
+            [center[0] + lx * ca - lz * sa, center[1] + lx * sa + lz * ca]
+        })
+        .collect()
+}
 
 fn cubic_bezier(a: Point, b: Point, c: Point, d: Point, steps: usize) -> Vec<Point> {
     (0..=steps)
@@ -228,24 +261,93 @@ pub(super) fn recipe(dice: &Dice, teams: u8, size: u32) -> Result<Recipe, &'stat
         }
     };
 
-    // Punch dry islands out of the deep ocean.
+    // Punch organic multi-harmonic dry islands out of the deep ocean (exact rotational symmetry
+    // preserved on the central atoll via harmonic multiples of `teams`).
     let home_rot = base_angle + dice.knob("home rot", -0.18, 0.18);
-    d.add_water_body(WaterBodySpec::ellipse(
-        base, home_rx, home_rz, home_rot, true,
-    ));
-    d.push_water_body(WaterBodySpec::ellipse(
+    let mut isl_rng = dice.scatter("island_shapes");
+    let amp_scale = if teams == 4 && size <= 192 {
+        0.58
+    } else if teams == 3 {
+        0.82
+    } else {
+        1.0
+    };
+    let free_freqs = [2.0, 3.0, 4.0, 5.0, 7.0];
+    let free_amps = [
+        0.045 * amp_scale,
+        0.055 * amp_scale,
+        0.035 * amp_scale,
+        0.028 * amp_scale,
+        0.018 * amp_scale,
+    ];
+    let mk_phases = |r: &mut Rng| {
+        [
+            r.range(0.0, TAU),
+            r.range(0.0, TAU),
+            r.range(0.0, TAU),
+            r.range(0.0, TAU),
+            r.range(0.0, TAU),
+        ]
+    };
+    let hp = mk_phases(&mut isl_rng);
+    let home_poly = organic_island_polygon(
+        base,
+        home_rx,
+        home_rz,
+        home_rot,
+        36,
+        &free_freqs,
+        &hp,
+        &free_amps,
+        29.0,
+    );
+    let tf = f64::from(teams);
+    let center_freqs = [tf, 2.0 * tf, 3.0 * tf];
+    let center_amps = [0.075 * amp_scale, 0.045 * amp_scale, 0.024 * amp_scale];
+    let cp = [
+        isl_rng.range(0.0, TAU),
+        isl_rng.range(0.0, TAU),
+        isl_rng.range(0.0, TAU),
+    ];
+    let center_poly = organic_island_polygon(
         [0.0, 0.0],
         center_rx,
         center_rz,
         center_ang,
-        true,
-    ));
-    d.add_water_body(WaterBodySpec::ellipse(
-        flank_pt, flank_rx, flank_rz, flank_ang, true,
-    ));
-    d.add_water_body(WaterBodySpec::ellipse(
-        air_pt, air_rx, air_rz, air_ang, true,
-    ));
+        36,
+        &center_freqs,
+        &cp,
+        &center_amps,
+        (center_rx.min(center_rz) * 0.84).max(16.0),
+    );
+    let fp = mk_phases(&mut isl_rng);
+    let flank_poly = organic_island_polygon(
+        flank_pt,
+        flank_rx,
+        flank_rz,
+        flank_ang,
+        36,
+        &free_freqs,
+        &fp,
+        &free_amps,
+        (flank_rx.min(flank_rz) * 0.84).max(9.0),
+    );
+    let ap = mk_phases(&mut isl_rng);
+    let air_poly = organic_island_polygon(
+        air_pt,
+        air_rx,
+        air_rz,
+        air_ang,
+        36,
+        &free_freqs,
+        &ap,
+        &[0.04, 0.045, 0.025, 0.02, 0.015],
+        13.5,
+    );
+    d.add_water_body(WaterBodySpec::polygon(home_poly, true));
+    d.push_water_body(WaterBodySpec::polygon(center_poly, true));
+    d.add_water_body(WaterBodySpec::polygon(flank_poly, true));
+    d.add_water_body(WaterBodySpec::polygon(air_poly, true));
 
     // Destructible concrete ocean causeways linking Home, Flank, and Central Atoll.
     // Road width (7.2) matches bridge width (9.0) cleanly with minimal curb flare, and every
@@ -588,8 +690,193 @@ pub(super) fn recipe(dice: &Dice, teams: u8, size: u32) -> Result<Recipe, &'stat
         return Err("too few coastal huts");
     }
 
-    // Coastal palm groves framing island beaches while leaving base build zones, highways,
-    // causeway beachheads, and Helicopter landing pads open.
+    // Tropical taro & sugarcane plantation fields on Central Atoll, Flank, and Home islands.
+    let mut field_rng = dice.scatter("tropical_fields");
+    let center_field_target = if teams == 3 {
+        match size {
+            192 | 256 => 1usize,
+            _ => 2,
+        }
+    } else {
+        match size {
+            192 => 1usize,
+            256 => 2,
+            320 => 3,
+            _ => 4,
+        }
+    };
+    let outer_field_target = if teams == 3 {
+        match size {
+            192 | 256 => 1usize,
+            _ => 2,
+        }
+    } else {
+        match size {
+            192 => 1usize,
+            256 => 2,
+            320 => 3,
+            _ => 4,
+        }
+    };
+    let field_size_mul = if teams == 3 { 0.80 } else { 1.0 };
+    let try_add_field =
+        |d: &mut Draft, rng: &mut Rng, zone: Point, r_lo: f64, r_hi: f64, kind: CropKind| -> bool {
+            if r_hi <= r_lo + 0.5 {
+                return false;
+            }
+            let r = rng.range(r_lo, r_hi);
+            let a = rng.range(0.0, TAU);
+            let p = [zone[0] + cos(a) * r, zone[1] + sin(a) * r];
+            let half_sz = [
+                rng.range(4.8, 7.6) * scale.clamp(0.76, 1.15) * field_size_mul,
+                rng.range(3.6, 5.4) * scale.clamp(0.76, 1.15) * field_size_mul,
+            ];
+            let angle = rng.range(-PI / 2.0, PI / 2.0);
+            let field = Field {
+                p,
+                half: half_sz,
+                angle,
+                kind,
+            };
+            let copies: Vec<Field> = (0..d.teams)
+                .map(|i| Field {
+                    p: d.rotate(i, p),
+                    angle: angle + i as f64 * turn,
+                    ..field
+                })
+                .collect();
+            let (c, s) = (cos(angle), sin(angle));
+            let samples: Vec<Point> = (0..25)
+                .map(|i| {
+                    let (u, v) = (f64::from(i % 5) / 2.0 - 1.0, f64::from(i / 5) / 2.0 - 1.0);
+                    let (lx, lz) = (u * half_sz[0], v * half_sz[1]);
+                    [p[0] + lx * c - lz * s, p[1] + lx * s + lz * c]
+                })
+                .collect();
+            let ok = samples.iter().all(|&q| {
+                d.orbit(q).iter().all(|&oq| {
+                    !on_air_islet(oq)
+                        && d.shore_distance(oq) >= 3.2
+                        && d.road_distance(oq) >= 2.2
+                        && !d.near_bridge(oq, 4.5, 3.8)
+                        && !d.near_building(oq, 3.6)
+                        && d.base_distance(oq) >= 26.0
+                        && !d
+                            .fields
+                            .iter()
+                            .chain(&copies[1..])
+                            .any(|f| f.contains(oq, 1.8))
+                })
+            });
+            if ok {
+                d.fields.extend(copies);
+            }
+            ok
+        };
+    let mut cf = 0usize;
+    for attempt in 0..2400 {
+        if cf >= center_field_target {
+            break;
+        }
+        let kind = if attempt % 2 == 0 {
+            CropKind::Grain
+        } else {
+            CropKind::Corn
+        };
+        if try_add_field(
+            &mut d,
+            &mut field_rng,
+            [0.0, 0.0],
+            3.5,
+            (center_rx.min(center_rz) - 6.0).max(5.0),
+            kind,
+        ) {
+            cf += 1;
+        }
+    }
+    let mut of = 0usize;
+    for attempt in 0..3200 {
+        if of >= outer_field_target {
+            break;
+        }
+        let kind = if attempt % 2 == 0 {
+            CropKind::Corn
+        } else {
+            CropKind::Grain
+        };
+        let added = if attempt % 2 == 0 {
+            try_add_field(
+                &mut d,
+                &mut field_rng,
+                flank_pt,
+                2.0,
+                (flank_rx.min(flank_rz) - 4.8).max(4.0),
+                kind,
+            )
+        } else {
+            try_add_field(
+                &mut d,
+                &mut field_rng,
+                base,
+                26.8,
+                (home_rx.min(home_rz) - 5.2).max(27.5),
+                kind,
+            )
+        };
+        if added {
+            of += 1;
+        }
+    }
+
+    // Organic coastal palm groves framing island beaches while leaving base build zones, highways,
+    // causeway beachheads, tropical crop fields, and Helicopter landing pads open.
+    let mut palm_rng = dice.scatter("palm_groves");
+    let mut palm_groves: Vec<PalmGrove> = Vec::new();
+    let wanted_palms = if teams == 3 {
+        match size {
+            192 => 6usize,
+            256 => 8,
+            320 => 10,
+            _ => 12,
+        }
+    } else {
+        match size {
+            192 => 8usize,
+            256 => 12,
+            320 => 16,
+            _ => 22,
+        }
+    };
+    for _ in 0..4500 {
+        if palm_groves.len() >= wanted_palms * d.teams {
+            break;
+        }
+        let p = d.random_point(&mut palm_rng, 4.0);
+        let shore = d.shore_distance(p);
+        let r = palm_rng.range(4.2, 8.8) * scale.clamp(0.8, 1.15);
+        let ok = d.orbit(p).iter().all(|&q| {
+            let qs = d.shore_distance(q);
+            qs >= 2.8
+                && qs <= 13.0
+                && !on_air_islet(q)
+                && d.base_distance(q) >= 27.0
+                && d.road_distance(q) >= 4.2
+                && !d.near_bridge(q, 5.8, 4.8)
+                && !d.near_building(q, 6.2)
+                && !d.fields.iter().any(|f| f.contains(q, 2.0))
+        });
+        if ok && shore >= 2.8 && !palm_groves.iter().any(|g| dist(g.p, p) < (g.r + r) * 0.72 + 2.5)
+        {
+            let phase = palm_rng.range(0.0, TAU);
+            for i in 0..d.teams {
+                palm_groves.push(PalmGrove {
+                    p: d.rotate(i, p),
+                    r,
+                    phase: phase - i as f64 * turn,
+                });
+            }
+        }
+    }
     let palm_phase = dice.knob("palm phase", 0.0, TAU);
     let air_derrick_pts = air_derricks;
     let forest = Box::new(move |d: &Draft, p: Point| -> bool {
@@ -599,6 +886,7 @@ pub(super) fn recipe(dice: &Dice, teams: u8, size: u32) -> Result<Recipe, &'stat
             || d.road_distance(p) < 4.5
             || d.near_bridge(p, 6.2, 5.2)
             || d.near_building(p, 7.2)
+            || d.fields.iter().any(|f| f.contains(p, 1.8))
         {
             return false;
         }
@@ -608,15 +896,16 @@ pub(super) fn recipe(dice: &Dice, teams: u8, size: u32) -> Result<Recipe, &'stat
             if air_derrick_pts.iter().any(|&q| dist(p, q) < 9.5) {
                 return false;
             }
-            let wave = sin(p[0] * 0.24 + palm_phase) * cos(p[1] * 0.24 - palm_phase);
-            return shore <= 5.2 && wave > 0.42;
+            let wave = sin(p[0] * 0.21 + palm_phase + 0.9 * sin(p[1] * 0.14))
+                * cos(p[1] * 0.19 - palm_phase);
+            return shore <= 5.2 && wave > 0.44;
         }
-        // Broken tropical palm clusters along coastal bands of Home, Flank, and Central islands.
-        let n1 = sin(p[0] * 0.14 + palm_phase) * cos(p[1] * 0.14 - palm_phase * 0.7);
-        let n2 = sin((p[0] + p[1]) * 0.09 - palm_phase * 0.5);
-        let coastal_band = (2.8..=10.2).contains(&shore);
-        let interior_tuft = shore > 10.2 && n1 > 0.54 && n2 > 0.28;
-        (coastal_band && n1 + 0.35 * n2 > 0.36) || interior_tuft
+        let Some(g) = palm_groves.iter().find(|g| dist(p, g.p) < g.r * 1.42) else {
+            return false;
+        };
+        let a = atan2(p[1] - g.p[1], p[0] - g.p[0]) - g.phase;
+        let shape = 1.0 + 0.22 * sin(3.0 * a) + 0.13 * cos(5.0 * a) + 0.08 * sin(7.0 * a);
+        dist(g.p, p) < g.r * shape
     });
 
     Ok(Recipe {

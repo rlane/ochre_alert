@@ -8,6 +8,29 @@ use crate::map_features::RoadKind;
 use crate::map_layout::Reachability;
 use crate::types::{BuildingKind, MapId};
 
+fn cubic_bezier(a: Point, b: Point, c: Point, d: Point, steps: usize) -> Vec<Point> {
+    (0..=steps)
+        .map(|i| {
+            let t = i as f64 / steps as f64;
+            let u = 1.0 - t;
+            let w0 = u * u * u;
+            let w1 = 3.0 * u * u * t;
+            let w2 = 3.0 * u * t * t;
+            let w3 = t * t * t;
+            [
+                w0 * a[0] + w1 * b[0] + w2 * c[0] + w3 * d[0],
+                w0 * a[1] + w1 * b[1] + w2 * c[1] + w3 * d[1],
+            ]
+        })
+        .collect()
+}
+
+struct ScrubGrove {
+    p: Point,
+    r: f64,
+    phase: f64,
+}
+
 fn oval_oct_polygon(center: Point, rx: f64, rz: f64, angle: f64) -> Vec<Point> {
     let (c, s) = (cos(angle), sin(angle));
     (0..8)
@@ -124,26 +147,6 @@ pub(super) fn recipe(dice: &Dice, teams: u8, size: u32) -> Result<Recipe, &'stat
             flat_top: true,
         });
 
-        // Short graded dirt ramp tracks climbing straight through each ramp portal onto the mesa rim.
-        let ramp_out = 5.0;
-        let ramp_in = mesa_rx * 0.66;
-        d.add_road(
-            &[
-                pt(mesa_along - mesa_rx - ramp_out, mesa_across),
-                pt(mesa_along - ramp_in, mesa_across),
-            ],
-            2.1,
-            RoadKind::DirtTrack,
-        );
-        d.add_road(
-            &[
-                pt(mesa_along + mesa_rx + ramp_out, mesa_across),
-                pt(mesa_along + ramp_in, mesa_across),
-            ],
-            2.1,
-            RoadKind::DirtTrack,
-        );
-
         // Place Tank-reachable Oil Derrick on top of each dual-ramp overlook mesa.
         if tank_placed < tank_per_team
             && d.place(
@@ -186,7 +189,8 @@ pub(super) fn recipe(dice: &Dice, teams: u8, size: u32) -> Result<Recipe, &'stat
             flat_top: false,
         });
 
-        // 4. Two outer flank canyon highways sweeping outside the 0-ramp crag walls.
+        // 4. Two outer flank canyon highways leaving `base` at exact 90° T-junctions and
+        //    sweeping smoothly outside the 0-ramp crag walls.
         let flank_across = match size {
             192 => 65.5,
             256 => 84.0,
@@ -194,17 +198,32 @@ pub(super) fn recipe(dice: &Dice, teams: u8, size: u32) -> Result<Recipe, &'stat
             _ => 126.0,
         };
         let flank_shoulder = flank_across * 0.85;
-        d.add_road(
-            &[
-                base,
-                pt(-base_r * 0.52, flank_shoulder),
-                pt(0.0, flank_across),
-                pt(base_r * 0.52, flank_shoulder),
-                next_base,
-            ],
-            hwy_hw,
-            RoadKind::Highway,
+        let stem = (10.0 * scale).clamp(8.5, 16.0);
+        let r_arc = (9.0 * scale).clamp(7.5, 13.0);
+        let stem_a = pt(-base_r, stem);
+        let stem_b = pt(base_r, stem);
+        let mid_flank = pt(0.0, flank_across);
+        let mut flank_pts = vec![base];
+        flank_pts.extend(cubic_bezier(
+            stem_a,
+            pt(-base_r, stem + r_arc),
+            pt(-base_r * 0.55, flank_across),
+            mid_flank,
+            12,
+        ));
+        flank_pts.extend(
+            cubic_bezier(
+                mid_flank,
+                pt(base_r * 0.55, flank_across),
+                pt(base_r, stem + r_arc),
+                stem_b,
+                12,
+            )
+            .into_iter()
+            .skip(1),
         );
+        flank_pts.push(next_base);
+        d.add_road(&flank_pts, hwy_hw, RoadKind::Highway);
 
         // 5. Large/huge maps add a second pair of outer dual-ramp overlook mesas & crag buttresses
         //    so terrain verticality remains commanding at 320 and 384 scale.
@@ -341,7 +360,29 @@ pub(super) fn recipe(dice: &Dice, teams: u8, size: u32) -> Result<Recipe, &'stat
         };
         let next_base = d.rotate(1, base);
         let outer_mid = polar(outer_r, base_angle + half);
-        d.add_road(&[base, outer_mid, next_base], hwy_hw, RoadKind::Highway);
+        let t0 = polar(1.0, base_angle + PI / 2.0);
+        let t_mid = polar(1.0, base_angle + half + PI / 2.0);
+        let t1 = polar(1.0, base_angle + turn - PI / 2.0);
+        let lead = (dist(base, outer_mid) * 0.34).max(7.0);
+        let mut ring_pts = cubic_bezier(
+            base,
+            [base[0] + t0[0] * lead, base[1] + t0[1] * lead],
+            [outer_mid[0] - t_mid[0] * lead, outer_mid[1] - t_mid[1] * lead],
+            outer_mid,
+            10,
+        );
+        ring_pts.extend(
+            cubic_bezier(
+                outer_mid,
+                [outer_mid[0] + t_mid[0] * lead, outer_mid[1] + t_mid[1] * lead],
+                [next_base[0] + t1[0] * lead, next_base[1] + t1[1] * lead],
+                next_base,
+                10,
+            )
+            .into_iter()
+            .skip(1),
+        );
+        d.add_road(&ring_pts, hwy_hw, RoadKind::Highway);
 
         // 3 impassable 0-ramp crag ridge walls separating the central stronghold from outer ring.
         let crag_r = (center_r + outer_r) * 0.51;
@@ -434,7 +475,29 @@ pub(super) fn recipe(dice: &Dice, teams: u8, size: u32) -> Result<Recipe, &'stat
             div_edge * 0.76
         };
         let outer_mid = polar(outer_r, div_ang);
-        d.add_road(&[base, outer_mid, next_base], hwy_hw, RoadKind::Highway);
+        let t0 = polar(1.0, base_angle + PI / 2.0);
+        let t_mid = polar(1.0, div_ang + PI / 2.0);
+        let t1 = polar(1.0, base_angle + turn - PI / 2.0);
+        let lead = (dist(base, outer_mid) * 0.34).max(7.0);
+        let mut ring_pts = cubic_bezier(
+            base,
+            [base[0] + t0[0] * lead, base[1] + t0[1] * lead],
+            [outer_mid[0] - t_mid[0] * lead, outer_mid[1] - t_mid[1] * lead],
+            outer_mid,
+            10,
+        );
+        ring_pts.extend(
+            cubic_bezier(
+                outer_mid,
+                [outer_mid[0] + t_mid[0] * lead, outer_mid[1] + t_mid[1] * lead],
+                [next_base[0] + t1[0] * lead, next_base[1] + t1[1] * lead],
+                next_base,
+                10,
+            )
+            .into_iter()
+            .skip(1),
+        );
+        d.add_road(&ring_pts, hwy_hw, RoadKind::Highway);
 
         // 4 mirrored dual-ramp polygonal overlook mesas tucked between adjacent radial highways.
         let mesa_r = match size {
@@ -698,9 +761,45 @@ pub(super) fn recipe(dice: &Dice, teams: u8, size: u32) -> Result<Recipe, &'stat
         }
     }
 
-    // Sparse dry olive badlands scrub pockets along outer canyon rims and outskirts (never on
+    // Organic scattered dry olive badlands scrub pockets (never regular grid patterns, never on
     // highways, mesa tops, spire tops, or base staging flats).
     let scrub_min_r = 0.28 * f64::from(size);
+    let mut scrub_rng = dice.scatter("scrub");
+    let mut groves: Vec<ScrubGrove> = Vec::new();
+    let wanted_groves = ((match size {
+        192 => 10.0,
+        256 => 16.0,
+        320 => 24.0,
+        _ => 34.0,
+    }) * (2.0 / f64::from(teams)).max(0.55))
+    .round() as usize;
+    for _ in 0..6000 {
+        if groves.len() >= wanted_groves * d.teams {
+            break;
+        }
+        let p = d.random_point(&mut scrub_rng, 6.0);
+        let r = scrub_rng.range(5.0, 12.0) * scale.clamp(0.8, 1.2);
+        let ok = d.orbit(p).iter().all(|&q| {
+            len(q[0], q[1]) >= scrub_min_r
+                && d.base_distance(q) >= 34.0 + r * 0.4
+                && d.road_distance(q) >= 6.5
+                && !d.near_building(q, r * 0.5 + 5.5)
+                && !d
+                    .cliffs
+                    .iter()
+                    .any(|c| dist(q, c.p) < c.rx.max(c.rz) + r * 0.5 + 7.0)
+        });
+        if ok && !groves.iter().any(|g| dist(g.p, p) < (g.r + r) * 0.85 + 5.0) {
+            let phase = scrub_rng.range(0.0, TAU);
+            for i in 0..d.teams {
+                groves.push(ScrubGrove {
+                    p: d.rotate(i, p),
+                    r,
+                    phase: phase - i as f64 * turn,
+                });
+            }
+        }
+    }
     let forest = Box::new(move |d: &Draft, p: Point| -> bool {
         let r = len(p[0], p[1]);
         if r < scrub_min_r
@@ -710,11 +809,15 @@ pub(super) fn recipe(dice: &Dice, teams: u8, size: u32) -> Result<Recipe, &'stat
         {
             return false;
         }
-        // Keep mesa tops, spire tops, and immediate cliff rims clean of trees.
         if d.cliffs.iter().any(|c| dist(p, c.p) < c.rx.max(c.rz) + 7.5) {
             return false;
         }
-        sin(p[0] * 0.14 + 0.6) * cos(p[1] * 0.13 - 0.4) > 0.42
+        let Some(g) = groves.iter().find(|g| dist(p, g.p) < g.r * 1.48) else {
+            return false;
+        };
+        let a = atan2(p[1] - g.p[1], p[0] - g.p[0]) - g.phase;
+        let shape = 1.0 + 0.24 * sin(3.0 * a) + 0.14 * cos(5.0 * a) + 0.08 * sin(7.0 * a);
+        dist(g.p, p) < g.r * shape
     });
 
     Ok(Recipe {

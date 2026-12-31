@@ -653,23 +653,55 @@ pub(super) fn recipe(dice: &Dice, teams: u8, size: u32) -> Result<Recipe, &'stat
     let mut placed_large = 0usize;
     let mut placed_small = 0usize;
 
-    // Optional cozy boathouse/cottage on the central island wings (256+ on 2T).
-    if two && size >= 256 {
-        let wing_cands = [pt(4.0, ci_b * 0.68), pt(-4.0, ci_b * 0.68)];
-        for &wp in &wing_cands {
-            if placed_small >= 1 {
-                break;
-            }
-            if d.place(
-                BuildingKind::CivilianSmall,
-                wp,
+    // Mixed civilian structures perched on the central island (garrisonable cover around derricks).
+    let (center_large_want, center_small_want) = match size {
+        192 => (0usize, 1usize),
+        256 => (1, 2),
+        320 => (2, 3),
+        _ => (2, 4),
+    };
+    let mut center_l = 0usize;
+    let mut center_s = 0usize;
+    for _ in 0..3500 {
+        if center_l >= center_large_want && center_s >= center_small_want {
+            break;
+        }
+        let a_off = bld_rng.range(-ci_a * 0.85, ci_a * 0.85);
+        let s_off = bld_rng.range(-ci_b * 0.85, ci_b * 0.85);
+        if (a_off / ci_a).powi(2) + (s_off / ci_b).powi(2) >= 0.72 {
+            continue;
+        }
+        let p = pt(a_off, s_off);
+        let ok = d.orbit(p).iter().all(|&q| {
+            d.road_distance(q) >= 4.2
+                && !d.near_bridge(q, 5.5, 4.5)
+                && d.shore_distance(q) >= 4.8
+        });
+        if !ok {
+            continue;
+        }
+        if center_l < center_large_want
+            && d.place(
+                BuildingKind::CivilianLarge,
+                p,
                 Placing {
                     loose: false,
-                    gap: Some(2.6),
+                    gap: Some(2.8),
                 },
-            ) {
-                placed_small += 1;
-            }
+            )
+        {
+            center_l += 1;
+        } else if center_s < center_small_want
+            && d.place(
+                BuildingKind::CivilianSmall,
+                p,
+                Placing {
+                    loose: false,
+                    gap: Some(2.8),
+                },
+            )
+        {
+            center_s += 1;
         }
     }
 
@@ -783,7 +815,15 @@ pub(super) fn recipe(dice: &Dice, teams: u8, size: u32) -> Result<Recipe, &'stat
         }
     }
 
-    let tank_derricks: Vec<Point> = d
+    // Organic forest groves on the central island (keeping tank lanes & bridges open).
+    let central_grove_want = match size {
+        192 => 1usize,
+        256 => 2,
+        320 => 3,
+        _ => 4,
+    };
+    let mut central_groves = 0usize;
+    let central_derricks: Vec<Point> = d
         .buildings
         .iter()
         .enumerate()
@@ -792,6 +832,38 @@ pub(super) fn recipe(dice: &Dice, teams: u8, size: u32) -> Result<Recipe, &'stat
         })
         .map(|(_, &(_, q))| q)
         .collect();
+    for _ in 0..2500 {
+        if central_groves >= central_grove_want {
+            break;
+        }
+        let a_off = tree_rng.range(-ci_a * 0.85, ci_a * 0.85);
+        let s_off = tree_rng.range(-ci_b * 0.85, ci_b * 0.85);
+        if (a_off / ci_a).powi(2) + (s_off / ci_b).powi(2) >= 0.72 {
+            continue;
+        }
+        let p = pt(a_off, s_off);
+        let r = tree_rng.range(3.8, 6.8) * scale.clamp(0.8, 1.15);
+        let ok = d.orbit(p).iter().all(|&q| {
+            d.shore_distance(q) >= 1.8
+                && d.road_distance(q) >= 2.8
+                && !d.near_bridge(q, 5.2, 4.2)
+                && !d.near_building(q, 5.2)
+                && central_derricks.iter().all(|&dq| dist(q, dq) >= 7.5)
+        });
+        if ok && !groves.iter().any(|g| dist(g.p, p) < (g.r + r) * 0.75 + 2.5) {
+            let phase = tree_rng.range(0.0, TAU);
+            for i in 0..d.teams {
+                groves.push(Grove {
+                    p: d.rotate(i, p),
+                    r,
+                    phase: phase - i as f64 * turn,
+                });
+            }
+            central_groves += 1;
+        }
+    }
+
+    let tank_derricks = central_derricks;
     let islet_exclusion = all_islets.clone();
     let islet_clear_r = islet_rad + 4.0;
     let forest = move |d: &Draft, p: Point| -> bool {
@@ -799,8 +871,8 @@ pub(super) fn recipe(dice: &Dice, teams: u8, size: u32) -> Result<Recipe, &'stat
             || d.road_distance(p) < 2.4
             || d.shore_distance(p) < 2.0
             || d.near_bridge(p, 6.0, 4.5)
-            || d.near_building(p, 6.4)
-            || tank_derricks.iter().any(|&q| dist(p, q) < 9.5)
+            || d.near_building(p, 5.5)
+            || tank_derricks.iter().any(|&q| dist(p, q) < 7.5)
             || d.cliffs.iter().any(|c| dist(p, c.p) < c.rx.max(c.rz) + 4.0)
             || islet_exclusion
                 .iter()
