@@ -279,6 +279,10 @@ if [[ "${DO_NO_BUILD}" -eq 0 ]]; then
   if [[ "${DO_WASM}" -eq 1 ]]; then
     echo "[dev-server] Building multi-threaded WASM..."
     "${ROOT_DIR}/scripts/build-wasm.sh" --threads
+    if [[ -d "${WEB_DIR}/public/wasm-single" ]]; then
+      echo "[dev-server] Removing stale web/public/wasm-single/ (dev server uses threaded wasm/)..."
+      rm -rf "${WEB_DIR}/public/wasm-single"
+    fi
     if [[ "${DO_WEB}" -eq 0 && -f "${WEB_ARTIFACT}" ]]; then
       echo "[dev-server] Syncing web/public/wasm/ -> web/dist/wasm/..."
       mkdir -p "${DIST_DIR}"
@@ -288,6 +292,13 @@ if [[ "${DO_NO_BUILD}" -eq 0 ]]; then
         rm -rf "${DIST_DIR}/wasm"
         cp -a "${WASM_DIR}" "${DIST_DIR}/wasm"
       fi
+      rm -rf "${DIST_DIR}/wasm-single"
+    fi
+  elif [[ -d "${WEB_DIR}/public/wasm-single" && -f "${WASM_DIR}/rts_wasm_bg.wasm" ]]; then
+    if has_newer "${WEB_DIR}/public/wasm-single/rts_wasm_bg.wasm" "${WASM_DIR}/rts_wasm_bg.wasm"; then
+      echo "[dev-server] Removing stale web/public/wasm-single/ (older than web/public/wasm/)..."
+      rm -rf "${WEB_DIR}/public/wasm-single"
+      rm -rf "${DIST_DIR}/wasm-single"
     fi
   fi
 

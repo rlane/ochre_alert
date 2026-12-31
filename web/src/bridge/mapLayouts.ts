@@ -146,9 +146,8 @@ export class MapLayouts {
       this.worker ??= this.createWorker();
       this.worker.postMessage({
         id,
-        moduleUrls: hasSingleWasmBuild()
-          ? [wasmModuleUrl('single'), wasmModuleUrl('threaded')]
-          : [wasmModuleUrl('threaded')],
+        moduleUrls: preferredMapWasmUrls(),
+        expectedGeneratorVersion: MAP_GENERATOR_VERSION,
         ...settings,
       } satisfies MapWorkerRequest);
     } catch {
@@ -177,6 +176,22 @@ export class MapLayouts {
     job?.resolve(layout);
     this.startNext();
   }
+}
+
+/**
+ * Orders candidate WASM URLs for the map preview worker. Under cross-origin isolation, prefer the
+ * threaded build so previews match the active simulation build rather than a potentially stale
+ * single-threaded fallback.
+ */
+export function preferredMapWasmUrls(
+  isolated = globalThis.crossOriginIsolated === true,
+  hasSab = typeof SharedArrayBuffer !== 'undefined',
+  hasSingle = hasSingleWasmBuild()
+): string[] {
+  const threaded = wasmModuleUrl('threaded');
+  if (!hasSingle) return [threaded];
+  const single = wasmModuleUrl('single');
+  return isolated && hasSab ? [threaded, single] : [single, threaded];
 }
 
 async function decodeLayout(bytes: Uint8Array): Promise<GeneratedLayout> {
