@@ -1,6 +1,7 @@
 import type { MapFeatures, RiverSpline, RoundSquare, UrbanPlaza } from '../../bridge/mapFeatures';
 import { BridgeShape } from './bridgeShape';
-import { distance, type Vec2 } from './geom2d';
+import type { RoadKind } from '../../bridge/mapFeatures';
+import { direction, distance, locate, type Vec2 } from './geom2d';
 import type { RoadGround } from './ground';
 import { createJunctions, isOnJunction, trimRoads, type Junction } from './junctions';
 import { createRoad, isDirt, RoadNetwork, type Road } from './roadNetwork';
@@ -10,6 +11,16 @@ import { leadStreetsToBridges } from './villageStreets';
 export interface TrackEnd {
   readonly center: Vec2;
   readonly halfWidth: number;
+}
+
+/** The open dead end of a paved road, which receives a semicircular cap and wrap-around curb. */
+export interface PavedEnd {
+  readonly center: Vec2;
+  /** Unit vector pointing away from the road into the open ground. */
+  readonly outward: Vec2;
+  readonly halfWidth: number;
+  readonly curbWidth: number;
+  readonly kind: RoadKind;
 }
 
 /** Where the roads, junctions, bridges and plazas of the map are. */
@@ -23,6 +34,7 @@ export class RoadLayout {
   public readonly fountains: readonly Vec2[];
   public readonly rivers: readonly RiverSpline[];
   public readonly trackEnds: readonly TrackEnd[];
+  public readonly pavedEnds: readonly PavedEnd[];
   /** Whether there are brick streets, which come with cobbled bridges. */
   public readonly isVillage: boolean;
 
@@ -63,6 +75,66 @@ export class RoadLayout {
     this.fountains = (features.fountains ?? []).map(([x, z]) => ({ x, z }));
     this.rivers = features.rivers;
     this.trackEnds = this.findTrackEnds(roads);
+    this.pavedEnds = this.findPavedEnds(roads);
+  }
+
+  private isOnPlaza(p: Vec2, pad: number): boolean {
+    return this.plazas.some((plaza) => {
+      const c = Math.cos(-plaza.angle_rad);
+      const s = Math.sin(-plaza.angle_rad);
+      const dx = p.x - plaza.x;
+      const dz = p.z - plaza.z;
+      return (
+        Math.abs(dx * c - dz * s) <= plaza.half_x + pad &&
+        Math.abs(dx * s + dz * c) <= plaza.half_z + pad
+      );
+    });
+  }
+
+  /** Finds open dead-end tips of paved roads that don't meet a junction, bridge, plaza, border, or other road. */
+  private findPavedEnds(roads: readonly Road[]): PavedEnd[] {
+    const ends: PavedEnd[] = [];
+    const underBridge = { margin: 1.5, widthShare: 0.9, withRamps: true };
+    const { width, height } = this.ground;
+    for (const road of roads) {
+      if (isDirt(road) || road.points.length < 2) continue;
+      const pairs: [Vec2, Vec2][] = [
+        [road.points[0], road.points[1]],
+        [road.points.at(-1)!, road.points.at(-2)!],
+      ];
+      for (const [end, prev] of pairs) {
+        if (distance(end, prev) < 0.25) continue;
+        if (end.x <= 0.5 || end.z <= 0.5 || end.x >= width - 0.5 || end.z >= height - 0.5) continue;
+        if (this.junctions.some((j) => distance(j.center, end) < 1.2 || isOnJunction(j, end, 0.8))) {
+          continue;
+        }
+        if (this.bridges.some((b) => b.isInRectangle(end, underBridge))) continue;
+        if (this.isOnRoundSquare(end, 0.8) || this.isOnPlaza(end, 0.8)) continue;
+        if (this.wholeRoads.isOnPavedRoad(end, 0.8, road)) continue;
+        // Skip rings where both ends of the same road meet.
+        if (road.points.length > 2 && distance(road.points[0], road.points.at(-1)!) < 0.8) continue;
+        const outward = direction(prev, end);
+        // Also ignore endpoints sitting near the interior of the same road polyline.
+        const onSelf = road.points.some(
+          (a, i) =>
+            i + 1 < road.points.length &&
+            distance(a, end) > 0.8 &&
+            distance(road.points[i + 1], end) > 0.8 &&
+            Math.abs(locate(end, a, direction(a, road.points[i + 1])).left) < road.halfWidth + 0.8 &&
+            locate(end, a, direction(a, road.points[i + 1])).along >= 0 &&
+            locate(end, a, direction(a, road.points[i + 1])).along <= distance(a, road.points[i + 1])
+        );
+        if (onSelf) continue;
+        ends.push({
+          center: end,
+          outward,
+          halfWidth: road.halfWidth,
+          curbWidth: road.curbWidth,
+          kind: road.kind,
+        });
+      }
+    }
+    return ends;
   }
 
   /** Tracks that meet have one end in common. */

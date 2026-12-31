@@ -60,7 +60,7 @@ export async function generateWithFallback(
           reason = new Error(`generator version mismatch (${ver} != ${expectedGeneratorVersion})`);
           continue;
         }
-        gen = mod.generate_map_layout as MapGeneratorFn;
+        gen = mod.generate_map_layout;
         loadedGenerators.set(url, gen);
       } catch (err) {
         reason = err;

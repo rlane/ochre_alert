@@ -13,7 +13,7 @@ import type { RoadLayout } from './roads/layout';
 import type { MeshBuilder } from './roads/meshBuilder';
 import { addPlaza } from './roads/plazaMesh';
 import { createRoadBuilders } from './roads/roadBuilders';
-import { addRoad, addTrackEnd } from './roads/roadMesh';
+import { addRoad, addPavedEnd, addTrackEnd } from './roads/roadMesh';
 import { addFountain, addRoundSquare } from './roads/roundSquareMesh';
 import { coverWithSnow } from './roads/snowCover';
 
@@ -45,6 +45,7 @@ export function buildRoadBridgeVisuals(
   for (const square of layout.roundSquares) addRoundSquare(layout, square, builders);
   for (const fountain of layout.fountains) addFountain(layout.ground, fountain, builders.curbs);
   for (const road of layout.network.roads) addRoad(layout, road, builders);
+  for (const end of layout.pavedEnds) addPavedEnd(layout, end, builders);
   for (const end of layout.trackEnds) addTrackEnd(layout.ground, end, builders.dirt);
 
   const dynamicShapes: BridgeShape[] = [];
@@ -93,15 +94,17 @@ export function buildRoadBridgeVisuals(
     // Drawn after the asphalt, to fade out on it.
     addMesh(
       targetBuilders.dirt,
-      new THREE.MeshLambertMaterial({
-        map: textures.dirtAlbedo,
-        normalMap: textures.dirtNormal,
-        normalScale: new THREE.Vector2(0.65, 0.65),
-        vertexColors: true,
-        transparent: true,
-        depthWrite: false,
-        ...offsetBy(-3),
-      }),
+      withDirtAntiTiling(
+        new THREE.MeshLambertMaterial({
+          map: textures.dirtAlbedo,
+          normalMap: textures.dirtNormal,
+          normalScale: new THREE.Vector2(0.55, 0.55),
+          vertexColors: true,
+          transparent: true,
+          depthWrite: false,
+          ...offsetBy(-3),
+        })
+      ),
       { renderOrder: 4, castShadow: false },
       // The wheels keep two lanes clear of snow
       'abs(abs(vMapUv.x - 0.5) * 2.0 - 0.32) * 1.4'
@@ -245,6 +248,64 @@ function withWheelTracks(material: THREE.Material): THREE.Material {
     );
   };
   material.customProgramCacheKey = () => 'ochre-asphalt-wheel-tracks';
+  return material;
+}
+
+function withDirtAntiTiling(material: THREE.Material): THREE.Material {
+  material.onBeforeCompile = (shader) => {
+    shader.vertexShader = shader.vertexShader
+      .replace(
+        '#include <common>',
+        '#include <common>\nvarying vec2 vDirtWorldXZ;\nvarying float vDirtZoomFade;'
+      )
+      .replace(
+        '#include <begin_vertex>',
+        `#include <begin_vertex>
+vDirtWorldXZ = transformed.xz;
+float dZoom = 1.0 / projectionMatrix[1][1];
+vDirtZoomFade = 0.78 * smoothstep(20.0, 65.0, dZoom);`
+      );
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+varying vec2 vDirtWorldXZ;
+varying float vDirtZoomFade;
+float dirtHash(vec2 p) {
+  vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+  p3 += dot(p3, p3.yzx + 33.33);
+  return fract((p3.x + p3.y) * p3.z);
+}
+float dirtNoise(vec2 p) {
+  vec2 i = floor(p);
+  vec2 f = fract(p);
+  f = f * f * (3.0 - 2.0 * f);
+  return mix(
+    mix(dirtHash(i), dirtHash(i + vec2(1.0, 0.0)), f.x),
+    mix(dirtHash(i + vec2(0.0, 1.0)), dirtHash(i + vec2(1.0, 1.0)), f.x),
+    f.y
+  );
+}`
+      )
+      .replace(
+        '#include <map_fragment>',
+        `#ifdef USE_MAP
+  vec2 uvMacro = vec2(
+    vDirtWorldXZ.x * 0.80 - vDirtWorldXZ.y * 0.60,
+    vDirtWorldXZ.x * 0.60 + vDirtWorldXZ.y * 0.80
+  ) * 0.041;
+  vec3 dirtNear = texture2D(map, vMapUv).rgb;
+  vec3 dirtMacro = texture2D(map, uvMacro).rgb;
+  vec3 dirtMean = textureLod(map, vMapUv, 9.0).rgb;
+  vec3 dirtCol = mix(dirtNear, dirtMacro, 0.42);
+  dirtCol = mix(dirtCol, dirtMean, vDirtZoomFade);
+  float dirtTone = dirtNoise(vDirtWorldXZ * 0.065) * 0.62 + dirtNoise(vDirtWorldXZ * 0.19 + vec2(7.3, 4.1)) * 0.38;
+  dirtCol *= 0.89 + dirtTone * 0.22;
+  diffuseColor.rgb *= dirtCol;
+#endif`
+      );
+  };
+  material.customProgramCacheKey = () => 'ochre-dirt-anti-tiling-v1';
   return material;
 }
 

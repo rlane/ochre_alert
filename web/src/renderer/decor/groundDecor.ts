@@ -37,12 +37,14 @@ const SHROUD_LIGHT = 0.44;
 /** Lower things are covered by the fog's own surface. */
 const FOG_HEIGHT = 1;
 /**
- * Zoom (the camera's vertical half-extent) at which the terrain detail texture and ground-cover
- * patches start and stop fading out so they don't clutter strategic views.
+ * Zoom (the camera's vertical half-extent) at which ground-cover patches and non-tree 3D
+ * decorations fade out smoothly (fully gone by 68, well before `showWorld` turns off at ~79).
  */
 export const GROUND_FADE_START = 24;
 export const GROUND_FADE_END = 90;
 export const GROUND_FADE_MAX = 0.85;
+const DECOR_FADE_START = 32;
+const DECOR_FADE_END = 68;
 
 /** Things of one design. */
 interface Layer {
@@ -85,6 +87,12 @@ export class GroundDecor {
   private readonly layers: Layer[] = [];
   private readonly geometries: THREE.BufferGeometry[] = [];
   private readonly solidMaterial = new THREE.MeshLambertMaterial({ vertexColors: true });
+  private readonly decorSolidMaterial = new THREE.MeshLambertMaterial({ vertexColors: true });
+  private readonly groundSolidMaterial = new THREE.MeshLambertMaterial({
+    vertexColors: true,
+    transparent: true,
+    depthWrite: false,
+  });
   private readonly shadowMaterial = new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking });
   private readonly patchMaterial = new THREE.MeshLambertMaterial(PATCH_MATERIAL);
 
@@ -109,15 +117,62 @@ export class GroundDecor {
       uDecorGround: { value: this.heights },
       uDecorMap: { value: new THREE.Vector2(width, height) },
     };
-    for (const material of [this.solidMaterial, this.shadowMaterial]) {
+    for (const material of [
+      this.solidMaterial,
+      this.decorSolidMaterial,
+      this.groundSolidMaterial,
+      this.shadowMaterial,
+    ]) {
+      const isDitherFade = material === this.decorSolidMaterial;
+      const isAlphaFade = material === this.groundSolidMaterial;
       material.onBeforeCompile = (shader) => {
         Object.assign(shader.uniforms, uniforms);
         shader.vertexShader = shader.vertexShader
-          .replace('#include <common>', `#include <common>\n${SOLID_UNIFORMS}`)
-          .replace('#include <begin_vertex>', `#include <begin_vertex>\n${BEND_SOLID}`)
+          .replace(
+            '#include <common>',
+            `#include <common>\n${SOLID_UNIFORMS}${isDitherFade || isAlphaFade ? '\nvarying float vSolidFade;' : ''}`
+          )
+          .replace(
+            '#include <begin_vertex>',
+            `#include <begin_vertex>\n${BEND_SOLID}${
+              isDitherFade || isAlphaFade
+                ? `\nvSolidFade = 1.0 - smoothstep(${DECOR_FADE_START.toFixed(1)}, ${DECOR_FADE_END.toFixed(1)}, 1.0 / projectionMatrix[1][1]);`
+                : ''
+            }`
+          )
           .replace('#include <color_vertex>', '#include <color_vertex>\nvColor.rgb *= aDecorState.z;');
+        if (isDitherFade) {
+          shader.fragmentShader = shader.fragmentShader
+            .replace('#include <common>', '#include <common>\nvarying float vSolidFade;')
+            .replace(
+              '#include <color_fragment>',
+              `#include <color_fragment>
+if (vSolidFade < 0.005) discard;
+if (vSolidFade < 0.995) {
+  ivec2 px = ivec2(gl_FragCoord.xy) & 3;
+  int idx = px.y * 4 + px.x;
+  float bayer = float((idx == 0) ? 0 : (idx == 1) ? 8 : (idx == 2) ? 2 : (idx == 3) ? 10 :
+                      (idx == 4) ? 12 : (idx == 5) ? 4 : (idx == 6) ? 14 : (idx == 7) ? 6 :
+                      (idx == 8) ? 3 : (idx == 9) ? 11 : (idx == 10) ? 1 : (idx == 11) ? 9 :
+                      (idx == 12) ? 15 : (idx == 13) ? 7 : (idx == 14) ? 13 : 5) / 16.0;
+  if (vSolidFade <= bayer) discard;
+}`
+            );
+        } else if (isAlphaFade) {
+          shader.fragmentShader = shader.fragmentShader
+            .replace('#include <common>', '#include <common>\nvarying float vSolidFade;')
+            .replace(
+              '#include <color_fragment>',
+              '#include <color_fragment>\ndiffuseColor.a *= vSolidFade;'
+            );
+        }
       };
-      material.customProgramCacheKey = () => 'ground-decor';
+      material.customProgramCacheKey = () =>
+        isDitherFade
+          ? 'ground-decor-solid-dither'
+          : isAlphaFade
+            ? 'ground-decor-solid-alpha'
+            : 'ground-decor';
     }
     this.patchMaterial.onBeforeCompile = (shader) => {
       Object.assign(shader.uniforms, uniforms);
@@ -131,7 +186,7 @@ export class GroundDecor {
           `#include <begin_vertex>
 vDecorAt = position.xz / uDecorMap;
 float tZoom = 1.0 / projectionMatrix[1][1];
-vDecorFade = 1.0 - ${GROUND_FADE_MAX.toFixed(2)} * smoothstep(${GROUND_FADE_START.toFixed(1)}, ${GROUND_FADE_END.toFixed(1)}, tZoom);`
+vDecorFade = 1.0 - smoothstep(${DECOR_FADE_START.toFixed(1)}, ${DECOR_FADE_END.toFixed(1)}, tZoom);`
         );
       shader.fragmentShader = shader.fragmentShader
         .replace(
@@ -302,7 +357,15 @@ vDecorFade = 1.0 - ${GROUND_FADE_MAX.toFixed(2)} * smoothstep(${GROUND_FADE_STAR
   public dispose(): void {
     for (const { mesh } of this.layers) mesh.dispose();
     for (const geometry of this.geometries) geometry.dispose();
-    for (const material of [this.solidMaterial, this.shadowMaterial, this.patchMaterial]) material.dispose();
+    for (const material of [
+      this.solidMaterial,
+      this.decorSolidMaterial,
+      this.groundSolidMaterial,
+      this.shadowMaterial,
+      this.patchMaterial,
+    ]) {
+      material.dispose();
+    }
     this.wear.texture.dispose();
     this.heights.dispose();
   }
@@ -323,7 +386,12 @@ vDecorFade = 1.0 - ${GROUND_FADE_MAX.toFixed(2)} * smoothstep(${GROUND_FADE_STAR
       }
       if (!solid) continue;
 
-      const mesh = new THREE.InstancedMesh(solid, this.solidMaterial, own.length);
+      const material = design.isTree
+        ? this.solidMaterial
+        : design.layer === 'ground'
+          ? this.groundSolidMaterial
+          : this.decorSolidMaterial;
+      const mesh = new THREE.InstancedMesh(solid, material, own.length);
       const states = new THREE.InstancedBufferAttribute(new Float32Array(own.length * 3), 3);
       solid.setAttribute('aDecorState', states);
       solid.computeBoundingBox();

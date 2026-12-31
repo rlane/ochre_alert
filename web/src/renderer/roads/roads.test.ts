@@ -9,7 +9,7 @@ import { addJunction } from './junctionMesh';
 import { RoadLayout } from './layout';
 import { addPlaza } from './plazaMesh';
 import { createRoadBuilders, type RoadBuilders } from './roadBuilders';
-import { addRoad } from './roadMesh';
+import { addPavedEnd, addRoad } from './roadMesh';
 import { ASPHALT_LIFT, CURB_HEIGHT, DIRT_LIFT, PLAZA_CURB_LIFT, PLAZA_LIFT, ROUND_SQUARE_LIFT } from './roadProfile';
 import { addRoundSquare } from './roundSquareMesh';
 import { RoadSurface } from './roadSurface';
@@ -92,6 +92,7 @@ function build(features: MapFeatures): { builders: RoadBuilders; surface: RoadSu
   for (const plaza of layout.plazas) addPlaza(layout, plaza, builders);
   for (const junction of layout.junctions) addJunction(layout, junction, builders);
   for (const road of layout.network.roads) addRoad(layout, road, builders);
+  for (const end of layout.pavedEnds) addPavedEnd(layout, end, builders);
   for (const square of layout.roundSquares) addRoundSquare(layout, square, builders);
   for (const bridge of layout.bridges) addBridge(bridge, builders, layout.isVillage);
   return { builders, surface };
@@ -174,10 +175,10 @@ describe('road meshes', () => {
       )
     ).toMatchInlineSnapshot(`
       {
-        "asphalt": "558 triangles, area 565.6, from 2.00 1.13 4.00 to 62.00 1.88 60.00",
-        "curbs": "2065 triangles, area 172.6, from 2.00 0.69 4.00 to 62.00 2.34 60.00",
+        "asphalt": "622 triangles, area 603.8, from -0.80 1.13 1.90 to 64.80 1.88 62.10",
+        "curbs": "2321 triangles, area 192.5, from -1.18 0.69 1.58 to 65.18 2.34 62.42",
         "dirt": "230 triangles, area 92.3, from 25.65 1.02 33.85 to 30.35 1.14 60.00",
-        "markings": "608 triangles, area 25.4, from 2.00 1.16 4.00 to 62.00 1.90 60.00",
+        "markings": "672 triangles, area 26.9, from -0.63 1.16 4.00 to 64.63 1.90 60.00",
         "masonry": "68 triangles, area 148.4, from 37.35 -0.85 27.92 to 50.65 2.34 36.08",
         "plazas": "200 triangles, area 144.0, from 18.00 1.08 16.00 to 30.00 1.08 28.00",
         "rails": "124 triangles, area 10.7, from 37.94 2.20 28.51 to 50.06 2.60 35.49",
@@ -444,5 +445,31 @@ describe('junction fixes', () => {
       expect(z).toBeGreaterThanOrEqual(0);
       expect(z).toBeLessThanOrEqual(32);
     }
+  });
+
+  it('keeps both triangles facing upward on pinched/bow-tie quads', () => {
+    const mb = new MeshBuilder(false);
+    const v = (x: number, z: number) => ({ x, y: 1, z, u: 0, v: 0, alpha: 1 });
+    mb.quad(v(0, 0), v(4, 0), v(1, 2), v(3, 2));
+    const geo = mb.build()!;
+    const norm = geo.attributes.normal;
+    expect(norm.count).toBe(6);
+    for (let i = 0; i < norm.count; i++) {
+      expect(norm.getY(i)).toBeGreaterThan(0.5);
+    }
+  });
+
+  it('adds a semicircular asphalt cap and wrap-around curb to dead-end paved roads', () => {
+    const deadEnd: MapFeatures = {
+      ...emptyMapFeatures(),
+      roads: [{ kind: 'Highway', width: 7.2, points: [[32, 32], [20, 32]], crosswalks: [] }],
+    };
+    const { builders } = build(deadEnd);
+    const asphaltAt = drawnHeight(builders.asphalt);
+    const curbAt = drawnHeight(builders.curbs);
+    // Just past x=20 along outward (-1, 0) direction: asphalt inside r=3.6, curb outside r=3.6..4.15
+    expect(asphaltAt(17.5, 32)).toBeCloseTo(GROUND + ASPHALT_LIFT, 2);
+    expect(asphaltAt(18.5, 30.2)).toBeCloseTo(GROUND + ASPHALT_LIFT, 2);
+    expect(curbAt(16.1, 32)).toBeCloseTo(GROUND + ASPHALT_LIFT + CURB_HEIGHT, 2);
   });
 });

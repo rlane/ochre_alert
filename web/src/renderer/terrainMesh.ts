@@ -517,8 +517,10 @@ vec3 tTriW = vec3(0.0);
       uniforms: waterUniforms,
       vertexShader: /* glsl */ `
         varying vec2 vWxz;
+        varying float vZoom;
         void main() {
           vWxz = position.xz;
+          vZoom = 1.0 / projectionMatrix[1][1];
           gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
         }
       `,
@@ -531,6 +533,7 @@ vec3 tTriW = vec3(0.0);
         uniform vec3 uShoalCol;
         uniform vec3 uFoamCol;
         varying vec2 vWxz;
+        varying float vZoom;
 
         float wHash(vec2 p) {
           return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453123);
@@ -564,32 +567,34 @@ vec3 tTriW = vec3(0.0);
           if (waterAlpha < 0.01) discard;
 
           float depth = max(0.0, -sdfP);
-          // Anisotropic multi-octave flowing river ribbons (zero circular polka dots!)
-          vec2 flowUv = vec2(
-            vWxz.x * 0.68 + vWxz.y * 0.73,
-            -vWxz.x * 0.73 + vWxz.y * 0.68
-          );
-          float warp = sin(flowUv.x * 0.24 + flowUv.y * 0.36 + uTime * 0.42) * 0.62;
-          float s1 = sin(flowUv.x * 0.35 + flowUv.y * 1.42 + warp + uTime * 1.05);
-          float s2 = sin(flowUv.x * 0.64 - flowUv.y * 1.04 + uTime * 0.74 + 1.7);
-          float s3 = sin(flowUv.x * 1.08 + flowUv.y * 2.18 - uTime * 1.28 + warp * 0.65);
-          float wave = s1 * 0.48 + s2 * 0.32 + s3 * 0.20;
+          // Aperiodic domain-warped fBM water ripples (zero regular sine tile grid at any altitude).
+          float wZoomFade = 1.0 - 0.68 * smoothstep(28.0, 95.0, vZoom);
+          vec2 pA = vec2(vWxz.x * 0.19 + vWxz.y * 0.11, -vWxz.x * 0.11 + vWxz.y * 0.19);
+          vec2 pB = vec2(vWxz.x * 0.13 - vWxz.y * 0.23, vWxz.x * 0.23 + vWxz.y * 0.13);
+          float wWarpX = wFbm(pA * 0.62 + vec2(uTime * 0.09, -uTime * 0.06));
+          float wWarpY = wFbm(pB * 0.58 + vec2(-uTime * 0.07, uTime * 0.08));
+          vec2 warpOff = (vec2(wWarpX, wWarpY) - 0.5) * 1.45;
+          float n1 = wFbm(pA + warpOff + vec2(uTime * 0.16, uTime * 0.08));
+          float n2 = wFbm(pB * 1.73 - warpOff * 0.8 + vec2(-uTime * 0.14, uTime * 0.11));
+          float wave = (n1 * 0.58 + n2 * 0.42) * 2.0 - 1.0;
 
-          float ribbon = 0.5 + 0.5 * sin(flowUv.y * 1.85 + warp * 1.3 + flowUv.x * 0.18 + uTime * 0.88);
-          float sheen = ribbon * ribbon * ribbon * (0.55 + 0.45 * s2) * 0.022;
+          float macroVar = wFbm(vWxz * 0.032 + vec2(4.7, 9.2));
+          float sheenRidge = smoothstep(0.58, 0.88, n1 * 0.5 + n2 * 0.5);
+          float sheen = sheenRidge * sheenRidge * 0.045 * wZoomFade;
 
           // Depth-graded deep RA2 slate-navy core -> mid slate -> rural turquoise shoal
           float deepFactor = smoothstep(0.0, ${waterDeepRange.toFixed(1)}, depth);
           vec3 col = mix(uMidCol, uDeepCol, deepFactor);
-          col = mix(col, uMidCol * 1.18, clamp(0.32 + wave * 0.24, 0.0, 1.0) * 0.45);
+          col *= 0.90 + macroVar * 0.20;
+          col = mix(col, uMidCol * 1.16, clamp(0.35 + wave * 0.28, 0.0, 1.0) * 0.38 * wZoomFade);
 
           // Rural shallow shoal & delicate crisp shoreline foam/ripple lace (sdf in [-0.26..0.02])
           float shoalT = smoothstep(${waterShoalRange.toFixed(1)}, 0.0, depth);
           col = mix(col, uShoalCol, shoalT * 0.58);
 
-          float laceNoise = wFbm(vWxz * 1.9 + vec2(uTime * 0.25, -uTime * 0.18));
-          float foamLine = smoothstep(0.26, 0.02, depth + (laceNoise - 0.5) * 0.12);
-          col = mix(col, uFoamCol, foamLine * (0.30 + 0.16 * wave));
+          float laceNoise = wFbm(vWxz * 1.45 + vec2(uTime * 0.20, -uTime * 0.14));
+          float foamLine = smoothstep(0.26, 0.02, depth + (laceNoise - 0.5) * 0.14);
+          col = mix(col, uFoamCol, foamLine * (0.28 + 0.14 * wave));
 
           // Shallow rocky river fords: brighter shoal water, lively riffles, clearer gravel bar beneath
           if (fordW > 0.02) {

@@ -33,16 +33,16 @@ describe('generateWithFallback', () => {
   it('skips a build with mismatched generator version', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const stale: MapWasmModule = {
-      default: async () => undefined,
+      default: () => Promise.resolve(undefined),
       map_generator_version: () => MAP_GENERATOR_VERSION - 1,
       generate_map_layout: () => new Uint8Array([9, 9]),
     };
     const fresh: MapWasmModule = {
-      default: async () => undefined,
+      default: () => Promise.resolve(undefined),
       map_generator_version: () => MAP_GENERATOR_VERSION,
       generate_map_layout: () => new Uint8Array([1, 2, 3]),
     };
-    const importer = async (url: string) => (url === 'stale' ? stale : fresh);
+    const importer = (url: string) => Promise.resolve(url === 'stale' ? stale : fresh);
     const out = await generateWithFallback(
       ['stale', 'fresh'],
       MAP_GENERATOR_VERSION,
@@ -59,16 +59,16 @@ describe('generateWithFallback', () => {
 
   it('falls back to the next URL when the first returns empty bytes for a map', async () => {
     const olderSameVer: MapWasmModule = {
-      default: async () => undefined,
+      default: () => Promise.resolve(undefined),
       map_generator_version: () => MAP_GENERATOR_VERSION,
       generate_map_layout: (mapId) => (mapId === 'farmland' ? new Uint8Array([7]) : new Uint8Array()),
     };
     const complete: MapWasmModule = {
-      default: async () => undefined,
+      default: () => Promise.resolve(undefined),
       map_generator_version: () => MAP_GENERATOR_VERSION,
       generate_map_layout: () => new Uint8Array([4, 5]),
     };
-    const importer = async (url: string) => (url === 'old' ? olderSameVer : complete);
+    const importer = (url: string) => Promise.resolve(url === 'old' ? olderSameVer : complete);
     const out = await generateWithFallback(
       ['old', 'new'],
       MAP_GENERATOR_VERSION,

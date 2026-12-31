@@ -61,11 +61,9 @@ export class MeshBuilder {
     color: Rgb = WHITE,
     facing: Facing = 'up'
   ): void {
-    // The first triangle decides for both: the second one can have no area.
-    const isForward = isTowards(normalOf(a, b, c), facing);
-    const [second, last] = isForward ? [b, d] : [d, b];
-    this.push([a, second, c], normalOf(a, second, c), color);
-    this.push([a, c, last], normalOf(a, c, last), color);
+    // Check winding per triangle so pinched/bow-tie quads at tight bends never get backface-culled.
+    this.triangle(a, b, c, color, facing);
+    this.triangle(a, c, d, color, facing);
   }
 
   /** Null if nothing was added. */
