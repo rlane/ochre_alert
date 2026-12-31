@@ -568,23 +568,75 @@ fn selected_spotting_info_json_reports_shooters_spotters_and_radio_links() {
     w.units.weapon_cd[ei] = 999.0;
     w.refresh_spatial_and_fow();
 
-    // Tick 1: pending call-in state.
+    // Tick 1: pending call-in state with real in-flight report packet.
     w.step();
     let pending_json: serde_json::Value =
         serde_json::from_str(&w.selected_spotting_info_json(0, &[tank, scout], &[])).unwrap();
+    assert_eq!(pending_json["tick"], w.tick);
     assert_eq!(pending_json["shooters"].as_array().unwrap().len(), 1);
     assert_eq!(pending_json["shooters"][0]["pending_call_in"], true);
     assert_eq!(pending_json["spotters"].as_array().unwrap().len(), 2);
     assert_eq!(pending_json["radio_links"].as_array().unwrap().len(), 1);
     assert_eq!(pending_json["radio_links"][0]["from_id"], scout);
     assert_eq!(pending_json["radio_links"][0]["to_id"], tank);
+    let pending_packets = pending_json["packets"].as_array().unwrap();
+    assert!(
+        pending_packets.iter().any(|p| {
+            p["kind"] == "report"
+                && p["from_id"] == scout
+                && p["to_id"] == tank
+                && p["start_tick"].as_u64().unwrap() <= w.tick as u64
+                && p["end_tick"].as_u64().unwrap() > w.tick as u64
+        }),
+        "expected an in-flight report packet during call-in, got {pending_packets:?}"
+    );
 
-    // Advance until active & bracketed.
+    // Spotter-only and shooter-only queries must emit the exact same packets.
+    let scout_only_json: serde_json::Value =
+        serde_json::from_str(&w.selected_spotting_info_json(0, &[scout], &[])).unwrap();
+    let tank_only_json: serde_json::Value =
+        serde_json::from_str(&w.selected_spotting_info_json(0, &[tank], &[])).unwrap();
+    assert_eq!(scout_only_json["packets"], tank_only_json["packets"]);
+
+    // Advance until active & bracketed, tracking real report and bracket packets.
+    let mut saw_active_report_packet = false;
+    let mut saw_bracket_packet = false;
     for _ in 0..160 {
         let ei = w.units.index_of(enemy).unwrap();
         w.units.hp[ei] = 50_000.0;
         w.step();
+        let snap: serde_json::Value =
+            serde_json::from_str(&w.selected_spotting_info_json(0, &[tank, scout], &[])).unwrap();
+        let tick = snap["tick"].as_u64().unwrap();
+        let pending = snap["shooters"]
+            .as_array()
+            .unwrap()
+            .first()
+            .and_then(|s| s["pending_call_in"].as_bool())
+            .unwrap_or(true);
+        for p in snap["packets"].as_array().unwrap() {
+            if p["from_id"] == scout
+                && p["to_id"] == tank
+                && p["start_tick"].as_u64().unwrap() <= tick
+                && p["end_tick"].as_u64().unwrap() > tick
+            {
+                if p["kind"] == "report" && !pending {
+                    saw_active_report_packet = true;
+                } else if p["kind"] == "bracket" {
+                    saw_bracket_packet = true;
+                }
+            }
+        }
     }
+    assert!(
+        saw_active_report_packet,
+        "expected at least one in-flight report packet while active"
+    );
+    assert!(
+        saw_bracket_packet,
+        "expected at least one in-flight bracket correction packet after impacts"
+    );
+
     let active_json: serde_json::Value =
         serde_json::from_str(&w.selected_spotting_info_json(0, &[tank, scout], &[])).unwrap();
     let s0 = &active_json["shooters"][0];
@@ -613,4 +665,5 @@ fn selected_spotting_info_json_reports_shooters_spotters_and_radio_links() {
     assert!(foreign_json["shooters"].as_array().unwrap().is_empty());
     assert!(foreign_json["spotters"].as_array().unwrap().is_empty());
     assert!(foreign_json["radio_links"].as_array().unwrap().is_empty());
+    assert!(foreign_json["packets"].as_array().unwrap().is_empty());
 }

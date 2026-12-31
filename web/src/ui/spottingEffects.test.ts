@@ -58,6 +58,7 @@ test('single bracketed triangulated shooter and saturated spotter', () => {
     { id: 2, kind: UnitKind.Infantry, flags: UnitFlags.Fortified },
   ]);
   const info: SelectedSpottingInfo = {
+    tick: 0,
     shooters: [
       {
         unit_id: 1,
@@ -102,6 +103,7 @@ test('single bracketed triangulated shooter and saturated spotter', () => {
       },
     ],
     radio_links: [],
+    packets: [],
   };
   const lines = collectSpottingEffects(sim, info).map((l) => formatSelectionEffectText(l, 2));
   expect(lines).toEqual([
@@ -134,6 +136,7 @@ test('multi-tank mixed bracketed, unbracketed, and acquiring summary', () => {
     in_smoke: false,
   };
   const info: SelectedSpottingInfo = {
+    tick: 0,
     shooters: [
       { ...base, unit_id: 1, error_radius: 1.0, bracket_steps: 3, bracket_spotter_id: 10, pending_call_in: false },
       { ...base, unit_id: 2, error_radius: 1.6, bracket_steps: 1, bracket_spotter_id: 10, pending_call_in: false },
@@ -142,6 +145,7 @@ test('multi-tank mixed bracketed, unbracketed, and acquiring summary', () => {
     ],
     spotters: [],
     radio_links: [],
+    packets: [],
   };
   const lines = collectSpottingEffects(sim, info).map((l) => formatSelectionEffectText(l, 4));
   expect(lines).toEqual([
@@ -157,6 +161,7 @@ test('idle spotter capacity, building spotter, and tank indirect range hint in s
     [{ x: 10, z: 10, radius: 7 }]
   );
   const info: SelectedSpottingInfo = {
+    tick: 0,
     shooters: [],
     spotters: [
       {
@@ -179,6 +184,7 @@ test('idle spotter capacity, building spotter, and tank indirect range hint in s
       },
     ],
     radio_links: [],
+    packets: [],
   };
   const lines = collectSpottingEffects(sim, info).map((l) => formatSelectionEffectText(l, 1));
   expect(lines).toEqual([
@@ -189,6 +195,7 @@ test('idle spotter capacity, building spotter, and tank indirect range hint in s
   // Building spotter with 0 bracket slots.
   const bSim = new SimBridge();
   const bInfo: SelectedSpottingInfo = {
+    tick: 0,
     shooters: [],
     spotters: [
       {
@@ -211,6 +218,7 @@ test('idle spotter capacity, building spotter, and tank indirect range hint in s
       },
     ],
     radio_links: [],
+    packets: [],
   };
   const bLines = collectSpottingEffects(bSim, bInfo).map((l) => formatSelectionEffectText(l, 1));
   expect(bLines).toEqual([

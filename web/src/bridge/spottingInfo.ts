@@ -55,16 +55,37 @@ export interface RadioLinkInfo {
   is_bracketed: boolean;
 }
 
+export type RadioPacketKind = 'report' | 'bracket';
+
+export interface RadioPacketInfo {
+  from_id: number;
+  to_id: number;
+  from_x: number;
+  from_y: number;
+  from_z: number;
+  to_x: number;
+  to_y: number;
+  to_z: number;
+  kind: RadioPacketKind;
+  start_tick: number;
+  end_tick: number;
+  is_bracketed: boolean;
+}
+
 export interface SelectedSpottingInfo {
+  tick: number;
   shooters: SpottedShooterInfo[];
   spotters: SpotterInfo[];
   radio_links: RadioLinkInfo[];
+  packets: RadioPacketInfo[];
 }
 
 export const EMPTY_SPOTTING_INFO: SelectedSpottingInfo = {
+  tick: 0,
   shooters: [],
   spotters: [],
   radio_links: [],
+  packets: [],
 };
 
 /**
