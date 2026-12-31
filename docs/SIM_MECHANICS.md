@@ -37,16 +37,16 @@ The numbers behind the rules in [DESIGN.md](../DESIGN.md). Most are defaults of 
 | **Tank** | 400 | 3 | 16.0s | 550 | 5.4 | 30.0 | 0.84 | 200 | Open, Crops, Road (`1.28×`), Bridge (`1.28×`) only |
 | **Helicopter** | 550 | 3 | 14.0s | 310 | 10.5 | 44.0 | 0.80 | 275 | Air (ignores terrain; strafe/reverse speed `0.55×`/`0.45×`) |
 
-> **High ground:** Each tile that a ground unit stands above height `1.0` adds **`2.0`** tiles of vision (`fog.high_ground_vision`) and **`5%`** range to all its weapons (`fog.high_ground_range`). The highest hilltops (`4.8`) give `+7.6` vision and `+19%` range: rifle `19.0`, bazooka `36.9`, cannon `57.1`. Low ground costs nothing, and helicopters gain nothing. Hills exist on the desert maps and on some farmland maps.
+> **High ground:** Each tile that a ground unit stands above height `1.0` adds **`2.0`** tiles of vision (`fog.high_ground_vision`) and **`5%`** range to all its weapons (`fog.high_ground_range`). The highest hilltops (`4.8`) give `+7.6` vision and `+19%` range: rifle `19.0`, bazooka `36.9`, cannon `71.4`. Low ground costs nothing, and helicopters gain nothing. Hills exist on the desert maps and on some farmland maps.
 >
-> Tank cannon range (`48.0`) exceeds Tank vision (`30.0`) by `18.0` tiles, so Tanks still need Infantry or Helicopter spotters to use their full reach.
+> Tank cannon range (`60.0`) exceeds Tank vision (`30.0`) by `30.0` tiles, so Tanks still need Infantry or Helicopter spotters to use their full reach.
 
 ## 3. Weapons & Combat (`combat/`; the weapon numbers are under `weapons` in `game_vars.toml`)
 | Unit / Weapon | Targets | Range | Damage | Cooldown | Splash | Siege Mult | Notes |
 |---|---|---:|---:|---:|---:|---:|---|
 | **Infantry Rifle** | Ground Inf/Eng/Bldg | 16.0 | 13.0 | 0.45s | 0 | 0.75× | Fires at buildings while unfortified Bazookas are readying |
 | **Infantry Bazooka** | Tank, Bldg, Air | **31.0** | 68.0 | 1.10s + 1.10s aim | 1.35 | 1.00× | Requires stationary sight + `0.25–0.85s` react + `1.1s` laser lock (`2.2s` cycle); rocket speed `26` t/s vs ground, `34` t/s vs air with `1.8`t proximity fuze |
-| **Tank Cannon** | Ground / Bldg | **48.0** | 98.0 | 2.40s* | 2.00 | 1.45× | Shell speed `88` t/s; turret turns at `1.2 rad/s`; `*`see Ready Rack below. A standing Tank hits another one half of the time at full range, and nearly always within `40` tiles |
+| **Tank Cannon** | Ground / Bldg | **60.0** | 98.0 | 2.40s* | 2.00 | 1.45× | Shell speed `88` t/s; turret turns at `1.2 rad/s`; `*`see Ready Rack below. A standing Tank hits another one half of the time at full range, and nearly always within `40` tiles |
 | **Heli Chin Gun** | Ground only | **21.0** | 17.0 | 0.35s | 0 | — | Unlimited ammo; requires nose within `±22.5°` |
 | **Heli Rockets (12 max)** | Air, Armor, Bldg | **25.0** | 90.0 | 1.05s | 2.05 | 1.15× | Auto-fires only at Air/Armor/Bldg (or explicit `AttackEntity`); nose within `±9°`; `1.8`t air prox-fuze; manual `HelipadReload` (`2.5s`) |
 
