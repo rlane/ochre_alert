@@ -54,6 +54,10 @@ export interface SimRequests {
     result: Float32Array;
   };
   get_selected_order_chains: { args: Record<string, never>; result: string };
+  get_selected_spotting_info: {
+    args: { unitIds: Uint32Array; buildingIds: Uint32Array };
+    result: string;
+  };
   run_console_command: { args: { input: string }; result: { text: string; gameVarsJson: string } };
   /** What keeps a building from standing somewhere, if anything. See `BuildingPlacement`. */
   placement_problem: {
@@ -153,6 +157,8 @@ const HANDLERS: Handlers = {
   preview_formation_slots: ({ sim }, { x0, z0, x1, z1, depth }) =>
     sim.preview_formation_slots(x0, z0, x1, z1, depth),
   get_selected_order_chains: ({ sim }) => sim.selected_order_chains_json(),
+  get_selected_spotting_info: ({ sim }, { unitIds, buildingIds }) =>
+    sim.selected_spotting_info_json(unitIds, buildingIds),
   run_console_command: ({ sim }, { input }) => {
     const text = sim.run_console_command(input);
     return { text, gameVarsJson: sim.game_vars_json() };

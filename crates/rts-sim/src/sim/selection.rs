@@ -2,11 +2,15 @@
 
 use crate::sim::orders::Goal;
 use crate::sim::World;
+use crate::spotting::extrapolate_report;
 use crate::types::{
-    BuildingKind, UnitOrder, BLDG_FLAG_ALIVE, BLDG_FLAG_SELECTED, SCRAP_FLAG_ACTIVE,
-    UNIT_FLAG_ALIVE, UNIT_FLAG_DOCKED, UNIT_FLAG_GARRISONED, UNIT_FLAG_SELECTED,
+    is_pos_in_smoke, BuildingKind, UnitKind, UnitOrder, BLDG_FLAG_ALIVE, BLDG_FLAG_SELECTED,
+    NEUTRAL_ID, SCRAP_FLAG_ACTIVE, SIM_TICK_DT, UNIT_FLAG_ALIVE, UNIT_FLAG_BAZOOKA_MODE,
+    UNIT_FLAG_DOCKED, UNIT_FLAG_FORTIFIED, UNIT_FLAG_GARRISONED, UNIT_FLAG_MOVING,
+    UNIT_FLAG_SELECTED,
 };
 use serde::Serialize;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// How a click or box changes the selection.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -259,6 +263,440 @@ impl World {
             }
         }
         serde_json::to_string(&chains).unwrap_or_else(|_| "[]".to_string())
+    }
+
+    /// Exports live spotting telemetry for the selected friendly units and buildings as JSON:
+    /// `{ shooters, spotters, radio_links }`. Strictly scoped to `player_id`'s team (or all
+    /// teams for `NEUTRAL_ID` spectators).
+    pub fn selected_spotting_info_json(
+        &self,
+        player_id: u8,
+        unit_ids: &[u32],
+        building_ids: &[u32],
+    ) -> String {
+        #[derive(Serialize)]
+        struct ShooterInfo {
+            unit_id: u32,
+            kind: u8,
+            x: f32,
+            z: f32,
+            target_id: u32,
+            aim_x: f32,
+            aim_z: f32,
+            error_radius: f32,
+            initial_error_radius: f32,
+            bracket_steps: u8,
+            bracket_max_steps: u8,
+            primary_spotter_id: u32,
+            primary_spotter_x: f32,
+            primary_spotter_z: f32,
+            bracket_spotter_id: u32,
+            spotter_count: u8,
+            report_age_sec: f32,
+            pending_call_in: bool,
+            in_smoke: bool,
+        }
+        #[derive(Serialize)]
+        struct SpotterInfo {
+            entity_id: u32,
+            is_building: bool,
+            kind: u8,
+            x: f32,
+            z: f32,
+            used_targets: u8,
+            target_cap: u8,
+            used_brackets: u8,
+            bracket_cap: u8,
+            primary_targets: u8,
+            supported_shooters: u16,
+            suppressed: f32,
+            moving: bool,
+            fortified_or_garrisoned: bool,
+            error_mult: f32,
+            latency_mult: f32,
+        }
+        #[derive(Serialize)]
+        struct RadioLink {
+            from_id: u32,
+            to_id: u32,
+            from_x: f32,
+            from_y: f32,
+            from_z: f32,
+            to_x: f32,
+            to_y: f32,
+            to_z: f32,
+            is_bracketed: bool,
+        }
+        #[derive(Serialize)]
+        struct Payload {
+            shooters: Vec<ShooterInfo>,
+            spotters: Vec<SpotterInfo>,
+            radio_links: Vec<RadioLink>,
+        }
+
+        let viewer_team = if player_id == NEUTRAL_ID {
+            NEUTRAL_ID
+        } else {
+            self.player_team(player_id)
+        };
+        let sp = &self.vars.spotting;
+        let entity_pos = |id: u32| -> Option<(f32, f32, f32)> {
+            if let Some(ui) = self.units.index_of(id) {
+                let f = self.units.flags[ui];
+                if (f & UNIT_FLAG_ALIVE) != 0 && (f & UNIT_FLAG_DOCKED) == 0 {
+                    return Some((
+                        self.units.pos_x[ui],
+                        self.units.pos_y[ui],
+                        self.units.pos_z[ui],
+                    ));
+                }
+            }
+            if let Some(bi) = self.buildings.index_of(id) {
+                if (self.buildings.flags[bi] & BLDG_FLAG_ALIVE) != 0 {
+                    return Some((
+                        self.buildings.pos_x[bi],
+                        self.buildings.pos_y[bi] + 1.5,
+                        self.buildings.pos_z[bi],
+                    ));
+                }
+            }
+            None
+        };
+
+        let pending_target_for = |ui: usize, team: u8| -> Option<u32> {
+            let demands = self.spot_demands_scratch.get(ui)?;
+            let mut best: Option<(bool, u32)> = None;
+            for d in demands {
+                let Some(track) = self.spotting.track(team, d.target_id) else {
+                    continue;
+                };
+                if track.pending.is_some() && !track.spotters.is_empty() {
+                    if d.is_ordered {
+                        return Some(d.target_id);
+                    }
+                    if best.is_none() {
+                        best = Some((d.is_ordered, d.target_id));
+                    }
+                }
+            }
+            best.map(|(_, tid)| tid)
+        };
+
+        let shooter_target_of = |ui: usize, team: u8| -> Option<(u32, bool)> {
+            let tid = self.units.spot_target_id[ui];
+            if tid != 0 && self.spotting.active_report(team, tid).is_some() {
+                return Some((tid, false));
+            }
+            pending_target_for(ui, team).map(|t| (t, true))
+        };
+
+        let sel_units: BTreeSet<u32> = unit_ids.iter().copied().collect();
+        let sel_bldgs: BTreeSet<u32> = building_ids.iter().copied().collect();
+
+        let mut shooters: Vec<ShooterInfo> = Vec::new();
+        let mut spotters: Vec<SpotterInfo> = Vec::new();
+        let mut links: BTreeMap<(u32, u32), RadioLink> = BTreeMap::new();
+
+        let add_link = |links: &mut BTreeMap<(u32, u32), RadioLink>,
+                        from_id: u32,
+                        to_id: u32,
+                        is_bracketed: bool| {
+            if from_id == 0 || to_id == 0 || from_id == to_id {
+                return;
+            }
+            if let Some(existing) = links.get_mut(&(from_id, to_id)) {
+                existing.is_bracketed |= is_bracketed;
+                return;
+            }
+            let (Some((fx, fy, fz)), Some((tx, ty, tz))) = (entity_pos(from_id), entity_pos(to_id))
+            else {
+                return;
+            };
+            links.insert(
+                (from_id, to_id),
+                RadioLink {
+                    from_id,
+                    to_id,
+                    from_x: fx,
+                    from_y: fy,
+                    from_z: fz,
+                    to_x: tx,
+                    to_y: ty,
+                    to_z: tz,
+                    is_bracketed,
+                },
+            );
+        };
+
+        // Precompute per-spotter usage across teams present in selection.
+        let mut used_targets_map: BTreeMap<(u8, u32), u8> = BTreeMap::new();
+        let mut primary_targets_map: BTreeMap<(u8, u32), u8> = BTreeMap::new();
+        for (team_idx, tracks) in self.spotting.teams.iter().enumerate() {
+            let team = team_idx as u8;
+            if viewer_team != NEUTRAL_ID && team != viewer_team {
+                continue;
+            }
+            for track in tracks {
+                if let Some(&pid) = track.spotters.first() {
+                    *primary_targets_map.entry((team, pid)).or_default() += 1;
+                }
+                for &sid in &track.spotters {
+                    *used_targets_map.entry((team, sid)).or_default() += 1;
+                }
+            }
+        }
+        let mut used_brackets_map: BTreeMap<(u8, u32), u8> = BTreeMap::new();
+        let mut supported_by_map: BTreeMap<(u8, u32), Vec<(u32, bool)>> = BTreeMap::new();
+        for ui in 0..self.units.len() {
+            let flags = self.units.flags[ui];
+            if (flags & UNIT_FLAG_ALIVE) == 0 || (flags & UNIT_FLAG_DOCKED) != 0 {
+                continue;
+            }
+            let team = self.units.team[ui];
+            if viewer_team != NEUTRAL_ID && team != viewer_team {
+                continue;
+            }
+            let shooter_id = self.units.ids[ui];
+            let bsid = self.units.bracket_spotter_id[ui];
+            if bsid != 0 {
+                *used_brackets_map.entry((team, bsid)).or_default() += 1;
+                supported_by_map
+                    .entry((team, bsid))
+                    .or_default()
+                    .push((shooter_id, true));
+            }
+            if let Some((tid, _)) = shooter_target_of(ui, team) {
+                if let Some(track) = self.spotting.track(team, tid) {
+                    if let Some(&pid) = track.spotters.first() {
+                        if pid != bsid {
+                            supported_by_map
+                                .entry((team, pid))
+                                .or_default()
+                                .push((shooter_id, bsid != 0));
+                        }
+                    }
+                }
+            }
+        }
+
+        // Selected units: both indirect shooters and spotter roles.
+        for &uid in &sel_units {
+            let Some(ui) = self.units.index_of(uid) else {
+                continue;
+            };
+            let flags = self.units.flags[ui];
+            if (flags & UNIT_FLAG_ALIVE) == 0 || (flags & UNIT_FLAG_DOCKED) != 0 {
+                continue;
+            }
+            let team = self.units.team[ui];
+            if viewer_team != NEUTRAL_ID && team != viewer_team {
+                continue;
+            }
+            let Some(kind) = UnitKind::from_u8(self.units.kind[ui]) else {
+                continue;
+            };
+            let (ux, uy, uz) = (
+                self.units.pos_x[ui],
+                self.units.pos_y[ui],
+                self.units.pos_z[ui],
+            );
+            let in_smoke =
+                !self.units.is_airborne(ui) && is_pos_in_smoke(&self.smoke_clouds, ux, uz);
+
+            // Indirect shooter telemetry (Tanks and Bazooka Infantry only).
+            let can_indirect = kind == UnitKind::Tank
+                || (kind == UnitKind::Infantry && (flags & UNIT_FLAG_BAZOOKA_MODE) != 0);
+            if can_indirect {
+                if let Some((tid, pending_call_in)) = shooter_target_of(ui, team) {
+                    if let Some(track) = self.spotting.track(team, tid) {
+                        let report_opt = if pending_call_in {
+                            track.pending.as_ref()
+                        } else {
+                            track.active.as_ref()
+                        };
+                        if let Some(report) = report_opt {
+                            let (aim_x, aim_z) = if pending_call_in {
+                                (report.x, report.z)
+                            } else {
+                                let (rx, rz) = extrapolate_report(&self.vars, report, self.tick);
+                                (rx + self.units.lay_bias_x[ui], rz + self.units.lay_bias_z[ui])
+                            };
+                            let dist = (report.x - ux).hypot(report.z - uz);
+                            let range = match kind {
+                                UnitKind::Tank => self.vars.weapons.tank_cannon.range,
+                                _ => self.vars.weapons.bazooka.range,
+                            } * self.vars.reach_mult(&self.units, ui, &self.buildings)
+                                * self.vars.fog.range_mult(kind, uy);
+                            let dist_share = (dist / range.max(1.0)).clamp(sp.near_error_share, 1.0);
+                            let smoke_mult = if in_smoke {
+                                sp.shooter_in_smoke_error_mult
+                            } else {
+                                1.0
+                            };
+                            let base_lay_r = sp.base_lay_error * dist_share * smoke_mult;
+                            let initial_error_radius = report.error_radius.hypot(base_lay_r);
+                            let error_radius = if pending_call_in {
+                                initial_error_radius
+                            } else {
+                                let lay_r = self.units.lay_bias_x[ui]
+                                    .hypot(self.units.lay_bias_z[ui]);
+                                report.error_radius.hypot(lay_r)
+                            };
+                            let primary_spotter_id = track.spotters.first().copied().unwrap_or(0);
+                            let (primary_spotter_x, primary_spotter_z) =
+                                entity_pos(primary_spotter_id)
+                                    .map_or((ux, uz), |(x, _, z)| (x, z));
+                            let bsid = if pending_call_in {
+                                0
+                            } else {
+                                self.units.bracket_spotter_id[ui]
+                            };
+                            let report_age_sec = if pending_call_in {
+                                0.0
+                            } else {
+                                self.tick.saturating_sub(report.obs_tick) as f32 * SIM_TICK_DT
+                            };
+                            shooters.push(ShooterInfo {
+                                unit_id: uid,
+                                kind: kind as u8,
+                                x: ux,
+                                z: uz,
+                                target_id: tid,
+                                aim_x,
+                                aim_z,
+                                error_radius,
+                                initial_error_radius,
+                                bracket_steps: if pending_call_in {
+                                    0
+                                } else {
+                                    self.units.bracket_steps[ui]
+                                },
+                                bracket_max_steps: sp.bracket_max_steps,
+                                primary_spotter_id,
+                                primary_spotter_x,
+                                primary_spotter_z,
+                                bracket_spotter_id: bsid,
+                                spotter_count: track.spotters.len() as u8,
+                                report_age_sec,
+                                pending_call_in,
+                                in_smoke,
+                            });
+                            if primary_spotter_id != 0 {
+                                add_link(&mut links, primary_spotter_id, uid, bsid != 0);
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Spotter telemetry.
+            let is_fort_or_garr = (flags & (UNIT_FLAG_FORTIFIED | UNIT_FLAG_GARRISONED)) != 0;
+            let prof = sp.unit_spotter_profile(kind, is_fort_or_garr);
+            if prof.target_cap > 0 || prof.bracket_cap > 0 {
+                let moving = (flags & UNIT_FLAG_MOVING) != 0;
+                let supp = self
+                    .units
+                    .suppression
+                    .get(ui)
+                    .copied()
+                    .unwrap_or(0.0)
+                    .clamp(0.0, 1.0);
+                let error_mult = prof.error_mult
+                    * (if moving { sp.moving_error_mult } else { 1.0 })
+                    * (1.0 + sp.suppressed_error_inc * supp);
+                let latency_mult = prof.latency_mult
+                    * (if moving { sp.moving_latency_mult } else { 1.0 })
+                    * (1.0 + sp.suppressed_latency_inc * supp);
+                let supported = supported_by_map.get(&(team, uid));
+                let supported_count = supported.map_or(0, |v| {
+                    let mut uniq = BTreeSet::new();
+                    for &(sid, _) in v {
+                        uniq.insert(sid);
+                    }
+                    uniq.len() as u16
+                });
+                if let Some(v) = supported {
+                    for &(sid, is_bracketed) in v {
+                        add_link(&mut links, uid, sid, is_bracketed);
+                    }
+                }
+                spotters.push(SpotterInfo {
+                    entity_id: uid,
+                    is_building: false,
+                    kind: kind as u8,
+                    x: ux,
+                    z: uz,
+                    used_targets: used_targets_map.get(&(team, uid)).copied().unwrap_or(0),
+                    target_cap: prof.target_cap,
+                    used_brackets: used_brackets_map.get(&(team, uid)).copied().unwrap_or(0),
+                    bracket_cap: prof.bracket_cap,
+                    primary_targets: primary_targets_map.get(&(team, uid)).copied().unwrap_or(0),
+                    supported_shooters: supported_count,
+                    suppressed: supp,
+                    moving,
+                    fortified_or_garrisoned: is_fort_or_garr,
+                    error_mult,
+                    latency_mult,
+                });
+            }
+        }
+
+        // Selected buildings: spotter roles only.
+        for &bid in &sel_bldgs {
+            let Some(bi) = self.buildings.index_of(bid) else {
+                continue;
+            };
+            if (self.buildings.flags[bi] & BLDG_FLAG_ALIVE) == 0 {
+                continue;
+            }
+            let team = self.buildings.team[bi];
+            if viewer_team != NEUTRAL_ID && team != viewer_team {
+                continue;
+            }
+            let prof = sp.building_spotter_profile();
+            if prof.target_cap == 0 && prof.bracket_cap == 0 {
+                continue;
+            }
+            let supported = supported_by_map.get(&(team, bid));
+            let supported_count = supported.map_or(0, |v| {
+                let mut uniq = BTreeSet::new();
+                for &(sid, _) in v {
+                    uniq.insert(sid);
+                }
+                uniq.len() as u16
+            });
+            if let Some(v) = supported {
+                for &(sid, is_bracketed) in v {
+                    add_link(&mut links, bid, sid, is_bracketed);
+                }
+            }
+            spotters.push(SpotterInfo {
+                entity_id: bid,
+                is_building: true,
+                kind: self.buildings.kind[bi],
+                x: self.buildings.pos_x[bi],
+                z: self.buildings.pos_z[bi],
+                used_targets: used_targets_map.get(&(team, bid)).copied().unwrap_or(0),
+                target_cap: prof.target_cap,
+                used_brackets: used_brackets_map.get(&(team, bid)).copied().unwrap_or(0),
+                bracket_cap: prof.bracket_cap,
+                primary_targets: primary_targets_map.get(&(team, bid)).copied().unwrap_or(0),
+                supported_shooters: supported_count,
+                suppressed: 0.0,
+                moving: false,
+                fortified_or_garrisoned: false,
+                error_mult: prof.error_mult,
+                latency_mult: prof.latency_mult,
+            });
+        }
+
+        let payload = Payload {
+            shooters,
+            spotters,
+            radio_links: links.into_values().collect(),
+        };
+        serde_json::to_string(&payload)
+            .unwrap_or_else(|_| r#"{"shooters":[],"spotters":[],"radio_links":[]}"#.to_string())
     }
 
     /// Atomically replaces `player_id`'s unit selection with the exact surviving live, non-garrisoned

@@ -33,6 +33,7 @@ import { OrderChains } from './orderChains';
 import { BuildingPlacement } from './placement';
 import type { ProductionQueueItem } from './production';
 import { Selection } from './selection';
+import { SpottingQuery } from './spottingInfo';
 import { startSimHost, type SimHost } from './simHost';
 import type { SimRequestArgs, SimRequestKind, SimRequestResult, SimUpdate } from './simSession';
 import { SnapshotReader } from './snapshotReader';
@@ -169,6 +170,7 @@ function withPlanFromUrl(profileId: string): string {
 export class SimBridge extends SnapshotReader {
   public readonly selection = new Selection(this);
   public readonly orders = new OrderChains(this);
+  public readonly spotting = new SpottingQuery(this);
   public readonly formationPreview = new FormationPreview(this);
   public readonly placement = new BuildingPlacement(this);
   public readonly tallBuildings = new TallBuildings(this);
@@ -336,6 +338,7 @@ export class SimBridge extends SnapshotReader {
   private resetMatchState(): void {
     this.selection.reset();
     this.orders.reset();
+    this.spotting.reset();
     this.formationPreview.reset();
     this.commands.formationMemory.clear();
     this.placement.reset();

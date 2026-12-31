@@ -87,6 +87,7 @@ export interface WasmSim {
   select_entity_ids(ids: Uint32Array): number;
   select_building_ids(ids: Uint32Array): number;
   selected_order_chains_json(): string;
+  selected_spotting_info_json(unitIds: Uint32Array, buildingIds: Uint32Array): string;
   preview_formation_slots(
     x0: number,
     z0: number,

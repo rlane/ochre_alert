@@ -553,3 +553,64 @@ fn checkpoint_roundtrip_preserves_spotting_state_and_digests() {
         );
     }
 }
+
+#[test]
+fn selected_spotting_info_json_reports_shooters_spotters_and_radio_links() {
+    let mut w = new_open_arena();
+    let tank = w.spawn_match_unit(UnitKind::Tank, 0, 0, 80.0, 128.0, 0.0);
+    let scout = w.spawn_match_unit(UnitKind::Infantry, 0, 0, 118.0, 134.0, 0.0);
+    let si = w.units.index_of(scout).unwrap();
+    w.units.flags[si] |= UNIT_FLAG_FORTIFIED | UNIT_FLAG_HOLD_FIRE;
+    let enemy = w.spawn_match_unit(UnitKind::Tank, 1, 1, 124.0, 128.0, std::f32::consts::PI);
+    let ei = w.units.index_of(enemy).unwrap();
+    w.units.hp[ei] = 50_000.0;
+    w.units.max_hp[ei] = 50_000.0;
+    w.units.weapon_cd[ei] = 999.0;
+    w.refresh_spatial_and_fow();
+
+    // Tick 1: pending call-in state.
+    w.step();
+    let pending_json: serde_json::Value =
+        serde_json::from_str(&w.selected_spotting_info_json(0, &[tank, scout], &[])).unwrap();
+    assert_eq!(pending_json["shooters"].as_array().unwrap().len(), 1);
+    assert_eq!(pending_json["shooters"][0]["pending_call_in"], true);
+    assert_eq!(pending_json["spotters"].as_array().unwrap().len(), 2);
+    assert_eq!(pending_json["radio_links"].as_array().unwrap().len(), 1);
+    assert_eq!(pending_json["radio_links"][0]["from_id"], scout);
+    assert_eq!(pending_json["radio_links"][0]["to_id"], tank);
+
+    // Advance until active & bracketed.
+    for _ in 0..160 {
+        let ei = w.units.index_of(enemy).unwrap();
+        w.units.hp[ei] = 50_000.0;
+        w.step();
+    }
+    let active_json: serde_json::Value =
+        serde_json::from_str(&w.selected_spotting_info_json(0, &[tank, scout], &[])).unwrap();
+    let s0 = &active_json["shooters"][0];
+    assert_eq!(s0["pending_call_in"], false);
+    assert!(s0["bracket_steps"].as_u64().unwrap() > 0);
+    assert!(
+        s0["error_radius"].as_f64().unwrap() < s0["initial_error_radius"].as_f64().unwrap(),
+        "Bracketed error radius should shrink below initial baseline"
+    );
+    let scout_info = active_json["spotters"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["entity_id"] == scout)
+        .unwrap();
+    assert_eq!(scout_info["used_targets"], 1);
+    assert_eq!(scout_info["target_cap"], 3);
+    assert_eq!(scout_info["used_brackets"], 1);
+    assert_eq!(scout_info["bracket_cap"], 2);
+    assert_eq!(scout_info["supported_shooters"], 1);
+    assert_eq!(active_json["radio_links"][0]["is_bracketed"], true);
+
+    // Enemy player cannot inspect team 0 units.
+    let foreign_json: serde_json::Value =
+        serde_json::from_str(&w.selected_spotting_info_json(1, &[tank, scout], &[])).unwrap();
+    assert!(foreign_json["shooters"].as_array().unwrap().is_empty());
+    assert!(foreign_json["spotters"].as_array().unwrap().is_empty());
+    assert!(foreign_json["radio_links"].as_array().unwrap().is_empty());
+}
