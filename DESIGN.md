@@ -161,7 +161,7 @@ graph LR
 | **Barracks** | Trains `[Z]` Infantry, `[X]` Engineer; primary Engineer auto-respawn anchor |
 | **Factory** | Trains `[Z]` Tank; repairs one docked Tank at a time (`[U]` Eject) |
 | **Helipad** | Trains `[Z]` Helicopter; reloads and repairs one docked Helicopter at a time (`[U]` Eject) |
-| **Civilian House** *(Small)*, **Civilian Block** *(Large)*, **Apartment Block** and **Office Tower** | Neutral; garrisonable by Infantry and Engineers for cover, stealth and a slightly longer view and weapon range, more so in larger buildings; some shots and explosions still reach the units inside; ejects survivors when close to collapse. All of them block shots but not sight; Helicopters are drawn rising over the tall ones, but fly at their normal height in the simulation |
+| **Civilian House** *(Small)*, **Civilian Block** *(Large)*, **Apartment Block** and **Office Tower** | Neutral; garrisonable by Infantry and Engineers for cover and a slightly longer view and weapon range, more so in larger buildings; enemy occupancy is visible whenever the building is in live vision (no stealth garrisoning); some shots and explosions still reach the units inside; ejects survivors when close to collapse. All of them block shots but not sight; Helicopters are drawn rising over the tall ones, but fly at their normal height in the simulation |
 | **Oil Derrick** | Neutral, indestructible; captured by Engineers, faster together. Progress holds briefly before it decays |
 
 *Note: There are intentionally no static turrets, walls, or power plants.*
@@ -190,11 +190,11 @@ A match's map comes from `(map, seed, size, team_count)` as a `MapLayout`, from 
 | **Forest** | Slower | **Impassable** | Normal | Cover + stealth for Infantry |
 | **Cliffs / Steep Slopes** | **Impassable** | **Impassable** | Normal | Walkable plateaus via sloped access ramps; block low-ground LOS; ground units on them see and shoot further |
 | **Water** | **Impassable** | **Impassable** | Normal | Crossed via bridges |
-| **Civilian Building** | Garrisonable | **Impassable** | Normal | Cover + stealth; destructible |
+| **Civilian Building** | Garrisonable | **Impassable** | Normal | Cover (no stealth; occupancy visible in live vision); destructible |
 
 ### Fog of War & Stealth
 - **Two-Layer Visibility:** `Unexplored`, `Shroud` (terrain, elevation, forests, last-seen buildings & sticky garrison state), and `Visible` (live enemy units, scrap piles, live HP/construction/production updates).
-- **Stealth Reveal & Spotting:** Infantry in forests or civilian buildings remain hidden even inside enemy live vision until they fire or an enemy comes close. In crops, "close" is much further. Rifles, Bazookas, and Helicopter weapons require direct sight; Tank Cannons firing without direct sight (beyond self-vision, over cliffs, through or out of smoke, or at unrevealed-by-firing stealth exposed by a close ally) rely on finite-capacity Infantry (open or garrisoned) and Helicopter spotters with call-in delay, localization error, multi-spotter triangulation, and per-shooter bracketing. Tanks, Engineers, and buildings cannot spot. (Tanks' 50% full-range hit rate applies under direct sight.)
+- **Stealth Reveal & Spotting:** Infantry in forests remain hidden even inside enemy live vision until they fire or an enemy comes close. In crops, "close" is much further. Civilian buildings do **not** grant stealth: whenever a garrisoned building is in live vision, the opposing team knows it is occupied and units auto-attack it. Rifles, Bazookas, and Helicopter weapons require direct sight; Tank Cannons firing without direct sight (beyond self-vision, over cliffs, through or out of smoke, or at unrevealed-by-firing stealth exposed by a close ally) rely on finite-capacity Infantry (open or garrisoned) and Helicopter spotters with call-in delay, localization error, multi-spotter triangulation, and per-shooter bracketing. Tanks, Engineers, and buildings cannot spot. (Tanks' 50% full-range hit rate applies under direct sight.)
 - **Tracks:** A team sees that crops were flattened only once the place is in its live vision, so tracks don't give away tanks in the Fog of War.
 - **Noise:** Ground units hear enemy gunfire from further away than they can see, louder weapons the furthest. A short pulse shows the team the shooter's exact position and kind of weapon. Units can't aim at it, but it says where to scout, shell or run from.
 
