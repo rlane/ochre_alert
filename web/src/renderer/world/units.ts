@@ -2,12 +2,19 @@ import * as THREE from 'three';
 import {
   AREA_SCRAP_RADIUS,
   BuildingFlags,
+  SMOKE_CLOUD_STRIDE_WORDS,
+  SmokeCloudWord,
   TerrainKind,
   UnitFlags,
   UnitKind,
   UNIT_SIZE_SCALE,
 } from '../../bridge/abi';
-import { highGroundRangeMult, vars, weaponRange } from '../../bridge/gameVars';
+import {
+  directVisionRange,
+  highGroundRangeMult,
+  unitWeaponRange,
+  vars,
+} from '../../bridge/gameVars';
 import { BuildingRecord, NOBODY, UnitRecord } from '../../bridge/records';
 import type { SimBridge } from '../../bridge/simBridge';
 import type { LowPolyGeometrySet } from '../geometries';
@@ -293,11 +300,34 @@ export class UnitRenderer {
 
   private drawWeaponRange(unit: UnitRecord): void {
     const { sim, frame, rings } = this.context;
-    const range = weaponRange(unit.kind) * highGroundRangeMult(unit.kind, unit.y);
+    const isBazooka = unit.kind === UnitKind.Infantry && unit.has(UnitFlags.BazookaMode);
+    const range = unitWeaponRange(unit.kind, isBazooka) * highGroundRangeMult(unit.kind, unit.y);
     if (range <= 0 || !unit.has(UnitFlags.Selected) || !sim.canSelect(unit.owner)) return;
     const y = Math.max(MIN_RING_Y, sim.sampleHeight(unit.x, unit.z)) + 0.24;
     const border = Math.max(0.28, Math.min(0.85, frame.zoom * 0.0115));
     rings.addWeaponRange(unit.x, y, unit.z, range, border);
+
+    if (unit.kind === UnitKind.Tank || isBazooka) {
+      let directSight = directVisionRange(unit.kind, unit.y);
+      const smokeCount = sim.getSmokeCloudCount();
+      if (smokeCount > 0) {
+        const clouds = sim.smokeClouds;
+        for (let i = 0; i < smokeCount; i++) {
+          const b = i * SMOKE_CLOUD_STRIDE_WORDS;
+          if (clouds[b + SmokeCloudWord.RemainingSec] <= 0) continue;
+          const dx = unit.x - clouds[b + SmokeCloudWord.PosX];
+          const dz = unit.z - clouds[b + SmokeCloudWord.PosZ];
+          const r = clouds[b + SmokeCloudWord.Radius];
+          if (dx * dx + dz * dz <= r * r) {
+            directSight = Math.min(directSight, vars.smoke.vision);
+            break;
+          }
+        }
+      }
+      if (directSight < range - 0.5) {
+        rings.addDirectSightRange(unit.x, y + 0.02, unit.z, directSight, border * 0.85);
+      }
+    }
   }
 
   private drawRings(unit: UnitRecord): void {

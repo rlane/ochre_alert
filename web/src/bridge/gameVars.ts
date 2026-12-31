@@ -79,6 +79,21 @@ export function weaponRange(kind: UnitKind): number {
   }
 }
 
+/** Range of the unit's active weapon, accounting for Infantry Bazooka mode. */
+export function unitWeaponRange(kind: UnitKind, bazookaMode: boolean): number {
+  if (kind === UnitKind.Infantry && bazookaMode) {
+    return vars.weapons.bazooka.range;
+  }
+  return weaponRange(kind);
+}
+
+/** Direct vision range of a unit at height `y`, matching the simulation's high-ground rule. */
+export function directVisionRange(kind: UnitKind, y: number): number {
+  const base = unitVars(kind).vision;
+  if (kind === UnitKind.Helicopter) return base;
+  return base + Math.max(0, y - 1) * vars.fog.high_ground_vision;
+}
+
 /** What to multiply the range with for a unit at height `y`, as the simulation does. */
 export function highGroundRangeMult(kind: UnitKind, y: number): number {
   if (kind === UnitKind.Helicopter) return 1;

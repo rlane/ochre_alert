@@ -9,6 +9,7 @@ const SELECTION_OPACITY = 0.92;
 const OWN_UNIT_OPACITY = 0.48;
 const WORK_AREA_OPACITY = 0.56;
 const WEAPON_RANGE_OPACITY = 0.3;
+const DIRECT_SIGHT_OPACITY = 0.36;
 
 /** Rings on the ground around units and buildings. */
 export class GroundRings {
@@ -22,7 +23,15 @@ export class GroundRings {
     transparent: true,
     depthWrite: false,
     depthTest: false,
-    ...stencil(THREE.NotEqualStencilFunc),
+    ...stencil(THREE.NotEqualStencilFunc, 0x01),
+  });
+  private readonly directSightMaterial = new THREE.MeshBasicMaterial({
+    color: 0x67e8f9,
+    side: THREE.DoubleSide,
+    transparent: true,
+    depthWrite: false,
+    depthTest: false,
+    ...stencil(THREE.NotEqualStencilFunc, 0x02),
   });
   private readonly selections: InstancedPool;
   private readonly ownUnits: InstancedPool;
@@ -31,6 +40,8 @@ export class GroundRings {
   // the stencil buffer first, and then larger disks are drawn where the stencil is still empty.
   private readonly weaponRangeInsides: InstancedPool;
   private readonly weaponRanges: InstancedPool;
+  private readonly directSightInsides: InstancedPool;
+  private readonly directSightRanges: InstancedPool;
   private readonly pools: readonly InstancedPool[];
 
   constructor(geometries: LowPolyGeometrySet) {
@@ -63,12 +74,29 @@ export class GroundRings {
         colorWrite: false,
         depthWrite: false,
         depthTest: false,
-        ...stencil(THREE.AlwaysStencilFunc),
+        ...stencil(THREE.AlwaysStencilFunc, 0x01),
       }),
       512,
       { renderOrder: 12 }
     );
     this.weaponRanges = new InstancedPool(disk, this.weaponRangeMaterial, 512, {
+      renderOrder: 13,
+    });
+    this.directSightInsides = new InstancedPool(
+      disk,
+      new THREE.MeshBasicMaterial({
+        color: 0xffffff,
+        side: THREE.DoubleSide,
+        transparent: true,
+        colorWrite: false,
+        depthWrite: false,
+        depthTest: false,
+        ...stencil(THREE.AlwaysStencilFunc, 0x02),
+      }),
+      512,
+      { renderOrder: 12 }
+    );
+    this.directSightRanges = new InstancedPool(disk, this.directSightMaterial, 512, {
       renderOrder: 13,
     });
     this.pools = [
@@ -77,6 +105,8 @@ export class GroundRings {
       this.workAreas,
       this.weaponRangeInsides,
       this.weaponRanges,
+      this.directSightInsides,
+      this.directSightRanges,
     ];
     this.group.add(...this.pools.map((pool) => pool.mesh));
   }
@@ -111,6 +141,18 @@ export class GroundRings {
     this.weaponRanges.add(placed(x, y, z, 0, range, 1, range));
   }
 
+  public addDirectSightRange(
+    x: number,
+    y: number,
+    z: number,
+    range: number,
+    border: number
+  ): void {
+    const inside = Math.max(0.5, range - border);
+    this.directSightInsides.add(placed(x, y, z, 0, inside, 1, inside));
+    this.directSightRanges.add(placed(x, y, z, 0, range, 1, range));
+  }
+
   /** `opacity` is that of the world. */
   public flush(opacity: number): void {
     this.group.visible = opacity > 0.01;
@@ -118,6 +160,7 @@ export class GroundRings {
     this.ownUnitMaterial.opacity = OWN_UNIT_OPACITY * opacity;
     this.workAreaMaterial.opacity = WORK_AREA_OPACITY * opacity;
     this.weaponRangeMaterial.opacity = WEAPON_RANGE_OPACITY * opacity;
+    this.directSightMaterial.opacity = DIRECT_SIGHT_OPACITY * opacity;
     for (const pool of this.pools) pool.flush();
   }
 }
@@ -142,12 +185,14 @@ function ringMaterial(
   });
 }
 
-/** Draws where `func` allows, and marks what was drawn. */
-function stencil(func: THREE.StencilFunc): THREE.MaterialParameters {
+/** Draws where `func` allows, and marks `bit` in the stencil buffer. */
+function stencil(func: THREE.StencilFunc, bit: number): THREE.MaterialParameters {
   return {
     stencilWrite: true,
     stencilFunc: func,
-    stencilRef: 1,
+    stencilRef: bit,
+    stencilFuncMask: bit,
+    stencilWriteMask: bit,
     stencilFail: THREE.KeepStencilOp,
     stencilZFail: THREE.KeepStencilOp,
     stencilZPass: THREE.ReplaceStencilOp,
