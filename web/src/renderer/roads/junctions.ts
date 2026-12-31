@@ -409,9 +409,9 @@ function alignWithMouth(
   const tail = points.slice(tailStart).filter((p, i) => i > 0 || distance(p, cutPt) > 0.02);
   if (tail.length === 0) return [];
 
-  // Fast path: straight road already aligned with the mouth plane.
+  // Fast path: straight road already flush with the mouth plane.
   const outAngle = Math.atan2(tail[0].z - cutPt.z, tail[0].x - cutPt.x);
-  if (distance(cutPt, mouth) < 0.03 && angleBetween(outAngle, angle) < 0.015) {
+  if (distance(cutPt, mouth) < 0.005 && angleBetween(outAngle, angle) < 0.001) {
     return [mouth, ...tail];
   }
 
