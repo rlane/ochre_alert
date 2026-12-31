@@ -106,6 +106,8 @@ cargo run --release -p rts-server -- serve --no-tls --port 8080 --max-matches 8
 
 With `--replay-dir DIR` (or `OCHRE_REPLAY_DIR`), the server saves the replay of every match in `DIR`, named after the time, the server's commit and the match ID. One of a match with 8 players takes about 7 MB per 10 minutes. A replay ends early when it reaches `--max-replay-mb` (default 64). When the replays in `DIR` exceed 1 GB, the server deletes the oldest ones. It does not record matches that start while less than 1 GB of the disk is free.
 
+Bug reports submitted from the in-game `F9` dialog upload automatically via `POST /api/bug-reports` to the connected game server (or to `./bug-reports/` via the Vite dev/preview middleware when running locally), with a **Download Locally** button in the modal. Pass `--bug-report-dir <PATH>` to customize storage on `rts-server`, or `--no-bug-reports` to disable the endpoint.
+
 `rts-server` also provides subcommands for replay, bug report, and benchmark workflows (`serve` is the default when omitted):
 
 ```bash
@@ -114,8 +116,9 @@ rts-server replay verify match.oareplay
 rts-server replay scrub match.oareplay --tick 200
 rts-server replay extract-checkpoint match.oareplay --tick 200 --out slice.oastate
 
-# Bug report inspection and export
+# Bug report inspection, listing, and export
 rts-server bugreport inspect report.oabug.json [--extract-screenshot live.png]
+rts-server bugreport list [bug-reports]
 rts-server bugreport export match.oareplay --tick 200 --out report.oabug.json
 
 # Headless simulation benchmark

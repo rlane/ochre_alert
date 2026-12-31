@@ -341,6 +341,7 @@ export class NetClient implements CommandSink {
     shiftQueue: boolean;
   }> = [];
   private lastMapSeed = 0;
+  private lastMapId = 'alpine_village';
   private lastMatchTeamCount = 0;
   private lastMatchPlayerCount = 0;
   private lastMatchPlayers: LobbyPlayerSlot[] = [];
@@ -984,6 +985,7 @@ export class NetClient implements CommandSink {
     rttMs: number;
     lastAckedTick: number;
     mapSeed: number;
+    mapId: string;
     playerCount: number;
     teamCount: number;
     botProfiles: string[];
@@ -1012,6 +1014,7 @@ export class NetClient implements CommandSink {
       rttMs: this.rttMs,
       lastAckedTick: this.lastAckedTick,
       mapSeed: this.lastMapSeed,
+      mapId: this.lastMapId,
       playerCount: this.lastMatchPlayerCount,
       teamCount: this.lastMatchTeamCount,
       botProfiles,
@@ -1197,6 +1200,7 @@ export class NetClient implements CommandSink {
     this.localTeamId = localTeamId;
     this.reconnectToken = reconnectToken;
     this.lastMapSeed = Number(mapSeed);
+    this.lastMapId = mapId || 'alpine_village';
     this.lastMatchTeamCount = teamCount;
     this.lastMatchPlayerCount = Math.max(players.length, teamCount);
     this.lastMatchPlayers = players;

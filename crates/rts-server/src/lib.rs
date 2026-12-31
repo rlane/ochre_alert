@@ -4,10 +4,12 @@
 //! WebSocket servers in-process on ephemeral ports (`127.0.0.1:0`), inspect authoritative state,
 //! verify FoW anti-leakage and mid-match reconnect parity, and verify Zstd replays.
 
+mod bug_reports;
 pub mod config;
 mod connection;
 mod core;
 mod handle;
+mod http;
 mod http_assets;
 mod layouts;
 mod lobby;
@@ -23,10 +25,12 @@ pub mod skirmish_check;
 mod skirmish_uploads;
 mod tls;
 
+pub use bug_reports::{list_bug_reports, BugReportListEntry};
 pub use config::{
-    MatchSettings, ReplayStorage, ServerConfig, SkirmishUploads, TlsConfig, WebAssetsConfig,
-    DEFAULT_EMPTY_MATCH_GRACE_SECS, DEFAULT_MAX_MATCHES, DEFAULT_MAX_REPLAYS_TOTAL_BYTES,
-    DEFAULT_MAX_REPLAY_BYTES, DEFAULT_MIN_FREE_DISK_BYTES,
+    BugReportConfig, MatchSettings, ReplayStorage, ServerConfig, SkirmishUploads, TlsConfig,
+    WebAssetsConfig, DEFAULT_BUG_REPORT_CORS_ORIGIN, DEFAULT_BUG_REPORT_MAX_BYTES,
+    DEFAULT_BUG_REPORT_MAX_DISK_MB, DEFAULT_EMPTY_MATCH_GRACE_SECS, DEFAULT_MAX_MATCHES,
+    DEFAULT_MAX_REPLAYS_TOTAL_BYTES, DEFAULT_MAX_REPLAY_BYTES, DEFAULT_MIN_FREE_DISK_BYTES,
 };
 pub use handle::{MatchWorld, ServerHandle, ServerShutdownReport};
 pub use metrics::ServerMetrics;

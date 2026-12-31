@@ -92,3 +92,120 @@ export function resolveGameServerUrl(
   const fullHost = hasPort ? hostPort : `${hostPort}:${defaultPort}`;
   return `${scheme}${fullHost}${path}`;
 }
+
+export const BUG_REPORT_UPLOAD_PATH = '/api/bug-reports';
+
+export interface BugReportUploadTarget {
+  url: string;
+  label: string;
+  isLocalDev: boolean;
+  isConnectedMatchServer: boolean;
+}
+
+export interface BugReportUploadTargetInput {
+  envUrl?: string;
+  isDev: boolean;
+  locationOrigin: string;
+  locationHostname: string;
+  isOnMatchServer: boolean;
+  activeServerUrl: string;
+  configuredServerHost: string;
+  defaultServerHost?: string;
+  isSameOriginServer?: boolean;
+}
+
+function isLocalhostHostname(hostname: string): boolean {
+  const h = hostname.trim().toLowerCase();
+  return h === 'localhost' || h === '127.0.0.1' || h === '[::1]' || h === '::1';
+}
+
+function hostOfUrl(url: string): string {
+  try {
+    return new URL(url).host || url;
+  } catch {
+    return url;
+  }
+}
+
+/** Converts a `ws://` or `wss://` game server URL into its HTTP `POST /api/bug-reports` URL. */
+export function wsUrlToBugReportUrl(wsUrl: string): string {
+  const trimmed = wsUrl.trim().replace(/\/+$/, '');
+  const httpUrl = trimmed.replace(/^wss:\/\//i, 'https://').replace(/^ws:\/\//i, 'http://');
+  if (/\/api\/bug-reports$/i.test(httpUrl)) {
+    return httpUrl;
+  }
+  return `${httpUrl}${BUG_REPORT_UPLOAD_PATH}`;
+}
+
+/**
+ * Resolves where `F9` bug reports should be uploaded using strict priority:
+ * 1. Explicit `VITE_BUG_REPORT_URL` build/env override.
+ * 2. Active connected multiplayer/spectator match server (enables server-side world enrichment).
+ * 3. Non-default server host entered in the Lobby.
+ * 4. Self-hosted same-origin server (`<meta name="ochre-server" content="same-origin">`).
+ * 5. Local dev/preview server (`import.meta.env.DEV` or localhost origin -> Vite middleware).
+ * 6. Default production game server.
+ */
+export function resolveBugReportUploadTarget(
+  input: BugReportUploadTargetInput
+): BugReportUploadTarget {
+  const envUrl = (input.envUrl ?? '').trim();
+  if (envUrl) {
+    return {
+      url: envUrl,
+      label: hostOfUrl(envUrl),
+      isLocalDev: false,
+      isConnectedMatchServer: false,
+    };
+  }
+
+  if (input.isOnMatchServer && input.activeServerUrl.trim()) {
+    const url = wsUrlToBugReportUrl(input.activeServerUrl);
+    return {
+      url,
+      label: hostOfUrl(url),
+      isLocalDev: false,
+      isConnectedMatchServer: true,
+    };
+  }
+
+  const defaultHost = input.defaultServerHost ?? getDefaultGameServerHost();
+  const configuredHost = normalizeServerHost(input.configuredServerHost);
+  if (configuredHost !== defaultHost) {
+    const url = wsUrlToBugReportUrl(resolveGameServerUrl(configuredHost));
+    return {
+      url,
+      label: hostOfUrl(url),
+      isLocalDev: false,
+      isConnectedMatchServer: false,
+    };
+  }
+
+  if (input.isSameOriginServer) {
+    const origin = input.locationOrigin.replace(/\/+$/, '');
+    return {
+      url: `${origin}${BUG_REPORT_UPLOAD_PATH}`,
+      label: hostOfUrl(origin),
+      isLocalDev: false,
+      isConnectedMatchServer: false,
+    };
+  }
+
+  if (input.isDev || isLocalhostHostname(input.locationHostname)) {
+    const origin = input.locationOrigin.replace(/\/+$/, '');
+    return {
+      url: `${origin}${BUG_REPORT_UPLOAD_PATH}`,
+      label: 'Local dev server (bug-reports/)',
+      isLocalDev: true,
+      isConnectedMatchServer: false,
+    };
+  }
+
+  const url = wsUrlToBugReportUrl(resolveGameServerUrl(defaultHost));
+  return {
+    url,
+    label: hostOfUrl(url),
+    isLocalDev: false,
+    isConnectedMatchServer: false,
+  };
+}

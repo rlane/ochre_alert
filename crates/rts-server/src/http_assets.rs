@@ -5,6 +5,7 @@
 //! so `SharedArrayBuffer` and multi-threaded WASM run on first load without a service worker.
 
 use std::io;
+use std::net::IpAddr;
 use std::path::{Component, Path, PathBuf};
 use std::pin::Pin;
 use std::sync::Arc;
@@ -16,6 +17,7 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
 use tokio::sync::{mpsc, Semaphore};
 use tokio::time::timeout;
 
+use crate::bug_reports::BugReportStore;
 use crate::config::WebAssetsConfig;
 use crate::connection::{handle_ws_connection, InboundEvent};
 
@@ -127,12 +129,14 @@ impl<S: AsyncWrite + Unpin> AsyncWrite for PrefixedStream<S> {
     }
 }
 
-/// Serves HTTP/1.1 static files (with keep-alive) or hands off WebSocket upgrades to the existing
-/// [`handle_ws_connection`] handler on the same socket.
+/// Serves HTTP/1.1 static files (with keep-alive) or hands off WebSocket upgrades and
+/// `/api/bug-reports` requests on the same socket.
 pub(crate) async fn handle_http_or_ws_connection<S>(
     conn_id: u64,
+    peer_ip: IpAddr,
     mut stream: S,
     assets: Arc<WebAssets>,
+    bug_reports: Option<Arc<BugReportStore>>,
     inbound_tx: mpsc::UnboundedSender<InboundEvent>,
 ) where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
@@ -192,6 +196,17 @@ pub(crate) async fn handle_http_or_ws_connection<S>(
             return;
         }
 
+        let raw_path = req
+            .target
+            .split_once('?')
+            .map_or(req.target.as_str(), |(p, _)| p);
+
+        if raw_path == "/api/bug-reports" {
+            let prefixed = PrefixedStream::new(buf, stream);
+            crate::http::serve_bug_report_http(peer_ip, prefixed, bug_reports).await;
+            return;
+        }
+
         buf.drain(..head_end);
 
         let keep_alive = match req.http_minor {
@@ -224,11 +239,6 @@ pub(crate) async fn handle_http_or_ws_connection<S>(
             }
             continue;
         }
-
-        let raw_path = req
-            .target
-            .split_once('?')
-            .map_or(req.target.as_str(), |(p, _)| p);
 
         let still_ok = if raw_path == "/healthz" {
             let body = serde_json::json!({

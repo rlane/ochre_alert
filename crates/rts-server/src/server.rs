@@ -4,7 +4,7 @@
 //! exchange messages with it, so that a slow client cannot hold up the others.
 
 use std::io;
-use std::net::SocketAddr;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 
 use tokio::io::{AsyncRead, AsyncWrite};
@@ -14,10 +14,12 @@ use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::{mpsc, oneshot};
 use tokio_rustls::TlsAcceptor;
 
+use crate::bug_reports::BugReportStore;
 use crate::config::ServerConfig;
 use crate::connection::{handle_ws_connection, InboundEvent};
 use crate::core::ServerCore;
 use crate::handle::{ServerHandle, Shared};
+use crate::http::dispatch_connection;
 use crate::http_assets::{handle_http_or_ws_connection, WebAssets};
 use crate::tls::load_tls_acceptor;
 
@@ -45,6 +47,11 @@ impl GameServer {
         let (control_tx, control_rx) = mpsc::unbounded_channel();
         let (accept_shutdown_tx, mut accept_shutdown_rx) = oneshot::channel::<()>();
 
+        let bug_reports = config
+            .bug_reports
+            .clone()
+            .map(|br_cfg| Arc::new(BugReportStore::new(br_cfg, control_tx.clone())));
+
         let accept_tx = inbound_tx.clone();
         tokio::spawn(async move {
             let mut next_conn_id = 1u64;
@@ -52,20 +59,21 @@ impl GameServer {
                 tokio::select! {
                     _ = &mut accept_shutdown_rx => break,
                     res = listener.accept() => {
-                        let Ok(stream) = res else { break };
+                        let Ok((stream, peer_ip)) = res else { break };
                         let conn_id = next_conn_id;
                         next_conn_id = next_conn_id.wrapping_add(1).max(1);
                         let tx = accept_tx.clone();
                         let tls = tls_acceptor.clone();
                         let assets = web_assets.clone();
+                        let br = bug_reports.clone();
                         match stream {
                             Stream::Tcp(stream) => {
                                 let _ = stream.set_nodelay(true);
-                                tokio::spawn(serve_connection(conn_id, stream, tls, assets, tx));
+                                tokio::spawn(serve_connection(conn_id, peer_ip, stream, tls, assets, br, tx));
                             }
                             #[cfg(unix)]
                             Stream::Unix(stream) => {
-                                tokio::spawn(serve_connection(conn_id, stream, tls, assets, tx));
+                                tokio::spawn(serve_connection(conn_id, peer_ip, stream, tls, assets, br, tx));
                             }
                         }
                     }
@@ -128,20 +136,28 @@ impl Listener {
         ))
     }
 
-    async fn accept(&self) -> io::Result<Stream> {
+    async fn accept(&self) -> io::Result<(Stream, IpAddr)> {
         match self {
-            Self::Tcp(listener) => Ok(Stream::Tcp(listener.accept().await?.0)),
+            Self::Tcp(listener) => {
+                let (stream, peer) = listener.accept().await?;
+                Ok((Stream::Tcp(stream), peer.ip()))
+            }
             #[cfg(unix)]
-            Self::Unix(listener) => Ok(Stream::Unix(listener.accept().await?.0)),
+            Self::Unix(listener) => Ok((
+                Stream::Unix(listener.accept().await?.0),
+                IpAddr::V4(Ipv4Addr::LOCALHOST),
+            )),
         }
     }
 }
 
 async fn serve_connection<S>(
     conn_id: u64,
+    peer_ip: IpAddr,
     stream: S,
     tls: Option<TlsAcceptor>,
     web_assets: Option<Arc<WebAssets>>,
+    bug_reports: Option<Arc<BugReportStore>>,
     inbound_tx: mpsc::UnboundedSender<InboundEvent>,
 ) where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
@@ -150,23 +166,50 @@ async fn serve_connection<S>(
         // A failed handshake is dropped quietly (e.g., a plain ws:// probe).
         Some(tls) => {
             if let Ok(stream) = tls.accept(stream).await {
-                dispatch_stream(conn_id, stream, web_assets, inbound_tx).await;
+                dispatch_stream(
+                    conn_id,
+                    peer_ip,
+                    stream,
+                    web_assets,
+                    bug_reports,
+                    inbound_tx,
+                )
+                .await;
             }
         }
-        None => dispatch_stream(conn_id, stream, web_assets, inbound_tx).await,
+        None => {
+            dispatch_stream(
+                conn_id,
+                peer_ip,
+                stream,
+                web_assets,
+                bug_reports,
+                inbound_tx,
+            )
+            .await;
+        }
     }
 }
 
 async fn dispatch_stream<S>(
     conn_id: u64,
+    peer_ip: IpAddr,
     stream: S,
     web_assets: Option<Arc<WebAssets>>,
+    bug_reports: Option<Arc<BugReportStore>>,
     inbound_tx: mpsc::UnboundedSender<InboundEvent>,
 ) where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
-    match web_assets {
-        Some(assets) => handle_http_or_ws_connection(conn_id, stream, assets, inbound_tx).await,
-        None => handle_ws_connection(conn_id, stream, inbound_tx).await,
+    match (web_assets, bug_reports) {
+        (Some(assets), br) => {
+            handle_http_or_ws_connection(conn_id, peer_ip, stream, assets, br, inbound_tx).await;
+        }
+        (None, Some(br)) => {
+            dispatch_connection(conn_id, peer_ip, stream, inbound_tx, Some(br)).await;
+        }
+        (None, None) => {
+            handle_ws_connection(conn_id, stream, inbound_tx).await;
+        }
     }
 }

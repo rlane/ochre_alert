@@ -34,12 +34,27 @@ impl Shared {
     }
 }
 
-/// Requests from the [`ServerHandle`] to the server task.
+/// Authorized read handle to a live running match's world & metadata for enriching uploaded
+/// multiplayer bug reports off the simulation tick loop.
+pub(crate) struct MatchSnapshotSource {
+    pub world: SharedWorld,
+    pub settings: MatchSettings,
+    pub map: rts_sim::types::MapId,
+    pub bot_profiles: Vec<String>,
+    pub player_count: u8,
+}
+
+/// Requests from the [`ServerHandle`] or HTTP handlers to the server task.
 pub(crate) enum ControlEvent {
     OpenLobby {
         settings: MatchSettings,
         slot_teams: Vec<u8>,
         reply: oneshot::Sender<Option<u32>>,
+    },
+    AuthorizeMatchSnapshot {
+        match_id: u32,
+        reconnect_token: u64,
+        reply: oneshot::Sender<Option<MatchSnapshotSource>>,
     },
     SnapshotReplay(oneshot::Sender<Option<Vec<u8>>>),
     SetDraining(bool),

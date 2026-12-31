@@ -122,6 +122,13 @@ impl ServerCore {
                     Some(ControlEvent::OpenLobby { settings, slot_teams, reply }) => {
                         let _ = reply.send(self.open_lobby(settings, &slot_teams));
                     }
+                    Some(ControlEvent::AuthorizeMatchSnapshot { match_id, reconnect_token, reply }) => {
+                        let source = match self.matches.get(&match_id) {
+                            Some(Match::Running(running)) => running.snapshot_source(reconnect_token),
+                            _ => None,
+                        };
+                        let _ = reply.send(source);
+                    }
                     Some(ControlEvent::SnapshotReplay(reply)) => {
                         let _ = reply.send(self.encode_replay());
                     }

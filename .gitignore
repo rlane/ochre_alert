@@ -11,6 +11,9 @@
 # Recorded match replays
 *.oareplay
 
+# Uploaded local dev bug reports
+/bug-reports/
+
 # Runtime Claude Code CLI session logs
 ai_arena/claude_sessions/
 

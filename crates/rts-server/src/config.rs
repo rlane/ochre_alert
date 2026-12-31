@@ -58,6 +58,58 @@ pub struct WebAssetsConfig {
     pub env_label: Option<String>,
 }
 
+/// Default maximum compressed and decompressed HTTP bug report body size (`16 MiB`).
+pub const DEFAULT_BUG_REPORT_MAX_BYTES: usize = 16 * 1024 * 1024;
+
+/// Default maximum total disk usage for uploaded bug reports (`1024 MiB` = `1 GiB`).
+pub const DEFAULT_BUG_REPORT_MAX_DISK_MB: u64 = 1024;
+
+/// Default CORS `Access-Control-Allow-Origin` header value for `/api/bug-reports`.
+pub const DEFAULT_BUG_REPORT_CORS_ORIGIN: &str = "*";
+
+/// Configuration for the HTTP `POST /api/bug-reports` ingestion endpoint.
+#[derive(Debug, Clone)]
+pub struct BugReportConfig {
+    /// Directory where uploaded `.oabug.json` files are stored (created lazily on first upload).
+    pub dir: PathBuf,
+    /// Maximum allowed compressed wire body size *and* decompressed body size in bytes.
+    pub max_bytes: usize,
+    /// Maximum total bytes of `*.oabug.json` files allowed in `dir`.
+    pub max_disk_bytes: u64,
+    /// Value of `Access-Control-Allow-Origin` returned on `/api/bug-reports` responses.
+    pub cors_origin: String,
+    /// When `true` (or when the TCP peer is loopback), inspect `X-Forwarded-For` for rate limiting.
+    pub trust_proxy: bool,
+    /// Maximum uploads allowed per client IP within `per_ip_window`.
+    pub per_ip_limit: u32,
+    /// Sliding window length for per-IP rate limiting.
+    pub per_ip_window: Duration,
+    /// Maximum uploads allowed globally within `global_window`.
+    pub global_limit: u32,
+    /// Sliding window length for global rate limiting.
+    pub global_window: Duration,
+    /// Maximum concurrent in-flight bug report uploads.
+    pub max_concurrent_uploads: usize,
+}
+
+impl BugReportConfig {
+    /// Creates a `BugReportConfig` rooted at `dir` with production-safe defaults.
+    pub fn new(dir: impl Into<PathBuf>) -> Self {
+        Self {
+            dir: dir.into(),
+            max_bytes: DEFAULT_BUG_REPORT_MAX_BYTES,
+            max_disk_bytes: DEFAULT_BUG_REPORT_MAX_DISK_MB * 1024 * 1024,
+            cors_origin: DEFAULT_BUG_REPORT_CORS_ORIGIN.to_string(),
+            trust_proxy: false,
+            per_ip_limit: 10,
+            per_ip_window: Duration::from_secs(600),
+            global_limit: 60,
+            global_window: Duration::from_secs(3600),
+            max_concurrent_uploads: 4,
+        }
+    }
+}
+
 /// TLS certificate chain and private key configuration for serving `wss://`.
 #[derive(Debug, Clone)]
 pub struct TlsConfig {
@@ -106,6 +158,8 @@ pub struct ServerConfig {
     pub replay_checkpoint_interval: Option<u32>,
     /// Optional hard tick limit after which matches end cleanly (`MatchEndReason::TickLimit`).
     pub tick_limit: Option<u32>,
+    /// Optional HTTP bug report ingestion endpoint configuration (`None` disables uploads).
+    pub bug_reports: Option<BugReportConfig>,
 }
 
 impl Default for ServerConfig {
@@ -128,6 +182,7 @@ impl Default for ServerConfig {
             replay_keyframe_interval: 100,
             replay_checkpoint_interval: None,
             tick_limit: None,
+            bug_reports: None,
         }
     }
 }

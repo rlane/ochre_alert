@@ -1311,10 +1311,32 @@ body,
   flex-shrink: 0;
 }
 
+.bug-report-meta-col {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
 .bug-report-meta-text {
   font-size: 11px;
   color: var(--text-muted);
   line-height: 1.4;
+}
+
+.bug-report-destination {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: #e5a93c;
+  line-height: 1.35;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.bug-report-error {
+  margin-top: 2px;
+  font-size: 11px;
 }
 
 .lobby-modal-card {
@@ -1853,6 +1875,14 @@ body,
   margin-top: 12px;
   padding-top: 10px;
   border-top: 1px solid rgba(255, 255, 255, 0.08);
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.bug-report-actions-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
 }
 
 

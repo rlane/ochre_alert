@@ -269,6 +269,10 @@ export function createTestHooks(game: Game) {
       bugReports.export(description, screenshotPngB64),
     saveBugReport: (description?: string, screenshotPngB64?: string) =>
       bugReports.save(description, screenshotPngB64),
+    downloadBugReport: (description?: string, screenshotPngB64?: string) =>
+      bugReports.download(description, screenshotPngB64),
+    uploadBugReport: (description?: string, screenshotPngB64?: string) =>
+      bugReports.upload(description, screenshotPngB64),
     getAnimationTimeSec: () => sceneRenderer.getAnimationTimeSec(),
     isPausedInteractionBoostActive: () => sim.isPaused && frames.isUserActive(),
     isAudioPaused: () => sfx.isPaused(),

@@ -10,8 +10,9 @@
 //!   `rts-server replay verify match.oareplay`
 //!   `rts-server replay scrub match.oareplay --tick 200`
 //!   `rts-server replay extract-checkpoint match.oareplay --tick 200 --out slice.oastate`
-//! - Inspect or export a canonical `.oabug.json` bug report bundle:
+//! - Inspect, list, or export a canonical `.oabug.json` bug report bundle:
 //!   `rts-server bugreport inspect report.oabug.json [--extract-screenshot live.png]`
+//!   `rts-server bugreport list [DIR]`
 //!   `rts-server bugreport export match.oareplay --tick 200 --out report.oabug.json`
 //! - Quick headless simulation benchmark:
 //!   `rts-server benchmark --ticks 40 --units 2000`
@@ -26,10 +27,11 @@ use rts_ai::{BotDifficulty, BotProfile};
 use rts_proto::{BugReportBundle, PROTOCOL_VERSION};
 use rts_server::skirmish_check::{check_skirmish, limit_this_process, CheckError};
 use rts_server::{
-    verify_bug_report_bundle, GameServer, ReplayReader, ReplayStorage, ServerConfig,
-    SkirmishUploads, TlsConfig, WebAssetsConfig, DEFAULT_EMPTY_MATCH_GRACE_SECS,
-    DEFAULT_MAX_MATCHES, DEFAULT_MAX_REPLAYS_TOTAL_BYTES, DEFAULT_MAX_REPLAY_BYTES,
-    DEFAULT_MIN_FREE_DISK_BYTES, GIT_COMMIT, INVALID_RECORDING_STATUS,
+    list_bug_reports, verify_bug_report_bundle, BugReportConfig, GameServer, ReplayReader,
+    ReplayStorage, ServerConfig, SkirmishUploads, TlsConfig, WebAssetsConfig,
+    DEFAULT_BUG_REPORT_CORS_ORIGIN, DEFAULT_BUG_REPORT_MAX_BYTES, DEFAULT_BUG_REPORT_MAX_DISK_MB,
+    DEFAULT_EMPTY_MATCH_GRACE_SECS, DEFAULT_MAX_MATCHES, DEFAULT_MAX_REPLAYS_TOTAL_BYTES,
+    DEFAULT_MAX_REPLAY_BYTES, DEFAULT_MIN_FREE_DISK_BYTES, GIT_COMMIT, INVALID_RECORDING_STATUS,
 };
 use rts_sim::{World, DEFAULT_BATTLE_UNITS, SIM_TICK_HZ};
 
@@ -53,7 +55,7 @@ struct Cli {
 #[derive(Debug, Subcommand)]
 enum Command {
     /// Run the authoritative multiplayer WebSocket server (default when no subcommand is given)
-    Serve(ServeArgs),
+    Serve(Box<ServeArgs>),
     /// Inspect, scrub, or extract checkpoints from recorded `.oareplay` files
     Replay {
         #[command(subcommand)]
@@ -139,6 +141,30 @@ struct ServeArgs {
         requires = "web_dir"
     )]
     env_label: Option<String>,
+
+    /// Directory to store uploaded `.oabug.json` bug reports (default: `./bug-reports`)
+    #[arg(long, value_name = "PATH", env = "OCHRE_BUG_REPORT_DIR")]
+    bug_report_dir: Option<PathBuf>,
+
+    /// Disable the HTTP `POST /api/bug-reports` upload endpoint
+    #[arg(long, conflicts_with = "bug_report_dir")]
+    no_bug_reports: bool,
+
+    /// Maximum compressed and decompressed bug report upload size in bytes
+    #[arg(long, value_name = "N", default_value_t = DEFAULT_BUG_REPORT_MAX_BYTES)]
+    bug_report_max_bytes: usize,
+
+    /// Maximum total disk usage for uploaded `.oabug.json` files (in MiB)
+    #[arg(long, value_name = "N", default_value_t = DEFAULT_BUG_REPORT_MAX_DISK_MB)]
+    bug_report_max_disk_mb: u64,
+
+    /// Allowed `Access-Control-Allow-Origin` header value for `/api/bug-reports`
+    #[arg(long, value_name = "ORIGIN", default_value = DEFAULT_BUG_REPORT_CORS_ORIGIN)]
+    bug_report_cors_origin: String,
+
+    /// Trust `X-Forwarded-For` header from non-loopback reverse proxies for rate limiting
+    #[arg(long)]
+    trust_proxy: bool,
 }
 
 #[derive(Debug, Subcommand)]
@@ -205,6 +231,12 @@ enum BugreportAction {
         #[arg(long, value_name = "PATH")]
         out: PathBuf,
     },
+    /// List uploaded `.oabug.json` bug reports in a directory (newest first)
+    List {
+        /// Directory containing `.oabug.json` files
+        #[arg(default_value = "bug-reports")]
+        dir: PathBuf,
+    },
 }
 
 #[derive(Debug, Args)]
@@ -265,12 +297,28 @@ fn resolve_tls_config(args: &ServeArgs) -> Result<Option<TlsConfig>, String> {
     }
 }
 
+fn resolve_bug_report_config(args: &ServeArgs) -> Option<BugReportConfig> {
+    if args.no_bug_reports {
+        return None;
+    }
+    let dir = args
+        .bug_report_dir
+        .clone()
+        .unwrap_or_else(|| PathBuf::from("bug-reports"));
+    let mut cfg = BugReportConfig::new(dir);
+    cfg.max_bytes = args.bug_report_max_bytes;
+    cfg.max_disk_bytes = args.bug_report_max_disk_mb.saturating_mul(1024 * 1024);
+    cfg.cors_origin = args.bug_report_cors_origin.clone();
+    cfg.trust_proxy = args.trust_proxy;
+    Some(cfg)
+}
+
 #[tokio::main]
 async fn main() {
     let cli = Cli::parse();
 
     match cli.command {
-        Some(Command::Serve(args)) => run_serve(args).await,
+        Some(Command::Serve(args)) => run_serve(*args).await,
         None => run_serve(cli.serve).await,
         Some(Command::Replay { action }) => run_replay(action),
         Some(Command::Bugreport { action }) => run_bugreport(action),
@@ -308,6 +356,12 @@ async fn run_serve(args: ServeArgs) {
         dir,
         env_label: args.env_label.clone(),
     });
+    let bug_reports = resolve_bug_report_config(&args);
+    let bug_report_summary = match bug_reports.as_ref() {
+        Some(br) => format!("{}", br.dir.display()),
+        None => "disabled".to_string(),
+    };
+
     let cfg = ServerConfig {
         bind_addr,
         unix_socket: args.listen_unix.clone(),
@@ -322,6 +376,7 @@ async fn run_serve(args: ServeArgs) {
             program: this_program(),
             storage: storage_in(dir.join("skirmish")),
         }),
+        bug_reports,
         ..ServerConfig::default()
     };
 
@@ -338,7 +393,7 @@ async fn run_serve(args: ServeArgs) {
     };
 
     println!(
-        "Ochre Alert authoritative server listening on {} | commit={} | proto=v{} | tls={} | tick={}Hz | max_matches={} | empty_grace={}s | parallel={}",
+        "Ochre Alert authoritative server listening on {} | commit={} | proto=v{} | tls={} | tick={}Hz | max_matches={} | empty_grace={}s | bug_reports={} | parallel={}",
         match &args.listen_unix {
             Some(path) => format!("unix:{}", path.display()),
             None => handle.ws_url(),
@@ -349,6 +404,7 @@ async fn run_serve(args: ServeArgs) {
         SIM_TICK_HZ,
         args.max_matches,
         args.empty_match_grace_secs,
+        bug_report_summary,
         rts_sim::PARALLEL_ENABLED,
     );
     if let Some(dir) = &args.web_dir {
@@ -764,6 +820,35 @@ fn run_bugreport(action: BugreportAction) {
                 bundle.replay_commands.len(),
             );
         }
+        BugreportAction::List { dir } => match list_bug_reports(&dir) {
+            Ok(entries) => {
+                if entries.is_empty() {
+                    println!("No bug reports found in {:?}.", dir);
+                } else {
+                    println!(
+                        "{:<46} {:>9}  {:<11} {:>6}  {:<8} DESCRIPTION",
+                        "FILE", "SIZE", "MODE", "TICK", "COMMIT"
+                    );
+                    for entry in entries {
+                        let size_kb = format!("{:.1} KB", entry.size_bytes as f64 / 1024.0);
+                        let commit = entry.git_commit.as_deref().unwrap_or("-");
+                        println!(
+                            "{:<46} {:>9}  {:<11} {:>6}  {:<8} {}",
+                            entry.filename,
+                            size_kb,
+                            entry.mode,
+                            entry.tick,
+                            commit,
+                            entry.description,
+                        );
+                    }
+                }
+            }
+            Err(err) => {
+                eprintln!("Failed to list bug reports in {:?}: {}", dir, err);
+                std::process::exit(1);
+            }
+        },
     }
 }
 
@@ -969,6 +1054,53 @@ mod tests {
                 action: BugreportAction::Export { tick: 100, .. }
             })
         ));
+        assert!(matches!(
+            Cli::try_parse_from(["rts-server", "bugreport", "list"])
+                .unwrap()
+                .command,
+            Some(Command::Bugreport {
+                action: BugreportAction::List { ref dir }
+            }) if dir == &PathBuf::from("bug-reports")
+        ));
+        assert!(matches!(
+            Cli::try_parse_from(["rts-server", "bugreport", "list", "/tmp/reports"])
+                .unwrap()
+                .command,
+            Some(Command::Bugreport {
+                action: BugreportAction::List { ref dir }
+            }) if dir == &PathBuf::from("/tmp/reports")
+        ));
+        assert!(
+            Cli::try_parse_from([
+                "rts-server",
+                "--no-tls",
+                "--no-bug-reports",
+                "--bug-report-dir",
+                "x"
+            ])
+            .is_err(),
+            "--no-bug-reports must conflict with --bug-report-dir"
+        );
+        let br_cli = Cli::try_parse_from([
+            "rts-server",
+            "--no-tls",
+            "--bug-report-dir",
+            "/tmp/br",
+            "--bug-report-max-bytes",
+            "1024",
+            "--bug-report-max-disk-mb",
+            "50",
+            "--bug-report-cors-origin",
+            "https://example.com",
+            "--trust-proxy",
+        ])
+        .expect("bug report flags parse");
+        let br_cfg = resolve_bug_report_config(&br_cli.serve).expect("enabled");
+        assert_eq!(br_cfg.dir, PathBuf::from("/tmp/br"));
+        assert_eq!(br_cfg.max_bytes, 1024);
+        assert_eq!(br_cfg.max_disk_bytes, 50 * 1024 * 1024);
+        assert_eq!(br_cfg.cors_origin, "https://example.com");
+        assert!(br_cfg.trust_proxy);
         assert!(matches!(
             Cli::try_parse_from(["rts-server", "benchmark", "--ticks", "20", "--units", "500"])
                 .unwrap()

@@ -269,6 +269,26 @@ impl RunningMatch {
             .position(|s| s.reconnect_token == token)
     }
 
+    /// Returns a read-only handle to this match's authoritative world if `reconnect_token`
+    /// belongs to a session in this match.
+    pub fn snapshot_source(
+        &self,
+        reconnect_token: u64,
+    ) -> Option<crate::handle::MatchSnapshotSource> {
+        self.session_by_token(reconnect_token)?;
+        Some(crate::handle::MatchSnapshotSource {
+            world: Arc::clone(&self.world),
+            settings: self.info.settings.clone(),
+            map: map_type_to_map_id(&self.info.map_type),
+            bot_profiles: self
+                .bot_profiles()
+                .into_iter()
+                .map(|(_, _, profile)| profile)
+                .collect(),
+            player_count: self.roster.len() as u8,
+        })
+    }
+
     /// Hands session `index` to `conn_id` and returns the connection it replaces.
     pub fn reconnect(&mut self, index: usize, conn_id: u64) -> Option<u64> {
         self.empty_since = None;

@@ -5,9 +5,15 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+bytes = "1"
 clap = { workspace = true, features = ["env"] }
+flate2 = "1"
 futures-util = "0.3"
+http = "1"
+http-body-util = "0.1"
 httparse = "1"
+hyper = { version = "1", features = ["http1", "server"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
 rand = "0.9"
 rts-ai = { path = "../rts-ai" }
 rts-proto = { path = "../rts-proto" }
