@@ -198,8 +198,8 @@ pub(super) fn recipe(dice: &Dice, teams: u8, size: u32) -> Result<Recipe, &'stat
             _ => 126.0,
         };
         let flank_shoulder = flank_across * 0.85;
-        let stem = (10.0 * scale).clamp(8.5, 16.0);
-        let r_arc = (9.0 * scale).clamp(7.5, 13.0);
+        let stem = (12.0 * scale).clamp(11.0, 18.0);
+        let r_arc = (14.0 * scale).clamp(12.0, 20.0);
         let stem_a = pt(-base_r, stem);
         let stem_b = pt(base_r, stem);
         let mid_flank = pt(0.0, flank_across);
@@ -207,23 +207,26 @@ pub(super) fn recipe(dice: &Dice, teams: u8, size: u32) -> Result<Recipe, &'stat
         flank_pts.extend(cubic_bezier(
             stem_a,
             pt(-base_r, stem + r_arc),
-            pt(-base_r * 0.55, flank_across),
+            pt(-base_r * 0.52, flank_across),
             mid_flank,
-            12,
+            16,
         ));
         flank_pts.extend(
             cubic_bezier(
                 mid_flank,
-                pt(base_r * 0.55, flank_across),
+                pt(base_r * 0.52, flank_across),
                 pt(base_r, stem + r_arc),
                 stem_b,
-                12,
+                16,
             )
             .into_iter()
             .skip(1),
         );
         flank_pts.push(next_base);
-        d.add_road(&flank_pts, hwy_hw, RoadKind::Highway);
+        for i in 0..d.teams {
+            let rot = flank_pts.iter().map(|&p| d.rotate(i, p)).collect();
+            d.push_road(rot, hwy_hw, RoadKind::Highway, false);
+        }
 
         // 5. Large/huge maps add a second pair of outer dual-ramp overlook mesas & crag buttresses
         //    so terrain verticality remains commanding at 320 and 384 scale.
@@ -363,26 +366,40 @@ pub(super) fn recipe(dice: &Dice, teams: u8, size: u32) -> Result<Recipe, &'stat
         let t0 = polar(1.0, base_angle + PI / 2.0);
         let t_mid = polar(1.0, base_angle + half + PI / 2.0);
         let t1 = polar(1.0, base_angle + turn - PI / 2.0);
-        let lead = (dist(base, outer_mid) * 0.34).max(7.0);
-        let mut ring_pts = cubic_bezier(
-            base,
-            [base[0] + t0[0] * lead, base[1] + t0[1] * lead],
-            [outer_mid[0] - t_mid[0] * lead, outer_mid[1] - t_mid[1] * lead],
+        let stem = (9.5 * scale).clamp(8.5, 13.0);
+        let stem_a = [base[0] + t0[0] * stem, base[1] + t0[1] * stem];
+        let stem_b = [next_base[0] + t1[0] * stem, next_base[1] + t1[1] * stem];
+        let lead = (dist(stem_a, outer_mid) * 0.34).max(7.0);
+        let mut ring_pts = vec![base];
+        ring_pts.extend(cubic_bezier(
+            stem_a,
+            [stem_a[0] + t0[0] * lead, stem_a[1] + t0[1] * lead],
+            [
+                outer_mid[0] - t_mid[0] * lead,
+                outer_mid[1] - t_mid[1] * lead,
+            ],
             outer_mid,
-            10,
-        );
+            12,
+        ));
         ring_pts.extend(
             cubic_bezier(
                 outer_mid,
-                [outer_mid[0] + t_mid[0] * lead, outer_mid[1] + t_mid[1] * lead],
-                [next_base[0] + t1[0] * lead, next_base[1] + t1[1] * lead],
-                next_base,
-                10,
+                [
+                    outer_mid[0] + t_mid[0] * lead,
+                    outer_mid[1] + t_mid[1] * lead,
+                ],
+                [stem_b[0] + t1[0] * lead, stem_b[1] + t1[1] * lead],
+                stem_b,
+                12,
             )
             .into_iter()
             .skip(1),
         );
-        d.add_road(&ring_pts, hwy_hw, RoadKind::Highway);
+        ring_pts.push(next_base);
+        for i in 0..d.teams {
+            let rot = ring_pts.iter().map(|&p| d.rotate(i, p)).collect();
+            d.push_road(rot, hwy_hw, RoadKind::Highway, false);
+        }
 
         // 3 impassable 0-ramp crag ridge walls separating the central stronghold from outer ring.
         let crag_r = (center_r + outer_r) * 0.51;
@@ -478,26 +495,40 @@ pub(super) fn recipe(dice: &Dice, teams: u8, size: u32) -> Result<Recipe, &'stat
         let t0 = polar(1.0, base_angle + PI / 2.0);
         let t_mid = polar(1.0, div_ang + PI / 2.0);
         let t1 = polar(1.0, base_angle + turn - PI / 2.0);
-        let lead = (dist(base, outer_mid) * 0.34).max(7.0);
-        let mut ring_pts = cubic_bezier(
-            base,
-            [base[0] + t0[0] * lead, base[1] + t0[1] * lead],
-            [outer_mid[0] - t_mid[0] * lead, outer_mid[1] - t_mid[1] * lead],
+        let stem = (9.5 * scale).clamp(8.5, 13.0);
+        let stem_a = [base[0] + t0[0] * stem, base[1] + t0[1] * stem];
+        let stem_b = [next_base[0] + t1[0] * stem, next_base[1] + t1[1] * stem];
+        let lead = (dist(stem_a, outer_mid) * 0.34).max(7.0);
+        let mut ring_pts = vec![base];
+        ring_pts.extend(cubic_bezier(
+            stem_a,
+            [stem_a[0] + t0[0] * lead, stem_a[1] + t0[1] * lead],
+            [
+                outer_mid[0] - t_mid[0] * lead,
+                outer_mid[1] - t_mid[1] * lead,
+            ],
             outer_mid,
-            10,
-        );
+            12,
+        ));
         ring_pts.extend(
             cubic_bezier(
                 outer_mid,
-                [outer_mid[0] + t_mid[0] * lead, outer_mid[1] + t_mid[1] * lead],
-                [next_base[0] + t1[0] * lead, next_base[1] + t1[1] * lead],
-                next_base,
-                10,
+                [
+                    outer_mid[0] + t_mid[0] * lead,
+                    outer_mid[1] + t_mid[1] * lead,
+                ],
+                [stem_b[0] + t1[0] * lead, stem_b[1] + t1[1] * lead],
+                stem_b,
+                12,
             )
             .into_iter()
             .skip(1),
         );
-        d.add_road(&ring_pts, hwy_hw, RoadKind::Highway);
+        ring_pts.push(next_base);
+        for i in 0..d.teams {
+            let rot = ring_pts.iter().map(|&p| d.rotate(i, p)).collect();
+            d.push_road(rot, hwy_hw, RoadKind::Highway, false);
+        }
 
         // 4 mirrored dual-ramp polygonal overlook mesas tucked between adjacent radial highways.
         let mesa_r = match size {

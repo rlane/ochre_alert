@@ -15,6 +15,7 @@ struct PalmGrove {
     phase: f64,
 }
 
+#[allow(clippy::too_many_arguments)]
 fn organic_island_polygon(
     center: Point,
     rx: f64,
@@ -754,19 +755,18 @@ pub(super) fn recipe(dice: &Dice, teams: u8, size: u32) -> Result<Recipe, &'stat
                 })
                 .collect();
             let ok = samples.iter().all(|&q| {
-                d.orbit(q).iter().all(|&oq| {
-                    !on_air_islet(oq)
-                        && d.shore_distance(oq) >= 3.2
-                        && d.road_distance(oq) >= 2.2
-                        && !d.near_bridge(oq, 4.5, 3.8)
-                        && !d.near_building(oq, 3.6)
-                        && d.base_distance(oq) >= 26.0
-                        && !d
-                            .fields
-                            .iter()
-                            .chain(&copies[1..])
-                            .any(|f| f.contains(oq, 1.8))
-                })
+                !d.fields
+                    .iter()
+                    .chain(&copies[1..])
+                    .any(|f| f.contains(q, 1.8))
+                    && d.orbit(q).iter().all(|&oq| {
+                        !on_air_islet(oq)
+                            && d.shore_distance(oq) >= 3.2
+                            && d.road_distance(oq) >= 2.2
+                            && !d.near_bridge(oq, 4.5, 3.8)
+                            && !d.near_building(oq, 3.6)
+                            && d.base_distance(oq) >= 26.0
+                    })
             });
             if ok {
                 d.fields.extend(copies);
@@ -856,8 +856,7 @@ pub(super) fn recipe(dice: &Dice, teams: u8, size: u32) -> Result<Recipe, &'stat
         let r = palm_rng.range(4.2, 8.8) * scale.clamp(0.8, 1.15);
         let ok = d.orbit(p).iter().all(|&q| {
             let qs = d.shore_distance(q);
-            qs >= 2.8
-                && qs <= 13.0
+            (2.8..=13.0).contains(&qs)
                 && !on_air_islet(q)
                 && d.base_distance(q) >= 27.0
                 && d.road_distance(q) >= 4.2
@@ -865,7 +864,11 @@ pub(super) fn recipe(dice: &Dice, teams: u8, size: u32) -> Result<Recipe, &'stat
                 && !d.near_building(q, 6.2)
                 && !d.fields.iter().any(|f| f.contains(q, 2.0))
         });
-        if ok && shore >= 2.8 && !palm_groves.iter().any(|g| dist(g.p, p) < (g.r + r) * 0.72 + 2.5)
+        if ok
+            && shore >= 2.8
+            && !palm_groves
+                .iter()
+                .any(|g| dist(g.p, p) < (g.r + r) * 0.72 + 2.5)
         {
             let phase = palm_rng.range(0.0, TAU);
             for i in 0..d.teams {

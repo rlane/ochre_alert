@@ -294,9 +294,8 @@ pub(super) fn recipe(dice: &Dice, teams: u8, size: u32) -> Result<Recipe, &'stat
         let a = rng.range(0.0, TAU);
         let p = polar(r, a);
         let orb = d.orbit(p);
-        let self_spaced = (0..orb.len()).all(|i| {
-            ((i + 1)..orb.len()).all(|j| dist(orb[i], orb[j]) >= sep)
-        });
+        let self_spaced =
+            (0..orb.len()).all(|i| ((i + 1)..orb.len()).all(|j| dist(orb[i], orb[j]) >= sep));
         let ok = self_spaced
             && orb.iter().all(|&q| {
                 d.road_distance(q) > 3.6

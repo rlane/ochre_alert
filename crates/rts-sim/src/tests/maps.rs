@@ -2310,9 +2310,11 @@ fn destructible_bridge_remembers_last_known_broken_state_in_fow_and_updates_from
     );
     assert_eq!(view_shroud.progress, 0.0);
     // Double-check `as_seen_by_enemy` masks progress directly.
-    let masked_intact = w.building_view(bi).as_seen_by_enemy(BuildingSight::Remembered(
-        w.last_seen_civ_state(0, bridge_id),
-    ));
+    let masked_intact = w
+        .building_view(bi)
+        .as_seen_by_enemy(BuildingSight::Remembered(
+            w.last_seen_civ_state(0, bridge_id),
+        ));
     assert_eq!(masked_intact.progress, 0.0);
 
     // Destroy it out of sight after re-scouting intact -> stays intact in Shroud.

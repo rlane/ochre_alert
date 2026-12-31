@@ -1965,9 +1965,7 @@ mod tests {
         assert_eq!(fresh_view.buildings[&950].build_progress, 0);
 
         // 4. Midpoint Unexplored, but abutment seen -> last_seen still surfaces the bridge!
-        for cell in &mut fow {
-            *cell = FowState::Unexplored as u8;
-        }
+        fow.fill(FowState::Unexplored as u8);
         world.tick = 3;
         world.team_last_seen_civ.get_mut(&0).unwrap().insert(
             950,

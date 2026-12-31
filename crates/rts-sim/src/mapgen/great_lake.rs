@@ -673,9 +673,7 @@ pub(super) fn recipe(dice: &Dice, teams: u8, size: u32) -> Result<Recipe, &'stat
         }
         let p = pt(a_off, s_off);
         let ok = d.orbit(p).iter().all(|&q| {
-            d.road_distance(q) >= 4.2
-                && !d.near_bridge(q, 5.5, 4.5)
-                && d.shore_distance(q) >= 4.8
+            d.road_distance(q) >= 4.2 && !d.near_bridge(q, 5.5, 4.5) && d.shore_distance(q) >= 4.8
         });
         if !ok {
             continue;

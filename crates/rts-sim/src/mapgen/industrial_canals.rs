@@ -213,18 +213,21 @@ fn recipe_2t(dice: &Dice, size: u32) -> Result<Recipe, &'static str> {
         let steps = (dist(a, b) / 4.0).ceil().max(2.0) as usize;
         (0..=steps).all(|k| {
             let q = lerp(a, b, k as f64 / steps as f64);
-            d.in_map(q, 8.5)
-                && d.shore_distance(q) > STREET_HW + 2.4
-                && !d.near_bridge(q, 4.8, 4.0)
+            d.in_map(q, 8.5) && d.shore_distance(q) > STREET_HW + 2.4 && !d.near_bridge(q, 4.8, 4.0)
         })
     };
-    let sx1 = (home_ring_x + 17.5 * scale.max(0.84)).min(half - 12.0);
-    if sx1 > home_ring_x + 10.5 {
-        let z_stops: Vec<f64> = if size >= 256 {
-            vec![-outer_z, -(outer_z + inner_z) * 0.5, -inner_z, 0.0, inner_z]
-        } else {
-            vec![-outer_z, -inner_z, 0.0, inner_z]
-        };
+    let mut street_block_centers: Vec<Point> = Vec::new();
+    let sx1 = (home_ring_x + 21.6 * scale.max(1.0)).min(half - 11.0);
+    if sx1 > home_ring_x + 14.0 {
+        let mut z_stops: Vec<f64> = vec![-outer_z];
+        if outer_z - inner_z >= 38.0 {
+            z_stops.push(-(outer_z + inner_z) * 0.5);
+        }
+        z_stops.push(-inner_z);
+        if inner_z >= 20.0 {
+            z_stops.push(0.0);
+        }
+        z_stops.push(inner_z);
         let z_lo = z_stops[0];
         let z_hi = *z_stops.last().unwrap();
         let trunk_ok = d
@@ -249,10 +252,20 @@ fn recipe_2t(dice: &Dice, size: u32) -> Result<Recipe, &'static str> {
                     d.add_road(&[a, b], STREET_HW, RoadKind::UrbanStreet);
                 }
             }
+            let mid_x = (home_ring_x + HWY_HW + sx1 - STREET_HW) * 0.5;
+            for pair in z_stops.windows(2) {
+                let span = pair[1] - pair[0];
+                if span >= 28.0 {
+                    street_block_centers.push(grid(mid_x, pair[0] + span * 0.32));
+                    street_block_centers.push(grid(mid_x, pair[0] + span * 0.68));
+                } else {
+                    street_block_centers.push(grid(mid_x, (pair[0] + pair[1]) * 0.5));
+                }
+            }
         }
         // Extra outer parallel avenue on Large/Huge home districts.
-        let sx2 = sx1 + 16.5 * scale.max(0.88);
-        if size >= 256 && sx2 <= half - 11.5 {
+        let sx2 = sx1 + 19.5 * scale.max(0.92);
+        if size >= 256 && sx2 <= half - 11.0 {
             let z2_lo = -outer_z;
             let z2_hi = -inner_z;
             if street_clear(&d, grid(sx2, z2_lo), grid(sx2, z2_hi))
@@ -274,6 +287,14 @@ fn recipe_2t(dice: &Dice, size: u32) -> Result<Recipe, &'static str> {
                     STREET_HW,
                     RoadKind::UrbanStreet,
                 );
+                let mid_x2 = (sx1 + sx2) * 0.5;
+                let span = z2_hi - z2_lo;
+                if span >= 28.0 {
+                    street_block_centers.push(grid(mid_x2, z2_lo + span * 0.32));
+                    street_block_centers.push(grid(mid_x2, z2_lo + span * 0.68));
+                } else {
+                    street_block_centers.push(grid(mid_x2, (z2_lo + z2_hi) * 0.5));
+                }
             }
         }
     }
@@ -419,6 +440,11 @@ fn recipe_2t(dice: &Dice, size: u32) -> Result<Recipe, &'static str> {
     let island_bh_x = (canal_x - canal_hw - 9.8).max(11.4);
     let home_bh_x = (canal_x + canal_hw + 10.2).min(home_ring_x - 11.2);
     let island_outer_z = (inner_z + HWY_HW + cross_z - canal_hw) * 0.5;
+    let home_block_x = if sx1 > home_ring_x + 14.0 {
+        (home_ring_x + HWY_HW + sx1 - STREET_HW) * 0.5
+    } else {
+        home_ring_x + 12.6
+    };
     let tower_sites = [
         // Central island bridgeheads overlooking the central canal bridges!
         grid(island_bh_x, (inner_z - HWY_HW - 7.5).clamp(4.5, 9.0)),
@@ -429,9 +455,9 @@ fn recipe_2t(dice: &Dice, size: u32) -> Result<Recipe, &'static str> {
         grid(home_bh_x, inner_z - 12.6),
         grid(home_bh_x, -inner_z + 12.6),
         grid(home_bh_x, outer_z - 12.6),
-        grid(home_ring_x + 12.6, inner_z - 12.2),
-        grid(home_ring_x + 12.6, -inner_z + 12.2),
-        grid(home_ring_x + 12.6, -outer_z + 12.2),
+        grid(home_block_x, inner_z - 12.2),
+        grid(home_block_x, -inner_z + 12.2),
+        grid(home_block_x, -outer_z + 12.2),
     ];
     for &p in &tower_sites {
         let _ = try_place(&mut d, BuildingKind::CivilianTower, p, tight_gap)
@@ -454,6 +480,20 @@ fn recipe_2t(dice: &Dice, size: u32) -> Result<Recipe, &'static str> {
         grid(home_ring_x + 11.4, outer_z - 10.6),
         grid(home_ring_x + 11.4, -outer_z - 10.6),
     ];
+    // Fill every UrbanStreet city block interior first so streets weave between dense buildings.
+    for &p in &street_block_centers {
+        let need_tower = d
+            .buildings
+            .iter()
+            .filter(|(k, _)| *k == BuildingKind::CivilianTower)
+            .count()
+            < d.teams;
+        let _ = (need_tower && try_place(&mut d, BuildingKind::CivilianTower, p, tight_gap))
+            || try_place(&mut d, BuildingKind::CivilianBlock, p, tight_gap)
+            || try_place(&mut d, BuildingKind::CivilianLarge, p, tight_gap)
+            || try_place(&mut d, BuildingKind::CivilianSmall, p, tight_gap);
+    }
+
     for &p in &block_sites {
         let _ = try_place(&mut d, BuildingKind::CivilianBlock, p, tight_gap)
             || try_place(&mut d, BuildingKind::CivilianLarge, p, tight_gap);
@@ -741,14 +781,18 @@ fn recipe_3t(dice: &Dice, size: u32) -> Result<Recipe, &'static str> {
     if inf_per_team > 0 {
         let mut placed = false;
         let cands = [
-            on(r_foot + 10.0, -14.0),
-            on(r_foot + 6.0, -17.0),
-            on(r_outer + 20.0, -15.0),
-            on(r_foot + 8.0, 14.0),
-            polar(edge * 0.78, div_ang - 0.18),
-            polar(edge * 0.76, div_ang + 0.18),
+            on(r_foot + 17.5, -14.5),
+            on(r_foot + 17.5, 14.5),
+            on(r_foot + 15.5, -26.0),
+            on(r_foot + 15.5, 26.0),
+            polar(edge * 0.78, div_ang - 0.24),
+            polar(edge * 0.76, div_ang + 0.24),
         ];
-        for min_road_gap in [14.5, 13.0, 11.5] {
+        for (min_road_gap, min_base_gap, br_along, br_across) in [
+            (15.0, 38.0, 15.5, 14.0),
+            (13.8, 38.0, 15.5, 14.0),
+            (13.2, 37.0, 14.5, 13.2),
+        ] {
             if placed {
                 break;
             }
@@ -759,9 +803,10 @@ fn recipe_3t(dice: &Dice, size: u32) -> Result<Recipe, &'static str> {
                 ];
                 let ok = d.orbit(p).iter().all(|&q| {
                     d.in_map(q, 14.0)
-                        && d.base_distance(q) >= 34.0
+                        && d.base_distance(q) >= min_base_gap
                         && d.shore_distance(q) >= 8.5
                         && d.road_distance(q) >= min_road_gap
+                        && !d.near_bridge(q, br_along, br_across)
                 });
                 if ok
                     && d.place_with_reach(
@@ -781,9 +826,10 @@ fn recipe_3t(dice: &Dice, size: u32) -> Result<Recipe, &'static str> {
                     let p = d.random_point(&mut rng, 15.0);
                     let ok = d.orbit(p).iter().all(|&q| {
                         d.in_map(q, 14.0)
-                            && d.base_distance(q) >= 34.0
+                            && d.base_distance(q) >= min_base_gap
                             && d.shore_distance(q) >= 8.5
                             && d.road_distance(q) >= min_road_gap
+                            && !d.near_bridge(q, br_along, br_across)
                     });
                     if ok
                         && d.place_with_reach(
@@ -822,7 +868,7 @@ fn recipe_3t(dice: &Dice, size: u32) -> Result<Recipe, &'static str> {
             d.road_distance(q) > 3.6
                 && d.road_distance(q) < 22.0
                 && d.base_distance(q) >= 30.0
-                && !inf_derricks.iter().any(|&iq| dist(q, iq) < 22.0)
+                && !inf_derricks.iter().any(|&iq| dist(q, iq) < 24.5)
         });
         if ok && d.place(BuildingKind::OilDerrick, p, Placing::default()) {
             tank_placed += 1;
@@ -838,7 +884,7 @@ fn recipe_3t(dice: &Dice, size: u32) -> Result<Recipe, &'static str> {
                 d.road_distance(q) > 3.6
                     && d.road_distance(q) < 18.0
                     && d.base_distance(q) >= 30.0
-                    && !inf_derricks.iter().any(|&iq| dist(q, iq) < 22.0)
+                    && !inf_derricks.iter().any(|&iq| dist(q, iq) < 24.5)
             });
             if ok && d.place(BuildingKind::OilDerrick, p, Placing::default()) {
                 tank_placed += 1;
@@ -1084,6 +1130,7 @@ fn recipe_4t(dice: &Dice, size: u32) -> Result<Recipe, &'static str> {
         );
     }
     // Orthogonal UrbanStreet loops weaving between side-dock & corner-quadrant building blocks.
+    let mut street_block_centers_4t: Vec<Point> = Vec::new();
     {
         let street_clear = |d: &Draft, a: Point, b: Point| {
             let steps = (dist(a, b) / 4.0).ceil().max(2.0) as usize;
@@ -1103,6 +1150,7 @@ fn recipe_4t(dice: &Dice, size: u32) -> Result<Recipe, &'static str> {
             let p3 = grid(ring_c, gz_end);
             if street_clear(&d, p1, p2) && street_clear(&d, p2, p3) && street_clear(&d, p0, p1) {
                 d.add_road(&[p0, p1, p2, p3], STREET_HW, RoadKind::UrbanStreet);
+                street_block_centers_4t.push(grid((ring_c + sx) * 0.5, gz_end * 0.5));
             }
         }
         let sq = (ring_c + 15.0 * scale.max(0.82)).min(base_c - 10.5);
@@ -1112,6 +1160,7 @@ fn recipe_4t(dice: &Dice, size: u32) -> Result<Recipe, &'static str> {
             let c2 = grid(sq, ring_c);
             if street_clear(&d, c0, c1) && street_clear(&d, c1, c2) {
                 d.add_road(&[c0, c1, c2], STREET_HW, RoadKind::UrbanStreet);
+                street_block_centers_4t.push(grid((ring_c + sq) * 0.5, (ring_c + sq) * 0.5));
             }
         }
     }
@@ -1239,6 +1288,13 @@ fn recipe_4t(dice: &Dice, size: u32) -> Result<Recipe, &'static str> {
                 .all(|&q| not_in_park(q) && bridge_clear(d, kind, q))
             && d.place(kind, p, how)
     };
+
+    // Fill 4T UrbanStreet block interiors so small streets weave directly between urban buildings.
+    for &p in &street_block_centers_4t {
+        let _ = try_place(&mut d, BuildingKind::CivilianBlock, p, tight_gap)
+            || try_place(&mut d, BuildingKind::CivilianLarge, p, tight_gap)
+            || try_place(&mut d, BuildingKind::CivilianSmall, p, tight_gap);
+    }
 
     let bh_out = (canal_c + canal_hw + 10.4).min(ring_c - 11.2);
     for &p in &[

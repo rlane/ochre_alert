@@ -388,7 +388,10 @@ pub(super) fn recipe(dice: &Dice, teams: u8, size: u32) -> Result<Recipe, &'stat
                 let orient = ang + PI / 2.0;
                 let poly = oval_oct_polygon(cp, rx, rz, orient);
                 let po = polar(rx * 0.88, orient);
-                let portals = [[cp[0] + po[0], cp[1] + po[1]], [cp[0] - po[0], cp[1] - po[1]]];
+                let portals = [
+                    [cp[0] + po[0], cp[1] + po[1]],
+                    [cp[0] - po[0], cp[1] - po[1]],
+                ];
                 let ok = d.orbit(cp).iter().all(|&q| {
                     d.in_map(q, rx + 7.0)
                         && d.road_distance(q) > rx + 4.5
@@ -441,7 +444,10 @@ pub(super) fn recipe(dice: &Dice, teams: u8, size: u32) -> Result<Recipe, &'stat
                 let orient = ang + PI / 2.0;
                 let poly = oval_oct_polygon(cp, rx, rz, orient);
                 let po = polar(rx * 0.88, orient);
-                let portals = [[cp[0] + po[0], cp[1] + po[1]], [cp[0] - po[0], cp[1] - po[1]]];
+                let portals = [
+                    [cp[0] + po[0], cp[1] + po[1]],
+                    [cp[0] - po[0], cp[1] - po[1]],
+                ];
                 let ok = d.orbit(cp).iter().all(|&q| {
                     d.in_map(q, rx + 6.5)
                         && d.road_distance(q) > rx + 4.2
