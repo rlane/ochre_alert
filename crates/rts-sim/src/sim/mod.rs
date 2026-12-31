@@ -33,6 +33,7 @@ use crate::map_layout::{self, layout_for_seed};
 use crate::pathfind::FlowFieldCache;
 use crate::soa::{BuildingStore, ProjectileStore, ScrapStore, UnitSpawn, UnitStore};
 use crate::spatial::SpatialHash;
+use crate::spotting::{SpotDemand, SpottingSystem};
 use crate::terrain::{MapMetadata, TerrainGrid};
 use crate::types::{
     clamp_team_count, nearest_map_size, ActiveMapPing, MapPingFxEvent, MatchConfig, MatchStatus,
@@ -93,6 +94,8 @@ pub struct World {
     pub spatial: SpatialHash,
     pub flow_fields: FlowFieldCache,
     pub fow: FowSystem,
+    /// Multi-spotter indirect fire tracks (latency, error, capacity, bracketing).
+    pub spotting: SpottingSystem,
 
     pub players: Vec<PlayerState>,
     pub units: UnitStore,
@@ -122,6 +125,7 @@ pub struct World {
 
     unit_step_scratch: Vec<UnitStepOut>,
     combat_aim_scratch: Vec<Option<PlannedCombat>>,
+    spot_demands_scratch: Vec<Vec<SpotDemand>>,
     prev_pos_scratch: Vec<(f32, f32)>,
     sep_push_x: Vec<f32>,
     sep_push_z: Vec<f32>,
@@ -198,6 +202,7 @@ impl World {
             spatial: SpatialHash::new(w, h),
             flow_fields: FlowFieldCache::new(w, h),
             fow: FowSystem::new(w, h, 2),
+            spotting: SpottingSystem::new(2),
             terrain,
             flattened_crops: FlattenedCrops::default(),
             players: Vec::new(),
@@ -217,6 +222,7 @@ impl World {
             pending_map_ping_fx: Vec::new(),
             unit_step_scratch: Vec::with_capacity(unit_capacity),
             combat_aim_scratch: Vec::with_capacity(unit_capacity),
+            spot_demands_scratch: Vec::with_capacity(unit_capacity),
             prev_pos_scratch: Vec::with_capacity(unit_capacity),
             sep_push_x: Vec::with_capacity(unit_capacity),
             sep_push_z: Vec::with_capacity(unit_capacity),
@@ -248,6 +254,7 @@ impl World {
         world.map_features = features;
         world.team_count = meta.team_count;
         world.fow = FowSystem::new(world.terrain.width, world.terrain.height, world.team_count);
+        world.spotting = SpottingSystem::new(world.team_count);
 
         // Spawn destructible civilian buildings from map metadata and register footprints
         for civ in &meta.civilian_buildings {
@@ -504,6 +511,14 @@ impl World {
                 fields
             },
             fow: cp.fow,
+            spotting: if cp.spotting.teams.len() >= (cp.team_count as usize).max(1) {
+                cp.spotting
+            } else {
+                let mut s = cp.spotting;
+                s.teams
+                    .resize_with((cp.team_count as usize).clamp(1, MAX_TEAMS), Vec::new);
+                s
+            },
             terrain: cp.terrain,
             flattened_crops: cp.flattened_crops,
             players: cp.players,
@@ -529,6 +544,7 @@ impl World {
             pending_map_ping_fx: cp.pending_map_ping_fx,
             unit_step_scratch: Vec::with_capacity(cap),
             combat_aim_scratch: Vec::with_capacity(cap),
+            spot_demands_scratch: Vec::with_capacity(cap),
             prev_pos_scratch: Vec::with_capacity(cap),
             sep_push_x: Vec::with_capacity(cap),
             sep_push_z: Vec::with_capacity(cap),

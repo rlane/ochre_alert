@@ -381,9 +381,11 @@ fn rps_7_distance_based_accuracy_and_moving_spread_ordering() {
                 &w.buildings,
                 &w.spatial,
                 &w.fow,
+                &w.spotting,
                 None,
                 &[],
                 target,
+                &mut Vec::new(),
             )
             .expect("target should be in range");
             if let Some(fire) = plan.action {

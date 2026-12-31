@@ -502,6 +502,8 @@ fn bigger_buildings_let_infantry_see_and_shoot_further() {
         for (dist, reaches) in [(baz * mult - 0.3, true), (baz * mult + 0.3, false)] {
             let (mut w, id) = big_building_arena(kind);
             skip_reactions(&mut w);
+            // Give direct sight to test pure garrison weapon reach without spotting delay.
+            w.vars.units.infantry.vision = 50.0;
             w.vars.infantry.bazooka_react_min = 0.0;
             w.vars.infantry.bazooka_react_max = 0.0;
             w.vars.infantry.bazooka_aim_time = 0.0;

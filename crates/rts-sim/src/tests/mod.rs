@@ -16,6 +16,7 @@ mod noise;
 mod orders;
 mod performance;
 mod snapshots;
+mod spotting;
 mod support;
 mod support_calls;
 mod transport;

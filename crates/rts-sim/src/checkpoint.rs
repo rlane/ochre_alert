@@ -21,6 +21,7 @@ use crate::map_features::MapFeatures;
 use crate::pathfind::DugIn;
 use crate::sim::{FlattenedCrops, LastSeenCivState, World};
 use crate::soa::{BuildingStore, ProjectileStore, ScrapStore, UnitStore};
+use crate::spotting::SpottingSystem;
 use crate::terrain::{MapMetadata, TerrainGrid};
 use crate::types::{
     ActiveMapPing, MapPingFxEvent, MatchStatus, MechanicsCounters, Noise, PendingArtilleryStrike,
@@ -61,6 +62,8 @@ pub struct WorldCheckpoint {
     #[serde(default, skip_serializing_if = "FlattenedCrops::is_empty")]
     pub flattened_crops: FlattenedCrops,
     pub fow: FowSystem,
+    #[serde(default, skip_serializing_if = "SpottingSystem::is_empty")]
+    pub spotting: SpottingSystem,
     pub players: Vec<PlayerState>,
     pub units: UnitStore,
     pub buildings: BuildingStore,
@@ -262,6 +265,7 @@ impl World {
             terrain: self.terrain.clone(),
             flattened_crops: self.flattened_crops.clone(),
             fow: self.fow.clone(),
+            spotting: self.spotting.clone(),
             players: self.players.clone(),
             units: self.units.clone(),
             buildings: self.buildings.clone(),

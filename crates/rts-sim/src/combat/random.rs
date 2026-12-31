@@ -11,7 +11,7 @@ fn hash(seed_a: u32, seed_b: u32) -> u64 {
 
 /// Symmetric pseudo-random float in `[-1.0, 1.0]`.
 #[inline]
-pub(super) fn det_signed(seed_a: u32, seed_b: u32) -> f32 {
+pub(crate) fn det_signed(seed_a: u32, seed_b: u32) -> f32 {
     ((hash(seed_a, seed_b) & 0xFFFF) as f32) / 32767.5 - 1.0
 }
 

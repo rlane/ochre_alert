@@ -87,9 +87,11 @@ fn smoke_fow_los_blocking_close_vision_combat_rules_and_expiration_restore() {
             &w.buildings,
             &w.spatial,
             &w.fow,
+            &w.spotting,
             Some(&w.terrain),
             &w.smoke_clouds,
             0,
+            &mut Vec::new(),
         )
         .is_none(),
         "(a) Observer cannot auto-acquire enemy behind smoke"
@@ -148,9 +150,11 @@ fn smoke_fow_los_blocking_close_vision_combat_rules_and_expiration_restore() {
             &wc.buildings,
             &wc.spatial,
             &wc.fow,
+            &wc.spotting,
             Some(&wc.terrain),
             &wc.smoke_clouds,
             enemy_in_smoke,
+            &mut Vec::new(),
         )
         .is_none(),
         "(c) Tank 12 tiles away must NOT shoot unit in smoke (even with forced AttackEntity)"
@@ -175,9 +179,11 @@ fn smoke_fow_los_blocking_close_vision_combat_rules_and_expiration_restore() {
             &wc.buildings,
             &wc.spatial,
             &wc.fow,
+            &wc.spotting,
             Some(&wc.terrain),
             &wc.smoke_clouds,
             0,
+            &mut Vec::new(),
         )
         .is_some(),
         "(e) Scout within <= 3.5 tiles CAN engage enemy in smoke"
@@ -191,20 +197,28 @@ fn smoke_fow_los_blocking_close_vision_combat_rules_and_expiration_restore() {
             &wc.buildings,
             &wc.spatial,
             &wc.fow,
+            &wc.spotting,
             Some(&wc.terrain),
             &wc.smoke_clouds,
             enemy_in_smoke,
+            &mut Vec::new(),
         )
         .is_none(),
         "(c) Tank 12 tiles away STILL cannot snipe enemy in smoke even when scout is close!"
     );
 
-    // (d) Unit inside smoke cannot shoot enemy > 3.5 tiles away even if teammate outside smoke spots them!
+    // (d) Tank inside smoke cannot directly see enemy > 3.5 tiles away, so it cannot shoot
+    //     on tick 0 before an external spotter delivers a report; once the report arrives,
+    //     the Tank CAN fire out at the spotted target outside smoke!
     let mut wd = new_open_arena();
     let smoker_tank = wd.spawn_match_unit(UnitKind::Tank, 0, 0, 120.0, 120.0, 0.0);
-    let _spotter = wd.spawn_match_unit(UnitKind::Infantry, 0, 0, 132.0, 130.0, 0.0);
+    let spotter = wd.spawn_match_unit(UnitKind::Infantry, 0, 0, 132.0, 130.0, 0.0);
     let distant_enemy =
         wd.spawn_match_unit(UnitKind::Tank, 1, 1, 132.0, 120.0, std::f32::consts::PI); // 12 tiles away
+    let sp_i = wd.units.index_of(spotter).unwrap();
+    wd.units.flags[sp_i] |= UNIT_FLAG_HOLD_FIRE;
+    let dei_init = wd.units.index_of(distant_enemy).unwrap();
+    wd.units.weapon_cd[dei_init] = 999.0;
     wd.smoke_clouds.push(SmokeCloud {
         x: 120.0,
         z: 120.0,
@@ -221,22 +235,6 @@ fn smoke_fow_los_blocking_close_vision_combat_rules_and_expiration_restore() {
     );
     assert!(
         acquire_and_plan_fire_detailed(
-defaults(),
-            sti,
-            wd.tick,
-            &wd.units,
-            &wd.buildings,
-            &wd.spatial,
-            &wd.fow,
-            Some(&wd.terrain),
-            &wd.smoke_clouds,
-            0,
-        )
-        .is_none(),
-        "(d) Unit inside smoke must NOT auto-acquire enemy 12 tiles away even if teammate spots them"
-    );
-    assert!(
-        acquire_and_plan_fire_detailed(
             defaults(),
             sti,
             wd.tick,
@@ -244,12 +242,27 @@ defaults(),
             &wd.buildings,
             &wd.spatial,
             &wd.fow,
+            &wd.spotting,
             Some(&wd.terrain),
             &wd.smoke_clouds,
-            distant_enemy,
+            0,
+            &mut Vec::new(),
         )
         .is_none(),
-        "(d) Unit inside smoke must NOT fire at forced enemy 12 tiles away"
+        "(d) Tank inside smoke must NOT shoot before spotter report arrives"
+    );
+    let mut fired_out = false;
+    for _ in 0..80 {
+        wd.step();
+        let sti = wd.units.index_of(smoker_tank).unwrap();
+        if wd.units.weapon_cd[sti] > 0.0 {
+            fired_out = true;
+            break;
+        }
+    }
+    assert!(
+        fired_out,
+        "(d) Tank inside smoke MUST fire out once external spotter report arrives"
     );
 
     // (e) Enemy walking within <= 3.5 tiles of unit inside smoke CAN be engaged by unit inside smoke!
@@ -271,9 +284,11 @@ defaults(),
             &wd.buildings,
             &wd.spatial,
             &wd.fow,
+            &wd.spotting,
             Some(&wd.terrain),
             &wd.smoke_clouds,
             0,
+            &mut Vec::new(),
         )
         .is_some(),
         "(e) Unit inside smoke CAN engage enemy 3.0 tiles (<= 3.5) away"
@@ -287,9 +302,11 @@ defaults(),
             &wd.buildings,
             &wd.spatial,
             &wd.fow,
+            &wd.spotting,
             Some(&wd.terrain),
             &wd.smoke_clouds,
             0,
+            &mut Vec::new(),
         )
         .is_some(),
         "(e) Enemy 3.0 tiles (<= 3.5) away CAN engage unit inside smoke"

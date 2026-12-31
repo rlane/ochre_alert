@@ -1230,7 +1230,8 @@ fn tank_hit_rate(dist: f32, shots: u32) -> f32 {
     let (sx, tx) = (70.0, 70.0 + dist);
     let shooter = w.spawn_match_unit(UnitKind::Tank, 0, 0, sx, 130.0, 0.0);
     let target = w.spawn_match_unit(UnitKind::Tank, 1, 1, tx, 130.0, std::f32::consts::PI);
-    // Tanks can't see as far as they shoot.
+    // Tanks can't see as far as they shoot; give direct sight here to test pure cannon spread.
+    w.vars.units.tank.vision = 60.0;
     w.spawn_match_unit(UnitKind::Engineer, 0, 0, tx, 142.0, 0.0);
     w.refresh_spatial_and_fow();
     let direct = defaults().weapons.tank_cannon.damage * defaults().tank.armor_front;
@@ -1296,6 +1297,10 @@ fn ground_units_shoot_and_see_further_from_a_hill() {
                 let idx = w.terrain.index(x, z);
                 w.terrain.heights[idx] = height;
             }
+        }
+        // Give direct sight to test pure high-ground weapon range multiplier without spotting lag.
+        if kind == UnitKind::Tank {
+            w.vars.units.tank.vision = 60.0;
         }
         w.spawn_match_unit(kind, 0, 0, 100.0, 100.0, 0.0);
         w.spawn_match_unit(UnitKind::Engineer, 1, 1, 100.0 + distance, 100.0, 0.0);
@@ -1421,6 +1426,8 @@ fn random_cooldowns_keep_the_rate_of_fire() {
 #[test]
 fn tank_shells_stray_in_direction_and_distance() {
     let mut w = new_open_arena();
+    // Give direct sight to measure pure cannon spread without spotting bias.
+    w.vars.units.tank.vision = 60.0;
     let shooter = w.spawn_match_unit(UnitKind::Tank, 0, 0, 74.0, 130.0, 0.0);
     // Shells pass over infantry and go off where they land (46 tiles < 48.0 tank cannon range).
     let target = w.spawn_match_unit(UnitKind::Infantry, 1, 1, 120.0, 130.0, 0.0);

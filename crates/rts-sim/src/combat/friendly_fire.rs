@@ -51,7 +51,8 @@ impl<'a> Shot<'a> {
             dist,
             ..
         } = *candidate;
-        let spread = shooter.spread(&weapon, dist, shooter.is_moving);
+        let spread =
+            shooter.spread(&weapon, dist, shooter.is_moving) * candidate.spotted_spread_mult;
         Self {
             shooter,
             tx: target.x,

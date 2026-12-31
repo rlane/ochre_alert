@@ -20,6 +20,15 @@ const UNDER_ATTACK_ALERT_COOLDOWN_TICKS: u32 = 100;
 
 impl World {
     pub(super) fn step_combat(&mut self) {
+        let n = self.units.len();
+        if self.spot_demands_scratch.len() != n {
+            self.spot_demands_scratch.resize_with(n, Vec::new);
+        }
+        for d in &mut self.spot_demands_scratch {
+            d.clear();
+        }
+        self.spotting.promote_ready(self.tick);
+
         self.step_infantry_bazooka_states();
         self.plan_fire();
         let actions = self.aim_weapons();
@@ -51,6 +60,8 @@ impl World {
             &mut self.scrap,
             &self.terrain,
             &self.spatial,
+            &self.fow,
+            &mut self.spotting,
             &mut self.fx,
             &mut self.counters,
             &mut self.smoke_clouds,
@@ -66,6 +77,18 @@ impl World {
             self.fow
                 .sync_tile_grid(self.local_team_id, &mut self.terrain);
         }
+        self.spotting.step(
+            &self.vars,
+            self.tick,
+            self.team_count,
+            &self.fow,
+            &self.terrain,
+            &self.spatial,
+            &mut self.units,
+            &self.buildings,
+            &self.smoke_clouds,
+            &self.spot_demands_scratch,
+        );
         self.spot_ballistics();
         self.throttle_under_attack_alerts(alerts_before_combat);
 
@@ -189,9 +212,11 @@ impl World {
                 &self.buildings,
                 &self.spatial,
                 &self.fow,
+                &self.spotting,
                 Some(&self.terrain),
                 &self.smoke_clouds,
                 ordered,
+                &mut self.spot_demands_scratch[i],
             );
             let id = self.units.ids[i];
             let u_i = det_unit(id, THRESHOLD_SALT);
@@ -252,10 +277,14 @@ impl World {
         let buildings = &self.buildings;
         let spatial = &self.spatial;
         let fow = &self.fow;
+        let spotting = &self.spotting;
         let terrain = &self.terrain;
         let smoke_clouds = &self.smoke_clouds;
         let tick = self.tick;
-        let plan = |(i, slot): (usize, &mut Option<PlannedCombat>)| {
+        let plan = |(i, (slot, demands)): (
+            usize,
+            (&mut Option<PlannedCombat>, &mut Vec<crate::spotting::SpotDemand>),
+        )| {
             let forced = match units.order_queue[i].front() {
                 Some(UnitOrder::AttackEntity { target_id }) => *target_id,
                 _ => 0,
@@ -268,20 +297,24 @@ impl World {
                 buildings,
                 spatial,
                 fow,
+                spotting,
                 Some(terrain),
                 smoke_clouds,
                 forced,
+                demands,
             );
         };
 
         #[cfg(feature = "parallel")]
         self.combat_aim_scratch
             .par_iter_mut()
+            .zip(self.spot_demands_scratch.par_iter_mut())
             .enumerate()
             .for_each(plan);
         #[cfg(not(feature = "parallel"))]
         self.combat_aim_scratch
             .iter_mut()
+            .zip(self.spot_demands_scratch.iter_mut())
             .enumerate()
             .for_each(plan);
     }
@@ -317,6 +350,25 @@ impl World {
                     if plan.lof_blocked {
                         self.counters.tank_lof_blocked_ticks[t] += 1;
                     }
+                }
+            }
+            if plan.direct_target_id != 0 {
+                self.units.last_direct_target_id[i] = plan.direct_target_id;
+                self.units.last_direct_tick[i] = self.tick;
+                self.units.spot_target_id[i] = 0;
+                self.units.bracket_spotter_id[i] = 0;
+                self.units.bracket_steps[i] = 0;
+            } else if let Some(init) = plan.spotted_init {
+                if self.units.spot_target_id[i] != init.target_id {
+                    self.units.spot_target_id[i] = init.target_id;
+                    self.units.bracket_spotter_id[i] = 0;
+                    self.units.lay_bias_x[i] = init.lay_bias_x;
+                    self.units.lay_bias_z[i] = init.lay_bias_z;
+                    self.units.bracket_anchor_x[i] = init.anchor_x;
+                    self.units.bracket_anchor_z[i] = init.anchor_z;
+                    self.units.shooter_anchor_x[i] = self.units.pos_x[i];
+                    self.units.shooter_anchor_z[i] = self.units.pos_z[i];
+                    self.units.bracket_steps[i] = 0;
                 }
             }
             self.units.last_combat_aim[i] = plan.aim_angle;

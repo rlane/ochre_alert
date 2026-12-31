@@ -25,6 +25,7 @@ pub mod scenarios;
 pub mod sim;
 pub mod soa;
 pub mod spatial;
+pub mod spotting;
 pub mod terrain;
 pub mod types;
 pub mod vars;
@@ -57,6 +58,7 @@ pub use scenarios::SCENARIO_NAMES;
 pub use sim::{PathingTelemetry, World};
 pub use soa::{BuildingStore, ProjectileSpawn, ProjectileStore, ScrapStore, UnitSpawn, UnitStore};
 pub use spatial::SpatialHash;
+pub use spotting::{SpotDemand, SpotReport, SpotTrack, SpottingSystem};
 pub use terrain::{
     CivilianPlacement, MapMetadata, SpawnRegion, TerrainGrid, BUILDING_FOREST_CLEARANCE_TILES,
     SAME_TEAM_BUILDING_KEEPOUT_TILES,

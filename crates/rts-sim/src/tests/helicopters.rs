@@ -428,9 +428,11 @@ fn helicopter_smart_rocket_discipline_retreat_nose_unlock_ballistic_lead_and_pro
         &wl.buildings,
         &wl.spatial,
         &wl.fow,
+        &wl.spotting,
         None,
         &[],
         0,
+        &mut Vec::new(),
     )
     .expect("Tank should acquire moving enemy Tank")
     .aim_angle;

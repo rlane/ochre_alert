@@ -94,7 +94,9 @@ impl World {
                     });
                 if !has_close_observer {
                     self.spatial.for_each_air_unit(ux, uz, close_r + 0.5, |oi| {
+                        // Airborne helicopters cannot see into smoke, even directly overhead.
                         if has_close_observer
+                            || self.units.is_airborne(oi)
                             || self.units.team[oi] != viewer_team
                             || (self.units.flags[oi] & UNIT_FLAG_ALIVE) == 0
                             || (self.units.flags[oi] & UNIT_FLAG_DOCKED) != 0

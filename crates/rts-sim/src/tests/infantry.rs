@@ -1070,7 +1070,7 @@ fn bazooka_range_28_and_unfortified_3s_wait_vs_fortified_0s() {
 
     let mut fired = false;
     let mut saw_laser = false;
-    for _ in 0..30 {
+    for _ in 0..80 {
         w2.step();
         if !w2.fx.bazooka_lasers.is_empty() {
             saw_laser = true;

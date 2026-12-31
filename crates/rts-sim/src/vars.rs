@@ -57,6 +57,7 @@ var_structs! {
         artillery: ArtilleryVars,
         smoke: SmokeVars,
         fog: FogVars,
+        spotting: SpottingVars,
     }
     EconomyVars { passive_income: f32, unit_cap: u16, cancel_refund: f32 }
     OilDerrickVars {
@@ -231,6 +232,73 @@ var_structs! {
         high_ground_vision: f32,
         high_ground_range: f32,
     }
+    SpottingVars {
+        acquire_min: f32,
+        acquire_max: f32,
+        relay_latency: f32,
+        report_interval: f32,
+        memory_grace: f32,
+        max_extrap_sec: f32,
+        load_cadence_inc: f32,
+        multi_cadence_mult: f32,
+        min_report_interval: f32,
+        base_target_error: f32,
+        base_lay_error: f32,
+        near_error_share: f32,
+        bias_correlation: f32,
+        triangulation_bonus: f32,
+        vel_trust: f32,
+        vel_angle_noise: f32,
+        vel_speed_noise: f32,
+        spread_mult: f32,
+        spread_mult_bracketed: f32,
+        moving_error_mult: f32,
+        moving_latency_mult: f32,
+        suppressed_error_inc: f32,
+        suppressed_latency_inc: f32,
+        shooter_in_smoke_error_mult: f32,
+        bracket_observe_radius: f32,
+        bracket_decay: f32,
+        bracket_min_error: f32,
+        bracket_max_steps: u8,
+        bracket_min_interval: f32,
+        bracket_reset_dist: f32,
+        shooter_move_reset_dist: f32,
+        max_fusion_spotters: u8,
+        fortified_inf_targets: u8,
+        fortified_inf_brackets: u8,
+        inf_targets: u8,
+        inf_brackets: u8,
+        heli_targets: u8,
+        heli_brackets: u8,
+        tank_targets: u8,
+        tank_brackets: u8,
+        engineer_targets: u8,
+        engineer_brackets: u8,
+        building_targets: u8,
+        building_brackets: u8,
+        fortified_inf_error_mult: f32,
+        fortified_inf_latency_mult: f32,
+        inf_error_mult: f32,
+        inf_latency_mult: f32,
+        heli_error_mult: f32,
+        heli_latency_mult: f32,
+        tank_error_mult: f32,
+        tank_latency_mult: f32,
+        engineer_error_mult: f32,
+        engineer_latency_mult: f32,
+        building_error_mult: f32,
+        building_latency_mult: f32,
+    }
+}
+
+/// Per-role spotting bandwidth and accuracy profile.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SpotterProfile {
+    pub target_cap: u8,
+    pub bracket_cap: u8,
+    pub error_mult: f32,
+    pub latency_mult: f32,
 }
 
 /// Whole ticks in `sec` seconds.
@@ -589,6 +657,62 @@ pub(crate) fn limits(path: &str) -> (f64, f64) {
         | "bullet_garrison_chance"
         | "blast_garrison_chance" => (0.0, 1.0),
         "move_slow" => (0.0, 0.95),
+        _ if group == "spotting" => match name {
+            "fortified_inf_targets"
+            | "fortified_inf_brackets"
+            | "inf_targets"
+            | "inf_brackets"
+            | "heli_targets"
+            | "heli_brackets"
+            | "tank_targets"
+            | "tank_brackets"
+            | "engineer_targets"
+            | "engineer_brackets"
+            | "building_targets"
+            | "building_brackets" => (0.0, 64.0),
+            "bracket_max_steps" | "max_fusion_spotters" => (1.0, 16.0),
+            "near_error_share"
+            | "bias_correlation"
+            | "triangulation_bonus"
+            | "vel_trust"
+            | "vel_speed_noise"
+            | "bracket_decay" => (0.0, 1.0),
+            "vel_angle_noise" => (0.0, 3.141593),
+            "base_target_error"
+            | "base_lay_error"
+            | "bracket_observe_radius"
+            | "bracket_min_error"
+            | "bracket_reset_dist"
+            | "shooter_move_reset_dist" => (0.0, 100.0),
+            "acquire_min"
+            | "acquire_max"
+            | "relay_latency"
+            | "report_interval"
+            | "memory_grace"
+            | "max_extrap_sec"
+            | "min_report_interval"
+            | "bracket_min_interval" => (0.0, 60.0),
+            "load_cadence_inc" | "suppressed_error_inc" | "suppressed_latency_inc" => (0.0, 10.0),
+            "multi_cadence_mult"
+            | "spread_mult"
+            | "spread_mult_bracketed"
+            | "moving_error_mult"
+            | "moving_latency_mult"
+            | "shooter_in_smoke_error_mult"
+            | "fortified_inf_error_mult"
+            | "fortified_inf_latency_mult"
+            | "inf_error_mult"
+            | "inf_latency_mult"
+            | "heli_error_mult"
+            | "heli_latency_mult"
+            | "tank_error_mult"
+            | "tank_latency_mult"
+            | "engineer_error_mult"
+            | "engineer_latency_mult"
+            | "building_error_mult"
+            | "building_latency_mult" => (0.05, 10.0),
+            _ => (0.0, 1e6),
+        },
         _ => (0.0, 1e6),
     }
 }
@@ -730,6 +854,60 @@ impl FogVars {
     /// What to multiply the range of a unit's weapons with at height `y`.
     pub(crate) fn range_mult(&self, kind: UnitKind, y: f32) -> f32 {
         1.0 + Self::high_ground(kind, y) * self.high_ground_range
+    }
+}
+
+impl SpottingVars {
+    /// Spotting capacities and quality multipliers for a unit of `kind`.
+    #[inline]
+    pub fn unit_spotter_profile(
+        &self,
+        kind: UnitKind,
+        is_fortified_or_garrisoned: bool,
+    ) -> SpotterProfile {
+        match kind {
+            UnitKind::Infantry if is_fortified_or_garrisoned => SpotterProfile {
+                target_cap: self.fortified_inf_targets,
+                bracket_cap: self.fortified_inf_brackets,
+                error_mult: self.fortified_inf_error_mult,
+                latency_mult: self.fortified_inf_latency_mult,
+            },
+            UnitKind::Infantry => SpotterProfile {
+                target_cap: self.inf_targets,
+                bracket_cap: self.inf_brackets,
+                error_mult: self.inf_error_mult,
+                latency_mult: self.inf_latency_mult,
+            },
+            UnitKind::Helicopter => SpotterProfile {
+                target_cap: self.heli_targets,
+                bracket_cap: self.heli_brackets,
+                error_mult: self.heli_error_mult,
+                latency_mult: self.heli_latency_mult,
+            },
+            UnitKind::Tank => SpotterProfile {
+                target_cap: self.tank_targets,
+                bracket_cap: self.tank_brackets,
+                error_mult: self.tank_error_mult,
+                latency_mult: self.tank_latency_mult,
+            },
+            UnitKind::Engineer => SpotterProfile {
+                target_cap: self.engineer_targets,
+                bracket_cap: self.engineer_brackets,
+                error_mult: self.engineer_error_mult,
+                latency_mult: self.engineer_latency_mult,
+            },
+        }
+    }
+
+    /// Spotting capacities and quality multipliers for a building.
+    #[inline]
+    pub fn building_spotter_profile(&self) -> SpotterProfile {
+        SpotterProfile {
+            target_cap: self.building_targets,
+            bracket_cap: self.building_brackets,
+            error_mult: self.building_error_mult,
+            latency_mult: self.building_latency_mult,
+        }
     }
 }
 

@@ -4,11 +4,12 @@
 use super::fire::FireAction;
 use super::geometry::longest_side;
 use super::random::det_signed;
-use super::targeting::{Candidate, Choice, Shooter, Target};
+use super::targeting::{Candidate, Choice, PlannedSpottedInit, Shooter, Target};
 use super::weapons::{infantry_muzzle_world_pos, Flight, Weapon, WeaponStats, TANK_SHELL_GRAVITY};
 use crate::fow::FowSystem;
 use crate::soa::{BuildingStore, ProjectileSpawn, UnitStore};
 use crate::spatial::SpatialHash;
+use crate::spotting::{SpotDemand, SpottingSystem};
 use crate::terrain::TerrainGrid;
 use crate::types::{
     wrap_angle, ProjectileKind, SmokeCloud, TerrainCell, UnitKind, SIM_TICK_DT, UNIT_SIZE_SCALE,
@@ -45,6 +46,10 @@ pub struct PlannedCombat {
     pub lof_blocked: bool,
     /// Present while an Infantry unit in Bazooka mode is actively laser-aiming (or firing).
     pub laser: Option<PlannedLaser>,
+    /// Non-zero when the selected target is engaged via direct sight.
+    pub direct_target_id: u32,
+    /// Present when the selected target is engaged via spotted indirect fire.
+    pub spotted_init: Option<PlannedSpottedInit>,
 }
 
 impl PlannedCombat {
@@ -54,6 +59,8 @@ impl PlannedCombat {
             action: None,
             lof_blocked: false,
             laser: None,
+            direct_target_id: 0,
+            spotted_init: None,
         }
     }
 
@@ -63,7 +70,20 @@ impl PlannedCombat {
             action: Some(action),
             lof_blocked: false,
             laser: None,
+            direct_target_id: 0,
+            spotted_init: None,
         }
+    }
+
+    fn with_sight(mut self, candidate: &Candidate) -> Self {
+        if let Some(init) = candidate.spotted_init {
+            self.direct_target_id = 0;
+            self.spotted_init = Some(init);
+        } else {
+            self.direct_target_id = candidate.target.entity_id;
+            self.spotted_init = None;
+        }
+        self
     }
 }
 
@@ -90,9 +110,11 @@ pub fn acquire_and_plan_fire_detailed(
     buildings: &BuildingStore,
     spatial: &SpatialHash,
     fow: &FowSystem,
+    spotting: &SpottingSystem,
     terrain: Option<&TerrainGrid>,
     smoke_clouds: &[SmokeCloud],
     forced_target_id: u32,
+    demands_out: &mut Vec<SpotDemand>,
 ) -> Option<PlannedCombat> {
     let shooter = Shooter::new(
         vars,
@@ -102,19 +124,23 @@ pub fn acquire_and_plan_fire_detailed(
         buildings,
         spatial,
         fow,
+        spotting,
         terrain,
         smoke_clouds,
     )?;
-    let candidate = match shooter.choose_target(forced_target_id)? {
+    let candidate = match shooter.choose_target(forced_target_id, demands_out)? {
         Choice::Safe(candidate) => candidate,
-        Choice::Blocked(candidate) => return Some(shooter.plan_blocked(&candidate)),
+        Choice::Blocked(candidate) => {
+            return Some(shooter.plan_blocked(&candidate).with_sight(&candidate))
+        }
     };
-    match shooter.kind {
-        UnitKind::Infantry => Some(shooter.plan_infantry(&candidate)),
-        UnitKind::Tank => Some(shooter.plan_tank(&candidate)),
-        UnitKind::Helicopter => Some(shooter.plan_helicopter(&candidate)),
-        UnitKind::Engineer => None,
-    }
+    let planned = match shooter.kind {
+        UnitKind::Infantry => shooter.plan_infantry(&candidate),
+        UnitKind::Tank => shooter.plan_tank(&candidate),
+        UnitKind::Helicopter => shooter.plan_helicopter(&candidate),
+        UnitKind::Engineer => return None,
+    };
+    Some(planned.with_sight(&candidate))
 }
 
 /// Where to aim to hit a moving target, taking its velocity over the time the shot flies.
@@ -226,6 +252,8 @@ impl Shooter<'_> {
             action: None,
             lof_blocked: self.is_ready(weapon) || gun_is_ready,
             laser: None,
+            direct_target_id: 0,
+            spotted_init: None,
         }
     }
 
@@ -289,6 +317,8 @@ impl Shooter<'_> {
                 action: None,
                 lof_blocked: false,
                 laser,
+                direct_target_id: 0,
+                spotted_init: None,
             };
         }
 
@@ -305,7 +335,8 @@ impl Shooter<'_> {
             let flight_sec = weapon.flight().duration(muzzle_dist);
             (weapon, muzzle_yaw, dist, flight_sec)
         };
-        let yaw = yaw + self.stray(self.spread(&weapon, spread_dist, false));
+        let yaw = yaw
+            + self.stray(self.spread(&weapon, spread_dist, false) * candidate.spotted_spread_mult);
         let flight = weapon.flight();
         let speed = flight.speed;
         let velocity = [
@@ -319,6 +350,8 @@ impl Shooter<'_> {
             action: Some(self.launch(weapon, muzzle, velocity, target.is_air, max_age_sec)),
             lof_blocked: false,
             laser,
+            direct_target_id: 0,
+            spotted_init: None,
         }
     }
 
@@ -371,7 +404,8 @@ impl Shooter<'_> {
             return PlannedCombat::aim_only(lead.aim);
         }
 
-        let spread = self.spread(&weapon, lead.dist, self.is_moving);
+        let spread =
+            self.spread(&weapon, lead.dist, self.is_moving) * candidate.spotted_spread_mult;
         let yaw = lead.aim + self.stray(spread);
         let distance_error = self.distance_error(&weapon, lead.dist, spread);
         let arc = ShellArc {

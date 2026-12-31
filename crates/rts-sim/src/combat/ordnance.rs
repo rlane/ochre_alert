@@ -4,8 +4,10 @@ use super::damage::{apply_ordnance_unit_damage, damage_building, tank_armor_zone
 use super::geometry::{longest_side, ray_circle_2d, seg_building_hit_2d, seg_circle_hit_2d};
 use super::weapons::TANK_SHELL_GRAVITY;
 use super::Battlefield;
+use crate::fow::FowSystem;
 use crate::soa::{BuildingStore, ProjectileStore, ScrapStore, UnitStore};
 use crate::spatial::SpatialHash;
+use crate::spotting::SpottingSystem;
 use crate::terrain::TerrainGrid;
 use crate::types::{
     BuildingKind, ImpactEvent, KillCause, MechanicsCounters, ProjectileKind, SmokeCloud, UnitKind,
@@ -98,6 +100,8 @@ pub fn step_ordnance_and_splash(
     scrap: &mut ScrapStore,
     terrain: &TerrainGrid,
     spatial: &SpatialHash,
+    fow: &FowSystem,
+    spotting: &mut SpottingSystem,
     fx: &mut WorldFxQueue,
     counters: &mut MechanicsCounters,
     smoke_clouds: &mut Vec<SmokeCloud>,
@@ -161,6 +165,20 @@ pub fn step_ordnance_and_splash(
                 spawned_smoke = true;
             } else if round.is_live() {
                 field.detonate(&round, at, struck, scrap);
+                spotting.on_ordnance_impact(
+                    vars,
+                    tick,
+                    fow,
+                    terrain,
+                    field.units,
+                    field.buildings,
+                    smoke_clouds,
+                    round.team,
+                    round.source_id,
+                    round.kind,
+                    at[0],
+                    at[2],
+                );
             }
         }
         projectiles.swap_remove(i);

@@ -209,6 +209,39 @@ soa_store! {
         /// Seconds remaining before idle stationary bazooka Infantry auto-stows to rifle (`< 0` if inactive).
         #[serde(default)]
         pub bazooka_stow_sec: f32 = -1.0, missing = -1.0;
+        /// Enemy entity ID this shooter is currently engaging via spotting (`0` if direct or none).
+        #[serde(default)]
+        pub spot_target_id: u32 = 0, missing = 0;
+        /// Friendly spotter entity ID assigned to direct/bracket this shooter's fire (`0` if unpaired).
+        #[serde(default)]
+        pub bracket_spotter_id: u32 = 0, missing = 0;
+        /// Per-shooter indirect lay error offset `(x, z)` in world tiles.
+        #[serde(default)]
+        pub lay_bias_x: f32 = 0.0, missing = 0.0;
+        #[serde(default)]
+        pub lay_bias_z: f32 = 0.0, missing = 0.0;
+        /// Number of observed fire-correction ("bracketing") steps applied to this shooter's lay.
+        #[serde(default)]
+        pub bracket_steps: u8 = 0, missing = 0;
+        /// Target anchor position when bracketing started/reset.
+        #[serde(default)]
+        pub bracket_anchor_x: f32 = 0.0, missing = 0.0;
+        #[serde(default)]
+        pub bracket_anchor_z: f32 = 0.0, missing = 0.0;
+        /// Shooter anchor position when bracketing started/reset.
+        #[serde(default)]
+        pub shooter_anchor_x: f32 = spec.pos_x, missing_from = pos_x;
+        #[serde(default)]
+        pub shooter_anchor_z: f32 = spec.pos_z, missing_from = pos_z;
+        /// Last tick this shooter received a bracket correction.
+        #[serde(default)]
+        pub last_bracket_tick: u32 = 0, missing = 0;
+        /// Last enemy target ID this shooter engaged with direct sight (for warm direct->spotted handoff).
+        #[serde(default)]
+        pub last_direct_target_id: u32 = 0, missing = 0;
+        /// Last tick this shooter engaged `last_direct_target_id` with direct sight.
+        #[serde(default)]
+        pub last_direct_tick: u32 = 0, missing = 0;
         /// Suppression meter (`0.0..=1.0`) built up by nearby enemy shots & ordnance.
         #[serde(default)]
         pub suppression: f32 = 0.0, missing = 0.0;

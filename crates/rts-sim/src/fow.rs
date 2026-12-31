@@ -157,7 +157,7 @@ impl FowSystem {
                 y: units.pos_y[i],
                 radius: vars.unit(kind).vision * vars.reach_mult(units, i, buildings)
                     + vars.fog.vision_bonus(kind, units.pos_y[i]),
-                is_air: kind.is_air(),
+                is_air: units.is_airborne(i),
             });
         }
 
@@ -422,6 +422,74 @@ impl FowSystem {
             buildings.pos_z[bldg_idx],
         )
     }
+
+    /// Direct line-of-sight check between observer `(ox, oy, oz)` with `vision_radius` and
+    /// target `(tx, tz)`, accounting for smoke clouds and ground cliff occlusion.
+    #[allow(clippy::too_many_arguments)]
+    pub fn has_direct_los(
+        &self,
+        terrain: &TerrainGrid,
+        ox: f32,
+        oy: f32,
+        oz: f32,
+        vision_radius: f32,
+        is_air: bool,
+        tx: f32,
+        tz: f32,
+        smoke_clouds: &[SmokeCloud],
+        close_smoke_vision: f32,
+    ) -> bool {
+        let dx = tx - ox;
+        let dz = tz - oz;
+        let dist_sq = dx * dx + dz * dz;
+        if is_air {
+            // Airborne helicopters ignore smoke on their own tile and intervening tiles,
+            // and ignore cliffs, but cannot see into smoke clouds.
+            if dist_sq > vision_radius * vision_radius {
+                return false;
+            }
+            return smoke_clouds.is_empty() || !crate::types::is_pos_in_smoke(smoke_clouds, tx, tz);
+        }
+
+        if !smoke_clouds.is_empty() && crate::types::is_pos_in_smoke(smoke_clouds, ox, oz) {
+            let max_r = vision_radius.min(close_smoke_vision);
+            return dist_sq <= max_r * max_r;
+        }
+        if dist_sq > vision_radius * vision_radius {
+            return false;
+        }
+        if !smoke_clouds.is_empty() && dist_sq > close_smoke_vision * close_smoke_vision {
+            let mut near_smoke = [(0.0_f32, 0.0_f32, 0.0_f32); MAX_SMOKE_CLOUDS];
+            let mut near_count = 0usize;
+            for c in smoke_clouds {
+                if c.remaining_sec > 0.0 && near_count < MAX_SMOKE_CLOUDS {
+                    near_smoke[near_count] = (c.x, c.z, c.radius * c.radius);
+                    near_count += 1;
+                }
+            }
+            if is_sightline_blocked_by_smoke(ox, oz, dx, dz, dist_sq, &near_smoke[..near_count]) {
+                return false;
+            }
+        }
+        if dist_sq > 16.0 {
+            let use_cliffs = self.cache.obstacle_version == terrain.obstacle_version
+                && !self.cache.cliffs.bits.is_empty();
+            for t in SIGHTLINE_STEPS {
+                let sx = ox + dx * t;
+                let sz = oz + dz * t;
+                let is_cliff = if use_cliffs {
+                    let (ix, iz) = terrain.tile_at_world(sx, sz);
+                    self.cache.cliffs.contains(ix, iz)
+                } else {
+                    terrain.cell_at_world(sx, sz) == TerrainCell::Cliff
+                };
+                if is_cliff && terrain.sample_height(sx, sz) > oy + 1.2 {
+                    return false;
+                }
+            }
+        }
+        true
+    }
 }
 
 /// Which tiles are cliffs, one bit per tile.
@@ -657,8 +725,8 @@ fn vision_in_smoke(
         }
         let d_sq = sdx * sdx + sdz * sdz;
         if d_sq <= sum_r * sum_r {
-            if d_sq <= cr_sq {
-                // Observer INSIDE smoke: effective vision strictly clamped to
+            if !e.is_air && d_sq <= cr_sq {
+                // Ground observer INSIDE smoke: effective vision strictly clamped to
                 // `smoke.vision`, which no smoke blocks.
                 return (e.radius.min(close_vision), 0);
             }
@@ -776,6 +844,17 @@ fn stamp_emitter(
         let is_visible = check_cells.then_some(|fx: usize| {
             let dx = offset_x(fx as i32);
             let dist_sq = dx * dx + dz_sq;
+            if e.is_air {
+                // Airborne helicopters see over smoke on their own tile and intervening tiles,
+                // and over cliffs, but cannot see into any smoke cloud (even directly below).
+                let tx = e.x + dx;
+                let tz = e.z + dz;
+                return !near_smoke.iter().any(|&(cx, cz, cr_sq)| {
+                    let sdx = tx - cx;
+                    let sdz = tz - cz;
+                    sdx * sdx + sdz * sdz <= cr_sq
+                });
+            }
             if dist_sq > close_r_sq
                 && is_sightline_blocked_by_smoke(e.x, e.z, dx, dz, dist_sq, near_smoke)
             {

@@ -81,6 +81,9 @@ impl World {
         if !self.flattened_crops.is_empty() {
             digest.push(("flattened_crops", digest_of(&self.flattened_crops)));
         }
+        if !self.spotting.is_empty() {
+            digest.push(("spotting", digest_of(&self.spotting)));
+        }
         if &self.vars != defaults() {
             digest.push(("vars", digest_of(&self.vars)));
         }
