@@ -160,7 +160,7 @@ export const DEFAULT_GAME_VARS = {
       },
     },
     tank_cannon: {
-      range: 48.0,
+      range: 60.0,
       noise: 65.0,
       damage: 98.0,
       cooldown: 2.4,

@@ -185,7 +185,7 @@ test('idle spotter capacity, building spotter, and tank indirect range hint in s
   };
   const lines = collectSpottingEffects(sim, info).map((l) => formatSelectionEffectText(l, 1));
   expect(lines).toEqual([
-    'Indirect Range: 3.5t direct sight / 48t max (spotters required past 3.5t)',
+    'Indirect Range: 3.5t direct sight / 60t max (spotters required past 3.5t)',
   ]);
 
   // Single idle Infantry (dedicated spotter) shows capacity summary.

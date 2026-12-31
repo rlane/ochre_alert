@@ -190,7 +190,7 @@ flight.max_time = 1.6
 flight.extra_time = 0.45
 
 [weapons.tank_cannon]        # tanks against everything on the ground
-range = 48.0
+range = 60.0
 noise = 65.0
 damage = 98.0
 cooldown = 2.4               # longer with an empty ready rack, and under suppression

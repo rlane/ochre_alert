@@ -32,7 +32,7 @@ fn tank_and_bazooka_wait_for_spotter_call_in_delay_while_direct_sight_is_immedia
     assert!(plan.direct_target_id != 0);
     assert!(plan.spotted_init.is_none());
 
-    // 2. Spotted Tank (44t > 30t vision, < 48t range): no fire before deliver_tick, fires after.
+    // 2. Spotted Tank (44t > 30t vision, < 60t range): no fire before deliver_tick, fires after.
     let mut ws = new_open_arena();
     let tank_s = ws.spawn_match_unit(UnitKind::Tank, 0, 0, 80.0, 128.0, 0.0);
     let scout = ws.spawn_match_unit(UnitKind::Infantry, 0, 0, 118.0, 134.0, 0.0);
@@ -728,13 +728,13 @@ fn in_range_targets_and_unassisted_shooters_beat_out_of_range_and_direct_shooter
     let ti = w.units.index_of(tank).unwrap();
     w.units.weapon_cd[ti] = 999.0;
     // Open-ground Infantry spotter (C_t = 2).
-    let scout = w.spawn_match_unit(UnitKind::Infantry, 0, 0, 118.0, 128.0, 0.0);
+    let scout = w.spawn_match_unit(UnitKind::Infantry, 0, 0, 130.0, 128.0, 0.0);
     let si = w.units.index_of(scout).unwrap();
     w.units.flags[si] |= UNIT_FLAG_HOLD_FIRE;
 
-    // Two out-of-range enemies (51t, 52t -> spawned first, lower IDs!) and one in-range enemy (45t -> highest ID).
-    let oor1 = w.spawn_match_unit(UnitKind::Tank, 1, 1, 131.0, 126.0, std::f32::consts::PI);
-    let oor2 = w.spawn_match_unit(UnitKind::Tank, 1, 1, 132.0, 130.0, std::f32::consts::PI);
+    // Two out-of-range enemies (63t, 64t -> spawned first, lower IDs!) and one in-range enemy (45t -> highest ID).
+    let oor1 = w.spawn_match_unit(UnitKind::Tank, 1, 1, 143.0, 126.0, std::f32::consts::PI);
+    let oor2 = w.spawn_match_unit(UnitKind::Tank, 1, 1, 144.0, 130.0, std::f32::consts::PI);
     let in_rng = w.spawn_match_unit(UnitKind::Tank, 1, 1, 125.0, 128.0, std::f32::consts::PI);
     for eid in [oor1, oor2, in_rng] {
         let ei = w.units.index_of(eid).unwrap();
