@@ -6,7 +6,7 @@ import { Kit, type Vec3 } from '../civilian/kit';
 /** Tiles in a foot: the hull of the Tank is 1.16 tiles long, and a real one about 26 feet. */
 export const FT = 1.16 / 26;
 
-export type DecorBiome = 'alpine' | 'farmland' | 'desert';
+export type DecorBiome = 'alpine' | 'farmland' | 'desert' | 'industrial' | 'tropical';
 /** Ground cover is flat; a scene is made of several things and is rare. */
 export type DecorLayer = 'ground' | 'low' | 'tall' | 'scene';
 

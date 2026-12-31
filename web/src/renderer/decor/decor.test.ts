@@ -2,7 +2,13 @@ import * as THREE from 'three';
 import { describe, expect, it } from 'vitest';
 import { TerrainKind } from '../../bridge/abi';
 import { emptyMapFeatures, type BiomeKind, type MapFeatures } from '../../bridge/mapFeatures';
-import { DESERT_BIOME, SNOW_BIOME, TEMPERATE_BIOME } from '../biomes';
+import {
+  DESERT_BIOME,
+  INDUSTRIAL_QUAYS_BIOME,
+  SNOW_BIOME,
+  TEMPERATE_BIOME,
+  TROPICAL_ATOLL_BIOME,
+} from '../biomes';
 import { buildDecor, DECOR } from './designs';
 import { GroundDecor, type DecorView } from './groundDecor';
 import { flatten } from './patchMesh';
@@ -10,8 +16,20 @@ import { placeDecor, reachOf, type DecorItem, type DecorMap } from './placement'
 import { findForks, FORK_REACH } from './spots';
 
 const SIZE = 128;
-const PALETTES = { alpine: SNOW_BIOME, farmland: TEMPERATE_BIOME, desert: DESERT_BIOME };
-const LOOKS = [['alpine', 'Snow'], ['farmland', 'Temperate'], ['desert', 'Desert']] as const;
+const PALETTES = {
+  alpine: SNOW_BIOME,
+  farmland: TEMPERATE_BIOME,
+  desert: DESERT_BIOME,
+  industrial: INDUSTRIAL_QUAYS_BIOME,
+  tropical: TROPICAL_ATOLL_BIOME,
+};
+const LOOKS = [
+  ['alpine', 'Snow'],
+  ['farmland', 'Temperate'],
+  ['desert', 'Desert'],
+  ['industrial', 'IndustrialQuays'],
+  ['tropical', 'TropicalAtoll'],
+] as const;
 const HOUSES = [
   { x: 20, z: 40, halfX: 2, halfZ: 3, design: 'farmland-foursquare' },
   { x: 90, z: 90, halfX: 3, halfZ: 3, design: 'farmland-stable' },

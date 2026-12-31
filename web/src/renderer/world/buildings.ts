@@ -23,6 +23,39 @@ import type { WorldMaterials } from './materials';
 import type { VisibleSurface } from './surface';
 import type { IconLook } from './unitLooks';
 
+const INDUSTRIAL_QUAYS_DESIGN_IDS = new Set([
+  'farmland-foursquare',
+  'farmland-saltbox',
+  'farmland-mobile-home',
+  'farmland-schoolhouse',
+  'farmland-machine-shed',
+  'farmland-storefronts',
+  'farmland-gas-station',
+  'farmland-diner',
+  'farmland-main-street',
+  'farmland-garden-flats',
+  'farmland-feed-mill',
+  'farmland-courthouse',
+  'farmland-motel',
+  'desert-unfinished-house',
+  'desert-corner-shop',
+  'desert-walk-up',
+  'desert-shophouses',
+  'desert-supermarket',
+  'desert-slab-flats',
+  'desert-court-flats',
+  'desert-terrace-flats',
+  'desert-arcade-block',
+  'desert-deco-flats',
+  'desert-mall',
+  'desert-twin-towers',
+  'desert-stepped-office',
+  'desert-round-tower',
+  'desert-slab-tower',
+  'desert-lattice-office',
+  'desert-broadcast-centre',
+]);
+
 interface BuildingLook extends IconLook {
   selectionRing: number;
   barWidth: number;
@@ -270,7 +303,7 @@ export class BuildingRenderer {
     }
     const allowed = new Set(
       biome === 'industrial_quays'
-        ? [...DESIGNS.farmland, ...DESIGNS.desert.filter((d) => d.size === 'tower')]
+        ? ALL_DESIGNS.filter((d) => INDUSTRIAL_QUAYS_DESIGN_IDS.has(d.id))
         : DESIGNS[biome]
     );
     const options = { colored: true, castShadow: true, receiveShadow: true };

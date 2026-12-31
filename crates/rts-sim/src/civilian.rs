@@ -187,13 +187,23 @@ const MARGIN: i32 = 1;
 /// How many large buildings of each team may become blocks, on maps whose recipe has no blocks.
 const BLOCKS_PER_TEAM: usize = 2;
 
-#[allow(clippy::single_range_in_vec_init)]
 fn designs_of(map: MapId) -> &'static [std::ops::Range<usize>] {
     match map {
-        MapId::AlpineVillage => &[0..24],
-        MapId::Farmland | MapId::Timberline | MapId::HighRimBasin | MapId::GreatLake => &[24..48],
+        MapId::AlpineVillage | MapId::Timberline => &[0..24],
+        MapId::Farmland | MapId::HighRimBasin | MapId::GreatLake => &[24..48],
         MapId::UrbanDesert | MapId::RedRockMesa | MapId::PacificAtoll => &[48..80],
-        MapId::IndustrialCanals => &[24..48, 72..80],
+        MapId::IndustrialCanals => &[
+            26..30,
+            34..35,
+            36..39,
+            42..45,
+            46..48,
+            52..54,
+            57..59,
+            63..69,
+            71..77,
+            79..80,
+        ],
     }
 }
 

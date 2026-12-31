@@ -324,7 +324,7 @@ fn map_style(map: MapId) -> MapStyle {
             MapBiome::TemperateTown,
             ForestSpecies::Broadleaf,
         ),
-        MapId::Timberline => ("Timberline", MapBiome::TemperateTown, ForestSpecies::Pine),
+        MapId::Timberline => ("Timberline", MapBiome::SnowyAlpine, ForestSpecies::Pine),
         MapId::HighRimBasin => (
             "High-Rim Basin",
             MapBiome::TemperateTown,

@@ -4,7 +4,9 @@ import { coverUpperFaces, mergeColoredParts } from '../geometries';
 import { ALPINE_DECOR } from './alpine';
 import { DESERT_DECOR } from './desert';
 import { FARMLAND_DECOR } from './farmland';
+import { INDUSTRIAL_DECOR } from './industrial';
 import { Sketch, type DecorBiome, type DecorDesign, type Patch } from './sketch';
+import { TROPICAL_DECOR } from './tropical';
 
 export type { DecorBiome, DecorDesign } from './sketch';
 
@@ -13,6 +15,8 @@ export const DECOR: Record<DecorBiome, readonly DecorDesign[]> = {
   alpine: ALPINE_DECOR,
   farmland: FARMLAND_DECOR,
   desert: DESERT_DECOR,
+  industrial: INDUSTRIAL_DECOR,
+  tropical: TROPICAL_DECOR,
 };
 
 export interface DecorModel {
