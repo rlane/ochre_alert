@@ -335,6 +335,24 @@ impl World {
                 self.units.flags[i] &= !UNIT_FLAG_LOF_BLOCKED;
                 self.units.bazooka_aim_sec[i] = 0.0;
                 self.units.bazooka_aim_target_id[i] = 0;
+                let tid = self.units.spot_target_id[i];
+                if tid != 0 {
+                    let team = self.units.team[i];
+                    let has_demand = self
+                        .spot_demands_scratch
+                        .get(i)
+                        .is_some_and(|ds| ds.iter().any(|d| d.target_id == tid));
+                    if !has_demand
+                        && (self.spotting.track(team, tid).is_none()
+                            || self.units.no_target_sec[i] >= 0.5)
+                    {
+                        self.units.spot_target_id[i] = 0;
+                        self.units.bracket_spotter_id[i] = 0;
+                        self.units.lay_bias_x[i] = 0.0;
+                        self.units.lay_bias_z[i] = 0.0;
+                        self.units.bracket_steps[i] = 0;
+                    }
+                }
                 self.rest_weapon(i, kind);
                 if kind == UnitKind::Helicopter
                     && heli_forward_flight_dir(&self.vars, &self.units, &self.buildings, i)

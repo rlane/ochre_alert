@@ -571,6 +571,9 @@ soa_store! {
         /// The teams that have seen it (bit `t` = team `t`). Its own always has.
         #[serde(default)]
         pub seen_by: u32 = 1_u32.checked_shl(u32::from(s.team)).unwrap_or(0), missing = u32::MAX;
+        /// Intended target entity ID when launched (0 if untargeted / legacy checkpoint).
+        #[serde(default)]
+        pub target_id: u32 = 0, missing = 0;
     }
 
     pub fn spawn_ordnance(s: ProjectileSpawn) {}

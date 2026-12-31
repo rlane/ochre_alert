@@ -33,6 +33,7 @@ pub enum FireAction {
     SpawnOrdnance {
         shooter_idx: usize,
         spawn: ProjectileSpawn,
+        target_id: u32,
         consume_rocket: bool,
     },
 }
@@ -106,6 +107,7 @@ pub fn execute_fire_actions(
             FireAction::SpawnOrdnance {
                 shooter_idx,
                 spawn,
+                target_id,
                 consume_rocket,
             } => {
                 let is_loaded = use_ordnance(
@@ -123,6 +125,9 @@ pub fn execute_fire_actions(
                 field.fx.gunfire.push((shooter_idx, spawn.kind));
                 field.fx.ballistics.push(launch_event(&spawn));
                 projectiles.spawn_ordnance(spawn);
+                if let Some(last) = projectiles.target_id.last_mut() {
+                    *last = target_id;
+                }
             }
         }
     }

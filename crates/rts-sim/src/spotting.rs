@@ -47,7 +47,6 @@ pub struct SpotReport {
     pub vx: f32,
     pub vz: f32,
     pub error_radius: f32,
-    pub spread_mult: f32,
 }
 
 /// Per-`(team, enemy entity)` spotting track.
@@ -226,10 +225,10 @@ impl SpottingSystem {
     }
 
     #[inline]
-    fn ensure_track(&mut self, team: usize, target_id: u32, is_building: bool, tick: u32) -> usize {
+    fn ensure_track(&mut self, team: usize, target_id: u32, is_building: bool, tick: u32) -> (usize, bool) {
         let tracks = &mut self.teams[team];
         match tracks.binary_search_by_key(&target_id, |t| t.target_id) {
-            Ok(idx) => idx,
+            Ok(idx) => (idx, false),
             Err(idx) => {
                 tracks.insert(
                     idx,
@@ -247,7 +246,7 @@ impl SpottingSystem {
                         last_track_bracket_tick: 0,
                     },
                 );
-                idx
+                (idx, true)
             }
         }
     }
@@ -319,7 +318,17 @@ impl SpottingSystem {
                 continue;
             }
             let Some(tinfo) = lookup_target(tid, team, fow, units, buildings) else {
-                clear_shooter_spot(units, i);
+                let alive = units.index_of(tid).is_some_and(|ui| {
+                    (units.flags[ui] & UNIT_FLAG_ALIVE) != 0
+                        && (units.flags[ui] & UNIT_FLAG_DOCKED) == 0
+                }) || buildings
+                    .index_of(tid)
+                    .is_some_and(|bi| (buildings.flags[bi] & BLDG_FLAG_ALIVE) != 0);
+                if alive && self.track(team, tid).is_some() {
+                    units.bracket_spotter_id[i] = 0;
+                } else {
+                    clear_shooter_spot(units, i);
+                }
                 continue;
             };
             // Check movement reset conditions for bracketing.
@@ -500,23 +509,15 @@ impl SpottingSystem {
             }
 
             // Ensure tracks exist for all demanded targets and check whether immediate assignment is needed.
-            let mut need_assign =
-                teams_needing_reassign[team_idx] || spotter_lost || (tick + u32::from(team)).is_multiple_of(5);
+            let mut any_new_track = false;
             for (&target_id, demand) in demands {
-                let idx = self.ensure_track(team_idx, target_id, demand.is_building, tick);
-                let track = &self.teams[team_idx][idx];
-                if track.spotters.is_empty() {
-                    need_assign = true;
-                }
-                if !need_assign
-                    && demand
-                        .requesters
-                        .iter()
-                        .any(|&(si, _, _, _, _)| units.bracket_spotter_id[si] == 0)
-                {
-                    need_assign = true;
-                }
+                let (_, was_new) = self.ensure_track(team_idx, target_id, demand.is_building, tick);
+                any_new_track |= was_new;
             }
+            let need_assign = teams_needing_reassign[team_idx]
+                || spotter_lost
+                || any_new_track
+                || (tick + u32::from(team)).is_multiple_of(5);
 
             // Track how many targets each primary spotter is currently carrying for cadence load.
             let mut primary_target_load: BTreeMap<u32, u8> = BTreeMap::new();
@@ -601,6 +602,56 @@ impl SpottingSystem {
                         *used_targets.entry(c.id).or_default() += 1;
                     } else {
                         track.pending = None;
+                    }
+                }
+
+                // Pass 1b: 1-hop augmenting swap for any uncovered target whose candidate spotter
+                // currently covers another target that has a spare alternative spotter.
+                let mut swap_done = true;
+                while swap_done {
+                    swap_done = false;
+                    for &t_un in &target_order {
+                        let un_idx = self.teams[team_idx]
+                            .binary_search_by_key(&t_un, |t| t.target_id)
+                            .expect("track ensured");
+                        if !self.teams[team_idx][un_idx].spotters.is_empty() {
+                            continue;
+                        }
+                        let Some(un_cands) = candidates_by_target.get(&t_un) else {
+                            continue;
+                        };
+                        let mut found: Option<(u32, usize, u32)> = None;
+                        'search: for cand in un_cands {
+                            for &t_prev in &target_order {
+                                if t_prev == t_un {
+                                    continue;
+                                }
+                                let prev_idx = self.teams[team_idx]
+                                    .binary_search_by_key(&t_prev, |t| t.target_id)
+                                    .expect("track ensured");
+                                if self.teams[team_idx][prev_idx].spotters.first() != Some(&cand.id)
+                                {
+                                    continue;
+                                }
+                                let Some(prev_cands) = candidates_by_target.get(&t_prev) else {
+                                    continue;
+                                };
+                                if let Some(alt) = prev_cands.iter().find(|c2| {
+                                    c2.id != cand.id
+                                        && used_targets.get(&c2.id).copied().unwrap_or(0)
+                                            < c2.target_cap
+                                }) {
+                                    found = Some((cand.id, prev_idx, alt.id));
+                                    break 'search;
+                                }
+                            }
+                        }
+                        if let Some((s_id, prev_idx, s2_id)) = found {
+                            self.teams[team_idx][prev_idx].spotters[0] = s2_id;
+                            self.teams[team_idx][un_idx].spotters.push(s_id);
+                            *used_targets.entry(s2_id).or_default() += 1;
+                            swap_done = true;
+                        }
                     }
                 }
 
@@ -731,6 +782,12 @@ impl SpottingSystem {
                 }
                 for (si, bsid) in paired_shooters {
                     units.bracket_spotter_id[si] = bsid;
+                }
+            } else if demands.is_empty() {
+                for i in 0..units.len() {
+                    if units.team[i] == team && units.bracket_spotter_id[i] != 0 {
+                        units.bracket_spotter_id[i] = 0;
+                    }
                 }
             }
 
@@ -872,7 +929,8 @@ impl SpottingSystem {
                         1.0
                     })
                 .max(sp.min_report_interval);
-                track.next_sample_tick = deliver_tick.saturating_add(u32::from(ticks(cadence_sec)));
+                let cadence_ticks = u32::from(ticks(cadence_sec)).max(1);
+                track.next_sample_tick = tick.saturating_add(cadence_ticks);
 
                 track.pending = Some(SpotReport {
                     obs_tick: tick,
@@ -883,7 +941,6 @@ impl SpottingSystem {
                     vx,
                     vz,
                     error_radius,
-                    spread_mult: sp.spread_mult,
                 });
             }
         }
@@ -903,6 +960,7 @@ impl SpottingSystem {
         smoke_clouds: &[SmokeCloud],
         team: u8,
         source_id: u32,
+        projectile_target_id: u32,
         kind: ProjectileKind,
         impact_x: f32,
         impact_z: f32,
@@ -919,6 +977,9 @@ impl SpottingSystem {
         let target_id = units.spot_target_id[si];
         let bsid = units.bracket_spotter_id[si];
         if target_id == 0 || bsid == 0 {
+            return;
+        }
+        if projectile_target_id != 0 && projectile_target_id != target_id {
             return;
         }
         let sp = &vars.spotting;
@@ -1033,10 +1094,16 @@ fn lookup_target(
         }
         let bx = buildings.pos_x[bi];
         let bz = buildings.pos_z[bi];
-        if !fow.is_live_visible(viewer_team, bx, bz) {
+        let half_extent = buildings.footprint_x[bi].max(buildings.footprint_z[bi]) as f32 * 0.5;
+        let visible = fow.is_live_visible(viewer_team, bx, bz)
+            || (half_extent > 0.0
+                && (fow.is_live_visible(viewer_team, bx - half_extent, bz)
+                    || fow.is_live_visible(viewer_team, bx + half_extent, bz)
+                    || fow.is_live_visible(viewer_team, bx, bz - half_extent)
+                    || fow.is_live_visible(viewer_team, bx, bz + half_extent)));
+        if !visible {
             return None;
         }
-        let half_extent = buildings.footprint_x[bi].max(buildings.footprint_z[bi]) as f32 * 0.5;
         return Some(TargetInfo {
             x: bx,
             y: buildings.pos_y[bi],

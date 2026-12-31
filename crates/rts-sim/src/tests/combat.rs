@@ -980,6 +980,7 @@ fn tank_4_shell_ready_rack_reload_and_idle_refill() {
 
     let make_shell = |shooter_idx: usize| FireAction::SpawnOrdnance {
         shooter_idx,
+        target_id: 0,
         consume_rocket: false,
         spawn: ProjectileSpawn {
             x: 101.2,

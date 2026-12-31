@@ -920,11 +920,15 @@ impl<'a> Search<'_, 'a> {
             vz: report.vz,
             ..target
         };
+        let sticky = target.entity_id == s.units.spot_target_id[s.i]
+            || (s.kind == UnitKind::Infantry
+                && target.entity_id == s.units.bazooka_aim_target_id[s.i]);
+        let score = (aim_dist * aim_dist / priority) * 1.35 * if sticky { 0.85 } else { 1.0 };
         self.group.push(Candidate {
             target: aim_target,
             weapon,
             dist: aim_dist,
-            score: (aim_dist * aim_dist / priority) * 1.35,
+            score,
             spotted_spread_mult: s_mult,
             spotted_init: Some(PlannedSpottedInit {
                 target_id: target.entity_id,

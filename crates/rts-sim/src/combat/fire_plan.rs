@@ -200,9 +200,11 @@ impl Shooter<'_> {
         velocity: [f32; 3],
         hits_air: bool,
         max_age_sec: f32,
+        target_id: u32,
     ) -> FireAction {
         FireAction::SpawnOrdnance {
             shooter_idx: self.i,
+            target_id,
             consume_rocket: weapon.projectile == ProjectileKind::HeliRocket,
             spawn: ProjectileSpawn {
                 x: muzzle[0],
@@ -352,7 +354,14 @@ impl Shooter<'_> {
         let max_age_sec = flight_sec + flight.extra_time;
         PlannedCombat {
             aim_angle,
-            action: Some(self.launch(weapon, muzzle, velocity, target.is_air, max_age_sec)),
+            action: Some(self.launch(
+                weapon,
+                muzzle,
+                velocity,
+                target.is_air,
+                max_age_sec,
+                target.entity_id,
+            )),
             lof_blocked: false,
             laser,
             direct_target_id: 0,
@@ -443,7 +452,14 @@ impl Shooter<'_> {
         };
         PlannedCombat::fire(
             lead.aim,
-            self.launch(weapon, arc.muzzle, velocity, false, flight_sec + extra_sec),
+            self.launch(
+                weapon,
+                arc.muzzle,
+                velocity,
+                false,
+                flight_sec + extra_sec,
+                target.entity_id,
+            ),
         )
     }
 
@@ -517,7 +533,14 @@ impl Shooter<'_> {
         let max_age_sec = lead.flight_sec + flight.extra_time;
         PlannedCombat::fire(
             lead.aim,
-            self.launch(weapon, muzzle, velocity, target.is_air, max_age_sec),
+            self.launch(
+                weapon,
+                muzzle,
+                velocity,
+                target.is_air,
+                max_age_sec,
+                target.entity_id,
+            ),
         )
     }
 }
