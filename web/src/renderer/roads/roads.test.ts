@@ -265,3 +265,184 @@ describe('village', () => {
     expect(dirt(20, 32.1)).toBe(-Infinity);
   });
 });
+
+describe('junction fixes', () => {
+  it('synthesizes rounded corners for 2-arm 90° and 127° paved joins', () => {
+    for (const angleDeg of [90, 127]) {
+      const rad = (angleDeg * Math.PI) / 180;
+      const corner: MapFeatures = {
+        ...emptyMapFeatures(),
+        roads: [
+          { kind: 'Highway', width: 6.4, points: [[10, 32], [32, 32]], crosswalks: [] },
+          {
+            kind: 'Highway',
+            width: 6.4,
+            points: [
+              [32, 32],
+              [32 + Math.cos(rad) * 22, 32 + Math.sin(rad) * 22],
+            ],
+            crosswalks: [],
+          },
+        ],
+      };
+      const heights = new Float32Array(SIZE * SIZE).fill(GROUND);
+      const riverSdf = new Float32Array(SIZE * SIZE).fill(10);
+      const ground = new RoadGround(SIZE, SIZE, heights, riverSdf, new Uint8Array(SIZE * SIZE));
+      const layout = new RoadLayout(corner, ground);
+      expect(layout.junctions, `${angleDeg}° corner`).toHaveLength(1);
+      expect(layout.junctions[0].arms).toHaveLength(2);
+
+      const { builders } = build(corner);
+      const asphaltGeo = builders.asphalt.build()!;
+      const normals = asphaltGeo.attributes.normal.array;
+      expect(normals.filter((_, i) => i % 3 === 1).every((y) => y > 0)).toBe(true);
+      const mesh = new THREE.Mesh(asphaltGeo, new THREE.MeshBasicMaterial());
+      const ray = new THREE.Raycaster();
+      // Center of junction must be covered by a single asphalt layer (no double-drawn overlap).
+      ray.set(new THREE.Vector3(32.03, 10, 32.07), new THREE.Vector3(0, -1, 0));
+      expect(ray.intersectObject(mesh)).toHaveLength(1);
+      // Outer corner region beyond the sharp polyline butt must be filled by the rounded corner.
+      const curbAt = drawnHeight(builders.curbs);
+      const asphaltAt = drawnHeight(builders.asphalt);
+      expect(Math.max(asphaltAt(32, 32), curbAt(32, 32))).toBeGreaterThan(GROUND);
+    }
+  });
+
+  it('aligns curved highways flush with a T-junction mouth without leaving gaps', () => {
+    const curved: MapFeatures = {
+      ...emptyMapFeatures(),
+      roads: [
+        { kind: 'Highway', width: 7.8, points: [[32, 32], [58, 32]], crosswalks: [] },
+        {
+          kind: 'Highway',
+          width: 7.8,
+          points: [
+            [32, 32],
+            [33.5, 29.5],
+            [35.8, 26.8],
+            [39.5, 23.0],
+            [44.0, 18.5],
+            [50.0, 12.0],
+          ],
+          crosswalks: [],
+        },
+        {
+          kind: 'Highway',
+          width: 7.8,
+          points: [
+            [32, 32],
+            [33.5, 34.5],
+            [35.8, 37.2],
+            [39.5, 41.0],
+            [44.0, 45.5],
+            [50.0, 52.0],
+          ],
+          crosswalks: [],
+        },
+      ],
+      junctions: [
+        {
+          x: 32,
+          z: 32,
+          radius: 5.265,
+          arms: [
+            { angle_rad: 0, half_width: 3.9, kind: 'Highway' },
+            { angle_rad: Math.atan2(-2.5, 1.5), half_width: 3.9, kind: 'Highway' },
+            { angle_rad: Math.atan2(2.5, 1.5), half_width: 3.9, kind: 'Highway' },
+          ],
+        },
+      ],
+    };
+    const { builders } = build(curved);
+    const asphaltAt = drawnHeight(builders.asphalt);
+    const heights = new Float32Array(SIZE * SIZE).fill(GROUND);
+    const riverSdf = new Float32Array(SIZE * SIZE).fill(10);
+    const ground = new RoadGround(SIZE, SIZE, heights, riverSdf, new Uint8Array(SIZE * SIZE));
+    const layout = new RoadLayout(curved, ground);
+    const j = layout.junctions[0];
+    // Every point across both curved mouths must have continuous asphalt with no wedge gap.
+    for (const arm of j.arms) {
+      const fx = Math.cos(arm.angle);
+      const fz = Math.sin(arm.angle);
+      const lx = -fz;
+      const lz = fx;
+      for (const side of [-3.2, -1.6, 0, 1.6, 3.2]) {
+        for (const offset of [-0.5, -0.05, 0.05, 0.4, 1.2]) {
+          const x = j.center.x + fx * (arm.mouthDistance + offset) + lx * side;
+          const z = j.center.z + fz * (arm.mouthDistance + offset) + lz * side;
+          expect(asphaltAt(x, z), `arm ${arm.angle.toFixed(2)} side ${side} off ${offset}`).toBeGreaterThan(
+            GROUND
+          );
+        }
+      }
+    }
+  });
+
+  it('keeps acute 38° inner-corner curbs watertight without dropping segments', () => {
+    const a1 = (38 * Math.PI) / 180;
+    const acute: MapFeatures = {
+      ...emptyMapFeatures(),
+      roads: [
+        { kind: 'Highway', width: 7, points: [[32, 32], [58, 32]], crosswalks: [] },
+        {
+          kind: 'Highway',
+          width: 7,
+          points: [[32, 32], [32 + Math.cos(a1) * 26, 32 + Math.sin(a1) * 26]],
+          crosswalks: [],
+        },
+        { kind: 'Highway', width: 7, points: [[32, 32], [32 - 20, 32 - 12]], crosswalks: [] },
+      ],
+      junctions: [
+        {
+          x: 32,
+          z: 32,
+          radius: 4.725,
+          arms: [
+            { angle_rad: 0, half_width: 3.5, kind: 'Highway' },
+            { angle_rad: a1, half_width: 3.5, kind: 'Highway' },
+            { angle_rad: Math.atan2(-12, -20), half_width: 3.5, kind: 'Highway' },
+          ],
+        },
+      ],
+    };
+    const { builders } = build(acute);
+    const curbAt = drawnHeight(builders.curbs);
+    const heights = new Float32Array(SIZE * SIZE).fill(GROUND);
+    const riverSdf = new Float32Array(SIZE * SIZE).fill(10);
+    const ground = new RoadGround(SIZE, SIZE, heights, riverSdf, new Uint8Array(SIZE * SIZE));
+    const layout = new RoadLayout(acute, ground);
+    const acuteCorner = layout.junctions[0].corners[0];
+    // Every point right outside the inner acute curve must be covered by curb top (no dropped notch).
+    for (let i = 0; i + 1 < acuteCorner.points.length; i++) {
+      const a = acuteCorner.points[i];
+      const b = acuteCorner.points[i + 1];
+      const dx = b.x - a.x;
+      const dz = b.z - a.z;
+      const len = Math.hypot(dx, dz);
+      if (len < 0.05) continue;
+      // Right of direction (asphalt is on the left).
+      const ox = dz / len;
+      const oz = -dx / len;
+      const mx = (a.x + b.x) * 0.5 + ox * 0.12;
+      const mz = (a.z + b.z) * 0.5 + oz * 0.12;
+      expect(curbAt(mx, mz), `acute corner seg ${i}`).toBeGreaterThan(GROUND + ASPHALT_LIFT);
+    }
+  });
+
+  it('clips road triangles cleanly to map bounds', () => {
+    const clipped = new MeshBuilder(false, { maxX: 32, maxZ: 32 });
+    const v = (x: number, z: number) => ({ x, y: 1, z, u: x / 40, v: z / 40, alpha: 1 });
+    clipped.quad(v(-5, 10), v(40, 10), v(40, 20), v(-5, 20));
+    const geo = clipped.build()!;
+    const pos = geo.attributes.position;
+    expect(pos.count).toBeGreaterThanOrEqual(6);
+    for (let i = 0; i < pos.count; i++) {
+      const x = pos.getX(i);
+      const z = pos.getZ(i);
+      expect(x).toBeGreaterThanOrEqual(0);
+      expect(x).toBeLessThanOrEqual(32);
+      expect(z).toBeGreaterThanOrEqual(0);
+      expect(z).toBeLessThanOrEqual(32);
+    }
+  });
+});

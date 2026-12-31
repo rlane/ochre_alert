@@ -27,6 +27,11 @@ export const vertex = (at: Vec2, y: number, u = 0, v = 0, alpha = 1): Vertex => 
   alpha,
 });
 
+export interface MeshBounds {
+  readonly maxX: number;
+  readonly maxZ: number;
+}
+
 /** Collects flat-shaded triangles for one mesh. */
 export class MeshBuilder {
   private readonly positions: number[] = [];
@@ -34,8 +39,11 @@ export class MeshBuilder {
   private readonly uvs: number[] = [];
   private readonly colors: number[] = [];
 
-  /** `withAlpha`: whether the vertices' alpha is used. */
-  constructor(private readonly withAlpha = false) {}
+  /** `withAlpha`: whether the vertices' alpha is used. `bounds`: optional [0..maxX]×[0..maxZ] clip. */
+  constructor(
+    private readonly withAlpha = false,
+    private readonly bounds?: MeshBounds
+  ) {}
 
   /** The order of the corners doesn't matter. */
   public triangle(a: Vertex, b: Vertex, c: Vertex, color: Rgb = WHITE, facing: Facing = 'up'): void {
@@ -74,6 +82,18 @@ export class MeshBuilder {
   }
 
   private push(corners: Vertex[], normal: THREE.Vector3Like, color: Rgb): void {
+    const bounds = this.bounds;
+    if (bounds && corners.some((v) => v.x < 0 || v.x > bounds.maxX || v.z < 0 || v.z > bounds.maxZ)) {
+      const clipped = clipTriangleToBounds(corners, bounds);
+      for (let i = 1; i + 1 < clipped.length; i++) {
+        this.emit([clipped[0], clipped[i], clipped[i + 1]], normal, color);
+      }
+      return;
+    }
+    this.emit(corners, normal, color);
+  }
+
+  private emit(corners: Vertex[], normal: THREE.Vector3Like, color: Rgb): void {
     for (const { x, y, z, u, v, alpha } of corners) {
       this.positions.push(x, y, z);
       this.normals.push(normal.x, normal.y, normal.z);
@@ -82,6 +102,46 @@ export class MeshBuilder {
       if (this.withAlpha) this.colors.push(alpha);
     }
   }
+}
+
+function lerpVertex(a: Vertex, b: Vertex, t: number): Vertex {
+  return {
+    x: a.x + (b.x - a.x) * t,
+    y: a.y + (b.y - a.y) * t,
+    z: a.z + (b.z - a.z) * t,
+    u: a.u + (b.u - a.u) * t,
+    v: a.v + (b.v - a.v) * t,
+    alpha: a.alpha + (b.alpha - a.alpha) * t,
+  };
+}
+
+function clipPolygonPlane(poly: Vertex[], signedDist: (v: Vertex) => number): Vertex[] {
+  if (poly.length === 0) return [];
+  const out: Vertex[] = [];
+  for (let i = 0; i < poly.length; i++) {
+    const a = poly[i];
+    const b = poly[(i + 1) % poly.length];
+    const da = signedDist(a);
+    const db = signedDist(b);
+    const inA = da >= 0;
+    const inB = db >= 0;
+    if (inA) out.push(a);
+    if (inA !== inB) {
+      const denom = da - db;
+      const t = Math.abs(denom) > 1e-9 ? Math.max(0, Math.min(1, da / denom)) : 0;
+      out.push(lerpVertex(a, b, t));
+    }
+  }
+  return out;
+}
+
+function clipTriangleToBounds(tri: Vertex[], bounds: MeshBounds): Vertex[] {
+  let poly = tri;
+  poly = clipPolygonPlane(poly, (v) => v.x);
+  poly = clipPolygonPlane(poly, (v) => bounds.maxX - v.x);
+  poly = clipPolygonPlane(poly, (v) => v.z);
+  poly = clipPolygonPlane(poly, (v) => bounds.maxZ - v.z);
+  return poly;
 }
 
 function normalOf(a: Vertex, b: Vertex, c: Vertex): THREE.Vector3Like {

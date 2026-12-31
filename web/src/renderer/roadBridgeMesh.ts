@@ -38,7 +38,8 @@ export function buildRoadBridgeVisuals(
   textures: ProceduralTextureSuite,
   { paving, snowCover }: BiomePalette
 ): RoadBridgeVisuals {
-  const builders = createRoadBuilders(paving);
+  const bounds = { maxX: layout.ground.width, maxZ: layout.ground.height };
+  const builders = createRoadBuilders(paving, bounds);
   for (const plaza of layout.plazas) addPlaza(layout, plaza, builders);
   for (const junction of layout.junctions) addJunction(layout, junction, builders);
   for (const square of layout.roundSquares) addRoundSquare(layout, square, builders);

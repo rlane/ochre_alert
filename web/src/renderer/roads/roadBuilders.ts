@@ -1,6 +1,6 @@
 import type { RoadKind } from '../../bridge/mapFeatures';
 import type { Paving } from '../biomes';
-import { MeshBuilder, type Rgb } from './meshBuilder';
+import { MeshBuilder, type MeshBounds, type Rgb } from './meshBuilder';
 
 /** One mesh for each material. Curbs, markings and rails have no texture. */
 export interface RoadBuilders {
@@ -27,15 +27,15 @@ export function surfaceTint(kind: RoadKind, paving: Paving): Rgb {
   return kind === 'Highway' ? paving.avenue : paving.street;
 }
 
-export const createRoadBuilders = (paving: Paving): RoadBuilders => ({
-  asphalt: new MeshBuilder(true),
-  bricks: new MeshBuilder(true),
-  cobbles: new MeshBuilder(),
-  dirt: new MeshBuilder(true),
-  plazas: new MeshBuilder(),
-  curbs: new MeshBuilder(),
-  masonry: new MeshBuilder(),
-  markings: new MeshBuilder(),
-  rails: new MeshBuilder(),
+export const createRoadBuilders = (paving: Paving, bounds?: MeshBounds): RoadBuilders => ({
+  asphalt: new MeshBuilder(true, bounds),
+  bricks: new MeshBuilder(true, bounds),
+  cobbles: new MeshBuilder(false, bounds),
+  dirt: new MeshBuilder(true, bounds),
+  plazas: new MeshBuilder(false, bounds),
+  curbs: new MeshBuilder(false, bounds),
+  masonry: new MeshBuilder(false, bounds),
+  markings: new MeshBuilder(false, bounds),
+  rails: new MeshBuilder(false, bounds),
   paving,
 });
