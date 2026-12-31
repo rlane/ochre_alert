@@ -8,6 +8,18 @@ use crate::map_features::RoadKind;
 use crate::map_layout::Reachability;
 use crate::types::{BuildingKind, MapId};
 
+fn oval_oct_polygon(center: Point, rx: f64, rz: f64, angle: f64) -> Vec<Point> {
+    let (c, s) = (cos(angle), sin(angle));
+    (0..8)
+        .map(|k| {
+            let a = (f64::from(k) + 0.5) * TAU / 8.0;
+            let lx = cos(a) * rx;
+            let lz = sin(a) * rz;
+            [center[0] + lx * c - lz * s, center[1] + lx * s + lz * c]
+        })
+        .collect()
+}
+
 fn cubic_bezier(a: Point, b: Point, c: Point, d: Point, steps: usize) -> Vec<Point> {
     (0..=steps)
         .map(|i| {
@@ -142,36 +154,34 @@ pub(super) fn recipe(dice: &Dice, teams: u8, size: u32) -> Result<Recipe, &'stat
     let ramp_straight = bridge_span * 0.5 + 3.2 + 1.4; // half-span + ramp_len + straight lead-in
     let b_in = on(bridge_r, -ramp_straight);
     let b_out = on(bridge_r, ramp_straight);
-    let lead_in = (dist(base, b_in) * 0.38).max(10.0);
-    let lead_out = (dist(b_out, next) * 0.38).max(10.0);
-    let base_dir = {
-        let vx = b_in[0] - base[0];
-        let vy = b_in[1] - base[1];
-        let l = len(vx, vy).max(1.0);
-        [vx / l, vy / l]
+    let base_tang = polar(1.0, base_angle + PI / 2.0);
+    let next_tang = d.rotate(1, base_tang);
+    let mut lead_scale = 1.0;
+    let hwy_pts = loop {
+        let lead_in = ((dist(base, b_in) * 0.34).clamp(10.0, base_r * 0.42) * lead_scale).max(6.0);
+        let lead_out =
+            ((dist(b_out, next) * 0.34).clamp(10.0, base_r * 0.42) * lead_scale).max(6.0);
+        let c1_in = [
+            base[0] + base_tang[0] * lead_in,
+            base[1] + base_tang[1] * lead_in,
+        ];
+        let c2_in = [b_in[0] - across[0] * lead_in, b_in[1] - across[1] * lead_in];
+        let c1_out = [
+            b_out[0] + across[0] * lead_out,
+            b_out[1] + across[1] * lead_out,
+        ];
+        let c2_out = [
+            next[0] - next_tang[0] * lead_out,
+            next[1] - next_tang[1] * lead_out,
+        ];
+        let mut pts = cubic_bezier(base, c1_in, c2_in, b_in, 12);
+        let out_curve = cubic_bezier(b_out, c1_out, c2_out, next, 12);
+        pts.extend(out_curve);
+        if lead_scale <= 0.35 || pts.iter().all(|&p| d.in_map(p, 7.5)) {
+            break pts;
+        }
+        lead_scale *= 0.85;
     };
-    let next_dir = {
-        let vx = next[0] - b_out[0];
-        let vy = next[1] - b_out[1];
-        let l = len(vx, vy).max(1.0);
-        [vx / l, vy / l]
-    };
-    let c1_in = [
-        base[0] + base_dir[0] * lead_in,
-        base[1] + base_dir[1] * lead_in,
-    ];
-    let c2_in = [b_in[0] - across[0] * lead_in, b_in[1] - across[1] * lead_in];
-    let c1_out = [
-        b_out[0] + across[0] * lead_out,
-        b_out[1] + across[1] * lead_out,
-    ];
-    let c2_out = [
-        next[0] - next_dir[0] * lead_out,
-        next[1] - next_dir[1] * lead_out,
-    ];
-    let mut hwy_pts = cubic_bezier(base, c1_in, c2_in, b_in, 12);
-    let out_curve = cubic_bezier(b_out, c1_out, c2_out, next, 12);
-    hwy_pts.extend(out_curve);
     for i in 0..d.teams {
         let rotated = hwy_pts.iter().map(|&p| d.rotate(i, p)).collect();
         d.push_road(rotated, hwy_hw, RoadKind::Highway, false);
@@ -348,6 +358,128 @@ pub(super) fn recipe(dice: &Dice, teams: u8, size: u32) -> Result<Recipe, &'stat
         }
     }
 
+    // Walkable dual-ramp octagonal overlook plateaus in the sparse outer side areas on Large/Huge.
+    if size >= 320 {
+        let mut cliff_rng = dice.scatter("side_cliffs");
+        let want_cliffs = if size >= 384 { 2usize } else { 1usize };
+        let (rx, rz) = if size >= 384 {
+            (17.5, 12.0)
+        } else {
+            (15.0, 10.5)
+        };
+        let mut placed_cliffs = 0usize;
+        let angle_offsets: &[f64] = if size >= 384 {
+            &[-0.42, 0.42, -0.26, 0.26, -0.56, 0.56, 0.0]
+        } else {
+            &[0.34, -0.34, 0.20, -0.20, 0.50, -0.50, 0.0]
+        };
+        for &ao in angle_offsets {
+            if placed_cliffs >= want_cliffs {
+                break;
+            }
+            let ang = div_ang + ao * half;
+            let edge_r = d.edge(ang);
+            for &rf in &[0.86, 0.78, 0.70, 0.62, 0.54] {
+                let r = edge_r * rf;
+                let cp = [
+                    cos(ang) * r + cliff_rng.range(-2.5, 2.5),
+                    sin(ang) * r + cliff_rng.range(-2.5, 2.5),
+                ];
+                let orient = ang + PI / 2.0;
+                let poly = oval_oct_polygon(cp, rx, rz, orient);
+                let po = polar(rx * 0.88, orient);
+                let portals = [[cp[0] + po[0], cp[1] + po[1]], [cp[0] - po[0], cp[1] - po[1]]];
+                let ok = d.orbit(cp).iter().all(|&q| {
+                    d.in_map(q, rx + 7.0)
+                        && d.road_distance(q) > rx + 4.5
+                        && d.shore_distance(q) > rx + 5.0
+                        && d.base_distance(q) > 36.0 + rx
+                        && !d.near_bridge(q, rx + 5.0, rx + 5.0)
+                        && !d.near_building(q, rx + 6.0)
+                        && !d
+                            .cliffs
+                            .iter()
+                            .any(|c| dist(q, c.p) < c.rx.max(c.rz) + rx + 8.0)
+                }) && poly.iter().all(|&v| {
+                    d.orbit(v).iter().all(|&ov| {
+                        d.in_map(ov, 5.0) && d.road_distance(ov) > 3.5 && d.shore_distance(ov) > 3.5
+                    })
+                }) && portals.iter().all(|&pp| {
+                    d.orbit(pp).iter().all(|&op| {
+                        d.in_map(op, 5.5) && d.road_distance(op) > 3.5 && d.shore_distance(op) > 3.5
+                    })
+                });
+                if ok {
+                    d.add_cliff_spec(CliffSpec {
+                        p: cp,
+                        rx,
+                        rz,
+                        angle: orient,
+                        top_height: 3.8,
+                        ramps: Vec::new(),
+                        polygon: poly,
+                        ramp_portals: vec![
+                            [portals[0][0], portals[0][1], 7.0],
+                            [portals[1][0], portals[1][1], 7.0],
+                        ],
+                        allow_spawn: false,
+                        flat_top: false,
+                    });
+                    placed_cliffs += 1;
+                    break;
+                }
+            }
+        }
+        // Fallback random search in sparse outer flanks so Large/Huge always get side overlooks.
+        if placed_cliffs < want_cliffs {
+            for _ in 0..3500 {
+                if placed_cliffs >= want_cliffs {
+                    break;
+                }
+                let cp = d.random_point(&mut cliff_rng, rx + 7.0);
+                let ang = atan2(cp[1], cp[0]);
+                let orient = ang + PI / 2.0;
+                let poly = oval_oct_polygon(cp, rx, rz, orient);
+                let po = polar(rx * 0.88, orient);
+                let portals = [[cp[0] + po[0], cp[1] + po[1]], [cp[0] - po[0], cp[1] - po[1]]];
+                let ok = d.orbit(cp).iter().all(|&q| {
+                    d.in_map(q, rx + 6.5)
+                        && d.road_distance(q) > rx + 4.2
+                        && d.shore_distance(q) > rx + 4.5
+                        && d.base_distance(q) > 34.0 + rx
+                        && !d.near_bridge(q, rx + 5.0, rx + 5.0)
+                        && !d.near_building(q, rx + 5.5)
+                        && !d
+                            .cliffs
+                            .iter()
+                            .any(|c| dist(q, c.p) < c.rx.max(c.rz) + rx + 7.0)
+                }) && poly.iter().all(|&v| {
+                    d.orbit(v).iter().all(|&ov| {
+                        d.in_map(ov, 4.5) && d.road_distance(ov) > 3.2 && d.shore_distance(ov) > 3.2
+                    })
+                });
+                if ok {
+                    d.add_cliff_spec(CliffSpec {
+                        p: cp,
+                        rx,
+                        rz,
+                        angle: orient,
+                        top_height: 3.8,
+                        ramps: Vec::new(),
+                        polygon: poly,
+                        ramp_portals: vec![
+                            [portals[0][0], portals[0][1], 7.0],
+                            [portals[1][0], portals[1][1], 7.0],
+                        ],
+                        allow_spawn: false,
+                        flat_top: false,
+                    });
+                    placed_cliffs += 1;
+                }
+            }
+        }
+    }
+
     // Wide continuous base-to-base pine corridor letting Infantry traverse nearly from base to
     // base inside forest stealth (plus encapsulating rings around every Infantry-only derrick).
     let pathway_half = (24.0 * scale).clamp(18.0, 34.0);
@@ -376,6 +508,7 @@ pub(super) fn recipe(dice: &Dice, teams: u8, size: u32) -> Result<Recipe, &'stat
             || d.near_bridge(p, 5.4, 4.4)
             || d.shore_distance(p) < 1.2
             || d.near_building(p, 5.4)
+            || d.cliffs.iter().any(|c| dist(p, c.p) < c.rx.max(c.rz) + 3.8)
         {
             return false;
         }
@@ -401,10 +534,11 @@ pub(super) fn recipe(dice: &Dice, teams: u8, size: u32) -> Result<Recipe, &'stat
         if in_corridor {
             return true;
         }
-        // Sparse flank pine groves framing the outer edges.
-        r > 0.72 * d.corner
-            && d.base_distance(p) > 40.0
-            && sin(p[0] * 0.13) * cos(p[1] * 0.13) > 0.22
+        // Sparse organic flank pine groves framing the outer edges.
+        let warp = sin(p[0] * 0.11 + 1.4 * sin(p[1] * 0.07))
+            * cos(p[1] * 0.10 - 1.2 * cos(p[0] * 0.08))
+            + 0.45 * sin((p[0] + p[1]) * 0.065);
+        r > 0.70 * d.corner && d.base_distance(p) > 40.0 && warp > 0.28
     });
 
     Ok(Recipe {

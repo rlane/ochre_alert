@@ -260,19 +260,50 @@ pub(super) fn recipe(dice: &Dice, teams: u8, size: u32) -> Result<Recipe, &'stat
     };
 
     let mut central_placed = 0usize;
-    let c_min = 10.0 * scale.max(0.85);
-    for _ in 0..8000 {
+    let mut central_positions: Vec<Point> = Vec::new();
+    let c_min = match size {
+        192 => 9.5,
+        256 => 11.5,
+        320 => 15.0,
+        _ => 18.0,
+    };
+    let c_max_spaced: f64 = (match size {
+        192 => 23.0_f64,
+        256 => 30.0,
+        320 => 42.0,
+        _ => 52.0,
+    })
+    .min(base_r - plateau_r - 10.0)
+    .max(c_min + 2.0);
+    let min_central_sep = match size {
+        192 => 10.0,
+        256 => 13.0,
+        320 => 20.0,
+        _ => 25.0,
+    };
+    for attempt in 0..8000 {
         if central_placed >= central_per_team {
             break;
         }
-        let r = rng.range(c_min, c_max.max(c_min + 2.0));
+        let sep = if attempt < 4000 {
+            min_central_sep
+        } else {
+            min_central_sep * 0.85
+        };
+        let r = rng.range(c_min, c_max_spaced);
         let a = rng.range(0.0, TAU);
         let p = polar(r, a);
-        let ok = d.orbit(p).iter().all(|&q| {
-            d.road_distance(q) > 3.6
-                && d.base_distance(q) >= plateau_r + 10.0
-                && !near_any_cliff(&d, q, 6.0)
+        let orb = d.orbit(p);
+        let self_spaced = (0..orb.len()).all(|i| {
+            ((i + 1)..orb.len()).all(|j| dist(orb[i], orb[j]) >= sep)
         });
+        let ok = self_spaced
+            && orb.iter().all(|&q| {
+                d.road_distance(q) > 3.6
+                    && d.base_distance(q) >= plateau_r + 10.0
+                    && !near_any_cliff(&d, q, 6.0)
+                    && central_positions.iter().all(|&prev| dist(q, prev) >= sep)
+            });
         if ok
             && d.place(
                 BuildingKind::OilDerrick,
@@ -283,6 +314,7 @@ pub(super) fn recipe(dice: &Dice, teams: u8, size: u32) -> Result<Recipe, &'stat
                 },
             )
         {
+            central_positions.extend(orb);
             central_placed += 1;
         }
     }
@@ -323,24 +355,34 @@ pub(super) fn recipe(dice: &Dice, teams: u8, size: u32) -> Result<Recipe, &'stat
         return Err("too few rim derricks");
     }
 
-    // Garrisonable outpost bunkers ringing the edge of the exposed bowl AND sparse outskirt
-    // farmsteads / barns scattered across the outer rim so the outskirts feel alive.
+    // Garrisonable outpost bunkers ringing the edge of the exposed bowl AND denser outskirt
+    // farmsteads / barns clustered into rural hamlets across the outer rim.
     let mut bld_rng = dice.scatter("outposts");
-    let target_large_bowl = 1usize;
-    let target_small_bowl = 2usize;
+    let target_large_bowl = match size {
+        192 => 2,
+        256 => 3,
+        320 => 4,
+        _ => 5,
+    };
+    let target_small_bowl = match size {
+        192 => 4,
+        256 => 6,
+        320 => 8,
+        _ => 10,
+    };
     let mut placed_large = 0usize;
     let mut placed_small = 0usize;
-    for _ in 0..5000 {
+    for _ in 0..7000 {
         if placed_large >= target_large_bowl && placed_small >= target_small_bowl {
             break;
         }
-        let r = bld_rng.range(c_max + 4.0, (base_r * 0.72).max(c_max + 12.0));
+        let r = bld_rng.range(c_max + 4.0, (base_r * 0.78).max(c_max + 14.0));
         let a = bld_rng.range(0.0, TAU);
         let p = polar(r, a);
         let ok = d.orbit(p).iter().all(|&q| {
-            d.road_distance(q) > 4.2
-                && d.base_distance(q) >= plateau_r + 12.0
-                && !near_any_cliff(&d, q, 6.0)
+            d.road_distance(q) > 4.0
+                && d.base_distance(q) >= plateau_r + 11.0
+                && !near_any_cliff(&d, q, 5.5)
         });
         if !ok {
             continue;
@@ -351,7 +393,7 @@ pub(super) fn recipe(dice: &Dice, teams: u8, size: u32) -> Result<Recipe, &'stat
                 p,
                 Placing {
                     loose: false,
-                    gap: Some(4.0),
+                    gap: Some(3.4),
                 },
             )
         {
@@ -362,7 +404,7 @@ pub(super) fn recipe(dice: &Dice, teams: u8, size: u32) -> Result<Recipe, &'stat
                 p,
                 Placing {
                     loose: false,
-                    gap: Some(4.0),
+                    gap: Some(3.2),
                 },
             )
         {
@@ -370,28 +412,33 @@ pub(super) fn recipe(dice: &Dice, teams: u8, size: u32) -> Result<Recipe, &'stat
         }
     }
 
-    // Outskirt farmsteads & sparse rural structures outside the bowl.
-    let outer_large_target = if size >= 320 { 2 } else { 1 };
-    let outer_small_target = match size {
+    // Outskirt farmsteads & clustered rural hamlets outside the bowl.
+    let outer_large_target = match size {
         192 => 2,
-        256 => 3,
-        320 => 4,
-        _ => 5,
+        256 => 4,
+        320 => 6,
+        _ => 8,
+    };
+    let outer_small_target = match size {
+        192 => 5,
+        256 => 8,
+        320 => 12,
+        _ => 16,
     };
     let mut outer_large = 0usize;
     let mut outer_small = 0usize;
-    for _ in 0..6000 {
+    for _ in 0..9000 {
         if outer_large >= outer_large_target && outer_small >= outer_small_target {
             break;
         }
-        let r = bld_rng.range((base_r * 0.62).max(c_max + 14.0), d.corner * 0.86);
+        let r = bld_rng.range((base_r * 0.56).max(c_max + 12.0), d.corner * 0.88);
         let a = bld_rng.range(0.0, TAU);
         let p = polar(r, a);
         let ok = d.orbit(p).iter().all(|&q| {
-            d.in_map(q, 14.0)
-                && d.road_distance(q) > 4.5
-                && d.base_distance(q) >= plateau_r + 12.0
-                && !near_any_cliff(&d, q, 6.5)
+            d.in_map(q, 13.0)
+                && d.road_distance(q) > 4.0
+                && d.base_distance(q) >= plateau_r + 11.0
+                && !near_any_cliff(&d, q, 5.8)
         });
         if !ok {
             continue;
@@ -402,18 +449,49 @@ pub(super) fn recipe(dice: &Dice, teams: u8, size: u32) -> Result<Recipe, &'stat
                 p,
                 Placing {
                     loose: false,
-                    gap: Some(3.8),
+                    gap: Some(3.4),
                 },
             )
         {
             outer_large += 1;
+            // Cluster 1-2 satellite cottages nearby to read as rural hamlets.
+            let sats = 1 + bld_rng.index(2);
+            for _ in 0..sats * 6 {
+                if outer_small >= outer_small_target {
+                    break;
+                }
+                let sr = bld_rng.range(7.0, 11.0);
+                let sa = bld_rng.range(0.0, TAU);
+                let sp = [p[0] + cos(sa) * sr, p[1] + sin(sa) * sr];
+                let sok = d.orbit(sp).iter().all(|&q| {
+                    d.in_map(q, 12.0)
+                        && d.road_distance(q) > 3.8
+                        && d.base_distance(q) >= plateau_r + 11.0
+                        && !near_any_cliff(&d, q, 5.5)
+                });
+                if sok
+                    && d.place(
+                        BuildingKind::CivilianSmall,
+                        sp,
+                        Placing {
+                            loose: false,
+                            gap: Some(3.2),
+                        },
+                    )
+                {
+                    outer_small += 1;
+                    if sats == 1 {
+                        break;
+                    }
+                }
+            }
         } else if outer_small < outer_small_target
             && d.place(
                 BuildingKind::CivilianSmall,
                 p,
                 Placing {
                     loose: false,
-                    gap: Some(3.6),
+                    gap: Some(3.2),
                 },
             )
         {
@@ -425,28 +503,28 @@ pub(super) fn recipe(dice: &Dice, teams: u8, size: u32) -> Result<Recipe, &'stat
     // keeping the exposed central bowl clean).
     let mut field_rng = dice.scatter("fields");
     let field_target = match size {
-        192 => 2,
-        256 => 4,
-        320 => 6,
-        _ => 8,
+        192 => 5,
+        256 => 9,
+        320 => 14,
+        _ => 20,
     };
     let mut fields_placed = 0usize;
-    let field_min_r = if size <= 192 {
-        (base_r * 0.48).max(c_max + 10.0)
-    } else {
-        (base_r * 0.58).max(c_max + 18.0)
-    };
+    let field_min_r = (c_max_spaced + 8.0).max(base_r * 0.44);
     let (f_lo, f_hi, fw_lo, fw_hi) = if size <= 192 {
-        (7.2, 11.8, 5.2, 8.2)
+        (6.4, 10.6, 4.8, 7.6)
     } else {
-        (9.5, 16.5, 7.0, 11.5)
+        (8.6, 15.2, 6.2, 10.6)
     };
-    for _ in 0..3500 {
+    for attempt in 0..7000 {
         if fields_placed >= field_target {
             break;
         }
-        let p = d.random_point(&mut field_rng, if size <= 192 { 10.0 } else { 16.0 });
-        let half_sz = [field_rng.range(f_lo, f_hi), field_rng.range(fw_lo, fw_hi)];
+        let dim_scale = if attempt < 4000 { 1.0 } else { 0.82 };
+        let p = d.random_point(&mut field_rng, if size <= 192 { 9.0 } else { 14.0 });
+        let half_sz = [
+            field_rng.range(f_lo, f_hi) * dim_scale,
+            field_rng.range(fw_lo, fw_hi) * dim_scale,
+        ];
         let angle = field_rng.range(-PI / 2.0, PI / 2.0);
         let kind = if fields_placed % 2 == 1 {
             CropKind::Corn
@@ -456,15 +534,15 @@ pub(super) fn recipe(dice: &Dice, teams: u8, size: u32) -> Result<Recipe, &'stat
         let pad = half_sz[0].max(half_sz[1]);
         let ok = d.orbit(p).iter().all(|&q| {
             len(q[0], q[1]) >= field_min_r
-                && d.in_map(q, pad + 4.0)
-                && d.base_distance(q) >= plateau_r + pad + 8.0
-                && d.road_distance(q) >= pad * 0.72 + 4.0
-                && !d.near_building(q, pad + 3.0)
-                && !near_any_cliff(&d, q, pad + 4.5)
+                && d.in_map(q, pad + 3.0)
+                && d.base_distance(q) >= plateau_r + pad + 6.5
+                && d.road_distance(q) >= pad * 0.52 + 2.6
+                && !d.near_building(q, pad + 2.0)
+                && !near_any_cliff(&d, q, pad + 3.5)
                 && !d
                     .fields
                     .iter()
-                    .any(|f| dist(q, f.p) < pad + f.half[0].max(f.half[1]) + 3.0)
+                    .any(|f| dist(q, f.p) < pad + f.half[0].max(f.half[1]) + 1.8)
         });
         if !ok {
             continue;
@@ -480,7 +558,7 @@ pub(super) fn recipe(dice: &Dice, teams: u8, size: u32) -> Result<Recipe, &'stat
         fields_placed += 1;
     }
 
-    // Completely treeless exposed central bowl; highland pines framing outer rim corners & fields.
+    // Completely treeless exposed central bowl; organic highland pines framing outer rim corners & fields.
     let bowl_clear = 0.42 * f64::from(size);
     let forest_min_r = 0.44 * f64::from(size);
     let base_clear = plateau_r + 12.0;
@@ -501,7 +579,10 @@ pub(super) fn recipe(dice: &Dice, teams: u8, size: u32) -> Result<Recipe, &'stat
         {
             return false;
         }
-        sin(p[0] * 0.12) * cos(p[1] * 0.12) > 0.20
+        let warp = sin(p[0] * 0.11 + 1.6 * sin(p[1] * 0.065))
+            * cos(p[1] * 0.10 - 1.3 * cos(p[0] * 0.075))
+            + 0.40 * sin((p[0] - p[1]) * 0.055);
+        warp > 0.24
     });
 
     Ok(Recipe {
