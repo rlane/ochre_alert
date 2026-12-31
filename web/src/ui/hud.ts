@@ -26,6 +26,7 @@ import { getBuildInfo } from '../buildInfo';
 import { BotThoughtFeed } from './botThoughts';
 import { spectatorViewOptions } from './matchInfo';
 import { collectSelectionEffects } from './selectionEffects';
+import { collectSpottingEffects } from './spottingEffects';
 
 export interface HudCallbacks {
   onOpenLobby: () => void;
@@ -753,7 +754,14 @@ export class HudOverlay {
         this.lastSelBodyHtml = bHtml;
         this.selBody.innerHTML = bHtml;
       }
-      this.setSelectionEffectsHtml('');
+      const bSpotting = collectSpottingEffects(this.sim, this.sim.spotting.getSelected());
+      const bEffectsHtml = bSpotting
+        .map((eff) => {
+          const prefix = selectedBldgs.length > 1 ? `${eff.count}x ` : '';
+          return `<div class="selection-effect effect-${eff.tone}"><span class="effect-label">${escapeHtml(prefix + eff.name)}:</span> ${escapeHtml(eff.detail)}</div>`;
+        })
+        .join('');
+      this.setSelectionEffectsHtml(bEffectsHtml);
 
       return;
     }
@@ -821,7 +829,10 @@ export class HudOverlay {
       this.selBody.innerHTML = uHtml;
     }
 
-    const effects = collectSelectionEffects(this.sim);
+    const effects = [
+      ...collectSelectionEffects(this.sim),
+      ...collectSpottingEffects(this.sim, this.sim.spotting.getSelected()),
+    ];
     const eHtml = effects
       .map((eff) => {
         const prefix = selCount > 1 ? `${eff.count}x ` : '';
