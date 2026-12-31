@@ -27,6 +27,7 @@ import { WorldMaterials } from './world/materials';
 import { OrderPaths } from './world/orderPaths';
 import { ProjectileRenderer } from './world/projectiles';
 import { ScrapRenderer } from './world/scrap';
+import { SpottingOverlay } from './world/spottingOverlay';
 import { drawStrikeIcons } from './world/strikeIcons';
 import { VisibleSurface } from './world/surface';
 import { UnitRenderer } from './world/units';
@@ -87,6 +88,7 @@ export class SceneRenderer {
   private readonly icons: IconLayer;
   private readonly keepoutOutlines: KeepoutOutlines;
   private readonly formationLine: FormationLine;
+  private readonly spottingOverlay: SpottingOverlay;
   private palette: BiomePalette;
   private terrainVisuals: TerrainVisuals;
   private mutedFrames = 0;
@@ -144,6 +146,7 @@ export class SceneRenderer {
     this.scrap = new ScrapRenderer(context, geometries, materials);
     this.projectiles = new ProjectileRenderer(context, geometries);
     this.orderPaths = new OrderPaths(context, surface);
+    this.spottingOverlay = new SpottingOverlay(context, surface);
     this.keepoutOutlines = new KeepoutOutlines(sim, this.isoCamera, surface);
     this.formationLine = new FormationLine(sim);
     this.effects = new BattleEffects(sim, this.vfx, sfx, surface, this.ghosts.tracker);
@@ -160,6 +163,7 @@ export class SceneRenderer {
       this.scrap.mesh,
       ...this.projectiles.meshes,
       ...this.orderPaths.meshes,
+      ...this.spottingOverlay.meshes,
       this.keepoutOutlines.mesh,
       ...this.formationLine.meshes
     );
@@ -200,6 +204,7 @@ export class SceneRenderer {
 
     this.vfx.clearAll();
     this.units.clear();
+    this.spottingOverlay.clear();
     this.ghosts.tracker.clear();
     this.buildings.clear(this.palette);
     this.effects.reset();
@@ -216,6 +221,7 @@ export class SceneRenderer {
     this.vfx.clearTransientVfx(false);
     this.vfx.flares.advanceToSimTick(this.sim.getTick());
     this.units.clear();
+    this.spottingOverlay.clear();
     this.buildings.watch.restart(this.sim, this.frame.number);
     this.effects.skipTick();
     this.mutedFrames = 2;
@@ -346,6 +352,7 @@ export class SceneRenderer {
 
     this.updateWorld();
     this.orderPaths.update();
+    this.spottingOverlay.update();
     this.formationLine.update(overlays.formationPreview, frame.zoom);
     this.keepoutOutlines.update(overlays.buildGhost);
 
