@@ -7,7 +7,7 @@
 //! Besides terrain and buildings, fields know about a team's own dug_in: see [`DugIn`].
 
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 #[cfg(feature = "parallel")]
 use rayon::prelude::*;
@@ -100,6 +100,8 @@ struct NavCosts {
     solid: Vec<bool>,
     /// The solid cells, sorted.
     solid_cells: Vec<u32>,
+    /// Lazily computed 4-neighbor connected component id per padded cell (`0` = blocked).
+    components: OnceLock<Vec<u32>>,
 }
 
 impl NavCosts {
@@ -161,6 +163,167 @@ impl NavCosts {
             }
         }
         cell
+    }
+
+    /// The nearest open cell within Chebyshev radius `max_r`, if any.
+    fn nearest_open_within(&self, cell: usize, max_r: i32) -> Option<usize> {
+        if self.is_open(cell) {
+            return Some(cell);
+        }
+        let (cx, cz) = ((cell % self.stride) as i32, (cell / self.stride) as i32);
+        let (w, h) = (self.stride as i32, (self.cost.len() / self.stride) as i32);
+        for r in 1..=max_r {
+            let mut best: Option<(i32, usize)> = None;
+            for dz in -r..=r {
+                for dx in -r..=r {
+                    if dx.abs().max(dz.abs()) != r {
+                        continue;
+                    }
+                    let (x, z) = (cx + dx, cz + dz);
+                    if x < 0 || z < 0 || x >= w || z >= h {
+                        continue;
+                    }
+                    let c = (z * w + x) as usize;
+                    if self.is_open(c) {
+                        let d_sq = dx * dx + dz * dz;
+                        if best.is_none_or(|b| d_sq < b.0) {
+                            best = Some((d_sq, c));
+                        }
+                    }
+                }
+            }
+            if let Some((_, c)) = best {
+                return Some(c);
+            }
+        }
+        None
+    }
+
+    fn components(&self) -> &[u32] {
+        self.components.get_or_init(|| {
+            let len = self.cost.len();
+            let mut labels = vec![0u32; len];
+            let mut next_label = 1u32;
+            let mut stack = Vec::new();
+            for start in self.stride..len.saturating_sub(self.stride) {
+                if self.cost[start] == 0 || labels[start] != 0 {
+                    continue;
+                }
+                let label = next_label;
+                next_label += 1;
+                labels[start] = label;
+                stack.push(start);
+                while let Some(c) = stack.pop() {
+                    for next in self.neighbors(c) {
+                        if self.cost[next] != 0 && labels[next] == 0 {
+                            labels[next] = label;
+                            stack.push(next);
+                        }
+                    }
+                }
+            }
+            labels
+        })
+    }
+
+    fn component_near(&self, pos: (f32, f32), max_r: i32) -> u32 {
+        let Some(c) = self.nearest_open_within(self.cell(pos.0, pos.1), max_r) else {
+            return 0;
+        };
+        self.components()[c]
+    }
+
+    fn perimeter_component_matches(
+        &self,
+        terrain: &TerrainGrid,
+        center: (f32, f32),
+        door: (f32, f32),
+        want: u32,
+    ) -> bool {
+        if want == 0 {
+            return false;
+        }
+        let labels = self.components();
+        let fy = terrain.sample_height(center.0, center.1);
+        if let Some(c_door) = self.nearest_open_within(self.cell(door.0, door.1), 2) {
+            let (gx, gz) = self.center(c_door);
+            let door_d_sq = (gx - door.0).powi(2) + (gz - door.1).powi(2);
+            let center_d_sq = (gx - center.0).powi(2) + (gz - center.1).powi(2);
+            if labels[c_door] == want
+                && (door_d_sq <= 2.75 * 2.75 || center_d_sq <= 5.6 * 5.6)
+                && (terrain.sample_height(gx, gz) - fy).abs() <= 1.2
+            {
+                return true;
+            }
+        }
+        let c_mid = self.cell(center.0, center.1);
+        let (cx, cz) = ((c_mid % self.stride) as i32, (c_mid / self.stride) as i32);
+        let (w, h) = (self.stride as i32, (self.cost.len() / self.stride) as i32);
+        for dz in -4..=4 {
+            let z = cz + dz;
+            if z < 0 || z >= h {
+                continue;
+            }
+            for dx in -4..=4 {
+                let x = cx + dx;
+                if x < 0 || x >= w {
+                    continue;
+                }
+                let c = (z * w + x) as usize;
+                if labels[c] != want {
+                    continue;
+                }
+                let (gx, gz) = self.center(c);
+                let center_d_sq = (gx - center.0).powi(2) + (gz - center.1).powi(2);
+                if center_d_sq <= 5.6 * 5.6 && (terrain.sample_height(gx, gz) - fy).abs() <= 1.2 {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    fn any_perimeter_component(
+        &self,
+        terrain: &TerrainGrid,
+        center: (f32, f32),
+        door: (f32, f32),
+    ) -> u32 {
+        let labels = self.components();
+        let fy = terrain.sample_height(center.0, center.1);
+        if let Some(c_door) = self.nearest_open_within(self.cell(door.0, door.1), 2) {
+            let (gx, gz) = self.center(c_door);
+            let label = labels[c_door];
+            if label != 0 && (terrain.sample_height(gx, gz) - fy).abs() <= 1.2 {
+                return label;
+            }
+        }
+        let c_mid = self.cell(center.0, center.1);
+        let (cx, cz) = ((c_mid % self.stride) as i32, (c_mid / self.stride) as i32);
+        let (w, h) = (self.stride as i32, (self.cost.len() / self.stride) as i32);
+        for dz in -4..=4 {
+            let z = cz + dz;
+            if z < 0 || z >= h {
+                continue;
+            }
+            for dx in -4..=4 {
+                let x = cx + dx;
+                if x < 0 || x >= w {
+                    continue;
+                }
+                let c = (z * w + x) as usize;
+                let label = labels[c];
+                if label == 0 {
+                    continue;
+                }
+                let (gx, gz) = self.center(c);
+                let center_d_sq = (gx - center.0).powi(2) + (gz - center.1).powi(2);
+                if center_d_sq <= 5.6 * 5.6 && (terrain.sample_height(gx, gz) - fy).abs() <= 1.2 {
+                    return label;
+                }
+            }
+        }
+        0
     }
 
     /// Whether units dug in around `goal` leave no way to it from `from`. Only notices small gaps
@@ -590,6 +753,7 @@ impl FlowFieldCache {
                 cost,
                 solid,
                 solid_cells,
+                components: OnceLock::new(),
             })
         })
     }
@@ -603,6 +767,46 @@ impl FlowFieldCache {
     pub fn is_open(&self, team: u8, layer: NavLayer, x: f32, z: f32) -> bool {
         self.costs(team, layer)
             .is_none_or(|c| c.is_open(c.cell(x, z)))
+    }
+
+    /// Populates and returns the plain navigation costs (ignoring dug-in units) for `layer`.
+    fn ensure_plain_costs(&mut self, terrain: &TerrainGrid, layer: NavLayer) -> &Arc<NavCosts> {
+        self.sync_obstacles(terrain);
+        let li = layer as usize;
+        if self.plain_costs[li].is_none() {
+            if self.terrain_costs[li].is_empty() {
+                self.terrain_costs[li] = terrain_costs(terrain, layer);
+            }
+            let costs = plain_costs(
+                terrain,
+                layer,
+                &self.terrain_costs[li],
+                self.width,
+                self.height,
+            );
+            self.plain_costs[li] = Some(Arc::new(costs));
+        }
+        self.plain_costs[li].as_ref().unwrap()
+    }
+
+    /// Whether a Tank at `from` (or currently docked at `docked_factory`) can reach the door or
+    /// perimeter of the factory at `(factory_center, factory_door)` on [`NavLayer::Tank`].
+    pub fn is_factory_reachable(
+        &mut self,
+        terrain: &TerrainGrid,
+        from: (f32, f32),
+        docked_factory: Option<((f32, f32), (f32, f32))>,
+        factory_center: (f32, f32),
+        factory_door: (f32, f32),
+    ) -> bool {
+        let costs = self.ensure_plain_costs(terrain, NavLayer::Tank);
+        let from_comp = if let Some((dc, dd)) = docked_factory {
+            costs.any_perimeter_component(terrain, dc, dd)
+        } else {
+            costs.component_near(from, 2)
+        };
+        from_comp != 0
+            && costs.perimeter_component_matches(terrain, factory_center, factory_door, from_comp)
     }
 
     /// Whether allies are dug in all around the goal, so that there is no way to it.
@@ -917,6 +1121,7 @@ fn plain_costs(
         cost,
         solid: Vec::new(),
         solid_cells: Vec::new(),
+        components: OnceLock::new(),
     }
 }
 
@@ -937,6 +1142,7 @@ mod tests {
             cost: grid,
             solid: Vec::new(),
             solid_cells: Vec::new(),
+            components: OnceLock::new(),
         })
     }
 
@@ -986,6 +1192,7 @@ mod tests {
                 cost,
                 solid,
                 solid_cells: vec![cell as u32],
+                components: OnceLock::new(),
             })
         };
         let goal = plain.cell(10.5, 10.5);

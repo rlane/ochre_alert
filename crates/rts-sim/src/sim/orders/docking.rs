@@ -219,14 +219,25 @@ impl World {
     }
 
     /// The nearest friendly building of `kind` that can service a unit, preferably a free one.
+    /// Factories must be reachable from `(x, z)` (or `docked_building_id`) on [`NavLayer::Tank`].
     pub(in crate::sim) fn find_nearest_service_building(
-        &self,
+        &mut self,
         kind: BuildingKind,
         team: u8,
         x: f32,
         z: f32,
+        docked_building_id: u32,
         already_assigned: &[u32],
     ) -> Option<u32> {
+        let docked_factory = (kind == BuildingKind::Factory && docked_building_id != 0)
+            .then(|| self.buildings.index_of(docked_building_id))
+            .flatten()
+            .map(|di| {
+                (
+                    (self.buildings.pos_x[di], self.buildings.pos_z[di]),
+                    self.factory_door(di),
+                )
+            });
         let mut best_free: Option<(f32, u32)> = None;
         let mut best_any: Option<(f32, u32)> = None;
         for bi in 0..self.buildings.len() {
@@ -234,6 +245,21 @@ impl World {
                 continue;
             }
             let id = self.buildings.ids[bi];
+            if kind == BuildingKind::Factory
+                && !(docked_building_id != 0 && id == docked_building_id)
+            {
+                let center = (self.buildings.pos_x[bi], self.buildings.pos_z[bi]);
+                let door = self.factory_door(bi);
+                if !self.flow_fields.is_factory_reachable(
+                    &self.terrain,
+                    (x, z),
+                    docked_factory,
+                    center,
+                    door,
+                ) {
+                    continue;
+                }
+            }
             let d_sq =
                 (self.buildings.pos_x[bi] - x).powi(2) + (self.buildings.pos_z[bi] - z).powi(2);
             if best_any.is_none_or(|b| d_sq < b.0) {

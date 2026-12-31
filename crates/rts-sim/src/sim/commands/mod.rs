@@ -503,11 +503,17 @@ impl World {
             let destination = if building_id != 0 {
                 (explicit_bkind == Some(service_kind)).then_some(building_id)
             } else if needs_service {
+                let docked_id = if (self.units.flags[ui] & UNIT_FLAG_DOCKED) != 0 {
+                    self.units.docked_building_id[ui]
+                } else {
+                    0
+                };
                 self.find_nearest_service_building(
                     service_kind,
                     team,
                     self.units.pos_x[ui],
                     self.units.pos_z[ui],
+                    docked_id,
                     &assigned,
                 )
             } else {

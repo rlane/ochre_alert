@@ -346,3 +346,140 @@ fn all_seven_new_player_commands_apply_cleanly_with_full_parity() {
         "Active pings per team must be capped at {MAP_PING_MAX_PER_TEAM}"
     );
 }
+
+#[test]
+fn repair_at_building_auto_picks_only_tank_reachable_factory() {
+    use crate::map_features::BridgeSpan;
+    use crate::types::{TerrainCell, BLDG_FLAG_ALIVE};
+
+    let mut w = World::new_match(MatchConfig::symmetric(11, 2, 2));
+    // Carve an impassable river splitting the map vertically around x=120..136
+    let (w_len, h_len) = (w.terrain.width, w.terrain.height);
+    for z in 0..h_len {
+        for x in 120..=136 {
+            w.terrain.set_cell(x, z, TerrainCell::Water, -1.0);
+        }
+    }
+    // Clear existing buildings so only our test factories exist
+    for bi in 0..w.buildings.len() {
+        w.buildings.flags[bi] &= !BLDG_FLAG_ALIVE;
+    }
+    w.terrain.building_occ.fill(0);
+    w.terrain.terrain_version = w.terrain.terrain_version.wrapping_add(1);
+    w.terrain.obstacle_version = w.terrain.obstacle_version.wrapping_add(1);
+
+    // Add a broken destructible bridge across the river at z = 128
+    w.terrain.bridges = vec![BridgeSpan {
+        x0: 116.0,
+        z0: 128.0,
+        x1: 140.0,
+        z1: 128.0,
+        width: 8.0,
+        deck_height: 1.5,
+        ramp_len: 3.0,
+        screen_angle_deg: 0,
+        infantry_only: false,
+        destructible: true,
+        destroyed: true,
+    }];
+    w.terrain.river_sdf.fill(10.0);
+    for z in 0..h_len {
+        for x in 120..=136 {
+            let idx = w.terrain.index(x, z);
+            w.terrain.river_sdf[idx] = -2.0;
+        }
+    }
+
+    // Spawn damaged tank on west bank at (110, 128)
+    let tank = w.spawn_match_unit(UnitKind::Tank, 0, 0, 110.0, 128.0, 0.0);
+    let ti = w.units.index_of(tank).unwrap();
+    w.units.hp[ti] = w.units.max_hp[ti] * 0.4;
+
+    // 1. Closer factory on east bank (146, 128) is unreachable across water/broken bridge -> no order
+    let close_east = w.spawn_match_building(BuildingKind::Factory, 0, 0, 146.0, 128.0, 1.0);
+    w.apply_player_command(PlayerCommand::RepairAtBuilding {
+        player_id: 0,
+        unit_ids: vec![tank],
+        building_id: 0,
+        shift_queue: false,
+    });
+    assert_eq!(
+        w.units.order_queue[w.units.index_of(tank).unwrap()].front(),
+        None,
+        "unreachable factory must not be auto-selected for repair"
+    );
+
+    // 2. Farther factory on west bank (60, 128) is reachable -> chosen over closer east factory
+    let far_west = w.spawn_match_building(BuildingKind::Factory, 0, 0, 60.0, 128.0, 1.0);
+    w.apply_player_command(PlayerCommand::RepairAtBuilding {
+        player_id: 0,
+        unit_ids: vec![tank],
+        building_id: 0,
+        shift_queue: false,
+    });
+    assert_eq!(
+        w.units.order_queue[w.units.index_of(tank).unwrap()].front(),
+        Some(&UnitOrder::RepairAtBuilding {
+            building_id: far_west
+        }),
+        "must pick farther tank-reachable factory over closer unreachable factory"
+    );
+
+    // 3. Repair the bridge -> closer east factory is now reachable and wins!
+    w.terrain.set_bridge_destroyed(0, false);
+    w.apply_player_command(PlayerCommand::RepairAtBuilding {
+        player_id: 0,
+        unit_ids: vec![tank],
+        building_id: 0,
+        shift_queue: false,
+    });
+    assert_eq!(
+        w.units.order_queue[w.units.index_of(tank).unwrap()].front(),
+        Some(&UnitOrder::RepairAtBuilding {
+            building_id: close_east
+        }),
+        "after bridge repair, closer east factory must be auto-selected"
+    );
+
+    // 4. Factory with a blocked door side but open opposite perimeter remains reachable
+    let door_blocker = w.spawn_match_building(BuildingKind::Barracks, 0, 0, 64.5, 128.0, 1.0);
+    w.terrain.set_bridge_destroyed(0, true);
+    w.apply_player_command(PlayerCommand::RepairAtBuilding {
+        player_id: 0,
+        unit_ids: vec![tank],
+        building_id: 0,
+        shift_queue: false,
+    });
+    assert_eq!(
+        w.units.order_queue[w.units.index_of(tank).unwrap()].front(),
+        Some(&UnitOrder::RepairAtBuilding {
+            building_id: far_west
+        }),
+        "factory with blocked front door but open rear/side perimeter must stay reachable"
+    );
+    let _ = door_blocker;
+
+    // 5. A tank already docked in a factory re-receiving RepairAtBuilding(0) keeps its factory
+    let ti = w.units.index_of(tank).unwrap();
+    let fwi = w.buildings.index_of(far_west).unwrap();
+    w.units.pos_x[ti] = w.buildings.pos_x[fwi];
+    w.units.pos_z[ti] = w.buildings.pos_z[fwi];
+    w.units.flags[ti] |= UNIT_FLAG_DOCKED;
+    w.units.docked_building_id[ti] = far_west;
+    w.buildings.reloading_heli_id[fwi] = tank;
+    w.units.order_queue[ti].clear();
+    w.apply_player_command(PlayerCommand::RepairAtBuilding {
+        player_id: 0,
+        unit_ids: vec![tank],
+        building_id: 0,
+        shift_queue: false,
+    });
+    assert_eq!(
+        w.units.order_queue[w.units.index_of(tank).unwrap()].front(),
+        Some(&UnitOrder::RepairAtBuilding {
+            building_id: far_west
+        }),
+        "tank already docked in a factory must keep selecting its own factory"
+    );
+    let _ = w_len;
+}
