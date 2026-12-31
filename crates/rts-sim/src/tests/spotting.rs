@@ -326,6 +326,25 @@ fn bracketing_resets_when_target_or_shooter_moves() {
         w.units.bracket_steps[ti], 0,
         "Target displacement > 4.5t must reset bracketing"
     );
+
+    // Re-accumulate bracketing, then move shooter > shooter_move_reset_dist (3.0t).
+    for _ in 0..160 {
+        let ei = w.units.index_of(enemy).unwrap();
+        w.units.hp[ei] = 50_000.0;
+        w.step();
+    }
+    let ti = w.units.index_of(tank).unwrap();
+    assert!(
+        w.units.bracket_steps[ti] > 0,
+        "Stationary tank should re-accumulate bracket steps after target stopped"
+    );
+    w.units.pos_z[ti] += 4.5;
+    w.step();
+    let ti = w.units.index_of(tank).unwrap();
+    assert_eq!(
+        w.units.bracket_steps[ti], 0,
+        "Shooter displacement > 3.0t must reset bracketing"
+    );
 }
 
 #[test]
@@ -666,4 +685,541 @@ fn selected_spotting_info_json_reports_shooters_spotters_and_radio_links() {
     assert!(foreign_json["spotters"].as_array().unwrap().is_empty());
     assert!(foreign_json["radio_links"].as_array().unwrap().is_empty());
     assert!(foreign_json["packets"].as_array().unwrap().is_empty());
+}
+
+#[test]
+fn garrisoned_infantry_acts_as_spotter_with_fortified_profile() {
+    let mut w = new_open_arena();
+    let bldg = w.spawn_match_building(BuildingKind::CivilianSmall, NEUTRAL_ID, NEUTRAL_ID, 118.0, 134.0, 1.0);
+    let scout = w.spawn_match_unit(UnitKind::Infantry, 0, 0, 118.0, 134.0, 0.0);
+    let si = w.units.index_of(scout).unwrap();
+    let bi = w.buildings.index_of(bldg).unwrap();
+    w.units.flags[si] |= crate::types::UNIT_FLAG_GARRISONED | UNIT_FLAG_HOLD_FIRE;
+    w.units.garrison_building_id[si] = bldg;
+    w.buildings.garrison_units[bi].push(scout);
+    w.buildings.garrison_count[bi] = 1;
+
+    let tank = w.spawn_match_unit(UnitKind::Tank, 0, 0, 80.0, 128.0, 0.0);
+    let enemy = w.spawn_match_unit(UnitKind::Tank, 1, 1, 124.0, 128.0, std::f32::consts::PI);
+    let ei = w.units.index_of(enemy).unwrap();
+    w.units.weapon_cd[ei] = 999.0;
+    w.refresh_spatial_and_fow();
+
+    let mut fired = false;
+    for _ in 0..80 {
+        w.step();
+        let ti = w.units.index_of(tank).unwrap();
+        if w.units.weapon_cd[ti] > 0.0 {
+            fired = true;
+            break;
+        }
+    }
+    assert!(fired, "Tank must receive reports from garrisoned infantry and fire");
+    let track = w.spotting.track(0, enemy).expect("garrison spot track");
+    assert_eq!(track.spotters.first().copied(), Some(scout));
+
+    let json: serde_json::Value =
+        serde_json::from_str(&w.selected_spotting_info_json(0, &[scout], &[])).unwrap();
+    let info = json["spotters"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["entity_id"] == scout)
+        .expect("garrisoned scout telemetry");
+    assert_eq!(info["fortified_or_garrisoned"], true);
+    assert_eq!(info["target_cap"], w.vars.spotting.fortified_inf_targets);
+    assert_eq!(info["bracket_cap"], w.vars.spotting.fortified_inf_brackets);
+}
+
+#[test]
+fn in_range_targets_and_unassisted_shooters_beat_out_of_range_and_direct_shooters_for_slots() {
+    let mut w = new_open_arena();
+    let tank = w.spawn_match_unit(UnitKind::Tank, 0, 0, 80.0, 128.0, 0.0);
+    let ti = w.units.index_of(tank).unwrap();
+    w.units.weapon_cd[ti] = 999.0;
+    // Open-ground Infantry spotter (C_t = 2).
+    let scout = w.spawn_match_unit(UnitKind::Infantry, 0, 0, 118.0, 128.0, 0.0);
+    let si = w.units.index_of(scout).unwrap();
+    w.units.flags[si] |= UNIT_FLAG_HOLD_FIRE;
+
+    // Two out-of-range enemies (51t, 52t -> spawned first, lower IDs!) and one in-range enemy (45t -> highest ID).
+    let oor1 = w.spawn_match_unit(UnitKind::Tank, 1, 1, 131.0, 126.0, std::f32::consts::PI);
+    let oor2 = w.spawn_match_unit(UnitKind::Tank, 1, 1, 132.0, 130.0, std::f32::consts::PI);
+    let in_rng = w.spawn_match_unit(UnitKind::Tank, 1, 1, 125.0, 128.0, std::f32::consts::PI);
+    for eid in [oor1, oor2, in_rng] {
+        let ei = w.units.index_of(eid).unwrap();
+        w.units.weapon_cd[ei] = 999.0;
+    }
+    w.refresh_spatial_and_fow();
+    w.step();
+
+    let tr = w.spotting.track(0, in_rng).expect("in-range track");
+    assert!(
+        !tr.spotters.is_empty(),
+        "In-range enemy must win a spotter slot over out-of-range lower-ID enemies"
+    );
+
+    // Add a direct-sight enemy (20t from tank) — tank switches to direct fire and clears blind demands.
+    let direct = w.spawn_match_unit(UnitKind::Tank, 1, 1, 100.0, 128.0, std::f32::consts::PI);
+    let di = w.units.index_of(direct).unwrap();
+    w.units.weapon_cd[di] = 999.0;
+    let mut demands = Vec::new();
+    let ti = w.units.index_of(tank).unwrap();
+    w.refresh_spatial_and_fow();
+    let plan = acquire_and_plan_fire_detailed(
+        &w.vars,
+        ti,
+        w.tick,
+        &w.units,
+        &w.buildings,
+        &w.spatial,
+        &w.fow,
+        &w.spotting,
+        Some(&w.terrain),
+        &w.smoke_clouds,
+        0,
+        &mut demands,
+    )
+    .expect("direct plan");
+    assert_eq!(plan.direct_target_id, direct);
+    assert!(
+        demands.is_empty(),
+        "Shooter taking a safe direct-sight target must not emit blind spot demands"
+    );
+}
+
+#[test]
+fn high_ground_tank_uses_actual_vision_not_weapon_range_mult_for_direct_sight() {
+    let mut w = new_open_arena();
+    // Raise a plateau around (100, 128) to height 4.8t.
+    let h_val = 4.8_f32;
+    for iz in 122..=134 {
+        for ix in 94..=106 {
+            w.terrain.set_cell(ix as u32, iz as u32, TerrainCell::Open, h_val);
+        }
+    }
+    let tank = w.spawn_match_unit(UnitKind::Tank, 0, 0, 100.0, 128.0, 0.0);
+    // Actual vision on y=4.8 is 30.0 + 2.0*4.8 = 39.6 (minus FoW cell margin).
+    // Old buggy code multiplied by fog.range_mult (1 + 0.05*4.8 = 1.24) -> ~46.8t!
+    // Place enemy at 42.5t (outside 39.6t vision, inside buggy 46.8t direct radius) with a forward scout.
+    let _scout = w.spawn_match_unit(UnitKind::Infantry, 0, 0, 136.0, 134.0, 0.0);
+    let enemy = w.spawn_match_unit(UnitKind::Tank, 1, 1, 142.5, 128.0, std::f32::consts::PI);
+    let ei = w.units.index_of(enemy).unwrap();
+    w.units.weapon_cd[ei] = 999.0;
+    w.refresh_spatial_and_fow();
+
+    let ti = w.units.index_of(tank).unwrap();
+    let mut demands = Vec::new();
+    let plan = acquire_and_plan_fire_detailed(
+        &w.vars,
+        ti,
+        w.tick,
+        &w.units,
+        &w.buildings,
+        &w.spatial,
+        &w.fow,
+        &w.spotting,
+        Some(&w.terrain),
+        &w.smoke_clouds,
+        0,
+        &mut demands,
+    );
+    assert!(
+        plan.is_none(),
+        "High-ground tank must NOT get instant direct sight past its real vision radius"
+    );
+    assert!(
+        demands.iter().any(|d| d.target_id == enemy),
+        "High-ground tank must request a spotter report for a target beyond real vision"
+    );
+}
+
+#[test]
+fn tanks_can_engage_every_building_size_within_smoke_edge_distance() {
+    for bkind in [
+        BuildingKind::Factory,
+        BuildingKind::CivilianBlock,
+        BuildingKind::CivilianTower,
+    ] {
+        let mut w = new_open_arena();
+        let (fx, fz) = bkind.footprint();
+        let half = fx.max(fz) as f32 * 0.5;
+        let bx = 128.0;
+        let bz = 128.0;
+        let bldg = w.spawn_match_building(bkind, 1, 1, bx, bz, 1.0);
+        // Position tank 2.5t from the building's edge (inside 3.5t smoke vision).
+        let tank = w.spawn_match_unit(UnitKind::Tank, 0, 0, bx - half - 2.5, bz, 0.0);
+        w.smoke_clouds.push(SmokeCloud {
+            x: bx,
+            z: bz,
+            radius: defaults().smoke.cloud_radius,
+            remaining_sec: defaults().smoke.cloud_time,
+            max_duration_sec: defaults().smoke.cloud_time,
+        });
+        w.refresh_spatial_and_fow();
+
+        let ti = w.units.index_of(tank).unwrap();
+        let plan = acquire_and_plan_fire_detailed(
+            &w.vars,
+            ti,
+            w.tick,
+            &w.units,
+            &w.buildings,
+            &w.spatial,
+            &w.fow,
+            &w.spotting,
+            Some(&w.terrain),
+            &w.smoke_clouds,
+            bldg,
+            &mut Vec::new(),
+        );
+        assert!(
+            plan.is_some_and(|p| p.direct_target_id == bldg),
+            "Tank within 2.5t of smoked {bkind:?} edge must engage directly"
+        );
+    }
+}
+
+#[test]
+fn attack_orders_close_in_for_forest_stealth_and_saturated_spotters() {
+    // 1. Rifle ordered on forest-stealthed enemy revealed by a forward ally closes inside 6.5t and fires.
+    let mut wr = new_open_arena();
+    for iz in 126..=130 {
+        for ix in 124..=128 {
+            wr.terrain.set_cell(ix, iz, TerrainCell::Forest, 1.0);
+        }
+    }
+    let rifle = wr.spawn_match_unit(UnitKind::Infantry, 0, 0, 100.0, 128.0, 0.0);
+    let _revealer = wr.spawn_match_unit(UnitKind::Infantry, 0, 0, 122.0, 130.0, 0.0);
+    let enemy = wr.spawn_match_unit(UnitKind::Infantry, 1, 1, 126.0, 128.0, std::f32::consts::PI);
+    let ei = wr.units.index_of(enemy).unwrap();
+    wr.units.flags[ei] |= crate::types::UNIT_FLAG_STEALTH | UNIT_FLAG_HOLD_FIRE;
+    wr.refresh_spatial_and_fow();
+    wr.apply_player_command(PlayerCommand::AttackEntity {
+        player_id: 0,
+        unit_ids: vec![rifle],
+        target_id: enemy,
+        shift_queue: false,
+    });
+    let mut rifle_fired = false;
+    for _ in 0..200 {
+        wr.step();
+        if !wr.fx.shots.is_empty() {
+            rifle_fired = true;
+            break;
+        }
+    }
+    assert!(rifle_fired, "Rifle must close into forest stealth detection range and fire");
+
+    // 2. Helicopter ordered on forest-stealthed enemy closes inside 8.0t and fires.
+    let mut wh = new_open_arena();
+    for iz in 126..=130 {
+        for ix in 124..=128 {
+            wh.terrain.set_cell(ix, iz, TerrainCell::Forest, 1.0);
+        }
+    }
+    let heli = wh.spawn_match_unit(UnitKind::Helicopter, 0, 0, 96.0, 128.0, 0.0);
+    let _revealer_h = wh.spawn_match_unit(UnitKind::Infantry, 0, 0, 122.0, 130.0, 0.0);
+    let enemy_h = wh.spawn_match_unit(UnitKind::Infantry, 1, 1, 126.0, 128.0, std::f32::consts::PI);
+    let ehi = wh.units.index_of(enemy_h).unwrap();
+    wh.units.flags[ehi] |= crate::types::UNIT_FLAG_STEALTH | UNIT_FLAG_HOLD_FIRE;
+    wh.refresh_spatial_and_fow();
+    wh.apply_player_command(PlayerCommand::AttackEntity {
+        player_id: 0,
+        unit_ids: vec![heli],
+        target_id: enemy_h,
+        shift_queue: false,
+    });
+    let mut heli_fired = false;
+    for _ in 0..200 {
+        wh.step();
+        if !wh.fx.shots.is_empty() || !wh.fx.ballistics.is_empty() {
+            heli_fired = true;
+            break;
+        }
+    }
+    assert!(heli_fired, "Helicopter must close into forest stealth detection range and fire");
+
+    // 3. Tank ordered on overflow target beyond a saturated scout's slots closes into direct sight and fires.
+    let mut wt = new_open_arena();
+    let tank = wt.spawn_match_unit(UnitKind::Tank, 0, 0, 80.0, 128.0, 0.0);
+    let scout = wt.spawn_match_unit(UnitKind::Infantry, 0, 0, 118.0, 128.0, 0.0);
+    let si = wt.units.index_of(scout).unwrap();
+    wt.units.flags[si] |= UNIT_FLAG_HOLD_FIRE; // open infantry C_t = 2
+    // Two closer/lower-ID enemies fill the scout's 2 slots; third is our ordered target.
+    let e1 = wt.spawn_match_unit(UnitKind::Tank, 1, 1, 123.0, 124.0, std::f32::consts::PI);
+    let e2 = wt.spawn_match_unit(UnitKind::Tank, 1, 1, 123.0, 132.0, std::f32::consts::PI);
+    let e3 = wt.spawn_match_unit(UnitKind::Tank, 1, 1, 125.0, 128.0, std::f32::consts::PI);
+    for eid in [e1, e2, e3] {
+        let ei = wt.units.index_of(eid).unwrap();
+        wt.units.weapon_cd[ei] = 999.0;
+    }
+    wt.refresh_spatial_and_fow();
+    // Run long enough for scout to pick e1 and e2, then order tank onto e3.
+    for _ in 0..10 {
+        wt.step();
+    }
+    wt.apply_player_command(PlayerCommand::AttackEntity {
+        player_id: 0,
+        unit_ids: vec![tank],
+        target_id: e3,
+        shift_queue: false,
+    });
+    let init_x = wt.units.pos_x[wt.units.index_of(tank).unwrap()];
+    let mut moved_or_fired = false;
+    for _ in 0..120 {
+        wt.step();
+        let ti = wt.units.index_of(tank).unwrap();
+        if wt.units.pos_x[ti] > init_x + 4.0 || wt.units.weapon_cd[ti] > 0.0 {
+            moved_or_fired = true;
+            break;
+        }
+    }
+    assert!(moved_or_fired, "Tank ordered onto uncovered target must advance or fire");
+}
+
+#[test]
+fn nearby_ally_never_degrades_direct_sight() {
+    let check = |with_ally: bool| -> u32 {
+        let mut w = new_open_arena();
+        let inf = w.spawn_match_unit(UnitKind::Infantry, 0, 0, 100.0, 128.0, 0.0);
+        let ii = w.units.index_of(inf).unwrap();
+        w.units.flags[ii] |= UNIT_FLAG_BAZOOKA_MODE;
+        w.units.bazooka_state[ii] = BAZOOKA_STATE_BAZOOKA;
+        if with_ally {
+            let ally = w.spawn_match_unit(UnitKind::Infantry, 0, 0, 120.0, 134.0, 0.0);
+            let ai = w.units.index_of(ally).unwrap();
+            w.units.flags[ai] |= UNIT_FLAG_HOLD_FIRE;
+        }
+        // Enemy at 27.5t (outside 27.0t vision — previously lone shooter got direct sight while ally degraded it!).
+        let enemy = w.spawn_match_unit(UnitKind::Tank, 1, 1, 127.5, 128.0, std::f32::consts::PI);
+        let ei = w.units.index_of(enemy).unwrap();
+        w.units.weapon_cd[ei] = 999.0;
+        w.refresh_spatial_and_fow();
+        let plan = acquire_and_plan_fire_detailed(
+            &w.vars,
+            ii,
+            w.tick,
+            &w.units,
+            &w.buildings,
+            &w.spatial,
+            &w.fow,
+            &w.spotting,
+            Some(&w.terrain),
+            &w.smoke_clouds,
+            0,
+            &mut Vec::new(),
+        );
+        plan.map_or(0, |p| p.direct_target_id)
+    };
+    let solo = check(false);
+    let with_ally = check(true);
+    assert_eq!(solo, 0, "Lone bazooka past 27.0t vision must not get inflated direct sight");
+    assert_eq!(with_ally, solo, "Adding a nearby ally must never degrade direct sight");
+}
+
+#[test]
+fn steady_state_reports_arrive_at_configured_report_interval() {
+    let mut w = new_open_arena();
+    let _tank = w.spawn_match_unit(UnitKind::Tank, 0, 0, 80.0, 128.0, 0.0);
+    let scout = w.spawn_match_unit(UnitKind::Infantry, 0, 0, 118.0, 134.0, 0.0);
+    let si = w.units.index_of(scout).unwrap();
+    w.units.flags[si] |= UNIT_FLAG_FORTIFIED | UNIT_FLAG_HOLD_FIRE;
+    let enemy = w.spawn_match_unit(UnitKind::Tank, 1, 1, 124.0, 128.0, std::f32::consts::PI);
+    let ei = w.units.index_of(enemy).unwrap();
+    w.units.hp[ei] = 50_000.0;
+    w.units.weapon_cd[ei] = 999.0;
+    w.refresh_spatial_and_fow();
+
+    let mut obs_ticks = Vec::new();
+    let mut last_obs = None;
+    for _ in 0..160 {
+        let ei = w.units.index_of(enemy).unwrap();
+        w.units.hp[ei] = 50_000.0;
+        w.step();
+        if let Some(r) = w.spotting.active_report(0, enemy) {
+            if last_obs != Some(r.obs_tick) {
+                obs_ticks.push(r.obs_tick);
+                last_obs = Some(r.obs_tick);
+            }
+        }
+    }
+    assert!(obs_ticks.len() >= 4, "expected at least 4 reports, got {obs_ticks:?}");
+    let deltas: Vec<u32> = obs_ticks.windows(2).map(|p| p[1] - p[0]).collect();
+    let avg_delta = deltas.iter().sum::<u32>() as f32 / deltas.len() as f32;
+    let expected = w.vars.spotting.report_interval * 20.0; // 16 ticks
+    assert!(
+        (avg_delta - expected).abs() <= 2.5,
+        "Steady-state report interval should be ~{expected:.1} ticks (0.8s), got {avg_delta:.1} ({deltas:?})"
+    );
+}
+
+#[test]
+fn bracketing_survives_brief_sight_loss_and_ignores_impacts_for_previous_target() {
+    let mut w = new_open_arena();
+    let tank = w.spawn_match_unit(UnitKind::Tank, 0, 0, 80.0, 128.0, 0.0);
+    let scout = w.spawn_match_unit(UnitKind::Infantry, 0, 0, 118.0, 134.0, 0.0);
+    let si = w.units.index_of(scout).unwrap();
+    w.units.flags[si] |= UNIT_FLAG_FORTIFIED | UNIT_FLAG_HOLD_FIRE;
+    let enemy_a = w.spawn_match_unit(UnitKind::Tank, 1, 1, 124.0, 128.0, std::f32::consts::PI);
+    let eai = w.units.index_of(enemy_a).unwrap();
+    w.units.hp[eai] = 50_000.0;
+    w.units.weapon_cd[eai] = 999.0;
+    w.refresh_spatial_and_fow();
+
+    for _ in 0..160 {
+        let eai = w.units.index_of(enemy_a).unwrap();
+        w.units.hp[eai] = 50_000.0;
+        w.step();
+    }
+    let ti = w.units.index_of(tank).unwrap();
+    let saved_steps = w.units.bracket_steps[ti];
+    assert!(saved_steps > 0, "Tank must accumulate bracket steps on enemy_a");
+
+    // Briefly conceal enemy_a behind a smoke cloud for 5 ticks (well inside 3.0s memory_grace).
+    let saved_clouds = std::mem::take(&mut w.smoke_clouds);
+    w.smoke_clouds.push(SmokeCloud {
+        x: 124.0,
+        z: 128.0,
+        radius: 5.0,
+        remaining_sec: 5.0,
+        max_duration_sec: 5.0,
+    });
+    w.refresh_spatial_and_fow();
+    for _ in 0..5 {
+        w.step();
+    }
+    let ti = w.units.index_of(tank).unwrap();
+    assert_eq!(
+        w.units.bracket_steps[ti], saved_steps,
+        "Brief loss of sight inside memory_grace must preserve bracket_steps"
+    );
+
+    // Clear smoke and verify an impact tagged for a DIFFERENT projectile_target_id does not bracket enemy_a.
+    w.smoke_clouds = saved_clouds;
+    w.refresh_spatial_and_fow();
+    w.step();
+    let ti = w.units.index_of(tank).unwrap();
+    let before_steps = w.units.bracket_steps[ti];
+    w.units.last_bracket_tick[ti] = 0;
+    w.units.bracket_spotter_id[ti] = scout;
+    w.units.spot_target_id[ti] = enemy_a;
+    w.spotting.on_ordnance_impact(
+        &w.vars,
+        w.tick,
+        &w.fow,
+        &w.terrain,
+        &mut w.units,
+        &w.buildings,
+        &w.smoke_clouds,
+        0,
+        tank,
+        enemy_a + 999, // mismatched target_id from previous shot
+        ProjectileKind::TankShell,
+        124.0,
+        128.0,
+    );
+    assert_eq!(
+        w.units.bracket_steps[ti], before_steps,
+        "Impact from a projectile fired at another target must NOT refine current target"
+    );
+}
+
+#[test]
+fn telemetry_handles_unit_deaths_without_index_skew() {
+    let mut w = new_open_arena();
+    let victim = w.spawn_match_unit(UnitKind::Infantry, 0, 0, 60.0, 128.0, 0.0);
+    let tank = w.spawn_match_unit(UnitKind::Tank, 0, 0, 80.0, 128.0, 0.0);
+    let scout = w.spawn_match_unit(UnitKind::Infantry, 0, 0, 118.0, 134.0, 0.0);
+    let si = w.units.index_of(scout).unwrap();
+    w.units.flags[si] |= UNIT_FLAG_FORTIFIED | UNIT_FLAG_HOLD_FIRE;
+    let enemy = w.spawn_match_unit(UnitKind::Tank, 1, 1, 124.0, 128.0, std::f32::consts::PI);
+    let ei = w.units.index_of(enemy).unwrap();
+    w.units.hp[ei] = 50_000.0;
+    w.units.weapon_cd[ei] = 999.0;
+    w.refresh_spatial_and_fow();
+
+    // Kill victim (index 0) on this tick so cleanup_destroyed_entities swap-removes it with the last unit.
+    let vi = w.units.index_of(victim).unwrap();
+    w.units.hp[vi] = 0.0;
+    w.step();
+
+    let json: serde_json::Value =
+        serde_json::from_str(&w.selected_spotting_info_json(0, &[tank, scout], &[])).unwrap();
+    let shooters = json["shooters"].as_array().unwrap();
+    assert_eq!(shooters.len(), 1);
+    assert_eq!(shooters[0]["unit_id"], tank);
+    assert_eq!(shooters[0]["target_id"], enemy);
+    assert_eq!(shooters[0]["pending_call_in"], true);
+}
+
+#[test]
+fn spotted_tank_hit_rate_at_45_tiles_improves_with_bracketing() {
+    let mut w = new_open_arena();
+    let tank = w.spawn_match_unit(UnitKind::Tank, 0, 0, 80.0, 128.0, 0.0);
+    let scout = w.spawn_match_unit(UnitKind::Infantry, 0, 0, 118.0, 134.0, 0.0);
+    let si = w.units.index_of(scout).unwrap();
+    w.units.flags[si] |= UNIT_FLAG_FORTIFIED | UNIT_FLAG_HOLD_FIRE;
+    let enemy = w.spawn_match_unit(UnitKind::Tank, 1, 1, 125.0, 128.0, std::f32::consts::PI);
+    let ei = w.units.index_of(enemy).unwrap();
+    w.units.hp[ei] = 50_000.0;
+    w.units.weapon_cd[ei] = 999.0;
+    w.refresh_spatial_and_fow();
+
+    let mut early_dmg = 0.0_f32;
+    let mut late_dmg = 0.0_f32;
+    for t in 0..420 {
+        let ei = w.units.index_of(enemy).unwrap();
+        w.units.hp[ei] = 50_000.0;
+        w.units.weapon_cd[ei] = 999.0;
+        w.step();
+        let ei = w.units.index_of(enemy).unwrap();
+        let dealt = (50_000.0 - w.units.hp[ei]).max(0.0);
+        if t < 180 {
+            early_dmg += dealt;
+        } else {
+            late_dmg += dealt;
+        }
+    }
+    let ti = w.units.index_of(tank).unwrap();
+    assert!(w.units.bracket_steps[ti] >= 2, "Tank should reach >= 2 bracket steps at 45t");
+    assert!(
+        late_dmg > early_dmg,
+        "Bracketing at 45t should improve spotted damage output over time (late={late_dmg:.1} vs early={early_dmg:.1})"
+    );
+}
+
+#[test]
+fn augmenting_swap_covers_both_targets_when_greedy_would_miss() {
+    let mut w = new_open_arena();
+    // Target A (lower ID, seen by BOTH scout1 and scout2).
+    // Target B (higher ID, seen ONLY by scout1 because scout2 is blocked by a smoke cloud).
+    // Make scout1 fortified (better error_mult=0.8) so greedy Pass 1 picks scout1 for Target A,
+    // leaving Target B uncovered unless Pass 1b swaps Target A to scout2 and assigns scout1 to Target B!
+    w.vars.spotting.fortified_inf_targets = 1;
+    w.vars.spotting.inf_targets = 1;
+    let _tank = w.spawn_match_unit(UnitKind::Tank, 0, 0, 80.0, 128.0, 0.0);
+    let _scout1 = w.spawn_match_unit(UnitKind::Infantry, 0, 0, 118.0, 120.0, 0.0);
+    let s1i = w.units.index_of(_scout1).unwrap();
+    w.units.flags[s1i] |= UNIT_FLAG_FORTIFIED | UNIT_FLAG_HOLD_FIRE;
+    let _scout2 = w.spawn_match_unit(UnitKind::Infantry, 0, 0, 118.0, 136.0, 0.0);
+    let s2i = w.units.index_of(_scout2).unwrap();
+    w.units.flags[s2i] |= UNIT_FLAG_HOLD_FIRE;
+
+    let target_a = w.spawn_match_unit(UnitKind::Tank, 1, 1, 124.0, 128.0, std::f32::consts::PI);
+    // Target B is at (124, 110): within scout1 vision (~10t), outside scout2 vision (26t).
+    // Wait: scout2 open infantry vision is 27t, so put scout2 further south at z=142 (32t from B, 15t from A).
+    w.units.pos_z[s2i] = 142.0;
+    let target_b = w.spawn_match_unit(UnitKind::Tank, 1, 1, 124.0, 110.0, std::f32::consts::PI);
+    for eid in [target_a, target_b] {
+        let ei = w.units.index_of(eid).unwrap();
+        w.units.weapon_cd[ei] = 999.0;
+    }
+    w.refresh_spatial_and_fow();
+    w.step();
+
+    let ta = w.spotting.track(0, target_a).expect("track A");
+    let tb = w.spotting.track(0, target_b).expect("track B");
+    assert!(!ta.spotters.is_empty(), "Target A must stay covered via swap");
+    assert!(!tb.spotters.is_empty(), "Target B must be covered via 1-hop augmenting swap");
 }
