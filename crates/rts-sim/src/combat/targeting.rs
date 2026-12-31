@@ -11,8 +11,8 @@ use crate::fow::FowSystem;
 use crate::soa::{BuildingStore, UnitStore, BAZOOKA_STATE_BAZOOKA, BAZOOKA_STATE_PACKING};
 use crate::spatial::SpatialHash;
 use crate::spotting::{
-    extrapolate_report, initial_lay_bias, spotted_spread_mult, SpotDemand, SpottingSystem,
-    MAX_SPOT_DRIFT, WARM_HANDOFF_TICKS,
+    extrapolate_report, has_target_los, initial_lay_bias, spotted_spread_mult, SpotDemand,
+    SpottingSystem, MAX_SPOT_DRIFT, WARM_HANDOFF_TICKS,
 };
 use crate::terrain::TerrainGrid;
 use crate::types::{
@@ -191,6 +191,7 @@ pub(crate) fn bazooka_target_demand(
                 is_ordered: target.is_ordered,
                 is_priority: target.is_armored || target.is_air,
                 warm_handoff: warm,
+                in_range: d_sq <= baz_range_sq,
             });
         }
         let Some(report) = spotting.active_report(shooter.team, target.entity_id) else {
@@ -314,6 +315,7 @@ pub(super) struct Target {
     pub is_ordered: bool,
     flags: u32,
     reveal_timer: f32,
+    half_extent: f32,
 }
 
 /// Initial indirect-fire lay state returned when a shooter selects a spotted target.
@@ -528,7 +530,8 @@ impl<'a> Shooter<'a> {
 
     /// True if this shooter has direct, unassisted line of sight to `target`.
     fn has_direct_sight_to(&self, target: &Target) -> bool {
-        let vision = self.vars.unit(self.kind).vision * self.reach_mult
+        let vision = self.vars.unit(self.kind).vision
+            * self.vars.reach_mult(self.units, self.i, self.buildings)
             + self.vars.fog.vision_bonus(self.kind, self.py);
         let dx = target.x - self.px;
         let dz = target.z - self.pz;
@@ -543,9 +546,15 @@ impl<'a> Shooter<'a> {
             }
         }
         let Some(terrain) = self.terrain else {
-            return dist_sq <= vision * vision;
+            return if target.is_building && target.half_extent > 0.0 {
+                let edge_dist = (dist_sq.sqrt() - target.half_extent).max(0.0);
+                edge_dist <= vision
+            } else {
+                dist_sq <= vision * vision
+            };
         };
-        if self.fow.has_direct_los(
+        if has_target_los(
+            self.fow,
             terrain,
             self.px,
             self.py,
@@ -554,6 +563,8 @@ impl<'a> Shooter<'a> {
             self.is_airborne,
             target.x,
             target.z,
+            target.is_building,
+            target.half_extent,
             self.smoke_clouds,
             self.vars.smoke.vision,
         ) {
@@ -562,7 +573,7 @@ impl<'a> Shooter<'a> {
         // Coarse 2x2 FoW cell boundary guard: if a lone unit illuminates an adjacent cell slightly
         // beyond its vision radius without smoke or cliff occlusion, treat it as direct sight so
         // the unit never tries to radio coordinates to itself.
-        if !self.in_smoke && !is_unrevealed_stealth {
+        if !self.in_smoke && !is_unrevealed_stealth && !target.is_building {
             let guard_r = vision + 1.5;
             if dist_sq <= guard_r * guard_r
                 && self.fow.has_direct_los(
@@ -754,6 +765,7 @@ impl<'a> Shooter<'a> {
             is_ordered,
             flags: units.flags[ti],
             reveal_timer: units.reveal_timer[ti],
+            half_extent: 0.0,
         }
     }
 
@@ -772,6 +784,7 @@ impl<'a> Shooter<'a> {
             is_ordered,
             flags: 0,
             reveal_timer: 1.0,
+            half_extent: longest_side(self.buildings, bi) * 0.5,
         }
     }
 }
@@ -918,6 +931,7 @@ impl<'a> Search<'_, 'a> {
                 is_ordered: target.is_ordered,
                 is_priority: target.is_armored || target.is_air,
                 warm_handoff,
+                in_range: d_sq <= range * range,
             });
         }
         let Some(report) = s.spotting.active_report(s.team, target.entity_id) else {

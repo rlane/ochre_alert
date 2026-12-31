@@ -155,6 +155,7 @@ impl World {
         let s_min = self.vars.infantry.bazooka_stow_min;
         let s_span = (self.vars.infantry.bazooka_stow_max - s_min).max(0.0);
         let n = self.units.len();
+        let mut unused_demands = Vec::new();
         for i in 0..n {
             if self.units.kind[i] != UnitKind::Infantry as u8 {
                 continue;
@@ -204,6 +205,12 @@ impl World {
                 Some(UnitOrder::AttackEntity { target_id }) => *target_id,
                 _ => 0,
             };
+            let demands_buf = if state == BAZOOKA_STATE_RIFLE {
+                &mut self.spot_demands_scratch[i]
+            } else {
+                unused_demands.clear();
+                &mut unused_demands
+            };
             let demand = bazooka_target_demand(
                 &self.vars,
                 i,
@@ -216,7 +223,7 @@ impl World {
                 Some(&self.terrain),
                 &self.smoke_clouds,
                 ordered,
-                &mut self.spot_demands_scratch[i],
+                demands_buf,
             );
             let id = self.units.ids[i];
             let u_i = det_unit(id, THRESHOLD_SALT);

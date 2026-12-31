@@ -129,7 +129,12 @@ pub fn acquire_and_plan_fire_detailed(
         smoke_clouds,
     )?;
     let candidate = match shooter.choose_target(forced_target_id, demands_out)? {
-        Choice::Safe(candidate) => candidate,
+        Choice::Safe(candidate) => {
+            if candidate.spotted_init.is_none() {
+                demands_out.clear();
+            }
+            candidate
+        }
         Choice::Blocked(candidate) => {
             return Some(shooter.plan_blocked(&candidate).with_sight(&candidate))
         }

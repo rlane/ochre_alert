@@ -82,6 +82,7 @@ pub struct SpotDemand {
     pub is_ordered: bool,
     pub is_priority: bool,
     pub warm_handoff: bool,
+    pub in_range: bool,
 }
 
 /// Per-team spotting tracks kept sorted by `target_id` for O(log K) lookup and determinism.
@@ -106,7 +107,8 @@ struct TargetDemand {
     is_ordered: bool,
     is_priority: bool,
     warm_handoff: bool,
-    requesters: Vec<(usize, u32, bool, bool)>, // (shooter_idx, shooter_id, is_ordered, is_tank)
+    in_range: bool,
+    requesters: Vec<(usize, u32, bool, bool, bool)>, // (shooter_idx, shooter_id, is_ordered, is_tank, in_range)
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -118,6 +120,7 @@ struct TargetInfo {
     vz: f32,
     flags: u32,
     reveal_timer: f32,
+    half_extent: f32,
     is_building: bool,
 }
 
@@ -389,7 +392,15 @@ impl SpottingSystem {
                 entry.is_ordered |= d.is_ordered;
                 entry.is_priority |= d.is_priority;
                 entry.warm_handoff |= d.warm_handoff;
-                entry.requesters.push((i, sid, d.is_ordered, is_tank));
+                entry.in_range |= d.in_range;
+                if let Some(existing) = entry.requesters.iter_mut().find(|r| r.0 == i) {
+                    existing.2 |= d.is_ordered;
+                    existing.4 |= d.in_range;
+                } else {
+                    entry
+                        .requesters
+                        .push((i, sid, d.is_ordered, is_tank, d.in_range));
+                }
             }
         }
 
@@ -501,7 +512,7 @@ impl SpottingSystem {
                     && demand
                         .requesters
                         .iter()
-                        .any(|&(si, _, _, _)| units.bracket_spotter_id[si] == 0)
+                        .any(|&(si, _, _, _, _)| units.bracket_spotter_id[si] == 0)
                 {
                     need_assign = true;
                 }
@@ -535,13 +546,14 @@ impl SpottingSystem {
                 }
 
                 // Deterministic target priority order:
-                // (is_ordered DESC, requester_count DESC, is_priority DESC, target_id ASC)
+                // (in_range DESC, is_ordered DESC, requester_count DESC, is_priority DESC, target_id ASC)
                 let mut target_order: Vec<u32> = demands.keys().copied().collect();
                 target_order.sort_by(|a, b| {
                     let da = &demands[a];
                     let db = &demands[b];
-                    db.is_ordered
-                        .cmp(&da.is_ordered)
+                    db.in_range
+                        .cmp(&da.in_range)
+                        .then_with(|| db.is_ordered.cmp(&da.is_ordered))
                         .then_with(|| db.requesters.len().cmp(&da.requesters.len()))
                         .then_with(|| db.is_priority.cmp(&da.is_priority))
                         .then_with(|| a.cmp(b))
@@ -640,8 +652,9 @@ impl SpottingSystem {
 
                 // Clear bracket_spotter_id on all alive team units that aren't paired below.
                 // Collect active requesters whose demanded target actually has a spotter.
-                // (shooter_idx, shooter_id, target_id, is_ordered, matches_active_target, is_tank, already_paired)
-                let mut shooter_reqs: Vec<(usize, u32, u32, bool, bool, bool, bool)> = Vec::new();
+                // (shooter_idx, shooter_id, target_id, in_range, is_ordered, matches_active_target, is_tank, already_paired)
+                let mut shooter_reqs: Vec<(usize, u32, u32, bool, bool, bool, bool, bool)> =
+                    Vec::new();
                 for (&target_id, demand) in demands {
                     let has_spotter = self.teams[team_idx]
                         .binary_search_by_key(&target_id, |t| t.target_id)
@@ -650,7 +663,7 @@ impl SpottingSystem {
                     if !has_spotter {
                         continue;
                     }
-                    for &(si, sid, is_ordered, is_tank) in &demand.requesters {
+                    for &(si, sid, is_ordered, is_tank, in_range) in &demand.requesters {
                         let matches_active_target = units.spot_target_id[si] == target_id;
                         let already_paired =
                             matches_active_target && units.bracket_spotter_id[si] != 0;
@@ -658,6 +671,7 @@ impl SpottingSystem {
                             si,
                             sid,
                             target_id,
+                            in_range,
                             is_ordered,
                             matches_active_target,
                             is_tank,
@@ -670,13 +684,14 @@ impl SpottingSystem {
                         .then_with(|| b.4.cmp(&a.4))
                         .then_with(|| b.5.cmp(&a.5))
                         .then_with(|| b.6.cmp(&a.6))
+                        .then_with(|| b.7.cmp(&a.7))
                         .then_with(|| a.1.cmp(&b.1))
                 });
 
                 // Pass 3: Assign finite fire-direction (bracketing) links `spotter <-> shooter`.
                 let mut paired_shooters: Vec<(usize, u32)> = Vec::new();
                 let mut seen_shooters: BTreeMap<u32, ()> = BTreeMap::new();
-                for &(si, sid, target_id, _, _, _, _) in &shooter_reqs {
+                for &(si, sid, target_id, _, _, _, _, _) in &shooter_reqs {
                     if seen_shooters.contains_key(&sid) {
                         continue;
                     }
@@ -921,6 +936,7 @@ impl SpottingSystem {
             vz: 0.0,
             flags: 0,
             reveal_timer: 1.0,
+            half_extent: 0.0,
             is_building: false,
         };
         if spotter_candidate(
@@ -1007,6 +1023,7 @@ fn lookup_target(
             vz: units.vel_z[ti],
             flags: units.flags[ti],
             reveal_timer: units.reveal_timer[ti],
+            half_extent: 0.0,
             is_building: false,
         });
     }
@@ -1019,6 +1036,7 @@ fn lookup_target(
         if !fow.is_live_visible(viewer_team, bx, bz) {
             return None;
         }
+        let half_extent = buildings.footprint_x[bi].max(buildings.footprint_z[bi]) as f32 * 0.5;
         return Some(TargetInfo {
             x: bx,
             y: buildings.pos_y[bi],
@@ -1027,10 +1045,94 @@ fn lookup_target(
             vz: 0.0,
             flags: 0,
             reveal_timer: 1.0,
+            half_extent,
             is_building: true,
         });
     }
     None
+}
+
+/// Checks direct line of sight from observer `(ox, oy, oz)` to `target`, using footprint edge
+/// distance when `target.is_building` so large buildings in smoke remain engageable.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn has_target_los(
+    fow: &FowSystem,
+    terrain: &TerrainGrid,
+    ox: f32,
+    oy: f32,
+    oz: f32,
+    vision: f32,
+    is_air: bool,
+    tx: f32,
+    tz: f32,
+    is_building: bool,
+    half_extent: f32,
+    smoke_clouds: &[SmokeCloud],
+    close_smoke_vision: f32,
+) -> bool {
+    if !is_building || half_extent <= 0.0 {
+        return fow.has_direct_los(
+            terrain,
+            ox,
+            oy,
+            oz,
+            vision,
+            is_air,
+            tx,
+            tz,
+            smoke_clouds,
+            close_smoke_vision,
+        );
+    }
+    let dx = tx - ox;
+    let dz = tz - oz;
+    let center_dist = dx.hypot(dz);
+    let edge_dist = (center_dist - half_extent).max(0.0);
+    let target_smoked = !smoke_clouds.is_empty() && is_pos_in_smoke(smoke_clouds, tx, tz);
+    if target_smoked {
+        if is_air {
+            return false;
+        }
+        if edge_dist > vision.min(close_smoke_vision) {
+            return false;
+        }
+        // Check cliffs only (smoke edge distance already verified above).
+        return edge_dist <= 4.0
+            || fow.has_direct_los(
+                terrain,
+                ox,
+                oy,
+                oz,
+                vision + half_extent,
+                false,
+                tx,
+                tz,
+                &[],
+                close_smoke_vision,
+            );
+    }
+    let obs_smoked = !is_air && !smoke_clouds.is_empty() && is_pos_in_smoke(smoke_clouds, ox, oz);
+    if obs_smoked {
+        return edge_dist <= vision.min(close_smoke_vision);
+    }
+    if center_dist <= half_extent {
+        return true;
+    }
+    let near_t = (center_dist - half_extent) / center_dist;
+    let nx = ox + dx * near_t;
+    let nz = oz + dz * near_t;
+    fow.has_direct_los(
+        terrain,
+        ox,
+        oy,
+        oz,
+        vision,
+        is_air,
+        nx,
+        nz,
+        smoke_clouds,
+        close_smoke_vision,
+    )
 }
 
 /// Validates and scores a single friendly spotter entity (unit or building) against `target`.
@@ -1059,7 +1161,8 @@ fn spotter_candidate(
         let vision = vars.unit(kind).vision * vars.reach_mult(units, ui, buildings)
             + vars.fog.vision_bonus(kind, oy);
         let is_air = units.is_airborne(ui);
-        if !fow.has_direct_los(
+        if !has_target_los(
+            fow,
             terrain,
             ox,
             oy,
@@ -1068,6 +1171,8 @@ fn spotter_candidate(
             is_air,
             target.x,
             target.z,
+            target.is_building,
+            target.half_extent,
             smoke_clouds,
             vars.smoke.vision,
         ) {
@@ -1117,7 +1222,8 @@ fn spotter_candidate(
             buildings.pos_z[bi],
         );
         let vision = vars.building(bkind).vision;
-        if !fow.has_direct_los(
+        if !has_target_los(
+            fow,
             terrain,
             ox,
             oy,
@@ -1126,6 +1232,8 @@ fn spotter_candidate(
             false,
             target.x,
             target.z,
+            target.is_building,
+            target.half_extent,
             smoke_clouds,
             vars.smoke.vision,
         ) {
@@ -1209,21 +1317,49 @@ fn collect_spotter_candidates(
             }
         }
     });
-    spatial.for_each_building(target.x, target.z, max_bldg_search, |bi| {
+    let max_bldg_search_sq = max_bldg_search * max_bldg_search;
+    spatial.for_each_building(target.x, target.z, max_unit_search, |bi| {
         if buildings.team[bi] == team {
-            if let Some(c) = spotter_candidate(
-                vars,
-                fow,
-                terrain,
-                units,
-                buildings,
-                smoke_clouds,
-                team,
-                buildings.ids[bi],
-                target,
-            ) {
-                if c.target_cap > 0 || c.bracket_cap > 0 {
-                    out.push(c);
+            let bdx = buildings.pos_x[bi] - target.x;
+            let bdz = buildings.pos_z[bi] - target.z;
+            if bdx * bdx + bdz * bdz <= max_bldg_search_sq {
+                if let Some(c) = spotter_candidate(
+                    vars,
+                    fow,
+                    terrain,
+                    units,
+                    buildings,
+                    smoke_clouds,
+                    team,
+                    buildings.ids[bi],
+                    target,
+                ) {
+                    if c.target_cap > 0 || c.bracket_cap > 0 {
+                        out.push(c);
+                    }
+                }
+            }
+        }
+        // Garrisoned infantry are excluded from the spatial hash and civilian buildings stay
+        // neutral, so inspect garrisons directly regardless of building team.
+        for &gid in &buildings.garrison_units[bi] {
+            if let Some(ui) = units.index_of(gid) {
+                if units.team[ui] == team {
+                    if let Some(c) = spotter_candidate(
+                        vars,
+                        fow,
+                        terrain,
+                        units,
+                        buildings,
+                        smoke_clouds,
+                        team,
+                        gid,
+                        target,
+                    ) {
+                        if c.target_cap > 0 || c.bracket_cap > 0 {
+                            out.push(c);
+                        }
+                    }
                 }
             }
         }
