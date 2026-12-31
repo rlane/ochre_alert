@@ -442,7 +442,10 @@ impl TerrainCell {
     /// Whether buildings may stand here.
     #[inline]
     pub const fn is_buildable(self) -> bool {
-        matches!(self, Self::Open | Self::Crops | Self::FlattenedCrops)
+        matches!(
+            self,
+            Self::Open | Self::Crops | Self::FlattenedCrops | Self::Road
+        )
     }
 
     /// Cover flags this terrain gives a unit standing on it.

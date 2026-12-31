@@ -12,7 +12,7 @@ use crate::map_features::RoadKind;
 use crate::map_layout::{self, MapLayout, Reachability};
 use crate::pathfind::NavLayer;
 use crate::placement_rule::placement_problem;
-use crate::terrain::{CivilianPlacement, MapMetadata, TerrainGrid};
+use crate::terrain::{footprint_tile_bounds, CivilianPlacement, MapMetadata, TerrainGrid};
 use crate::types::{BuildingKind, TerrainCell, UnitKind};
 
 /// The snapshot holds 1,024 buildings, and a full lobby needs its share.
@@ -225,6 +225,13 @@ fn check_buildings(grid: &mut TerrainGrid, meta: &MapMetadata) -> Result<(), Str
         let (fx, fz) = b.footprint();
         if !grid.can_place_footprint(b.x, b.z, (fx, fz)) {
             return Err(format!("{:?} at {}, {} is illegal", b.kind, b.x, b.z));
+        }
+        let (min_x, max_x, min_z, max_z) = footprint_tile_bounds(b.x, b.z, fx, fz);
+        let touches_road = (min_z..=max_z).any(|iz| {
+            (min_x..=max_x).any(|ix| grid.cell_at(ix as u32, iz as u32) == TerrainCell::Road)
+        });
+        if touches_road {
+            return Err(format!("{:?} at {}, {} is on road", b.kind, b.x, b.z));
         }
         grid.set_building_footprint(i as u32 + 1, b.x, b.z, fx, fz, true);
     }

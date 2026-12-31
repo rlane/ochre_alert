@@ -263,17 +263,23 @@ fn building_repair_rate_35hps_coop_scaling_credit_cost_and_broke_half_speed() {
 }
 
 #[test]
-fn disallow_building_on_roads_and_fallback_engineer_respawn_at_factory_or_helipad() {
-    // 1. Disallow building on Road tiles
+fn allow_building_on_roads_disallow_on_bridges_and_fallback_engineer_respawn() {
+    // 1. Allow building on Road tiles, disallow on Bridge tiles
     let mut w = new_open_arena();
     assert!(w
         .terrain
         .can_place_building(BuildingKind::Barracks, 120.0, 120.0));
     w.terrain.set_cell(120, 120, TerrainCell::Road, 1.0);
     assert!(
+        w.terrain
+            .can_place_building(BuildingKind::Barracks, 120.0, 120.0),
+        "Buildings must be placeable on Road tiles"
+    );
+    w.terrain.set_cell(120, 120, TerrainCell::Bridge, 1.0);
+    assert!(
         !w.terrain
             .can_place_building(BuildingKind::Barracks, 120.0, 120.0),
-        "Buildings must NOT be placeable on Road tiles"
+        "Buildings must NOT be placeable on Bridge tiles"
     );
 
     // 2. Fallback Engineer auto-respawn in 1v1 at own surviving Factory after 18s (360 ticks)
@@ -876,9 +882,10 @@ fn placement_problems_are_told_apart() {
     assert_eq!(problem(&w, 120.0), None);
     assert_eq!(problem(&w, 4.0), Some(PlacementProblem::MapEdge));
 
+    w.terrain.set_cell(121, 121, TerrainCell::Road, 1.0);
+    assert_eq!(problem(&w, 120.0), None, "Road should be buildable");
     for (cell, expected) in [
-        (TerrainCell::Road, PlacementProblem::RoadOrBridge),
-        (TerrainCell::Bridge, PlacementProblem::RoadOrBridge),
+        (TerrainCell::Bridge, PlacementProblem::Bridge),
         (TerrainCell::Forest, PlacementProblem::Forest),
         (TerrainCell::Cliff, PlacementProblem::BlockedTerrain),
     ] {
@@ -937,12 +944,12 @@ fn placement_checks_every_tile_the_building_will_occupy() {
             for z in 110..131_u32 {
                 for x in 110..131_u32 {
                     let mut t = w.terrain.clone();
-                    t.set_cell(x, z, TerrainCell::Road, 1.0);
+                    t.set_cell(x, z, TerrainCell::Bridge, 1.0);
                     let occupied = stamped.building_occ[stamped.index(x, z)] == 7;
                     assert_eq!(
                         !t.can_place_building(kind, center, center),
                         occupied,
-                        "{kind:?} at {center}: road tile ({x}, {z}), occupied={occupied}"
+                        "{kind:?} at {center}: bridge tile ({x}, {z}), occupied={occupied}"
                     );
                 }
             }
