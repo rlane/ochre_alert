@@ -570,108 +570,32 @@ impl<'a> Shooter<'a> {
         ) {
             return true;
         }
-        // Coarse 2x2 FoW cell boundary guard: if a lone unit illuminates an adjacent cell slightly
-        // beyond its vision radius without smoke or cliff occlusion, treat it as direct sight so
-        // the unit never tries to radio coordinates to itself.
-        if !self.in_smoke && !is_unrevealed_stealth && !target.is_building {
-            let guard_r = vision + 1.5;
-            if dist_sq <= guard_r * guard_r
-                && self.fow.has_direct_los(
-                    terrain,
-                    self.px,
-                    self.py,
-                    self.pz,
-                    guard_r,
-                    self.is_airborne,
-                    target.x,
-                    target.z,
-                    self.smoke_clouds,
-                    self.vars.smoke.vision,
-                )
-                && !self.has_other_friendly_observer(terrain, target.x, target.z)
-            {
+        // Coarse 2x2 FoW cell boundary guard (strictly monotonic: independent of allies):
+        // if this unit's own vision covers the target's FoW cell center without smoke or cliff
+        // occlusion, treat it as direct sight so a lone unit never radios coordinates to itself.
+        if !self.in_smoke
+            && !is_unrevealed_stealth
+            && !target.is_building
+            && !self.target_in_smoke(target.x, target.z)
+        {
+            let cell_cx = (target.x * 0.5).floor() * 2.0 + 1.0;
+            let cell_cz = (target.z * 0.5).floor() * 2.0 + 1.0;
+            if self.fow.has_direct_los(
+                terrain,
+                self.px,
+                self.py,
+                self.pz,
+                vision,
+                self.is_airborne,
+                cell_cx,
+                cell_cz,
+                self.smoke_clouds,
+                self.vars.smoke.vision,
+            ) {
                 return true;
             }
         }
         false
-    }
-
-    fn has_other_friendly_observer(&self, terrain: &TerrainGrid, tx: f32, tz: f32) -> bool {
-        let mut found = false;
-        let max_unit_r = self
-            .vars
-            .units
-            .helicopter
-            .vision
-            .max(self.vars.units.tank.vision * 1.5 + 10.0)
-            + 8.0;
-        let is_unit_observer = |oi: usize| -> bool {
-            if oi == self.i
-                || self.units.team[oi] != self.team
-                || (self.units.flags[oi] & UNIT_FLAG_ALIVE) == 0
-                || (self.units.flags[oi] & UNIT_FLAG_DOCKED) != 0
-            {
-                return false;
-            }
-            let kind = UnitKind::from_u8(self.units.kind[oi]).unwrap_or(UnitKind::Infantry);
-            let oy = self.units.pos_y[oi];
-            let v = self.vars.unit(kind).vision
-                * self.vars.reach_mult(self.units, oi, self.buildings)
-                + self.vars.fog.vision_bonus(kind, oy);
-            self.fow.has_direct_los(
-                terrain,
-                self.units.pos_x[oi],
-                oy,
-                self.units.pos_z[oi],
-                v,
-                self.units.is_airborne(oi),
-                tx,
-                tz,
-                self.smoke_clouds,
-                self.vars.smoke.vision,
-            )
-        };
-        self.spatial
-            .for_each_ground_unit(tx, tz, max_unit_r, |oi| {
-                if !found && is_unit_observer(oi) {
-                    found = true;
-                }
-            });
-        if !found {
-            self.spatial.for_each_air_unit(tx, tz, max_unit_r, |oi| {
-                if !found && is_unit_observer(oi) {
-                    found = true;
-                }
-            });
-        }
-        if !found {
-            self.spatial.for_each_building(tx, tz, 26.0, |bi| {
-                if found
-                    || self.buildings.team[bi] != self.team
-                    || (self.buildings.flags[bi] & BLDG_FLAG_ALIVE) == 0
-                {
-                    return;
-                }
-                let bkind =
-                    BuildingKind::from_u8(self.buildings.kind[bi]).unwrap_or(BuildingKind::Barracks);
-                let v = self.vars.building(bkind).vision;
-                if self.fow.has_direct_los(
-                    terrain,
-                    self.buildings.pos_x[bi],
-                    self.buildings.pos_y[bi] + 1.5,
-                    self.buildings.pos_z[bi],
-                    v,
-                    false,
-                    tx,
-                    tz,
-                    self.smoke_clouds,
-                    self.vars.smoke.vision,
-                ) {
-                    found = true;
-                }
-            });
-        }
-        found
     }
 
     /// True if the target lies inside smoke (hard-blocked for airborne helis and ground shooters > 3.5t).
@@ -722,7 +646,19 @@ impl<'a> Shooter<'a> {
             let edge_dist = (dx * dx + dz * dz).sqrt() - longest_side(buildings, bi) * 0.5;
             return edge_dist <= self.vars.smoke.vision;
         }
-        self.fow.is_live_visible(self.team, bx, bz)
+        if self.fow.is_live_visible(self.team, bx, bz) {
+            return true;
+        }
+        let half_ext = longest_side(buildings, bi) * 0.5;
+        let dx = bx - self.px;
+        let dz = bz - self.pz;
+        let dist = dx.hypot(dz);
+        if dist <= half_ext {
+            return true;
+        }
+        let t = (dist - half_ext) / dist;
+        self.fow
+            .is_live_visible(self.team, self.px + dx * t, self.pz + dz * t)
     }
 
     /// Whether any live enemy unit is inside building `bi`.

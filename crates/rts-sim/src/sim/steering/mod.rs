@@ -27,6 +27,7 @@ use crate::sim::footprint::is_unit_footprint_fully_clear;
 use crate::sim::UnitStepOut;
 use crate::soa::{BuildingStore, UnitStore};
 use crate::spatial::SpatialHash;
+use crate::spotting::SpottingSystem;
 use crate::terrain::TerrainGrid;
 use crate::types::*;
 use crate::vars::{GameVars, UnitVars};
@@ -55,6 +56,8 @@ struct Ctx<'a> {
     spatial: &'a SpatialHash,
     flow_fields: &'a FlowFieldCache,
     fow: &'a FowSystem,
+    spotting: &'a SpottingSystem,
+    smoke_clouds: &'a [SmokeCloud],
 
     dt: f32,
     min_b: f32,
@@ -153,6 +156,8 @@ pub(super) fn step_single_match_unit(
     spatial: &SpatialHash,
     flow_fields: &FlowFieldCache,
     fow: &FowSystem,
+    spotting: &SpottingSystem,
+    smoke_clouds: &[SmokeCloud],
     tick: u32,
 ) -> UnitStepOut {
     let kind = UnitKind::from_u8(units.kind[i]).unwrap_or(UnitKind::Infantry);
@@ -193,6 +198,8 @@ pub(super) fn step_single_match_unit(
         spatial,
         flow_fields,
         fow,
+        spotting,
+        smoke_clouds,
         dt: SIM_TICK_DT,
         min_b: 2.0,
         max_x: terrain.width as f32 - 2.0,

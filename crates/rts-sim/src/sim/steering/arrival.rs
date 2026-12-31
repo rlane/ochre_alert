@@ -2,20 +2,165 @@
 
 use super::contact::kind_of;
 use super::{is_dug_in, is_on_field, Ctx, Steering};
+use crate::fow::FowSystem;
 use crate::pathfind::{FlowRequest, NavLayer};
+use crate::soa::{BuildingStore, UnitStore};
+use crate::spotting::{has_target_los, SpottingSystem};
+use crate::terrain::TerrainGrid;
 use crate::types::*;
+use crate::vars::GameVars;
 
 /// How long units try to get closer to a goal nearby.
 const GIVE_UP_TICKS: u16 = 100;
+
+/// Computes the distance at which unit `i` should stop advancing on an `AttackEntity` order.
+/// Keeps closing when the target is blocked by stealth, smoke, cliffs, or saturated spotters
+/// instead of stalling outside effective fire capability.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn attack_stop_radius(
+    vars: &GameVars,
+    i: usize,
+    units: &UnitStore,
+    buildings: &BuildingStore,
+    terrain: &TerrainGrid,
+    fow: &FowSystem,
+    spotting: &SpottingSystem,
+    smoke_clouds: &[SmokeCloud],
+    target_id: u32,
+) -> f32 {
+    let kind = UnitKind::from_u8(units.kind[i]).unwrap_or(UnitKind::Infantry);
+    if kind == UnitKind::Engineer {
+        return 2.5;
+    }
+    let my_team = units.team[i];
+    let (px, py, pz) = (units.pos_x[i], units.pos_y[i], units.pos_z[i]);
+    let is_airborne = units.is_airborne(i);
+    let in_smoke = !is_airborne && !smoke_clouds.is_empty() && is_pos_in_smoke(smoke_clouds, px, pz);
+
+    let (tx, tz, target_flags, reveal_timer, half_extent, is_building, is_baz_target, fow_vis) =
+        if let Some(ti) = units.index_of(target_id) {
+            if (units.flags[ti] & UNIT_FLAG_ALIVE) == 0
+                || (units.flags[ti] & UNIT_FLAG_DOCKED) != 0
+            {
+                return 10.0;
+            }
+            let is_baz = matches!(
+                UnitKind::from_u8(units.kind[ti]),
+                Some(UnitKind::Tank | UnitKind::Helicopter)
+            );
+            (
+                units.pos_x[ti],
+                units.pos_z[ti],
+                units.flags[ti],
+                units.reveal_timer[ti],
+                0.0_f32,
+                false,
+                is_baz,
+                fow.is_unit_visible_to_team(units, ti, my_team),
+            )
+        } else if let Some(bi) = buildings.index_of(target_id) {
+            if (buildings.flags[bi] & BLDG_FLAG_ALIVE) == 0 {
+                return 10.0;
+            }
+            let half_ext = buildings.footprint_x[bi].max(buildings.footprint_z[bi]) as f32 * 0.5;
+            let (bx, bz) = (buildings.pos_x[bi], buildings.pos_z[bi]);
+            let bdx = bx - px;
+            let bdz = bz - pz;
+            let bdist = bdx.hypot(bdz);
+            let bvis = fow.is_live_visible(my_team, bx, bz)
+                || bdist <= half_ext
+                || {
+                    let t = (bdist - half_ext) / bdist;
+                    fow.is_live_visible(my_team, px + bdx * t, pz + bdz * t)
+                };
+            (bx, bz, 0, 1.0, half_ext, true, true, bvis)
+        } else {
+            return 10.0;
+        };
+
+    let dist = (tx - px).hypot(tz - pz);
+    let unit_vision =
+        vars.unit(kind).vision * vars.reach_mult(units, i, buildings) + vars.fog.vision_bonus(kind, py);
+    let target_in_smoke = !smoke_clouds.is_empty() && is_pos_in_smoke(smoke_clouds, tx, tz);
+    let is_unrevealed_stealth = !is_building
+        && (target_flags & (UNIT_FLAG_STEALTH | UNIT_FLAG_GARRISONED)) != 0
+        && reveal_timer <= 0.0;
+
+    let mut has_direct = fow_vis
+        && (!is_unrevealed_stealth || dist <= vars.stealth_detect_radius_for(kind, target_flags))
+        && has_target_los(
+            fow,
+            terrain,
+            px,
+            py,
+            pz,
+            unit_vision,
+            is_airborne,
+            tx,
+            tz,
+            is_building,
+            half_extent,
+            smoke_clouds,
+            vars.smoke.vision,
+        );
+    if !has_direct && fow_vis && !in_smoke && !is_unrevealed_stealth && !is_building && !target_in_smoke {
+        let cell_cx = (tx * 0.5).floor() * 2.0 + 1.0;
+        let cell_cz = (tz * 0.5).floor() * 2.0 + 1.0;
+        has_direct = fow.has_direct_los(
+            terrain,
+            px,
+            py,
+            pz,
+            unit_vision,
+            is_airborne,
+            cell_cx,
+            cell_cz,
+            smoke_clouds,
+            vars.smoke.vision,
+        );
+    }
+
+    let can_use_spotting =
+        kind == UnitKind::Tank || (kind == UnitKind::Infantry && is_baz_target);
+    let has_spot_coverage = can_use_spotting
+        && fow_vis
+        && !target_in_smoke
+        && spotting.has_spot_coverage(my_team, target_id);
+
+    if target_in_smoke && !is_airborne {
+        return (vars.smoke.vision - 0.5).max(1.5) + half_extent;
+    }
+    if is_unrevealed_stealth && !has_direct {
+        return (vars.stealth_detect_radius_for(kind, target_flags) - 0.8).max(2.0);
+    }
+    if has_direct || has_spot_coverage {
+        return match kind {
+            UnitKind::Tank => (vars.weapons.tank_cannon.range - 2.0).max(20.0),
+            UnitKind::Helicopter => (vars.weapons.heli_gun.range - 7.0).max(12.0),
+            UnitKind::Infantry if is_baz_target => (vars.weapons.bazooka.range - 3.5).max(16.0),
+            UnitKind::Infantry => (vars.weapons.rifle.range - 2.5).max(10.0),
+            UnitKind::Engineer => 2.5,
+        };
+    }
+    if dist <= unit_vision {
+        2.5 + half_extent
+    } else {
+        (unit_vision - 2.0).max(10.0) + half_extent
+    }
+}
 
 impl Steering<'_> {
     /// How close to its goal the unit has to get, e.g. within weapon range of its target.
     pub(super) fn stop_radius(&self) -> f32 {
         let Ctx {
+            vars,
             i,
             units,
             buildings,
+            terrain,
             fow,
+            spotting,
+            smoke_clouds,
             kind,
             front_order,
             ..
@@ -24,53 +169,17 @@ impl Steering<'_> {
         match front_order {
             Some(UnitOrder::FormationSlot { .. }) if self.ctx.is_intermediate => 1.6,
             Some(UnitOrder::FormationSlot { .. }) => 0.22,
-            Some(UnitOrder::AttackEntity { target_id }) => match kind {
-                UnitKind::Tank => {
-                    let my_team = units.team[i];
-                    let target_vis = units
-                        .index_of(target_id)
-                        .is_some_and(|ti| fow.is_unit_visible_to_team(units, ti, my_team))
-                        || buildings.index_of(target_id).is_some_and(|bi| {
-                            fow.is_live_visible(my_team, buildings.pos_x[bi], buildings.pos_z[bi])
-                        });
-                    if target_vis {
-                        (self.ctx.vars.weapons.tank_cannon.range - 2.0).max(20.0)
-                    } else {
-                        (self.ctx.vars.units.tank.vision - 2.0).max(16.0)
-                    }
-                }
-                UnitKind::Helicopter => (self.ctx.vars.weapons.heli_gun.range - 7.0).max(12.0),
-                UnitKind::Infantry => {
-                    let is_baz_target = buildings.index_of(target_id).is_some()
-                        || units.index_of(target_id).is_some_and(|ti| {
-                            matches!(
-                                UnitKind::from_u8(units.kind[ti]),
-                                Some(UnitKind::Tank | UnitKind::Helicopter)
-                            )
-                        });
-                    if is_baz_target {
-                        let my_team = units.team[i];
-                        let target_vis = units
-                            .index_of(target_id)
-                            .is_some_and(|ti| fow.is_unit_visible_to_team(units, ti, my_team))
-                            || buildings.index_of(target_id).is_some_and(|bi| {
-                                fow.is_live_visible(
-                                    my_team,
-                                    buildings.pos_x[bi],
-                                    buildings.pos_z[bi],
-                                )
-                            });
-                        if target_vis {
-                            (self.ctx.vars.weapons.bazooka.range - 3.5).max(16.0)
-                        } else {
-                            (self.ctx.vars.units.infantry.vision - 2.5).max(16.0)
-                        }
-                    } else {
-                        (self.ctx.vars.weapons.rifle.range - 2.5).max(10.0)
-                    }
-                }
-                UnitKind::Engineer => 2.5,
-            },
+            Some(UnitOrder::AttackEntity { target_id }) => attack_stop_radius(
+                vars,
+                i,
+                units,
+                buildings,
+                terrain,
+                fow,
+                spotting,
+                smoke_clouds,
+                target_id,
+            ),
             Some(UnitOrder::Build { kind: bkind, .. }) => {
                 let (fx, fz) = bkind.footprint();
                 // Clean standoff strictly outside the building AABB + clearance pushout zone

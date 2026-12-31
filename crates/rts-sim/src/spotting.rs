@@ -252,11 +252,11 @@ impl SpottingSystem {
         }
     }
 
-    /// True if `team` has a track for `target_id` with an active spotter delivering or holding a report.
+    /// True if `team` has a track for `target_id` with an assigned spotter delivering or holding a report.
     #[inline]
-    pub fn is_track_pending_or_active(&self, team: u8, target_id: u32) -> bool {
+    pub fn has_spot_coverage(&self, team: u8, target_id: u32) -> bool {
         self.track(team, target_id)
-            .is_some_and(|t| t.active.is_some() || t.pending.is_some())
+            .is_some_and(|t| !t.spotters.is_empty() && (t.active.is_some() || t.pending.is_some()))
     }
 
     /// Promotes any in-transit report whose `deliver_tick <= tick` into `active`.

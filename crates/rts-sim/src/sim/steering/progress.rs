@@ -7,6 +7,7 @@ use crate::pathfind::{DugIn, FlowFieldCache, NavLayer, DUG_IN_INTERVAL_TICKS};
 use crate::sim::World;
 use crate::soa::{BuildingStore, UnitStore};
 use crate::spatial::SpatialHash;
+use crate::spotting::SpottingSystem;
 use crate::terrain::TerrainGrid;
 use crate::types::*;
 use crate::vars::GameVars;
@@ -34,6 +35,8 @@ impl World {
             &self.spatial,
             &self.flow_fields,
             &self.fow,
+            &self.spotting,
+            &self.smoke_clouds,
             self.tick,
             &mut self.unit_step_scratch,
         );
@@ -218,58 +221,17 @@ impl World {
                 )
             );
             let min_far_sq = if let Some(UnitOrder::AttackEntity { target_id }) = front_ord {
-                let kind = UnitKind::from_u8(self.units.kind[i]).unwrap_or(UnitKind::Infantry);
-                let stop_r = match kind {
-                    UnitKind::Tank => {
-                        let my_team = self.units.team[i];
-                        let target_vis =
-                            self.units.index_of(target_id).is_some_and(|ti| {
-                                self.fow.is_unit_visible_to_team(&self.units, ti, my_team)
-                            }) || self.buildings.index_of(target_id).is_some_and(|bi| {
-                                self.fow.is_live_visible(
-                                    my_team,
-                                    self.buildings.pos_x[bi],
-                                    self.buildings.pos_z[bi],
-                                )
-                            });
-                        if target_vis {
-                            (self.vars.weapons.tank_cannon.range - 2.0).max(20.0)
-                        } else {
-                            (self.vars.units.tank.vision - 2.0).max(16.0)
-                        }
-                    }
-                    UnitKind::Helicopter => (self.vars.weapons.heli_gun.range - 7.0).max(12.0),
-                    UnitKind::Infantry => {
-                        let is_baz_target = self.buildings.index_of(target_id).is_some()
-                            || self.units.index_of(target_id).is_some_and(|ti| {
-                                matches!(
-                                    UnitKind::from_u8(self.units.kind[ti]),
-                                    Some(UnitKind::Tank | UnitKind::Helicopter)
-                                )
-                            });
-                        if is_baz_target {
-                            let my_team = self.units.team[i];
-                            let target_vis =
-                                self.units.index_of(target_id).is_some_and(|ti| {
-                                    self.fow.is_unit_visible_to_team(&self.units, ti, my_team)
-                                }) || self.buildings.index_of(target_id).is_some_and(|bi| {
-                                    self.fow.is_live_visible(
-                                        my_team,
-                                        self.buildings.pos_x[bi],
-                                        self.buildings.pos_z[bi],
-                                    )
-                                });
-                            if target_vis {
-                                (self.vars.weapons.bazooka.range - 3.5).max(16.0)
-                            } else {
-                                (self.vars.units.infantry.vision - 2.5).max(16.0)
-                            }
-                        } else {
-                            (self.vars.weapons.rifle.range - 2.5).max(10.0)
-                        }
-                    }
-                    UnitKind::Engineer => 2.5_f32,
-                };
+                let stop_r = super::arrival::attack_stop_radius(
+                    &self.vars,
+                    i,
+                    &self.units,
+                    &self.buildings,
+                    &self.terrain,
+                    &self.fow,
+                    &self.spotting,
+                    &self.smoke_clouds,
+                    target_id,
+                );
                 (stop_r + 1.5) * (stop_r + 1.5)
             } else if matches!(
                 front_ord,
@@ -325,6 +287,8 @@ fn compute_match_unit_steps(
     spatial: &SpatialHash,
     flow_fields: &FlowFieldCache,
     fow: &FowSystem,
+    spotting: &SpottingSystem,
+    smoke_clouds: &[SmokeCloud],
     tick: u32,
     out_slice: &mut [UnitStepOut],
 ) {
@@ -340,6 +304,8 @@ fn compute_match_unit_steps(
                 spatial,
                 flow_fields,
                 fow,
+                spotting,
+                smoke_clouds,
                 tick,
             );
         });
@@ -357,6 +323,8 @@ fn compute_match_unit_steps(
                 spatial,
                 flow_fields,
                 fow,
+                spotting,
+                smoke_clouds,
                 tick,
             );
         }
