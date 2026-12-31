@@ -102,7 +102,9 @@ function isNear(toe: RampToe, corners: readonly Vertex[]): boolean {
     leftOf(toe.outward)
   );
   return (
-    outside > -TRACK_OVERRUN - 1 && outside < CLIMB + PIECE_LENGTH && Math.abs(aside) < toe.reach
+    outside > -TRACK_OVERRUN - 1 &&
+    outside < CLIMB + PIECE_LENGTH &&
+    Math.abs(aside) <= toe.halfWidth + 1.5
   );
 }
 

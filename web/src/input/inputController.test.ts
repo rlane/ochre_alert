@@ -322,3 +322,105 @@ test('batch queueing spreads 5 units across selected buildings and respects queu
   expect(sim.buildingQueues.get(201)?.length).toBe(20);
   expect(sim.commands.queueUnitInSelected(UnitKind.Infantry, 5)).toBe(false);
 });
+
+test('Ctrl+click force-attacks an intact bridge across its full oriented span', () => {
+  const bBuf = new ArrayBuffer(BUILDING_STRIDE_WORDS * 4);
+  const buildingsF32 = new Float32Array(bBuf);
+  const buildingsU32 = new Uint32Array(bBuf);
+  const bridgeId = 501;
+  buildingsU32[BuildingWord.EntityId] = bridgeId;
+  buildingsU32[BuildingWord.MetaPacked] = BuildingKind.Bridge | (255 << 8) | (255 << 16);
+  // look=0 indexes bridge 0 in mapFeatures.bridges
+  buildingsU32[BuildingWord.FlagsSize] = BuildingFlags.Alive | (0 << 24);
+  buildingsF32[BuildingWord.PosX] = 100;
+  buildingsF32[BuildingWord.PosY] = 1.6;
+  buildingsF32[BuildingWord.PosZ] = 100;
+  buildingsF32[BuildingWord.HpRatio] = 0.8;
+
+  const uBuf = new ArrayBuffer(UNIT_STRIDE_WORDS * 4);
+  const unitsF32 = new Float32Array(uBuf);
+  const unitsU32 = new Uint32Array(uBuf);
+  unitsU32[UnitWord.EntityId] = 10;
+  unitsU32[UnitWord.MetaPacked] = UnitKind.Tank;
+  unitsU32[UnitWord.Flags] = UnitFlags.Alive;
+
+  const win = Object.assign(new EventTarget(), { closest: () => null });
+  vi.stubGlobal('window', win);
+  vi.stubGlobal('document', { activeElement: null });
+  const attackEntity = vi.fn();
+  const repairOrAssist = vi.fn();
+  const canvas = Object.assign(new EventTarget(), {
+    style: {},
+    getBoundingClientRect: () => ({ left: 0, top: 0, width: 800, height: 600 }),
+  });
+  const sim = {
+    localPlayerId: 0,
+    localTeamId: 0,
+    isPlaying: true,
+    selection: {
+      count: 1,
+      indices: [0],
+      buildingIds: [],
+      unitIds: () => [10],
+      unitIdsOfKind: (k: UnitKind) => (k === UnitKind.Engineer ? [10] : []),
+      productionBuildings: () => [],
+    },
+    commands: { attackEntity, repairOrAssist },
+    views: { buildingsF32, buildingsU32, unitsF32, unitsU32 },
+    getBuildingCount: () => 1,
+    getUnitCount: () => 0,
+    getMapFeatures: () => ({
+      bridges: [
+        {
+          x0: 92,
+          z0: 92,
+          x1: 108,
+          z1: 108,
+          width: 10,
+          deck_height: 1.6,
+          ramp_len: 3.2,
+          destructible: true,
+        },
+      ],
+    }),
+  };
+  const camera = {
+    screenToRay: (x: number, y: number, _r: unknown, out: { origin: { set: (a: number, b: number, c: number) => void }; direction: { set: (a: number, b: number, c: number) => void } }) => {
+      out.origin.set(x, 40, y);
+      out.direction.set(0, -1, 0);
+    },
+    getIconBlend: () => 0,
+  };
+  const input = new InputController(
+    canvas as never,
+    { style: {}, classList: { add() {}, remove() {}, toggle() {} } } as never,
+    camera as never,
+    sim as never,
+    {}
+  );
+
+  // Off-center along the diagonal bridge span (far from center 100,100) hits the bridge
+  expect(input['pickBuildingAt'](106, 106, {} as never)?.entityId).toBe(bridgeId);
+  // Empty water in the AABB corner outside the diagonal bridge misses
+  expect(input['pickBuildingAt'](92, 108, {} as never)).toBeNull();
+
+  // Ctrl+LMB triggers attackEntity
+  const evt = Object.assign(new Event('mousedown', { cancelable: true }), {
+    button: 0,
+    clientX: 106,
+    clientY: 106,
+    ctrlKey: true,
+    metaKey: false,
+    shiftKey: false,
+    altKey: false,
+  });
+  canvas.dispatchEvent(evt);
+  expect(attackEntity).toHaveBeenCalledTimes(1);
+  expect(attackEntity).toHaveBeenCalledWith(bridgeId, 100, 100, false);
+  expect(repairOrAssist).not.toHaveBeenCalled();
+
+  // Ctrl+RMB prioritizes force-attack over engineer repair on an intact damaged bridge
+  expect(input['tryContextRightClick'](106, 106, {} as never, false, true)).toBe(true);
+  expect(attackEntity).toHaveBeenCalledTimes(2);
+  expect(repairOrAssist).not.toHaveBeenCalled();
+});

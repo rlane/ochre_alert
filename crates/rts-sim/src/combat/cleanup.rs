@@ -4,7 +4,7 @@ use crate::soa::{BuildingStore, ScrapStore, UnitStore};
 use crate::terrain::TerrainGrid;
 use crate::types::{
     BuildingKind, ImpactEvent, KillCause, MechanicsCounters, PlayerState, ProjectileKind,
-    UnitDeathEvent, UnitKind, UnitOrder, WorldFxQueue, BLDG_FLAG_ALIVE,
+    UnitDeathEvent, UnitKind, UnitOrder, WorldFxQueue, BLDG_FLAG_ALIVE, BLDG_FLAG_RUINED,
     BLDG_FLAG_UNDER_CONSTRUCTION, HELI_HOVER_ALTITUDE, SCRAP_FLAG_ACTIVE, UNIT_COVER_FLAGS,
     UNIT_FLAG_ALIVE, UNIT_FLAG_DOCKED, UNIT_FLAG_GARRISONED, UNIT_FLAG_HOLD_FIRE,
 };
@@ -34,6 +34,49 @@ pub fn cleanup_destroyed_entities(
     let mut bi = 0;
     while bi < buildings.len() {
         let kind = BuildingKind::from_u8(buildings.kind[bi]).unwrap_or(BuildingKind::Barracks);
+        if kind.is_bridge() {
+            if buildings.hp[bi] <= 0.0 && (buildings.flags[bi] & BLDG_FLAG_RUINED) == 0 {
+                buildings.flags[bi] |= BLDG_FLAG_RUINED;
+                buildings.hp[bi] = 0.0;
+                let bridge_idx = buildings.look[bi] as usize;
+                terrain.set_bridge_destroyed(bridge_idx, true);
+                if let Some(bridge) = terrain.bridges.get(bridge_idx).copied() {
+                    // Units standing over water on the collapsing span drown immediately.
+                    for ui in 0..units.len() {
+                        let uf = units.flags[ui];
+                        if (uf & UNIT_FLAG_ALIVE) == 0 || (uf & UNIT_FLAG_DOCKED) != 0 {
+                            continue;
+                        }
+                        let uk = UnitKind::from_u8(units.kind[ui]).unwrap_or(UnitKind::Infantry);
+                        if uk.is_air() {
+                            continue;
+                        }
+                        let (ux, uz) = (units.pos_x[ui], units.pos_z[ui]);
+                        if bridge.contains_deck(ux, uz, 0.5, 0.25)
+                            && terrain.sample_river_sdf(ux, uz) < 0.35
+                        {
+                            units.hp[ui] = 0.0;
+                            units.last_hit_cause[ui] = KillCause::Unknown as u8;
+                        }
+                    }
+                    // Scrap resting on the collapsed span sinks into the river.
+                    for si in 0..scrap.len() {
+                        if (scrap.flags[si] & SCRAP_FLAG_ACTIVE) == 0 {
+                            continue;
+                        }
+                        let (sx, sz) = (scrap.pos_x[si], scrap.pos_z[si]);
+                        if bridge.contains_deck(sx, sz, 0.5, 0.25)
+                            && terrain.sample_river_sdf(sx, sz) < 0.35
+                        {
+                            scrap.flags[si] &= !SCRAP_FLAG_ACTIVE;
+                        }
+                    }
+                }
+                fx.impacts.push(collapse_event(buildings, bi, kind));
+            }
+            bi += 1;
+            continue;
+        }
         let is_standing = buildings.hp[bi] > 0.0 && (buildings.flags[bi] & BLDG_FLAG_ALIVE) != 0;
         if kind.is_indestructible() || is_standing {
             bi += 1;

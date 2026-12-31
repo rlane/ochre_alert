@@ -11,8 +11,8 @@ use crate::spotting::SpottingSystem;
 use crate::terrain::TerrainGrid;
 use crate::types::{
     BuildingKind, ImpactEvent, KillCause, MechanicsCounters, ProjectileKind, SmokeCloud, UnitKind,
-    WorldFxQueue, BLDG_FLAG_ALIVE, MAX_BUILDING_HALF_EXTENT, MAX_SMOKE_CLOUDS, NEUTRAL_ID,
-    SCRAP_FLAG_ACTIVE, SIM_TICK_DT, UNIT_FLAG_ALIVE,
+    WorldFxQueue, BLDG_FLAG_ALIVE, BLDG_FLAG_RUINED, MAX_BUILDING_HALF_EXTENT, MAX_SMOKE_CLOUDS,
+    NEUTRAL_ID, SCRAP_FLAG_ACTIVE, SIM_TICK_DT, UNIT_FLAG_ALIVE,
 };
 use crate::vars::{GameVars, SmokeVars};
 
@@ -392,7 +392,10 @@ impl Battlefield<'_> {
                 mid_z,
                 query_r + MAX_BUILDING_HALF_EXTENT,
                 |bi| {
-                    if (buildings.flags[bi] & BLDG_FLAG_ALIVE) != 0 {
+                    if (buildings.flags[bi] & BLDG_FLAG_ALIVE) != 0
+                        && BuildingKind::from_u8(buildings.kind[bi])
+                            .is_some_and(BuildingKind::is_solid)
+                    {
                         let t = seg_building_hit_2d(buildings, bi, 0.12, [ox, oz], [dx, dz]);
                         nearest.offer(t, Struck::Building(bi));
                     }
@@ -525,10 +528,35 @@ impl Battlefield<'_> {
     fn splash_buildings(&mut self, round: &Round, at: [f32; 3], struck: Option<Struck>) {
         let spatial = self.spatial;
         let splash = round.splash_radius;
-        spatial.for_each_building(at[0], at[2], splash + MAX_BUILDING_HALF_EXTENT, |bi| {
+        let search_r = splash + MAX_BUILDING_HALF_EXTENT.max(12.0);
+        spatial.for_each_building(at[0], at[2], search_r, |bi| {
             let buildings = &*self.buildings;
             let kind = BuildingKind::from_u8(buildings.kind[bi]).unwrap_or(BuildingKind::Barracks);
             if (buildings.flags[bi] & BLDG_FLAG_ALIVE) == 0 || kind.is_indestructible() {
+                return;
+            }
+            if kind.is_bridge() {
+                // Intact bridges take deck-wide splash; ruined bridges only if partially reconstructed
+                let is_ruined = (buildings.flags[bi] & BLDG_FLAG_RUINED) != 0;
+                if is_ruined && buildings.hp[bi] <= 0.0 {
+                    return;
+                }
+                let bridge_idx = buildings.look[bi] as usize;
+                let Some(bridge) = self.terrain.bridges.get(bridge_idx) else {
+                    return;
+                };
+                let d = bridge.distance_to_deck(at[0], at[2]);
+                if d > splash {
+                    return;
+                }
+                let falloff = if d <= 0.01 || struck == Some(Struck::Building(bi)) {
+                    1.0
+                } else {
+                    round.kind.splash_falloff(self.vars, d / splash, 0.65)
+                };
+                self.report_building_hit(bi, round.team);
+                let damage = round.damage * round.siege_mult * falloff;
+                damage_building(self.buildings, bi, damage, round.team, round.owner, self.fx);
                 return;
             }
             let falloff = if struck == Some(Struck::Building(bi)) {

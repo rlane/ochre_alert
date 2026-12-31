@@ -9,7 +9,9 @@
 use std::sync::Arc;
 
 use crate::map_features::RoadKind;
-use crate::map_layout::{BridgeEntry, BuildingEntry, CliffEntry, CropRuns, MapLayout, RoadEntry};
+use crate::map_layout::{
+    BridgeEntry, BuildingEntry, CliffEntry, CropRuns, FordEntry, MapLayout, Reachability, RoadEntry,
+};
 use crate::types::{BuildingKind, MapId, MatchConfig, DEFAULT_MAP_WIDTH};
 
 const SIZE: u32 = DEFAULT_MAP_WIDTH;
@@ -50,6 +52,8 @@ pub fn layout() -> MapLayout {
         b: [at + BRIDGE_REACH, at - BRIDGE_REACH],
         width,
         ramp_len: 3.2,
+        infantry_only: false,
+        destructible: false,
     });
     let track = |width: f32, points: Vec<[f32; 2]>| RoadEntry {
         kind: RoadKind::DirtTrack,
@@ -85,7 +89,12 @@ pub fn layout() -> MapLayout {
         rz: 19.0,
         angle_rad: 0.0,
         top_height: 3.8,
-        ramp_angle_rad,
+        ramp_angle_rad: Some(ramp_angle_rad),
+        extra_ramps: Vec::new(),
+        polygon: Vec::new(),
+        ramp_portals: Vec::new(),
+        allow_spawn: false,
+        flat_top: false,
     };
     let (hill_x, hill_z) = HILLTOP;
     MapLayout {
@@ -102,6 +111,8 @@ pub fn layout() -> MapLayout {
             [SIDE * 0.5, SIDE * 0.5, RIVER_HALF_WIDTH],
             [SIDE + 10.0, SIDE + 10.0, RIVER_HALF_WIDTH],
         ]],
+        ocean_base: false,
+        water_bodies: Vec::new(),
         bridges: bridges.into(),
         roads,
         buildings: BUILDINGS
@@ -118,6 +129,8 @@ pub fn layout() -> MapLayout {
             hill(turned(hill_x, hill_z), 0.0),
         ],
         squares: Vec::new(),
+        fords: Vec::new(),
+        building_reach: Vec::new(),
     }
 }
 
@@ -147,6 +160,258 @@ impl MatchConfig {
         config.layout = Some(Arc::new(layout()));
         config
     }
+
+    /// A match of two teams on the showcase terrain-mechanics test map.
+    pub fn on_terrain_mechanics(players: u8) -> Self {
+        let mut config = Self::symmetric(0, players, 2);
+        config.map = MapId::Farmland;
+        config.layout = Some(Arc::new(terrain_mechanics_layout()));
+        config
+    }
+}
+
+/// 180°-symmetric showcase map exercising every terrain mechanic:
+/// - Elevated polygonal 2-ramp spawn plateaus (`allow_spawn: true`).
+/// - 2-ramp oval overlook hills (`Reachability::Tank` Oil Derricks) & 0-ramp crag ridges.
+/// - Destructible vehicle bridges, destructible infantry-only footbridge, and shallow fords.
+/// - Forest-locked `Reachability::Infantry` Oil Derricks and moat-island `Reachability::Air` Oil Derricks.
+pub fn terrain_mechanics_layout() -> MapLayout {
+    use std::f32::consts::{FRAC_PI_2, FRAC_PI_4, PI, TAU};
+
+    let turned = |x: f32, z: f32| [SIDE - x, SIDE - z];
+    let bases = vec![[44.0, 212.0], turned(44.0, 212.0)];
+
+    // Polygonal spawn plateaus (chamfered 60×60 octagons) with 2 wide ramp portals each.
+    let sw_poly: Vec<[f32; 2]> = vec![
+        [22.0, 182.0],
+        [66.0, 182.0],
+        [74.0, 190.0],
+        [74.0, 234.0],
+        [66.0, 242.0],
+        [22.0, 242.0],
+        [14.0, 234.0],
+        [14.0, 190.0],
+    ];
+    let ne_poly: Vec<[f32; 2]> = sw_poly.iter().map(|&[x, z]| turned(x, z)).collect();
+    let sw_portals = vec![[44.0, 182.0, 10.0], [74.0, 212.0, 10.0]];
+    let ne_portals: Vec<[f32; 3]> = sw_portals
+        .iter()
+        .map(|&[x, z, hw]| {
+            let [tx, tz] = turned(x, z);
+            [tx, tz, hw]
+        })
+        .collect();
+
+    let circular_moat = |cx: f32, cz: f32, radius: f32, half_width: f32| -> Vec<[f32; 3]> {
+        let steps = 32;
+        (0..=steps)
+            .map(|i| {
+                let a = (i as f32 / steps as f32) * TAU;
+                [
+                    cx + libm::cosf(a) * radius,
+                    cz + libm::sinf(a) * radius,
+                    half_width,
+                ]
+            })
+            .collect()
+    };
+
+    let forest_annulus = |cx: f32, cz: f32, inner_r: f32, outer_r: f32| -> Vec<[u32; 3]> {
+        let mut runs = Vec::new();
+        for z in 0..SIZE {
+            let mut x = 0;
+            while x < SIZE {
+                let inside = |px: u32| {
+                    let d = (px as f32 + 0.5 - cx).hypot(z as f32 + 0.5 - cz);
+                    d >= inner_r && d <= outer_r
+                };
+                if inside(x) {
+                    let start = x;
+                    while x < SIZE && inside(x) {
+                        x += 1;
+                    }
+                    runs.push([z, start, x - start]);
+                } else {
+                    x += 1;
+                }
+            }
+        }
+        runs
+    };
+
+    let mut forest_runs = Vec::new();
+    forest_runs.extend(forest_annulus(144.0, 224.0, 8.5, 15.5));
+    forest_runs.extend(forest_annulus(112.0, 32.0, 8.5, 15.5));
+
+    let bridge = |at: f32, width: f32, infantry_only: bool, destructible: bool| BridgeEntry {
+        a: [at - 8.5, at + 8.5],
+        b: [at + 8.5, at - 8.5],
+        width,
+        ramp_len: 3.2,
+        infantry_only,
+        destructible,
+    };
+    let ford = |at: f32, width: f32| FordEntry {
+        a: [at - 9.0, at + 9.0],
+        b: [at + 9.0, at - 9.0],
+        width,
+    };
+
+    let road_a = vec![
+        bases[0],
+        [44.0, 182.0],
+        [72.0, 162.0],
+        [80.0, 116.0],
+        [98.0, 98.0],
+        [124.0, 52.0],
+        [182.0, 44.0],
+        bases[1],
+    ];
+    let road_b: Vec<[f32; 2]> = road_a.iter().map(|&[x, z]| turned(x, z)).collect();
+
+    let buildings = vec![
+        BuildingEntry::new(BuildingKind::OilDerrick, 106.0, 174.0),
+        BuildingEntry::new(BuildingKind::OilDerrick, 150.0, 82.0),
+        BuildingEntry::new(BuildingKind::OilDerrick, 144.0, 224.0),
+        BuildingEntry::new(BuildingKind::OilDerrick, 112.0, 32.0),
+        BuildingEntry::new(BuildingKind::OilDerrick, 38.0, 120.0),
+        BuildingEntry::new(BuildingKind::OilDerrick, 218.0, 136.0),
+    ];
+
+    MapLayout {
+        generator_version: 0,
+        map: MapId::Farmland,
+        seed: 0,
+        attempt: 0,
+        teams: 2,
+        size: SIZE,
+        bases,
+        hill_phase: 0.7,
+        rivers: vec![
+            vec![
+                [-10.0, -10.0, 7.0],
+                [SIDE * 0.5, SIDE * 0.5, 7.0],
+                [SIDE + 10.0, SIDE + 10.0, 7.0],
+            ],
+            circular_moat(38.0, 120.0, 22.0, 5.5),
+            circular_moat(218.0, 136.0, 22.0, 5.5),
+        ],
+        ocean_base: false,
+        water_bodies: Vec::new(),
+        bridges: vec![
+            bridge(98.0, 12.0, false, true),
+            bridge(128.0, 4.6, true, true),
+            bridge(158.0, 12.0, false, true),
+        ],
+        roads: vec![
+            RoadEntry {
+                kind: RoadKind::DirtTrack,
+                width: 6.0,
+                points: road_a,
+            },
+            RoadEntry {
+                kind: RoadKind::DirtTrack,
+                width: 6.0,
+                points: road_b,
+            },
+        ],
+        buildings,
+        forest_runs,
+        crop_runs: CropRuns::default(),
+        fields: Vec::new(),
+        village: None,
+        cliffs: vec![
+            // Spawn plateaus (polygonal, 2 ramp portals, allow_spawn).
+            CliffEntry {
+                c: [44.0, 212.0],
+                rx: 30.0,
+                rz: 30.0,
+                angle_rad: 0.0,
+                top_height: 3.4,
+                ramp_angle_rad: None,
+                extra_ramps: Vec::new(),
+                polygon: sw_poly,
+                ramp_portals: sw_portals,
+                allow_spawn: true,
+                flat_top: false,
+            },
+            CliffEntry {
+                c: turned(44.0, 212.0),
+                rx: 30.0,
+                rz: 30.0,
+                angle_rad: 0.0,
+                top_height: 3.4,
+                ramp_angle_rad: None,
+                extra_ramps: Vec::new(),
+                polygon: ne_poly,
+                ramp_portals: ne_portals,
+                allow_spawn: true,
+                flat_top: false,
+            },
+            // 2-ramp oval overlook hills holding Tank-reachable Oil Derricks.
+            CliffEntry {
+                c: [106.0, 174.0],
+                rx: 18.0,
+                rz: 15.0,
+                angle_rad: 0.0,
+                top_height: 3.4,
+                ramp_angle_rad: Some(PI),
+                extra_ramps: vec![-FRAC_PI_2],
+                polygon: Vec::new(),
+                ramp_portals: Vec::new(),
+                allow_spawn: false,
+                flat_top: false,
+            },
+            CliffEntry {
+                c: turned(106.0, 174.0),
+                rx: 18.0,
+                rz: 15.0,
+                angle_rad: 0.0,
+                top_height: 3.4,
+                ramp_angle_rad: Some(0.0),
+                extra_ramps: vec![FRAC_PI_2],
+                polygon: Vec::new(),
+                ramp_portals: Vec::new(),
+                allow_spawn: false,
+                flat_top: false,
+            },
+            // 0-ramp impassable crag ridges.
+            CliffEntry {
+                c: [94.0, 226.0],
+                rx: 12.0,
+                rz: 7.0,
+                angle_rad: FRAC_PI_4,
+                top_height: 4.4,
+                ramp_angle_rad: None,
+                extra_ramps: Vec::new(),
+                polygon: Vec::new(),
+                ramp_portals: Vec::new(),
+                allow_spawn: false,
+                flat_top: false,
+            },
+            CliffEntry {
+                c: turned(94.0, 226.0),
+                rx: 12.0,
+                rz: 7.0,
+                angle_rad: FRAC_PI_4,
+                top_height: 4.4,
+                ramp_angle_rad: None,
+                extra_ramps: Vec::new(),
+                polygon: Vec::new(),
+                ramp_portals: Vec::new(),
+                allow_spawn: false,
+                flat_top: false,
+            },
+        ],
+        squares: Vec::new(),
+        fords: vec![ford(72.0, 7.0), ford(184.0, 7.0)],
+        building_reach: vec![
+            (2, Reachability::Infantry),
+            (3, Reachability::Infantry),
+            (4, Reachability::Air),
+            (5, Reachability::Air),
+        ],
+    }
 }
 
 #[cfg(test)]
@@ -171,5 +436,13 @@ mod tests {
         }
         let world = World::new_match(MatchConfig::on_proving_ground(4));
         assert_eq!((world.team_count, world.map_features.bridges.len()), (2, 3));
+    }
+
+    #[test]
+    fn terrain_mechanics_layout_passes_map_check_and_roundtrips() {
+        let m = terrain_mechanics_layout();
+        assert_eq!(MapLayout::decode(&m.encode()).unwrap(), m);
+        crate::map_check::check(&m)
+            .unwrap_or_else(|e| panic!("terrain_mechanics_layout failed map_check: {e}"));
     }
 }

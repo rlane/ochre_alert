@@ -490,9 +490,11 @@ impl RenderSnapshotBuffer {
             }
             let base = bldg_out * BUILDING_STRIDE_WORDS;
             let view = world.building_view_for(i, viewer_team);
-            // Derricks cannot be damaged.
+            // Derricks cannot be damaged; bridges reflect remembered/live progress.
             let hp_ratio = if view.kind.is_oil_derrick() {
                 1.0_f32
+            } else if view.kind.is_bridge() {
+                view.progress
             } else {
                 (b.hp[i] / b.max_hp[i].max(1.0)).clamp(0.0, 1.0)
             };

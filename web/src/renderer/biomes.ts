@@ -23,7 +23,7 @@ export interface Paving {
  * that players own, and effects are the same everywhere.
  */
 export interface BiomePalette {
-  name: 'temperate' | 'snow' | 'desert';
+  name: 'temperate' | 'snow' | 'desert' | 'industrial_quays' | 'badlands' | 'tropical_atoll';
   light: {
     skyColor: number;
     groundBounce: number;
@@ -52,12 +52,20 @@ export interface BiomePalette {
   groundTintLow: Rgb;
   groundTintHigh: Rgb;
   forestFloorTint: Rgb;
+  /** Optional linear-space base color replacing main ground cover under forest tiles. */
+  forestFloorColor?: Rgb;
   /** Strength of the worn dirt patches in open ground. */
   wornPatches: number;
   /** How much the ground darkens where it is wet, right at the waterline. */
   wetBank: number;
   /** How far ground cover spreads over the flatter parts of cliffs. */
   cliffCover: number;
+  /** Width (tiles) of the shoreline bank band (`riverSdf` outer edge). Defaults to `2.55`. */
+  bankWidth?: number;
+  /** Depth (tiles) over which shallow shoal water blends into mid water. Defaults to `2.0`. */
+  waterShoalRange?: number;
+  /** Depth (tiles) over which mid water blends into deep water. Defaults to `3.8`. */
+  waterDeepRange?: number;
   // Water colours are linear-space
   waterDeep: Rgb;
   waterMid: Rgb;
@@ -226,13 +234,174 @@ export const DESERT_BIOME: BiomePalette = {
   snowCover: null,
 };
 
+/** Urban industrial port & shipping canals: grey concrete ground, dark asphalt avenues, steel-teal water. */
+export const INDUSTRIAL_QUAYS_BIOME: BiomePalette = {
+  name: 'industrial_quays',
+  light: {
+    skyColor: 0xd8e6f5,
+    groundBounce: 0x444b52,
+    skyIntensity: 0.92,
+    sunColor: 0xfff4e0,
+    sunIntensity: 1.64,
+    fillColor: 0xd2e2f8,
+    fillIntensity: 0.54,
+  },
+  ground: {
+    base: [132, 136, 140],
+    macro: [16, 16, 15],
+    mid: [14, 14, 14],
+    grain: [12, 12, 12],
+    bare: [108, 112, 116],
+    bareStrength: 1.4,
+    speck: [-16, -16, -14],
+    bumpStrength: 1.5,
+    ripples: 0,
+  },
+  dirt: { base: [118, 110, 98], macro: [26, 24, 20], mid: [22, 20, 18], grain: [16, 15, 14] },
+  cliff: { base: [104, 108, 114], lit: [52, 54, 58] },
+  bank: { base: [158, 160, 162], macro: [16, 16, 15], mid: [14, 14, 14], grain: [14, 14, 14] },
+  groundTintLow: [0.90, 0.92, 0.94],
+  groundTintHigh: [1.06, 1.06, 1.05],
+  forestFloorTint: [0.58, 0.68, 0.56],
+  forestFloorColor: [0.048, 0.145, 0.024],
+  wornPatches: 0.16,
+  wetBank: 0.88,
+  cliffCover: 0,
+  bankWidth: 1.55,
+  waterDeep: [0.008, 0.040, 0.088],
+  waterMid: [0.018, 0.082, 0.145],
+  waterShoal: [0.042, 0.145, 0.205],
+  waterFoam: [0.22, 0.34, 0.42],
+  coniferTints: [0xdcead8, 0xc8dec4, 0xe4e8d2, 0xbed4c0],
+  broadleafTints: [0x76ac52, 0x8ebc5e, 0x649a48, 0xa2b656],
+  shrubTints: [0x689c4c, 0x7cb058, 0x588842],
+  rockTints: [0xb8bcc2, 0xa6aab0, 0xc8cacd],
+  palms: false,
+  paving: {
+    avenue: [0.76, 0.78, 0.82],
+    street: [1.14, 1.15, 1.18],
+    square: [1.16, 1.17, 1.20],
+    centreLine: [0.94, 0.78, 0.24],
+  },
+  snowCover: null,
+};
+
+/** Red-Rock canyon & mesas: warm terracotta cliff strata, ochre dust basin, dry olive scrub. */
+export const BADLANDS_BIOME: BiomePalette = {
+  name: 'badlands',
+  light: {
+    skyColor: 0xffe8cc,
+    groundBounce: 0x7c482e,
+    skyIntensity: 0.92,
+    sunColor: 0xffe4bc,
+    sunIntensity: 1.72,
+    fillColor: 0xffdfc0,
+    fillIntensity: 0.52,
+  },
+  ground: {
+    base: [188, 128, 86],
+    macro: [22, 16, 12],
+    mid: [14, 10, 8],
+    grain: [14, 11, 8],
+    bare: [162, 98, 62],
+    bareStrength: 1.6,
+    speck: [-28, -22, -16],
+    bumpStrength: 1.9,
+    ripples: 0.25,
+  },
+  dirt: { base: [152, 94, 58], macro: [26, 18, 12], mid: [20, 14, 10], grain: [16, 12, 9] },
+  cliff: { base: [128, 56, 34], lit: [68, 38, 24] },
+  bank: { base: [174, 122, 84], macro: [22, 16, 12], mid: [14, 11, 8], grain: [14, 11, 8] },
+  groundTintLow: [0.88, 0.80, 0.74],
+  groundTintHigh: [1.10, 1.04, 0.96],
+  forestFloorTint: [0.78, 0.76, 0.68],
+  wornPatches: 0.18,
+  wetBank: 0.65,
+  cliffCover: 0.10,
+  waterDeep: [0.012, 0.072, 0.098],
+  waterMid: [0.024, 0.128, 0.155],
+  waterShoal: [0.074, 0.255, 0.260],
+  waterFoam: [0.36, 0.44, 0.42],
+  coniferTints: [0x6e7d44, 0x7c864a, 0x5f6e3c],
+  broadleafTints: [0x7e8a48, 0x8d924e, 0x6e7a40],
+  shrubTints: [0x7a8446, 0x8a8c4c, 0x69743e],
+  rockTints: [0xb45c38, 0x9c4d2e, 0xc8744a],
+  palms: false,
+  paving: {
+    avenue: [1.15, 1.08, 1.04],
+    street: [2.4, 2.0, 1.75],
+    square: [1.6, 1.35, 1.05],
+    centreLine: [0.90, 0.76, 0.36],
+  },
+  snowCover: null,
+};
+
+/** Tropical Pacific archipelago: deep navy ocean, glowing turquoise reef shoals, bright sand & palms. */
+export const TROPICAL_ATOLL_BIOME: BiomePalette = {
+  name: 'tropical_atoll',
+  light: {
+    skyColor: 0xd6f2ff,
+    groundBounce: 0x4f7856,
+    skyIntensity: 0.96,
+    sunColor: 0xfff8e4,
+    sunIntensity: 1.74,
+    fillColor: 0xd8f4ff,
+    fillIntensity: 0.56,
+  },
+  ground: {
+    base: [106, 146, 56],
+    macro: [28, 26, 12],
+    mid: [24, 30, 14],
+    grain: [12, 14, 8],
+    bare: [198, 174, 120],
+    bareStrength: 1.3,
+    speck: [42, 46, 20],
+    bumpStrength: 1.8,
+    ripples: 0,
+  },
+  dirt: { base: [182, 154, 108], macro: [24, 20, 15], mid: [18, 15, 11], grain: [14, 12, 9] },
+  cliff: { base: [152, 146, 130], lit: [56, 54, 48] },
+  bank: { base: [226, 204, 152], macro: [18, 16, 12], mid: [10, 9, 7], grain: [10, 9, 7] },
+  groundTintLow: [0.88, 1.00, 0.82],
+  groundTintHigh: [1.14, 1.08, 0.86],
+  forestFloorTint: [0.68, 0.82, 0.62],
+  wornPatches: 0.14,
+  wetBank: 0.42,
+  cliffCover: 0.12,
+  bankWidth: 4.5,
+  waterShoalRange: 5.2,
+  waterDeepRange: 8.5,
+  waterDeep: [0.006, 0.052, 0.145],
+  waterMid: [0.014, 0.165, 0.285],
+  waterShoal: [0.075, 0.520, 0.500],
+  waterFoam: [0.72, 0.88, 0.90],
+  coniferTints: [0x58a83e, 0x6cb848, 0x4c9836],
+  broadleafTints: [0x66b842, 0x7ac64e, 0x52a438, 0x84cc52],
+  shrubTints: [0x5ea642, 0x72b64e, 0x4c9238],
+  rockTints: [0xd4ccb6, 0xc4bca6, 0xe0d8c4],
+  palms: true,
+  paving: {
+    avenue: [1.35, 1.33, 1.28],
+    street: [1.85, 1.78, 1.66],
+    square: [1.55, 1.48, 1.35],
+    centreLine: [0.95, 0.88, 0.52],
+  },
+  snowCover: null,
+};
+
 export function biomePalette(kind: BiomeKind): BiomePalette {
   switch (kind) {
     case 'Snow':
       return SNOW_BIOME;
     case 'Desert':
       return DESERT_BIOME;
-    default:
+    case 'IndustrialQuays':
+      return INDUSTRIAL_QUAYS_BIOME;
+    case 'Badlands':
+      return BADLANDS_BIOME;
+    case 'TropicalAtoll':
+      return TROPICAL_ATOLL_BIOME;
+    case 'Temperate':
       return TEMPERATE_BIOME;
   }
 }

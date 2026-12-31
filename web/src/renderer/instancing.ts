@@ -155,6 +155,41 @@ export class DecalRing {
     this.firstChanged = Infinity;
     this.lastChanged = -1;
   }
+
+  /**
+   * Drops every active instance matching `shouldRemove`, compacting the rest in place.
+   * `onCopy` runs whenever a kept instance moves from `from` to `to`.
+   */
+  public removeWhere(
+    shouldRemove: (elements: Float32Array, offset: number) => boolean,
+    onCopy?: (fromIndex: number, toIndex: number) => void
+  ): number {
+    if (this.used === 0) return 0;
+    const array = this.mesh.instanceMatrix.array as Float32Array;
+    let kept = 0;
+    for (let i = 0; i < this.used; i++) {
+      const srcOffset = i * 16;
+      if (shouldRemove(array, srcOffset)) continue;
+      if (kept !== i) {
+        array.copyWithin(kept * 16, srcOffset, srcOffset + 16);
+        onCopy?.(i, kept);
+      }
+      kept++;
+    }
+    const removed = this.used - kept;
+    if (removed === 0) return 0;
+    this.used = kept;
+    this.next = kept % this.capacity;
+    this.mesh.count = kept;
+    if (kept > 0) {
+      this.firstChanged = 0;
+      this.lastChanged = kept - 1;
+    } else {
+      this.firstChanged = Infinity;
+      this.lastChanged = -1;
+    }
+    return removed;
+  }
 }
 
 /** Separate line segments. They have colours if the material has `vertexColors`. */

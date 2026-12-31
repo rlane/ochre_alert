@@ -17,7 +17,7 @@ import {
   type Vec2,
 } from './geom2d';
 import type { RoadGround } from './ground';
-import type { RoadLayout, TrackEnd } from './layout';
+import type { PavedEnd, RoadLayout, TrackEnd } from './layout';
 import { vertex, type MeshBuilder, type Rgb } from './meshBuilder';
 import { surfaceTint, type RoadBuilders } from './roadBuilders';
 import { isDirt, type Road } from './roadNetwork';
@@ -356,6 +356,63 @@ function addDirt(
   const end = strip(to);
   for (const i of [0, 1, 2]) {
     addDirtUpToRamp(dirt, [start[i], start[i + 1], end[i + 1], end[i]], toes);
+  }
+}
+
+/** Rounds off a dead-end paved road with a semicircular surface cap, wrap-around curb, and highway edge line. */
+export function addPavedEnd(
+  layout: RoadLayout,
+  end: PavedEnd,
+  { asphalt, bricks, curbs, markings, paving }: RoadBuilders
+): void {
+  const { center, outward, halfWidth, curbWidth, kind } = end;
+  const isBrick = kind === 'BrickStreet';
+  const surface = isBrick ? bricks : asphalt;
+  const textureScale = isBrick ? BRICK_TEXTURE_SCALE : ASPHALT_TEXTURE_SCALE;
+  const left = leftOf(outward);
+  const tint = surfaceTint(kind, paving);
+  const segments = 16;
+  const baseY = (p: Vec2) => layout.ground.roadBase(p) + ASPHALT_LIFT;
+  const midV = vertex(center, baseY(center), 0.5, 0.5, isBrick ? 1 : 0);
+
+  const dirAt = (i: number): Vec2 => {
+    // Sweep from +left (+pi/2) through outward (0) to -left (-pi/2)
+    const theta = (0.5 - i / segments) * Math.PI;
+    const c = Math.cos(theta);
+    const s = Math.sin(theta);
+    return { x: outward.x * c + left.x * s, z: outward.z * c + left.z * s };
+  };
+  const arcDirs = Array.from({ length: segments + 1 }, (_, i) => dirAt(i));
+  const innerPts = arcDirs.map((d) => move(center, d, halfWidth));
+  const outerPts = arcDirs.map((d) => move(center, d, halfWidth + curbWidth));
+  const colors = curbColors(kind);
+
+  for (let i = 0; i < segments; i++) {
+    const p0 = innerPts[i];
+    const p1 = innerPts[i + 1];
+    surface.triangle(
+      midV,
+      vertex(p0, baseY(p0), 0.5 + (p0.x - center.x) * textureScale, 0.5 + (p0.z - center.z) * textureScale, isBrick ? 0 : 0),
+      vertex(p1, baseY(p1), 0.5 + (p1.x - center.x) * textureScale, 0.5 + (p1.z - center.z) * textureScale, isBrick ? 0 : 0),
+      tint
+    );
+    const start = { inner: p0, outer: outerPts[i], y: baseY(p0) };
+    const stop = { inner: p1, outer: outerPts[i + 1], y: baseY(p1) };
+    const outMid = normalize({ x: arcDirs[i].x + arcDirs[i + 1].x, z: arcDirs[i].z + arcDirs[i + 1].z });
+    addRoadCurb(curbs, start, stop, outMid, colors);
+    if (kind === 'Highway') {
+      const e0 = {
+        inner: move(center, arcDirs[i], halfWidth - EDGE_LINE_INSET - EDGE_LINE_HALF_WIDTH),
+        outer: move(center, arcDirs[i], halfWidth - EDGE_LINE_INSET + EDGE_LINE_HALF_WIDTH),
+        y: baseY(p0) + MARKING_LIFT,
+      };
+      const e1 = {
+        inner: move(center, arcDirs[i + 1], halfWidth - EDGE_LINE_INSET - EDGE_LINE_HALF_WIDTH),
+        outer: move(center, arcDirs[i + 1], halfWidth - EDGE_LINE_INSET + EDGE_LINE_HALF_WIDTH),
+        y: baseY(p1) + MARKING_LIFT,
+      };
+      addStrip(markings, e0, e1, EDGE_LINE_PAINT);
+    }
   }
 }
 

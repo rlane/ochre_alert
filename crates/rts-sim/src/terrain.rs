@@ -5,7 +5,7 @@ use std::f32::consts::TAU;
 use serde::{Deserialize, Serialize};
 
 use crate::civilian::Look;
-use crate::map_features::{BridgeSpan, MapFeatures, MapTier};
+use crate::map_features::{BridgeSpan, FordSpan, MapFeatures, MapTier};
 use crate::placement_rule::footprint_problem;
 use crate::types::{BuildingKind, FowState, MapBiome, MapId, NavLayer, TerrainCell, UnitKind};
 
@@ -104,6 +104,11 @@ pub struct TerrainGrid {
     pub building_occ: Vec<u32>,
     /// Incremented whenever building occupancy changes (invalidates cached flow fields).
     pub obstacle_version: u32,
+    /// Incremented whenever terrain passability changes dynamically (e.g. bridge collapse/repair).
+    /// Skipped in serde so existing serialized terrain digests stay identical; checkpoints always
+    /// construct a fresh `FlowFieldCache` with empty `terrain_costs`.
+    #[serde(skip)]
+    pub terrain_version: u32,
 }
 
 /// Inclusive tile range `(min_x, max_x, min_z, max_z)` covered by a `fp_x` x `fp_z` building
@@ -134,6 +139,7 @@ impl TerrainGrid {
             fow: vec![FowState::Visible as u8; len],
             building_occ: vec![0; len],
             obstacle_version: 1,
+            terrain_version: 0,
         }
     }
 
@@ -238,40 +244,122 @@ impl TerrainGrid {
         dx0 + (dx1 - dx0) * fz
     }
 
-    /// True when `(x, z)` lies inside any oriented 3D bridge deck footprint.
+    /// True when `(x, z)` lies inside any intact oriented 3D bridge deck footprint.
     #[inline]
     pub fn is_on_bridge_deck(&self, x: f32, z: f32) -> bool {
         self.bridges
             .iter()
-            .any(|b| !b.is_far_from(x, z) && b.contains_deck(x, z, 0.5, 0.0))
+            .any(|b| !b.destroyed && !b.is_far_from(x, z) && b.contains_deck(x, z, 0.5, 0.0))
     }
 
-    /// Rebuilds the continuous `river_sdf` grid deterministically from [`MapFeatures::rivers`].
+    /// True when `(x, z)` lies inside an intact bridge deck passable to `unit_kind`.
+    #[inline]
+    pub fn is_on_bridge_deck_for(&self, unit_kind: UnitKind, x: f32, z: f32) -> bool {
+        self.bridges.iter().any(|b| {
+            !b.destroyed
+                && !b.is_far_from(x, z)
+                && b.contains_deck(x, z, 0.5, 0.0)
+                && (!b.infantry_only || unit_kind != UnitKind::Tank)
+        })
+    }
+
+    /// Collapses or restores bridge `bridge_idx`, updating deck cells, heights, and nav versions.
+    /// Returns `true` if the bridge state actually changed.
+    pub fn set_bridge_destroyed(&mut self, bridge_idx: usize, destroyed: bool) -> bool {
+        let Some(bridge) = self.bridges.get_mut(bridge_idx) else {
+            return false;
+        };
+        if bridge.destroyed == destroyed {
+            return false;
+        }
+        bridge.destroyed = destroyed;
+        let bridge = *bridge;
+
+        let pad = bridge.width * 0.5 + 1.5;
+        let min_x = (bridge.x0.min(bridge.x1) - pad).floor().max(2.0) as u32;
+        let max_x = (bridge.x0.max(bridge.x1) + pad)
+            .ceil()
+            .min((self.width - 3) as f32) as u32;
+        let min_z = (bridge.z0.min(bridge.z1) - pad).floor().max(2.0) as u32;
+        let max_z = (bridge.z0.max(bridge.z1) + pad)
+            .ceil()
+            .min((self.height - 3) as f32) as u32;
+
+        for iz in min_z..=max_z {
+            let pz = iz as f32 + 0.5;
+            for ix in min_x..=max_x {
+                let px = ix as f32 + 0.5;
+                let (along, lat, span_len) = bridge.local_coords(px, pz);
+                if along < -0.4 || along > span_len + 0.4 || lat > bridge.width * 0.5 - 0.15 {
+                    continue;
+                }
+                let idx = self.index(ix, iz);
+                let sdf = if self.river_sdf.len() == self.cells.len() {
+                    self.river_sdf[idx]
+                } else {
+                    -2.0
+                };
+                if sdf >= 1.2 {
+                    continue;
+                }
+                if destroyed {
+                    if sdf < 0.0 {
+                        let depth = ((-sdf) / 4.8).clamp(0.0, 1.0);
+                        let bed_h = 0.18 - 1.55 * (depth * (2.0 - depth));
+                        self.set_cell(ix, iz, TerrainCell::Water, bed_h);
+                    } else {
+                        self.set_cell(ix, iz, TerrainCell::Water, 0.18);
+                    }
+                } else {
+                    self.set_cell(ix, iz, TerrainCell::Bridge, bridge.deck_height);
+                }
+            }
+        }
+        self.terrain_version = self.terrain_version.wrapping_add(1).max(1);
+        self.obstacle_version = self.obstacle_version.wrapping_add(1).max(1);
+        true
+    }
+
+    /// Rebuilds the continuous `river_sdf` grid deterministically from [`MapFeatures`].
     pub fn rebuild_river_sdf(&mut self, features: &MapFeatures, spawn_regions: &[SpawnRegion]) {
         let len = (self.width as usize) * (self.height as usize);
         if self.river_sdf.len() != len {
             self.river_sdf.resize(len, 32.0);
         }
-        if features.rivers.is_empty() {
+        if !features.has_water() {
             self.river_sdf.fill(32.0);
             return;
         }
+        let clamp_spawns = !features.ocean_base && features.water_bodies.is_empty();
         let spawn_dry_r = if MapTier::from_dims(self.width, self.height) == MapTier::Small {
             21.0
         } else {
             28.0
         };
+        let river_bounds = features.river_bounds();
+        let body_bounds = features.water_body_bounds();
+        let mut nearest_river = 0;
         for iz in 0..self.height {
             let z = iz as f32 + 0.5;
             for ix in 0..self.width {
                 let x = ix as f32 + 0.5;
-                let raw_sdf = features.sample_river_sdf(x, z);
-                let min_spawn_dist = spawn_regions
-                    .iter()
-                    .map(|sr| ((x - sr.center_x).powi(2) + (z - sr.center_z).powi(2)).sqrt())
-                    .fold(f32::MAX, f32::min);
-                let sdf = if min_spawn_dist <= spawn_dry_r {
-                    raw_sdf.max(6.0)
+                let raw_sdf = features.sample_water_sdf_near(
+                    &river_bounds,
+                    &body_bounds,
+                    &mut nearest_river,
+                    x,
+                    z,
+                );
+                let sdf = if clamp_spawns {
+                    let min_spawn_dist = spawn_regions
+                        .iter()
+                        .map(|sr| ((x - sr.center_x).powi(2) + (z - sr.center_z).powi(2)).sqrt())
+                        .fold(f32::MAX, f32::min);
+                    if min_spawn_dist <= spawn_dry_r {
+                        raw_sdf.max(6.0)
+                    } else {
+                        raw_sdf
+                    }
                 } else {
                     raw_sdf
                 };
@@ -315,7 +403,7 @@ impl TerrainGrid {
             let mut best_blend = 0.0_f32;
             let mut best_deck = BRIDGE_DECK_HEIGHT;
             for b in &self.bridges {
-                if b.is_far_from(x, z) {
+                if b.destroyed || b.is_far_from(x, z) {
                     continue;
                 }
                 if let Some(blend) = b.elevation_blend(x, z) {
@@ -345,10 +433,20 @@ impl TerrainGrid {
             return true;
         }
         let cell = self.cell_at_world(x, z);
+        if cell == TerrainCell::Ford {
+            return unit_kind != UnitKind::Tank;
+        }
         let on_land = if self.river_sdf.len() == self.cells.len() {
             let clear = match cell {
                 TerrainCell::Cliff => false,
                 TerrainCell::Forest => unit_kind != UnitKind::Tank,
+                TerrainCell::Bridge if unit_kind == UnitKind::Tank => {
+                    !self.bridges.iter().any(|b| {
+                        (b.infantry_only || b.destroyed)
+                            && !b.is_far_from(x, z)
+                            && b.contains_deck(x, z, 0.5, 0.0)
+                    })
+                }
                 _ => true,
             };
             // Not `>=`, which differs for NaN.
@@ -358,7 +456,7 @@ impl TerrainGrid {
         } else {
             cell.is_passable(unit_kind)
         };
-        on_land || self.is_on_bridge_deck(x, z)
+        on_land || self.is_on_bridge_deck_for(unit_kind, x, z)
     }
 
     /// Checks full passability including terrain and solid building footprints.
@@ -395,6 +493,7 @@ impl TerrainGrid {
                 .iter()
                 .all(|&c| {
                     c != TerrainCell::Cliff as u8
+                        && c != TerrainCell::Ford as u8
                         && !(blocks_tank && c == TerrainCell::Forest as u8)
                 })
         });
@@ -577,7 +676,9 @@ impl TerrainGrid {
         self.building_occ.clear();
         self.building_occ.resize(cells_n, 0);
         for bi in 0..buildings.len() {
-            if (buildings.flags[bi] & crate::types::BLDG_FLAG_ALIVE) == 0 {
+            let is_solid =
+                BuildingKind::from_u8(buildings.kind[bi]).is_some_and(BuildingKind::is_solid);
+            if !is_solid || (buildings.flags[bi] & crate::types::BLDG_FLAG_ALIVE) == 0 {
                 continue;
             }
             let building_id = buildings.ids[bi];
@@ -769,7 +870,9 @@ pub(crate) fn sculpt_ground(
     } else {
         28.0
     };
+    let clamp_spawns = !features.ocean_base && features.water_bodies.is_empty();
     let river_bounds = features.river_bounds();
+    let body_bounds = features.water_body_bounds();
     let mut nearest_river = 0;
 
     for iz in 0..height {
@@ -812,22 +915,30 @@ pub(crate) fn sculpt_ground(
             let mut cell = TerrainCell::Open;
 
             // Sculpted rocky cliff plateaus & ridge escarpments
-            if min_spawn_dist > spawn_cliff_keepout {
-                for cliff in &features.cliffs {
-                    let (add_h, is_cliff) = cliff.evaluate(x, z);
-                    if add_h > 0.001 {
-                        elev += add_h;
-                    }
-                    if is_cliff {
-                        cell = TerrainCell::Cliff;
-                    }
+            for cliff in &features.cliffs {
+                if !cliff.allow_spawn && min_spawn_dist <= spawn_cliff_keepout {
+                    continue;
+                }
+                let (add_h, is_cliff) = cliff.evaluate(x, z);
+                if add_h > 0.001 {
+                    elev += add_h;
+                }
+                if is_cliff {
+                    cell = TerrainCell::Cliff;
                 }
             }
 
-            // Smooth continuous river Signed Distance Field (zero staircase edges!)
-            let raw_sdf = features.sample_river_sdf_near(&river_bounds, &mut nearest_river, x, z);
-            // Keep spawn regions guaranteed dry
-            let sdf = if min_spawn_dist <= spawn_dry_r {
+            // Smooth continuous water Signed Distance Field (rivers, lakes, ocean, islands)
+            let raw_sdf = features.sample_water_sdf_near(
+                &river_bounds,
+                &body_bounds,
+                &mut nearest_river,
+                x,
+                z,
+            );
+            // Keep legacy river-only maps guaranteed dry around spawns; water-body/island maps
+            // define explicit island coastlines directly without artificial circular clamping.
+            let sdf = if clamp_spawns && min_spawn_dist <= spawn_dry_r {
                 raw_sdf.max(6.0)
             } else {
                 raw_sdf
@@ -861,6 +972,47 @@ pub(crate) fn paint_roads_and_bridges(grid: &mut TerrainGrid, features: &MapFeat
     }
     for bridge in &features.bridges {
         rasterize_oriented_bridge(grid, bridge);
+    }
+    for ford in &features.fords {
+        rasterize_ford(grid, ford);
+    }
+}
+
+/// Rasterizes a shallow Infantry/Engineer-only [`FordSpan`] over river water tiles.
+fn rasterize_ford(grid: &mut TerrainGrid, ford: &FordSpan) {
+    let pad = ford.width * 0.5 + 1.5;
+    let min_x = (ford.x0.min(ford.x1) - pad).floor().max(2.0) as u32;
+    let max_x = (ford.x0.max(ford.x1) + pad)
+        .ceil()
+        .min((grid.width - 3) as f32) as u32;
+    let min_z = (ford.z0.min(ford.z1) - pad).floor().max(2.0) as u32;
+    let max_z = (ford.z0.max(ford.z1) + pad)
+        .ceil()
+        .min((grid.height - 3) as f32) as u32;
+
+    for iz in min_z..=max_z {
+        let pz = iz as f32 + 0.5;
+        for ix in min_x..=max_x {
+            let px = ix as f32 + 0.5;
+            if !ford.contains(px, pz) {
+                continue;
+            }
+            let idx = grid.index(ix, iz);
+            let cur = grid.cell_at(ix, iz);
+            if cur == TerrainCell::Bridge || cur == TerrainCell::Cliff {
+                continue;
+            }
+            let sdf = grid.river_sdf[idx];
+            if cur == TerrainCell::Water || sdf < 1.2 {
+                let h = if sdf > 0.0 {
+                    let t = (sdf / 1.2).clamp(0.0, 1.0);
+                    0.16 * (1.0 - t) + grid.heights[idx].max(0.28) * t
+                } else {
+                    0.16
+                };
+                grid.set_cell(ix, iz, TerrainCell::Ford, h);
+            }
+        }
     }
 }
 

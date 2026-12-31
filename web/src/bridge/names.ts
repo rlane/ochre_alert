@@ -16,4 +16,5 @@ export const BUILDING_NAMES: Record<BuildingKind, string> = {
   [BuildingKind.OilDerrick]: 'Oil Derrick',
   [BuildingKind.CivilianBlock]: 'Apartment Block',
   [BuildingKind.CivilianTower]: 'Office Tower',
+  [BuildingKind.Bridge]: 'Bridge',
 };

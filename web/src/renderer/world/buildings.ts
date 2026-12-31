@@ -23,6 +23,39 @@ import type { WorldMaterials } from './materials';
 import type { VisibleSurface } from './surface';
 import type { IconLook } from './unitLooks';
 
+const INDUSTRIAL_QUAYS_DESIGN_IDS = new Set([
+  'farmland-foursquare',
+  'farmland-saltbox',
+  'farmland-mobile-home',
+  'farmland-schoolhouse',
+  'farmland-machine-shed',
+  'farmland-storefronts',
+  'farmland-gas-station',
+  'farmland-diner',
+  'farmland-main-street',
+  'farmland-garden-flats',
+  'farmland-feed-mill',
+  'farmland-courthouse',
+  'farmland-motel',
+  'desert-unfinished-house',
+  'desert-corner-shop',
+  'desert-walk-up',
+  'desert-shophouses',
+  'desert-supermarket',
+  'desert-slab-flats',
+  'desert-court-flats',
+  'desert-terrace-flats',
+  'desert-arcade-block',
+  'desert-deco-flats',
+  'desert-mall',
+  'desert-twin-towers',
+  'desert-stepped-office',
+  'desert-round-tower',
+  'desert-slab-tower',
+  'desert-lattice-office',
+  'desert-broadcast-centre',
+]);
+
 interface BuildingLook extends IconLook {
   selectionRing: number;
   barWidth: number;
@@ -107,6 +140,16 @@ const LOOKS: Record<BuildingKind, BuildingLook> = {
     flagY: 7.7,
     garrisonBarWidth: 5.6,
   },
+  [BuildingKind.Bridge]: {
+    ...SMALL,
+    icon: IconIndex.Civilian,
+    size: 0.85,
+    selectionRing: 4.5,
+    barWidth: 4.6,
+    barY: 2.6,
+    roofY: 1.2,
+    ruinSize: 0.0,
+  },
 };
 
 const KIND_OF_SIZE: Record<SizeClass, BuildingKind> = {
@@ -147,6 +190,9 @@ const COLLAPSE_RADIUS = 4.2;
 export class BuildingRenderer {
   public readonly group = new THREE.Group();
   public readonly watch = new BuildingWatch();
+  public onBridgeState: ((bridgeIndex: number, destroyed: boolean) => void) | null = null;
+  private readonly seenBridgeIndices = new Set<number>();
+  private resetUnseenBridgesPending = false;
   private civilianModels: CivilianModels;
   private readonly models: Record<BuildingKind, InstancedPool>;
   private readonly domes: InstancedPool;
@@ -156,7 +202,7 @@ export class BuildingRenderer {
   private readonly pools: readonly InstancedPool[];
   /** By index in `CIVILIAN_DESIGNS`. Only those of the biome. */
   private designs: (DesignModel | undefined)[] = [];
-  private designBiome: CivilianBiome | null = null;
+  private designBiome: CivilianBiome | 'industrial_quays' | null = null;
   private readonly derrickOwners = new Map<number, number>();
   private readonly building = new BuildingRecord();
   private readonly color = new THREE.Color();
@@ -182,6 +228,7 @@ export class BuildingRenderer {
       [BuildingKind.CivilianBlock]: new InstancedPool(block, civilian, 256, options),
       [BuildingKind.CivilianTower]: new InstancedPool(tower, civilian, 256, options),
       [BuildingKind.OilDerrick]: new InstancedPool(geometries.oilDerrick, team, 64, options),
+      [BuildingKind.Bridge]: new InstancedPool(NO_MODEL, neutral, 1, {}),
     };
     this.domes = new InstancedPool(this.civilianModels.dome ?? NO_MODEL, civilian, 512, options);
     this.pumpjacks = new InstancedPool(geometries.oilPumpjackBeam, team, 64, options);
@@ -211,12 +258,20 @@ export class BuildingRenderer {
     this.domes.mesh.geometry = dome ?? NO_MODEL;
     this.loadDesigns(palette);
     this.watch.forget();
+    this.seenBridgeIndices.clear();
+    this.resetUnseenBridgesPending = false;
     this.derrickOwners.clear();
+  }
+
+  /** Marks previously seen bridges for reset if absent after a view switch or restore. */
+  public resetUnseenBridges(): void {
+    this.resetUnseenBridgesPending = true;
   }
 
   /** Re-seeds tracked buildings and derrick owners after save-load or rewind (no false explosions/chimes). */
   public syncAfterRestore(sim: WorldContext['sim'], frameNumber: number): void {
     this.watch.restart(sim, frameNumber);
+    this.resetUnseenBridgesPending = true;
     this.derrickOwners.clear();
     const count = sim.getBuildingCount();
     for (let index = 0; index < count; index++) {
@@ -228,8 +283,16 @@ export class BuildingRenderer {
 
   /** Prepares the models of a biome, unless they are there already. */
   private loadDesigns(palette: BiomePalette): void {
-    const biome: CivilianBiome =
-      palette.snowCover !== null ? 'alpine' : palette.name === 'desert' ? 'desert' : 'farmland';
+    const biome: CivilianBiome | 'industrial_quays' =
+      palette.snowCover !== null
+        ? 'alpine'
+        : palette.name === 'desert' ||
+            palette.name === 'badlands' ||
+            palette.name === 'tropical_atoll'
+          ? 'desert'
+          : palette.name === 'industrial_quays'
+            ? 'industrial_quays'
+            : 'farmland';
     if (biome === this.designBiome) return;
     this.designBiome = biome;
     for (const model of this.designs) {
@@ -238,9 +301,14 @@ export class BuildingRenderer {
       model.pool.mesh.geometry.dispose();
       model.pool.mesh.dispose();
     }
+    const allowed = new Set(
+      biome === 'industrial_quays'
+        ? ALL_DESIGNS.filter((d) => INDUSTRIAL_QUAYS_DESIGN_IDS.has(d.id))
+        : DESIGNS[biome]
+    );
     const options = { colored: true, castShadow: true, receiveShadow: true };
     this.designs = ALL_DESIGNS.map((design) => {
-      if (!DESIGNS[biome].includes(design)) return undefined;
+      if (!allowed.has(design)) return undefined;
       const geometry = buildDesign(design, palette);
       const pool = new InstancedPool(geometry, this.materials.civilian, DESIGN_CAPACITY, options);
       this.group.add(pool.mesh);
@@ -262,8 +330,8 @@ export class BuildingRenderer {
     });
   }
 
-  private designOf({ look }: BuildingRecord): DesignModel | undefined {
-    return look === 0 ? undefined : this.designs[designIndexOf(look)];
+  private designOf({ kind, look }: BuildingRecord): DesignModel | undefined {
+    return !isCivilian(kind) || look === 0 ? undefined : this.designs[designIndexOf(look)];
   }
 
   private lookOf(building: BuildingRecord): BuildingLook {
@@ -282,6 +350,8 @@ export class BuildingRenderer {
     for (const pool of this.pools) pool.begin();
     for (const design of this.designs) design?.pool.begin();
     const count = sim.getBuildingCount();
+    const prevSeen = this.resetUnseenBridgesPending ? Array.from(this.seenBridgeIndices) : null;
+    if (prevSeen) this.seenBridgeIndices.clear();
     for (let index = 0; index < count; index++) {
       const building = this.building.read(sim.views, index);
       const isRuined = building.has(BuildingFlags.Ruined);
@@ -289,14 +359,42 @@ export class BuildingRenderer {
       const { x, z } = building;
       const isVisible = building.team === sim.localTeamId || frame.isVisible(x, z);
       const watched = this.watch.see(building, isVisible, frame.number);
-      // Buildings stay on the map once they were seen.
-      if (!isVisible && !frame.isExplored(x, z)) continue;
+      // Buildings stay on the map once they were seen. Bridges are already span-filtered by the sim.
+      if (building.kind !== BuildingKind.Bridge && !isVisible && !frame.isExplored(x, z)) continue;
       if (building.kind === BuildingKind.OilDerrick) this.noticeCapture(building);
+      if (building.kind === BuildingKind.Bridge) {
+        this.seenBridgeIndices.add(building.look);
+        this.onBridgeState?.(building.look, isRuined);
+      }
       if (!frame.isOnScreen(x, z, SCREEN_MARGIN)) continue;
 
       const isSelected =
         sim.selection.hasBuilding(building.id) || building.has(BuildingFlags.Selected);
       if (frame.showWorld) {
+        if (building.kind === BuildingKind.Bridge) {
+          if (isSelected) {
+            const { selectionRing } = this.lookOf(building);
+            this.context.rings.addSelection(x, building.y + 0.25, z, selectionRing);
+          }
+          if (frame.zoom < MAX_ZOOM.statusBars) {
+            if (!isRuined) this.burn(building, watched, isVisible, index);
+            if (isSelected || building.hpRatio < 0.99 || isRuined) {
+              const showRatio = isRuined ? building.progress : building.hpRatio;
+              if (isSelected || showRatio > 0.01 || !isRuined) {
+                this.context.vfx.bars.addBar(
+                  x,
+                  building.y + 2.6,
+                  z,
+                  Math.max(0, Math.min(1, showRatio)),
+                  4.6,
+                  0.38,
+                  isRuined ? BarStyle.Construction : BarStyle.Health
+                );
+              }
+            }
+          }
+          continue;
+        }
         if (isRuined) this.drawRuin(building);
         else this.drawModel(building, isVisible, index);
         if (isSelected) {
@@ -315,6 +413,14 @@ export class BuildingRenderer {
       if (frame.showIcons && !isRuined) this.drawIcon(building, isVisible, isSelected);
     }
     this.group.visible = frame.showWorld;
+    if (prevSeen) {
+      this.resetUnseenBridgesPending = false;
+      for (const idx of prevSeen) {
+        if (!this.seenBridgeIndices.has(idx)) {
+          this.onBridgeState?.(idx, false);
+        }
+      }
+    }
     for (const pool of this.pools) pool.flush();
     for (const design of this.designs) design?.pool.flush();
     this.watch.takeFallen(frame.number, (fallen) => this.collapse(fallen));
@@ -510,13 +616,17 @@ export class BuildingRenderer {
   }
 
   /** Leaves rubble where a building was, unless the event for its collapse already has. */
-  private collapse({ x, y, z, sizeX, sizeZ, wasVisible }: WatchedBuilding): void {
+  private collapse({ kind, x, y, z, sizeX, sizeZ, wasVisible }: WatchedBuilding): void {
     const { frame, vfx, sfx } = this.context;
-    if (!frame.isExplored(x, z) || vfx.decals.hasRubbleNear(x, z, 1.8)) return;
-    vfx.decals.addRubble(x, y, z, Math.max(0.92, Math.min(2.35, Math.max(sizeX, sizeZ) / 3.4)));
+    if (!frame.isExplored(x, z)) return;
+    const isBridge = kind === BuildingKind.Bridge;
+    if (!isBridge) {
+      if (vfx.decals.hasRubbleNear(x, z, 1.8)) return;
+      vfx.decals.addRubble(x, y, z, Math.max(0.92, Math.min(2.35, Math.max(sizeX, sizeZ) / 3.4)));
+    }
     // What vanished out of sight fell some time ago.
     if (frame.isMuted || !wasVisible) return;
-    const crater = this.surface.placeCrater(x, z, COLLAPSE_RADIUS);
+    const crater = isBridge ? null : this.surface.placeCrater(x, z, COLLAPSE_RADIUS);
     vfx.spawnExplosion(x, y + 0.4, z, COLLAPSE_RADIUS, 0xff4d4d, crater);
     sfx.playWorld('collapse', x, z, 1.15);
   }

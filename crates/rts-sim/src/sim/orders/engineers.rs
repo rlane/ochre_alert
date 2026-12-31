@@ -54,6 +54,9 @@ impl World {
         if bkind.is_oil_derrick() {
             return None;
         }
+        if bkind.is_bridge() {
+            return Some(self.buildings.max_hp[bldg_idx]);
+        }
         if bkind.is_civilian() {
             if (self.buildings.flags[bldg_idx] & BLDG_FLAG_RUINED) != 0 {
                 return None;
@@ -116,8 +119,11 @@ impl World {
                 let Some(cap_hp) = self.building_repair_cap_for_team(bi, team) else {
                     return;
                 };
-                let is_civilian = BuildingKind::from_u8(self.buildings.kind[bi])
-                    .is_some_and(BuildingKind::is_civilian);
+                let bkind = BuildingKind::from_u8(self.buildings.kind[bi]);
+                if bkind.is_some_and(BuildingKind::is_bridge) {
+                    return;
+                }
+                let is_civilian = bkind.is_some_and(BuildingKind::is_civilian);
                 let under_construction =
                     (self.buildings.flags[bi] & BLDG_FLAG_UNDER_CONSTRUCTION) != 0;
                 let needs_work = if is_civilian {
@@ -193,11 +199,32 @@ impl World {
         let my_team = self.units.team[i];
         let valid = if bkind.is_oil_derrick() {
             (self.buildings.flags[bi] & BLDG_FLAG_ALIVE) != 0 && self.buildings.team[bi] != my_team
+        } else if bkind.is_bridge() {
+            (self.buildings.flags[bi] & BLDG_FLAG_ALIVE) != 0
+                && ((self.buildings.flags[bi] & BLDG_FLAG_RUINED) != 0
+                    || self.buildings.hp[bi] < self.buildings.max_hp[bi] - 0.5)
         } else {
             self.building_repair_cap_for_team(bi, my_team)
                 .is_some_and(|cap_hp| !bkind.is_civilian() || self.buildings.hp[bi] < cap_hp - 0.05)
         };
         if valid {
+            if bkind.is_bridge() {
+                let (ex, ez) = (self.units.pos_x[i], self.units.pos_z[i]);
+                if let Some(bridge) = self.terrain.bridges.get(self.buildings.look[bi] as usize) {
+                    let (a, b) = bridge.abutments();
+                    let da = (a[0] - ex).powi(2) + (a[1] - ez).powi(2);
+                    let db = (b[0] - ex).powi(2) + (b[1] - ez).powi(2);
+                    let [tx, tz] = if da <= db { a } else { b };
+                    let (sx, sz) = self.terrain.find_nearest_footprint_passable(
+                        UnitKind::Engineer,
+                        tx,
+                        tz,
+                        UnitKind::Engineer.footprint_clearance_margin(),
+                        10,
+                    );
+                    return Goal::At(sx, sz);
+                }
+            }
             self.building_center(bi)
         } else {
             Goal::Cancel
@@ -302,9 +329,27 @@ impl World {
             return;
         };
 
-        let footprint = self.buildings.footprint_x[bi].max(self.buildings.footprint_z[bi]);
-        let reach = (footprint as f32) * 0.65 + 3.2;
-        if self.dist_sq_to_building(i, bi) > reach * reach {
+        let bkind =
+            BuildingKind::from_u8(self.buildings.kind[bi]).unwrap_or(BuildingKind::Barracks);
+        let in_reach = if bkind.is_bridge() {
+            let (ex, ez) = (self.units.pos_x[i], self.units.pos_z[i]);
+            if let Some(bridge) = self.terrain.bridges.get(self.buildings.look[bi] as usize) {
+                let (a, b) = bridge.abutments();
+                let reach = bridge.width * 0.5 + 4.5;
+                let reach_sq = reach * reach;
+                (a[0] - ex).powi(2) + (a[1] - ez).powi(2) <= reach_sq
+                    || (b[0] - ex).powi(2) + (b[1] - ez).powi(2) <= reach_sq
+                    || ((self.buildings.flags[bi] & BLDG_FLAG_RUINED) == 0
+                        && bridge.distance_to_deck(ex, ez) <= 4.5)
+            } else {
+                false
+            }
+        } else {
+            let footprint = self.buildings.footprint_x[bi].max(self.buildings.footprint_z[bi]);
+            let reach = (footprint as f32) * 0.65 + 3.2;
+            self.dist_sq_to_building(i, bi) <= reach * reach
+        };
+        if !in_reach {
             return;
         }
         self.units.flags[i] |= UNIT_FLAG_WORKING;
@@ -333,6 +378,9 @@ impl World {
             return false;
         };
         let tolerance = if bkind.is_civilian() { 0.05 } else { 0.5 };
+        if bkind.is_bridge() && (self.buildings.flags[bi] & BLDG_FLAG_RUINED) != 0 {
+            return true;
+        }
         (self.buildings.flags[bi] & BLDG_FLAG_UNDER_CONSTRUCTION) != 0
             || self.buildings.hp[bi] < cap_hp - tolerance
     }
@@ -481,9 +529,13 @@ impl World {
                 } else {
                     1.0
                 };
-            let hp_per_sec = self.vars.repair.building_per_sec
-                * engineer_building_repair_mult(engineers as usize)
-                * under_fire_mult;
+            let base_rate = if bkind.is_bridge() {
+                self.vars.repair.bridge_per_sec
+            } else {
+                self.vars.repair.building_per_sec
+            };
+            let hp_per_sec =
+                base_rate * engineer_building_repair_mult(engineers as usize) * under_fire_mult;
             let gain = crew_repair_hp(
                 &self.vars.repair,
                 &mut self.players,
@@ -494,6 +546,15 @@ impl World {
                 (cap_hp - self.buildings.hp[bi]).max(0.0),
             );
             self.buildings.hp[bi] = (self.buildings.hp[bi] + gain).min(cap_hp);
+            if bkind.is_bridge()
+                && (self.buildings.flags[bi] & BLDG_FLAG_RUINED) != 0
+                && self.buildings.hp[bi] >= max_hp - 0.5
+            {
+                self.buildings.flags[bi] &= !BLDG_FLAG_RUINED;
+                self.buildings.hp[bi] = max_hp;
+                self.terrain
+                    .set_bridge_destroyed(self.buildings.look[bi] as usize, false);
+            }
         }
     }
 

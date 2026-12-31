@@ -341,8 +341,13 @@ impl World {
             }
         } else if let Some(bi) = self.buildings.index_of(target_id) {
             if (self.buildings.flags[bi] & BLDG_FLAG_ALIVE) != 0 {
-                let is_civ = BuildingKind::from_u8(self.buildings.kind[bi])
-                    .is_some_and(BuildingKind::is_civilian);
+                let bkind = BuildingKind::from_u8(self.buildings.kind[bi]);
+                if bkind.is_some_and(BuildingKind::is_bridge)
+                    && (self.buildings.flags[bi] & crate::types::BLDG_FLAG_RUINED) != 0
+                {
+                    return Goal::Cancel;
+                }
+                let is_civ = bkind.is_some_and(BuildingKind::is_civilian);
                 if is_civ {
                     let my_team = self.units.team[i];
                     let bx = self.buildings.pos_x[bi];

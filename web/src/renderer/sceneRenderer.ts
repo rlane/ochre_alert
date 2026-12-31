@@ -143,6 +143,12 @@ export class SceneRenderer {
     );
     this.ghosts = new GhostRenderer(context, geometries);
     this.buildings = new BuildingRenderer(context, surface, geometries, materials, this.palette);
+    this.buildings.onBridgeState = (idx, destroyed) => {
+      if (this.terrainVisuals.setBridgeDestroyed(idx, destroyed) && destroyed) {
+        const shouldRemove = this.terrainVisuals.bridgeDecalClearer(idx);
+        if (shouldRemove) this.vfx.decals.clearArea(shouldRemove);
+      }
+    };
     this.scrap = new ScrapRenderer(context, geometries, materials);
     this.projectiles = new ProjectileRenderer(context, geometries);
     this.orderPaths = new OrderPaths(context, surface);
@@ -233,6 +239,7 @@ export class SceneRenderer {
    */
   public forgetTrackedBuildings(): void {
     this.buildings.watch.forget();
+    this.buildings.resetUnseenBridges();
   }
 
   public exportVisualState(): SavedVisualState {

@@ -222,6 +222,82 @@ const CROP_TINTS: Record<CropKind, readonly number[]> = {
   corn: [0x7fb03e, 0x8cbd48, 0x719f38],
 };
 
+const TROPICAL_CROP_TINTS: Record<CropKind, readonly number[]> = {
+  grain: [0x4ca64a, 0x3e9644, 0x5cb24e],
+  corn: [0x78b83c, 0x68a834, 0x88c448],
+};
+
+/** Lush taro / pineapple rosettes in close tropical rows (used on `tropical_atoll` for `grain`). */
+function buildTropicalTaroGeometry(): THREE.BufferGeometry {
+  const parts: PartSpec[] = [];
+  for (let row = 0; row < 3; row++) {
+    for (let col = 0; col < 3; col++) {
+      const cx = -0.66 + col * 0.66 + (hash2D(col, row, 61) - 0.5) * 0.16;
+      const cz = -0.66 + row * 0.66 + (hash2D(col, row, 62) - 0.5) * 0.16;
+      const baseAngle = hash2D(col, row, 63) * Math.PI * 2;
+      const leaves = 6;
+      for (let k = 0; k < leaves; k++) {
+        const len = 0.38 + hash2D(col * 7 + k, row, 64) * 0.12;
+        const blade = buildCornLeafBlade(len, 0.21);
+        blade.rotateX(0.08);
+        blade.rotateZ(0.32);
+        blade.rotateY(baseAngle + (k / leaves) * Math.PI * 2);
+        blade.translate(cx, 0.22 + (k % 2) * 0.06, cz);
+        parts.push({ geo: blade, color: k % 2 ? 0xe0f2cc : 0xffffff });
+      }
+      const stem = new THREE.CylinderGeometry(0.08, 0.11, 0.24, 5);
+      stem.translate(cx, 0.12, cz);
+      parts.push({ geo: stem, color: 0xb0d894 });
+      if ((row + col) % 2 === 0) {
+        const fruit = new THREE.ConeGeometry(0.08, 0.22, 5);
+        fruit.translate(cx, 0.26, cz);
+        parts.push({ geo: fruit, color: 0xeab63e, tintMask: 0 });
+      }
+    }
+  }
+  return shadeByHeight(mergeSimpleParts(parts), 0.55, 0.54);
+}
+
+/** Tall jointed sugarcane stalks with arching blades & feathery plumes (`tropical_atoll` `corn`). */
+function buildTropicalSugarcaneGeometry(): THREE.BufferGeometry {
+  const parts: PartSpec[] = [];
+  for (let gz = 0; gz < 3; gz++) {
+    for (let gx = 0; gx < 3; gx++) {
+      const x = -0.66 + gx * 0.66 + (hash2D(gx, gz, 71) - 0.5) * 0.22;
+      const z = -0.66 + gz * 0.66 + (hash2D(gx, gz, 72) - 0.5) * 0.22;
+      const h = 1.08 + hash2D(gx, gz, 73) * 0.34;
+      const leanX = (hash2D(gx, gz, 74) - 0.5) * 0.18;
+      const leanZ = (hash2D(gx, gz, 75) - 0.5) * 0.18;
+      const baseAngle = hash2D(gx, gz, 76) * Math.PI * 2;
+      const stalk = new THREE.CylinderGeometry(0.04, 0.056, h, 4, 1, true);
+      stalk.translate(0, h * 0.5, 0);
+      stalk.rotateX(leanX);
+      stalk.rotateZ(leanZ);
+      stalk.translate(x, 0, z);
+      parts.push({ geo: stalk, color: 0xd0e292, tintMask: 0 });
+
+      for (let k = 0; k < 4; k++) {
+        const yFrac = 0.42 + k * 0.16;
+        const len = 0.5 + hash2D(gx * 5 + k, gz, 77) * 0.14;
+        const blade = buildCornLeafBlade(len, 0.125);
+        blade.rotateY(baseAngle + k * 1.65);
+        blade.translate(0, yFrac * h, 0);
+        blade.rotateX(leanX);
+        blade.rotateZ(leanZ);
+        blade.translate(x, 0, z);
+        parts.push({ geo: blade, color: k % 2 ? 0xdcf0ba : 0xffffff });
+      }
+      const topX = x - Math.sin(leanZ) * h;
+      const topY = Math.cos(leanX) * Math.cos(leanZ) * h;
+      const topZ = z + Math.sin(leanX) * h;
+      const plume = new THREE.ConeGeometry(0.075, 0.32, 4, 1, true);
+      plume.translate(topX, topY + 0.1, topZ);
+      parts.push({ geo: plume, color: 0xf0e4c8, tintMask: 0 });
+    }
+  }
+  return shadeByHeight(mergeSimpleParts(parts), 1.35, 0.52);
+}
+
 /** Height and brightness of flattened crops, relative to standing ones. */
 const FLATTENED_CROP_HEIGHT = 0.14;
 const FLATTENED_CROP_BRIGHTNESS = 0.8;
@@ -665,7 +741,9 @@ export function buildFoliagePropsVisuals(
         if (ground !== TerrainKind.Crops && ground !== TerrainKind.FlattenedCrops) continue;
         const own = fieldDistance(field, x, z);
         if (fields.some((o) => o !== field && fieldDistance(o, x, z) < own)) continue;
-        const tints = CROP_TINTS[field.kind];
+        const tints = (palette.name === 'tropical_atoll' ? TROPICAL_CROP_TINTS : CROP_TINTS)[
+          field.kind
+        ];
         const quarterTurn = Math.floor(hash2D(ix, iz, 419) * 4) * (Math.PI / 2);
         crops[field.kind].push(
           x,
@@ -796,7 +874,15 @@ export function buildFoliagePropsVisuals(
   const clearableLayers: { layer: InstancedPropLayer; margin: number }[] = [];
   for (const kind of ['grain', 'corn'] as const) {
     if (crops[kind].length === 0) continue;
-    const geo = kind === 'grain' ? buildGrainGeometry() : buildCornGeometry();
+    const isTropical = palette.name === 'tropical_atoll';
+    const geo =
+      kind === 'grain'
+        ? isTropical
+          ? buildTropicalTaroGeometry()
+          : buildGrainGeometry()
+        : isTropical
+          ? buildTropicalSugarcaneGeometry()
+          : buildCornGeometry();
     ownedGeos.push(geo);
     const layer = createLayer(crops[kind], geo, false, true);
     if (!layer) continue;

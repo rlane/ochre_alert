@@ -35,6 +35,7 @@ const LIP_DROP = 0.12;
 
 const COBBLE_TEXTURE_SCALE = 0.2;
 const COBBLE_COLOR: Rgb = [0.94, 0.88, 0.8];
+const TIMBER_COLOR: Rgb = [0.76, 0.62, 0.46];
 
 const PARAPET_TOP: Rgb = [0.84, 0.83, 0.8];
 const WALL_COLOR: Rgb = [1, 1, 1];
@@ -61,11 +62,92 @@ export function addBridge(
   isCobbled = false
 ): void {
   const [rampStart, deckStart, deckEnd, rampEnd] = bridge.sections;
-  addRampOrDeck(bridge, rampStart, deckStart, builders, isCobbled);
-  addRampOrDeck(bridge, deckStart, deckEnd, builders, isCobbled);
-  addRampOrDeck(bridge, deckEnd, rampEnd, builders, isCobbled);
+  const timberOrCobbled = isCobbled || bridge.infantryOnly;
+  const deckTint = bridge.infantryOnly ? TIMBER_COLOR : COBBLE_COLOR;
+  addRampOrDeck(bridge, rampStart, deckStart, builders, timberOrCobbled, deckTint);
+  addRampOrDeck(bridge, deckStart, deckEnd, builders, timberOrCobbled, deckTint);
+  addRampOrDeck(bridge, deckEnd, rampEnd, builders, timberOrCobbled, deckTint);
   addPiers(bridge, builders);
   addRails(bridge, builders.rails);
+}
+
+/** Static approach ramps for a destructible bridge (always rendered). */
+export function addBridgeAbutments(
+  bridge: BridgeShape,
+  builders: RoadBuilders,
+  isCobbled = false
+): void {
+  const [rampStart, deckStart, deckEnd, rampEnd] = bridge.sections;
+  const timberOrCobbled = isCobbled || bridge.infantryOnly;
+  const deckTint = bridge.infantryOnly ? TIMBER_COLOR : COBBLE_COLOR;
+  addRampOrDeck(bridge, rampStart, deckStart, builders, timberOrCobbled, deckTint);
+  addRampOrDeck(bridge, deckEnd, rampEnd, builders, timberOrCobbled, deckTint);
+}
+
+/** Collapsible center span (deck, piers, rails) for a destructible bridge. */
+export function addBridgeDeckSpan(
+  bridge: BridgeShape,
+  builders: RoadBuilders,
+  isCobbled = false
+): void {
+  const [, deckStart, deckEnd] = bridge.sections;
+  const timberOrCobbled = isCobbled || bridge.infantryOnly;
+  const deckTint = bridge.infantryOnly ? TIMBER_COLOR : COBBLE_COLOR;
+  addRampOrDeck(bridge, deckStart, deckEnd, builders, timberOrCobbled, deckTint);
+  addPiers(bridge, builders);
+  addRails(bridge, builders.rails);
+}
+
+/** Short broken deck stubs tilting slightly downward at each end of a collapsed bridge. */
+export function addRuinedBridgeStubs(bridge: BridgeShape, builders: RoadBuilders): void {
+  const stubLen = Math.min(2.2, bridge.length * 0.18);
+  const hw = bridge.halfWidth;
+  const topY = bridge.deckY;
+  const endY = Math.max(0.32, topY - 0.32);
+  const wallTint: Rgb = [0.48, 0.46, 0.43];
+  const deckTint: Rgb = [0.38, 0.36, 0.33];
+
+  for (const [startAlong, dir] of [
+    [0, 1],
+    [bridge.length, -1],
+  ] as const) {
+    const endAlong = startAlong + dir * stubLen;
+    const aL = bridge.at(startAlong, hw);
+    const aR = bridge.at(startAlong, -hw);
+    const bL = bridge.at(endAlong, hw * 0.92);
+    const bR = bridge.at(endAlong, -hw * 0.92);
+    builders.curbs.quad(
+      vertex(aL, topY),
+      vertex(aR, topY),
+      vertex(bR, endY),
+      vertex(bL, endY),
+      deckTint
+    );
+    builders.masonry.quad(
+      vertex(aL, WALL_BOTTOM, 0, 0),
+      vertex(bL, WALL_BOTTOM, 0.6, 0),
+      vertex(bL, endY, 0.6, 0.5),
+      vertex(aL, topY, 0, 1),
+      wallTint,
+      bridge.left
+    );
+    builders.masonry.quad(
+      vertex(bR, WALL_BOTTOM, 0, 0),
+      vertex(aR, WALL_BOTTOM, 0.6, 0),
+      vertex(aR, topY, 0, 1),
+      vertex(bR, endY, 0.6, 0.5),
+      wallTint,
+      reverse(bridge.left)
+    );
+    builders.masonry.quad(
+      vertex(bL, WALL_BOTTOM, 0, 0),
+      vertex(bR, WALL_BOTTOM, 1.0, 0),
+      vertex(bR, endY, 1.0, 0.5),
+      vertex(bL, endY, 0, 0.5),
+      wallTint,
+      dir > 0 ? bridge.forward : reverse(bridge.forward)
+    );
+  }
 }
 
 function addRampOrDeck(
@@ -73,7 +155,8 @@ function addRampOrDeck(
   from: BridgeSection,
   to: BridgeSection,
   { asphalt, cobbles, markings, curbs, masonry }: RoadBuilders,
-  isCobbled: boolean
+  isCobbled: boolean,
+  cobbleColor: Rgb = COBBLE_COLOR
 ): void {
   const isDeck = from.y === bridge.deckY && to.y === bridge.deckY;
 
@@ -92,7 +175,7 @@ function addRampOrDeck(
   };
   if (isCobbled) {
     const addCobbles = (a: ReturnType<typeof surfaceEnd>, b: ReturnType<typeof surfaceEnd>) =>
-      cobbles.quad(a.left, a.right, b.right, b.left, COBBLE_COLOR);
+      cobbles.quad(a.left, a.right, b.right, b.left, cobbleColor);
     addCobbles(surfaceEnd(from), surfaceEnd(to));
     if (!isDeck) {
       const rampEnd = from.along < 0 ? from : to;

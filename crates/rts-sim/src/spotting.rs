@@ -1149,7 +1149,11 @@ fn lookup_target(
         });
     }
     if let Some(bi) = buildings.index_of(target_id) {
-        if (buildings.flags[bi] & BLDG_FLAG_ALIVE) == 0 || buildings.team[bi] == viewer_team {
+        if (buildings.flags[bi] & BLDG_FLAG_ALIVE) == 0
+            || buildings.team[bi] == viewer_team
+            || (BuildingKind::from_u8(buildings.kind[bi]).is_some_and(BuildingKind::is_bridge)
+                && (buildings.flags[bi] & crate::types::BLDG_FLAG_RUINED) != 0)
+        {
             return None;
         }
         let bx = buildings.pos_x[bi];
@@ -1338,6 +1342,9 @@ fn spotter_candidate(
             buildings.pos_z[bi],
         );
         let vision = vars.building(bkind).vision;
+        if vision <= 0.0 {
+            return None;
+        }
         if !has_target_los(
             fow,
             terrain,

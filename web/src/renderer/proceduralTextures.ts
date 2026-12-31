@@ -288,9 +288,9 @@ function createGroundTextures(palette: BiomePalette, maxAnisotropy: number): Gro
 
       if (isPebble > 0) {
         const pShade = 126 + pebble.id * 48;
-        r = r * (1 - isPebble * 0.7) + pShade * isPebble * 0.7;
-        g = g * (1 - isPebble * 0.7) + pShade * 0.94 * isPebble * 0.7;
-        b = b * (1 - isPebble * 0.7) + pShade * 0.84 * isPebble * 0.7;
+        r = r * (1 - isPebble * 0.42) + pShade * isPebble * 0.42;
+        g = g * (1 - isPebble * 0.42) + pShade * 0.94 * isPebble * 0.42;
+        b = b * (1 - isPebble * 0.42) + pShade * 0.84 * isPebble * 0.42;
       }
 
       const o = idx * 4;

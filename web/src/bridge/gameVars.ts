@@ -48,6 +48,8 @@ function buildingVars(kind: BuildingKind): { max_hp: number; cost?: number; garr
       return buildings.civilian_tower;
     case BuildingKind.OilDerrick:
       return buildings.oil_derrick;
+    case BuildingKind.Bridge:
+      return buildings.bridge;
   }
 }
 

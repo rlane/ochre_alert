@@ -144,6 +144,22 @@ impl World {
 
     #[inline]
     pub fn is_building_visible_to_team(&self, bldg_idx: usize, viewer_team: u8) -> bool {
+        if (self.buildings.flags[bldg_idx] & BLDG_FLAG_ALIVE) == 0 {
+            return false;
+        }
+        if self.buildings.team[bldg_idx] == viewer_team || viewer_team == NEUTRAL_ID {
+            return true;
+        }
+        if BuildingKind::from_u8(self.buildings.kind[bldg_idx]).is_some_and(BuildingKind::is_bridge)
+        {
+            return self.fow.is_bridge_explored(
+                &self.terrain,
+                viewer_team,
+                self.buildings.look[bldg_idx] as usize,
+                self.buildings.pos_x[bldg_idx],
+                self.buildings.pos_z[bldg_idx],
+            );
+        }
         self.fow
             .is_building_visible_to_team(&self.buildings, bldg_idx, viewer_team)
     }
@@ -185,7 +201,7 @@ impl World {
             }
             let bkind =
                 BuildingKind::from_u8(self.buildings.kind[bi]).unwrap_or(BuildingKind::Barracks);
-            if !bkind.is_civilian() {
+            if !bkind.is_civilian() && !bkind.is_bridge() {
                 continue;
             }
             let bid = self.buildings.ids[bi];
@@ -207,7 +223,18 @@ impl World {
             };
             for (t_idx, team_map) in self.last_seen_civ.iter_mut().enumerate().take(teams_n) {
                 let team_id = t_idx as u8;
-                if occ_team == team_id || self.fow.is_live_visible(team_id, bx, bz) {
+                let visible = if bkind.is_bridge() {
+                    self.fow.is_bridge_live_visible(
+                        &self.terrain,
+                        team_id,
+                        self.buildings.look[bi] as usize,
+                        bx,
+                        bz,
+                    )
+                } else {
+                    self.fow.is_live_visible(team_id, bx, bz)
+                };
+                if occ_team == team_id || visible {
                     team_map.insert(bid, live_state);
                 } else if let Some(prev) = team_map.get_mut(&bid) {
                     // If this team lost its own garrison and no longer has vision here, clear its

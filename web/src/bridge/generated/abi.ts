@@ -62,6 +62,7 @@ export const enum BuildingKind {
   OilDerrick = 5,
   CivilianBlock = 6,
   CivilianTower = 7,
+  Bridge = 8,
 }
 
 export const enum BuildingFlags {
@@ -85,6 +86,7 @@ export const enum TerrainKind {
   Bridge = 5,
   Crops = 6,
   FlattenedCrops = 7,
+  Ford = 8,
 }
 
 export const enum ProjectileKind {

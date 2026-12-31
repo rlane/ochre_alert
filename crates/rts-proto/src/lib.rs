@@ -31,11 +31,12 @@ pub use fow::{
     FowPatchRun,
 };
 pub use lobby_json::{
-    compute_slot_team_id, default_map_size_for_players, map_size_dimensions, map_size_from_dims,
-    map_type_to_map_id, normalize_map_size, normalize_map_type, ClientLobbyMsg, LobbyHumanInfo,
-    LobbySlotView, LobbySummary, ServerLobbyMsg, SlotAssignTarget, SlotOccupant,
-    DEFAULT_AI_DIFFICULTY, DEFAULT_MAP_DIM, DEFAULT_MAP_SIZE, DEFAULT_MAP_TYPE,
-    MAX_LOBBY_JSON_BYTES, SUPPORTED_MAP_SIZES, SUPPORTED_MAP_TYPES,
+    compute_slot_team_id, default_map_size_for_players, is_dev_only_map, map_size_dimensions,
+    map_size_from_dims, map_type_to_map_id, normalize_map_size, normalize_map_type,
+    normalize_map_type_for_env, ClientLobbyMsg, LobbyHumanInfo, LobbySlotView, LobbySummary,
+    ServerLobbyMsg, SlotAssignTarget, SlotOccupant, DEFAULT_AI_DIFFICULTY, DEFAULT_MAP_DIM,
+    DEFAULT_MAP_SIZE, DEFAULT_MAP_TYPE, MAX_LOBBY_JSON_BYTES, SUPPORTED_MAP_SIZES,
+    SUPPORTED_MAP_TYPES,
 };
 pub use messages::{
     ArtilleryFlareFxEvent, BazookaLaserFxEvent, BuildingDelta, BuildingQueueState, ClientMessage,
@@ -1871,6 +1872,141 @@ mod tests {
         assert_eq!(b_lost.team, NEUTRAL_ID);
         assert_eq!(b_lost.owner, NEUTRAL_ID);
         assert_eq!(b_lost.garrison_count, 0);
+    }
+
+    #[test]
+    fn bridge_remembers_ruined_and_intact_state_in_fow_delta_encoder() {
+        use rts_sim::sim::LastSeenCivState;
+        use rts_sim::types::{BLDG_FLAG_RUINED, NEUTRAL_ID};
+        use std::collections::BTreeMap;
+
+        let (w, h) = (32u16, 32u16);
+        let mut fow = vec![FowState::Unexplored as u8; (w * h) as usize];
+        for z in 12..20 {
+            for x in 12..20 {
+                fow[z * (w as usize) + x] = FowState::Visible as u8;
+            }
+        }
+        let bridge = QuantizedBuilding {
+            entity_id: 950,
+            kind: BuildingKind::Bridge as u8,
+            team: NEUTRAL_ID,
+            owner: NEUTRAL_ID,
+            pos_x: 16 * 64,
+            pos_y: 64,
+            pos_z: 16 * 64,
+            hp: 0,
+            build_progress: 0,
+            garrison_count: 0,
+            flags: BLDG_FLAG_ALIVE | BLDG_FLAG_RUINED,
+            footprint_x: 1,
+            footprint_z: 1,
+            look: 0,
+        };
+        let mut last_seen_t0 = BTreeMap::new();
+        last_seen_t0.insert(
+            950,
+            LastSeenCivState {
+                team: NEUTRAL_ID,
+                owner: NEUTRAL_ID,
+                garrison_count: 0,
+                ruined: true,
+            },
+        );
+        let mut team_last_seen_civ = BTreeMap::new();
+        team_last_seen_civ.insert(0u8, last_seen_t0);
+
+        let mut world = OmniscientTickView {
+            tick: 1,
+            map_width: w,
+            map_height: h,
+            buildings: vec![bridge],
+            team_last_seen_civ,
+            ..Default::default()
+        };
+
+        // 1. Live visible ruined bridge
+        let mut enc = ClientDeltaEncoder::new(0, 0);
+        let mut client = ClientViewState::default();
+        client
+            .apply_baseline(&enc.build_baseline(&world, &fow))
+            .unwrap();
+        assert_ne!(client.buildings[&950].flags & BLDG_FLAG_RUINED, 0);
+        assert_eq!(client.buildings[&950].build_progress, 0);
+
+        // 2. Drop into Shroud and repair live bridge out of sight: must STAY ruined in FoW!
+        for z in 12..20 {
+            for x in 12..20 {
+                fow[z * (w as usize) + x] = FowState::Shroud as u8;
+            }
+        }
+        world.tick = 2;
+        world.buildings[0].flags = BLDG_FLAG_ALIVE;
+        world.buildings[0].hp = 2200;
+        world.buildings[0].build_progress = 255;
+        client.apply_delta(&enc.build_delta(&world, &fow)).unwrap();
+        let b_shroud = client.buildings[&950];
+        assert_ne!(
+            b_shroud.flags & BLDG_FLAG_RUINED,
+            0,
+            "broken bridge must stay ruined in FoW instead of resetting to non-broken"
+        );
+        assert_eq!(b_shroud.build_progress, 0);
+        assert_eq!(b_shroud.hp, 0);
+
+        // 3. Reconnect while in Shroud also retains ruined state.
+        let mut fresh_enc = ClientDeltaEncoder::new(NO_PLAYER, 0);
+        let mut fresh_view = ClientViewState::default();
+        fresh_view
+            .apply_baseline(&fresh_enc.build_baseline(&world, &fow))
+            .unwrap();
+        assert_ne!(fresh_view.buildings[&950].flags & BLDG_FLAG_RUINED, 0);
+        assert_eq!(fresh_view.buildings[&950].hp, 0);
+        assert_eq!(fresh_view.buildings[&950].build_progress, 0);
+
+        // 4. Midpoint Unexplored, but abutment seen -> last_seen still surfaces the bridge!
+        fow.fill(FowState::Unexplored as u8);
+        world.tick = 3;
+        world.team_last_seen_civ.get_mut(&0).unwrap().insert(
+            950,
+            LastSeenCivState {
+                team: NEUTRAL_ID,
+                owner: NEUTRAL_ID,
+                garrison_count: 0,
+                ruined: false,
+            },
+        );
+        world.buildings[0].flags = BLDG_FLAG_ALIVE | BLDG_FLAG_RUINED;
+        world.buildings[0].hp = 0;
+        world.buildings[0].build_progress = 0;
+        let mut recon_enc = ClientDeltaEncoder::new(0, 0);
+        let mut recon_view = ClientViewState::default();
+        recon_view
+            .apply_baseline(&recon_enc.build_baseline(&world, &fow))
+            .unwrap();
+        let b_abut = recon_view.buildings[&950];
+        assert_eq!(b_abut.flags & BLDG_FLAG_RUINED, 0);
+        assert_eq!(b_abut.build_progress, 255);
+
+        // 5. Re-scout midpoint -> updates live to ruined.
+        for z in 12..20 {
+            for x in 12..20 {
+                fow[z * (w as usize) + x] = FowState::Visible as u8;
+            }
+        }
+        world.tick = 4;
+        world.team_last_seen_civ.get_mut(&0).unwrap().insert(
+            950,
+            LastSeenCivState {
+                team: NEUTRAL_ID,
+                owner: NEUTRAL_ID,
+                garrison_count: 0,
+                ruined: true,
+            },
+        );
+        client.apply_delta(&enc.build_delta(&world, &fow)).unwrap();
+        assert_ne!(client.buildings[&950].flags & BLDG_FLAG_RUINED, 0);
+        assert_eq!(client.buildings[&950].build_progress, 0);
     }
 
     #[test]

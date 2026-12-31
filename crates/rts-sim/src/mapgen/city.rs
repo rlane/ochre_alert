@@ -175,14 +175,14 @@ fn draw(
         let before = i.checked_sub(1).and_then(|k| stops[k]);
         let after = stops.get(j + 1).copied().flatten();
         let mut span = (Some(ts[i]), Some(ts[j]));
-        if before == Some(Stop::Hill) {
+        if matches!(before, Some(Stop::Hill) | Some(Stop::Base)) {
             span.0 = crossings
                 .iter()
                 .copied()
                 .filter(|&c| c >= ts[i] - 0.01)
                 .reduce(f64::min);
         }
-        if after == Some(Stop::Hill) {
+        if matches!(after, Some(Stop::Hill) | Some(Stop::Base)) {
             span.1 = crossings
                 .iter()
                 .copied()

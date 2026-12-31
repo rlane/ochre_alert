@@ -10,7 +10,7 @@ use rts_proto::{
     SUPPORTED_MAP_TYPES,
 };
 use rts_server::{
-    GameServer, ReplayReader, ReplayStorage, ServerConfig, TlsConfig,
+    GameServer, ReplayReader, ReplayStorage, ServerConfig, TlsConfig, WebAssetsConfig,
     DEFAULT_EMPTY_MATCH_GRACE_SECS,
 };
 use rts_sim::map_layout::MapLayout;
@@ -2092,7 +2092,12 @@ async fn lobby_map_size_defaults_by_player_count_host_override_and_launch_small_
 async fn maps_launch_on_the_layout_of_their_seed_with_corrected_settings() {
     let server = GameServer::spawn(ServerConfig {
         bind_addr: "127.0.0.1:0".parse().unwrap(),
+        web_assets: Some(WebAssetsConfig {
+            dir: std::env::temp_dir(),
+            env_label: Some("dev".to_string()),
+        }),
         tick_interval: Duration::from_millis(10),
+        max_matches: SUPPORTED_MAP_TYPES.len() as u32,
         record_replay: false,
         ..ServerConfig::default()
     })
@@ -2173,6 +2178,116 @@ async fn maps_launch_on_the_layout_of_their_seed_with_corrected_settings() {
         );
     }
     let _ = server.shutdown().await;
+}
+
+/// Dev-only maps (Timberline, High-Rim Basin, Industrial Canals, Red-Rock Mesa, Great Lake,
+/// Pacific Atoll) are only selectable when the server is running as a dev server
+/// (`--web-dir` with `--env-label dev`). Non-dev servers normalize them back to the default map.
+#[tokio::test]
+async fn dev_only_maps_are_rejected_unless_running_as_dev_server() {
+    for (name, web_assets, allow_dev) in [
+        ("prod-default", None, false),
+        (
+            "staging-label",
+            Some(WebAssetsConfig {
+                dir: std::env::temp_dir(),
+                env_label: Some("staging".to_string()),
+            }),
+            false,
+        ),
+        (
+            "dev-server",
+            Some(WebAssetsConfig {
+                dir: std::env::temp_dir(),
+                env_label: Some("dev".to_string()),
+            }),
+            true,
+        ),
+    ] {
+        let server = GameServer::spawn(ServerConfig {
+            bind_addr: "127.0.0.1:0".parse().unwrap(),
+            web_assets,
+            tick_interval: Duration::from_millis(10),
+            record_replay: false,
+            ..ServerConfig::default()
+        })
+        .await
+        .expect("spawn server");
+
+        let (mut ws, _) = connect_async(&server.ws_url()).await.expect("connect");
+        let _ = recv_lobby_json(&mut ws).await;
+
+        send_lobby_json(
+            &mut ws,
+            &ClientLobbyMsg::CreateMatch {
+                match_name: format!("Check {name}"),
+                max_players: 4,
+                commander_name: "Host".to_string(),
+                map_seed: Some(0),
+                team_count: Some(2),
+                map_type: Some("Timberline".to_string()),
+                map_size: Some("medium".to_string()),
+                ai_difficulty: None,
+            },
+        )
+        .await;
+        let ServerLobbyMsg::LobbyDetail { map_type, .. } = recv_lobby_detail(&mut ws).await else {
+            panic!("{name}: expected LobbyDetail on CreateMatch");
+        };
+        assert_eq!(
+            map_type,
+            if allow_dev {
+                "Timberline"
+            } else {
+                "Alpine Village"
+            },
+            "{name}: CreateMatch Timberline"
+        );
+
+        send_lobby_json(
+            &mut ws,
+            &ClientLobbyMsg::UpdateLobbySettings {
+                map_seed: None,
+                team_count: None,
+                map_type: Some("Farmland".to_string()),
+                map_size: None,
+                match_name: None,
+                ai_difficulty: None,
+            },
+        )
+        .await;
+        let ServerLobbyMsg::LobbyDetail { map_type, .. } = recv_lobby_detail(&mut ws).await else {
+            panic!("{name}: expected LobbyDetail on Farmland update");
+        };
+        assert_eq!(map_type, "Farmland", "{name}: UpdateLobbySettings Farmland");
+
+        send_lobby_json(
+            &mut ws,
+            &ClientLobbyMsg::UpdateLobbySettings {
+                map_seed: None,
+                team_count: None,
+                map_type: Some("Pacific Atoll".to_string()),
+                map_size: None,
+                match_name: None,
+                ai_difficulty: None,
+            },
+        )
+        .await;
+        let ServerLobbyMsg::LobbyDetail { map_type, .. } = recv_lobby_detail(&mut ws).await else {
+            panic!("{name}: expected LobbyDetail on Pacific Atoll update");
+        };
+        assert_eq!(
+            map_type,
+            if allow_dev {
+                "Pacific Atoll"
+            } else {
+                "Alpine Village"
+            },
+            "{name}: UpdateLobbySettings Pacific Atoll"
+        );
+
+        let _ = server.shutdown().await;
+    }
 }
 
 /// Helper to generate an ephemeral self-signed PEM certificate + key for `localhost` / `127.0.0.1`

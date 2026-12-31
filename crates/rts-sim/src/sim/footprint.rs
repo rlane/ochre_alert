@@ -3,7 +3,7 @@
 use crate::soa::BuildingStore;
 use crate::spatial::SpatialHash;
 use crate::terrain::{TerrainGrid, FOOTPRINT_OFFSETS_8};
-use crate::types::{UnitKind, BLDG_FLAG_ALIVE, MAX_BUILDING_HALF_EXTENT};
+use crate::types::{BuildingKind, UnitKind, BLDG_FLAG_ALIVE, MAX_BUILDING_HALF_EXTENT};
 
 // ---------------------------------------------------------------------------
 // Footprint Building AABB Clearance Helpers
@@ -20,7 +20,9 @@ pub(super) fn is_clear_of_building_aabbs_scan(
 ) -> bool {
     let r_sq = radius * radius;
     for bi in 0..buildings.len() {
-        if (buildings.flags[bi] & BLDG_FLAG_ALIVE) == 0 {
+        if (buildings.flags[bi] & BLDG_FLAG_ALIVE) == 0
+            || !BuildingKind::from_u8(buildings.kind[bi]).is_some_and(BuildingKind::is_solid)
+        {
             continue;
         }
         let hx = (buildings.footprint_x[bi] as f32) * 0.5;
@@ -46,15 +48,17 @@ fn is_clear_of_building_aabbs(
     let r_sq = radius * radius;
     let mut clear = true;
     spatial.for_each_building(x, z, radius + MAX_BUILDING_HALF_EXTENT, |bi| {
-        if !clear || (buildings.flags[bi] & BLDG_FLAG_ALIVE) == 0 {
-            return;
-        }
-        let hx = (buildings.footprint_x[bi] as f32) * 0.5;
-        let hz = (buildings.footprint_z[bi] as f32) * 0.5;
-        let dx = ((x - buildings.pos_x[bi]).abs() - hx).max(0.0);
-        let dz = ((z - buildings.pos_z[bi]).abs() - hz).max(0.0);
-        if dx * dx + dz * dz < r_sq {
-            clear = false;
+        if clear
+            && (buildings.flags[bi] & BLDG_FLAG_ALIVE) != 0
+            && BuildingKind::from_u8(buildings.kind[bi]).is_some_and(BuildingKind::is_solid)
+        {
+            let hx = (buildings.footprint_x[bi] as f32) * 0.5;
+            let hz = (buildings.footprint_z[bi] as f32) * 0.5;
+            let dx = ((x - buildings.pos_x[bi]).abs() - hx).max(0.0);
+            let dz = ((z - buildings.pos_z[bi]).abs() - hz).max(0.0);
+            if dx * dx + dz * dz < r_sq {
+                clear = false;
+            }
         }
     });
     clear
@@ -71,7 +75,10 @@ pub(super) fn has_footprint_building_aabb_violation(
 ) -> bool {
     let mut violated = false;
     spatial.for_each_building(x, z, radius + MAX_BUILDING_HALF_EXTENT, |bi| {
-        if violated || (buildings.flags[bi] & BLDG_FLAG_ALIVE) == 0 {
+        if violated
+            || (buildings.flags[bi] & BLDG_FLAG_ALIVE) == 0
+            || !BuildingKind::from_u8(buildings.kind[bi]).is_some_and(BuildingKind::is_solid)
+        {
             return;
         }
         let bx = buildings.pos_x[bi];
@@ -107,7 +114,9 @@ pub(super) fn building_aabb_clearance_vector(
     let mut push_z = 0.0_f32;
     let mut viols = 0u32;
     spatial.for_each_building(x, z, radius + MAX_BUILDING_HALF_EXTENT, |bi| {
-        if (buildings.flags[bi] & BLDG_FLAG_ALIVE) == 0 {
+        if (buildings.flags[bi] & BLDG_FLAG_ALIVE) == 0
+            || !BuildingKind::from_u8(buildings.kind[bi]).is_some_and(BuildingKind::is_solid)
+        {
             return;
         }
         let bx = buildings.pos_x[bi];

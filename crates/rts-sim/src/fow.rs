@@ -490,6 +490,57 @@ impl FowSystem {
         }
         true
     }
+
+    /// True if any point sampled along bridge `bridge_idx` (both abutments, midpoint, and
+    /// ~4-tile steps along the span) is currently live-visible to `viewer_team`.
+    pub fn is_bridge_live_visible(
+        &self,
+        terrain: &TerrainGrid,
+        viewer_team: u8,
+        bridge_idx: usize,
+        fallback_x: f32,
+        fallback_z: f32,
+    ) -> bool {
+        let Some(bridge) = terrain.bridges.get(bridge_idx) else {
+            return self.is_live_visible(viewer_team, fallback_x, fallback_z);
+        };
+        let len = (bridge.x1 - bridge.x0).hypot(bridge.z1 - bridge.z0);
+        let steps = (len / 4.0).ceil().max(2.0) as usize;
+        for s in 0..=steps {
+            let t = s as f32 / steps as f32;
+            let px = bridge.x0 + (bridge.x1 - bridge.x0) * t;
+            let pz = bridge.z0 + (bridge.z1 - bridge.z0) * t;
+            if self.is_live_visible(viewer_team, px, pz) {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// True if any point sampled along bridge `bridge_idx` has been explored by `viewer_team`.
+    pub fn is_bridge_explored(
+        &self,
+        terrain: &TerrainGrid,
+        viewer_team: u8,
+        bridge_idx: usize,
+        fallback_x: f32,
+        fallback_z: f32,
+    ) -> bool {
+        let Some(bridge) = terrain.bridges.get(bridge_idx) else {
+            return self.is_explored(viewer_team, fallback_x, fallback_z);
+        };
+        let len = (bridge.x1 - bridge.x0).hypot(bridge.z1 - bridge.z0);
+        let steps = (len / 4.0).ceil().max(2.0) as usize;
+        for s in 0..=steps {
+            let t = s as f32 / steps as f32;
+            let px = bridge.x0 + (bridge.x1 - bridge.x0) * t;
+            let pz = bridge.z0 + (bridge.z1 - bridge.z0) * t;
+            if self.is_explored(viewer_team, px, pz) {
+                return true;
+            }
+        }
+        false
+    }
 }
 
 /// Which tiles are cliffs, one bit per tile.

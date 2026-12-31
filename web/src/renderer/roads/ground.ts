@@ -18,6 +18,14 @@ export class RoadGround {
     private readonly terrainTypes: Uint8Array
   ) {}
 
+  public get width(): number {
+    return this.mapWidth;
+  }
+
+  public get height(): number {
+    return this.mapHeight;
+  }
+
   public terrainHeight(p: Vec2): number {
     return this.interpolate(this.heights, p);
   }
