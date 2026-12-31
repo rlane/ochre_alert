@@ -1,8 +1,9 @@
 //! What the server sends to each kind of viewer must not change by accident.
 //!
 //! A match with random orders is encoded for players of both teams and for spectators, and hashes
-//! of the encoded snapshots are compared with a committed file. After an intended change, run
-//! `UPDATE_GOLDEN=1 cargo test -p rts-server --test view_golden` and commit the file.
+//! of the encoded snapshots are compared with a committed file. This test uses `rts-skirmish`'s
+//! portable `libm` overrides, so it does not depend on the host C math library. After an intended
+//! change, run `UPDATE_GOLDEN=1 cargo test -p rts-server --test view_golden` and commit the file.
 
 use std::fmt::Write;
 
@@ -10,8 +11,9 @@ use rts_proto::{ClientDeltaEncoder, ServerMessage, NO_PLAYER, OMNISCIENT_TEAM};
 use rts_server::sim_adapter::extract_tick_data;
 use rts_sim::digest::digest_of;
 use rts_sim::types::Rng;
+use rts_skirmish::assert_portable_math;
 use rts_testkit::random_match::{crowded_match, random_command};
-use rts_testkit::{assert_all_golden, check_golden};
+use rts_testkit::{assert_all_golden_portable, check_golden};
 
 const TICKS: u32 = 1500;
 /// `(player, team)` of each viewer, in a match of 4 players on 2 teams.
@@ -81,12 +83,13 @@ fn run_match(seed: u64) -> String {
 
 #[test]
 fn golden_views() {
+    assert_portable_math();
     let runs = std::thread::scope(|s| {
         [31, 32]
             .map(|seed| s.spawn(move || (seed, run_match(seed))))
             .map(|run| run.join().unwrap())
     });
-    assert_all_golden(runs.map(|(seed, log)| {
+    assert_all_golden_portable(runs.map(|(seed, log)| {
         let dir = env!("CARGO_MANIFEST_DIR");
         check_golden(format!("{dir}/tests/golden/views_{seed}.txt"), &log)
     }));

@@ -5,10 +5,12 @@
 //! After an intended change, rewrite them with `UPDATE_GOLDEN=1 cargo test --workspace golden`
 //! and review the diff like any other code change.
 //!
-//! Simulation output depends on how the C library rounds functions such as `atan2f`, which glibc
-//! 2.41 changed. The committed files come from glibc 2.41 (Debian 13), the image CI uses. On a
-//! system that rounds differently, failures say so: regenerate the files on the commit you
-//! started from, then compare your change against those.
+//! `rts-sim` and `rts-ai` goldens use the host C library's rounding (such as `atan2f`, which glibc
+//! 2.41 changed). The committed files come from glibc 2.41 (Debian 13), the image CI uses. On a
+//! system that rounds differently, [`assert_all_golden`] says so: regenerate the files on the
+//! commit you started from, then compare your change against those. Tests that link
+//! `rts-skirmish`'s portable `libm` overrides (such as `rts-server`'s `view_golden`) use
+//! [`assert_all_golden_portable`] and do not depend on the host C math library.
 
 pub mod random_match;
 
@@ -45,6 +47,13 @@ pub fn assert_all_golden(results: impl IntoIterator<Item = Result<(), String>>) 
          files, so simulation goldens can differ without any code change. See rts-testkit."
     };
     assert!(failures.is_empty(), "\n{}{hint}", failures.join("\n"));
+}
+
+/// Like [`assert_all_golden`], for tests that link `rts-skirmish`'s portable `libm` overrides and
+/// therefore do not depend on how the host C math library rounds.
+pub fn assert_all_golden_portable(results: impl IntoIterator<Item = Result<(), String>>) {
+    let failures: Vec<String> = results.into_iter().filter_map(Result::err).collect();
+    assert!(failures.is_empty(), "\n{}", failures.join("\n"));
 }
 
 /// [`float_math_digest`] on the system that produced the committed files.
