@@ -158,6 +158,8 @@ export class BuildingRenderer {
   public readonly group = new THREE.Group();
   public readonly watch = new BuildingWatch();
   public onBridgeState: ((bridgeIndex: number, destroyed: boolean) => void) | null = null;
+  private readonly seenBridgeIndices = new Set<number>();
+  private resetUnseenBridgesPending = false;
   private civilianModels: CivilianModels;
   private readonly models: Record<BuildingKind, InstancedPool>;
   private readonly domes: InstancedPool;
@@ -223,12 +225,20 @@ export class BuildingRenderer {
     this.domes.mesh.geometry = dome ?? NO_MODEL;
     this.loadDesigns(palette);
     this.watch.forget();
+    this.seenBridgeIndices.clear();
+    this.resetUnseenBridgesPending = false;
     this.derrickOwners.clear();
+  }
+
+  /** Marks previously seen bridges for reset if absent after a view switch or restore. */
+  public resetUnseenBridges(): void {
+    this.resetUnseenBridgesPending = true;
   }
 
   /** Re-seeds tracked buildings and derrick owners after save-load or rewind (no false explosions/chimes). */
   public syncAfterRestore(sim: WorldContext['sim'], frameNumber: number): void {
     this.watch.restart(sim, frameNumber);
+    this.resetUnseenBridgesPending = true;
     this.derrickOwners.clear();
     const count = sim.getBuildingCount();
     for (let index = 0; index < count; index++) {
@@ -307,6 +317,8 @@ export class BuildingRenderer {
     for (const pool of this.pools) pool.begin();
     for (const design of this.designs) design?.pool.begin();
     const count = sim.getBuildingCount();
+    const prevSeen = this.resetUnseenBridgesPending ? Array.from(this.seenBridgeIndices) : null;
+    if (prevSeen) this.seenBridgeIndices.clear();
     for (let index = 0; index < count; index++) {
       const building = this.building.read(sim.views, index);
       const isRuined = building.has(BuildingFlags.Ruined);
@@ -314,10 +326,11 @@ export class BuildingRenderer {
       const { x, z } = building;
       const isVisible = building.team === sim.localTeamId || frame.isVisible(x, z);
       const watched = this.watch.see(building, isVisible, frame.number);
-      // Buildings stay on the map once they were seen.
-      if (!isVisible && !frame.isExplored(x, z)) continue;
+      // Buildings stay on the map once they were seen. Bridges are already span-filtered by the sim.
+      if (building.kind !== BuildingKind.Bridge && !isVisible && !frame.isExplored(x, z)) continue;
       if (building.kind === BuildingKind.OilDerrick) this.noticeCapture(building);
       if (building.kind === BuildingKind.Bridge) {
+        this.seenBridgeIndices.add(building.look);
         this.onBridgeState?.(building.look, isRuined);
       }
       if (!frame.isOnScreen(x, z, SCREEN_MARGIN)) continue;
@@ -367,6 +380,14 @@ export class BuildingRenderer {
       if (frame.showIcons && !isRuined) this.drawIcon(building, isVisible, isSelected);
     }
     this.group.visible = frame.showWorld;
+    if (prevSeen) {
+      this.resetUnseenBridgesPending = false;
+      for (const idx of prevSeen) {
+        if (!this.seenBridgeIndices.has(idx)) {
+          this.onBridgeState?.(idx, false);
+        }
+      }
+    }
     for (const pool of this.pools) pool.flush();
     for (const design of this.designs) design?.pool.flush();
     this.watch.takeFallen(frame.number, (fallen) => this.collapse(fallen));

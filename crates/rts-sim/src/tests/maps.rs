@@ -2233,3 +2233,105 @@ fn pacific_atoll_air_islet_derricks_are_air_only_and_tank_infantry_unreachable()
         }
     }
 }
+
+#[test]
+fn destructible_bridge_remembers_last_known_broken_state_in_fow_and_updates_from_abutment() {
+    use crate::map_layout::BridgeEntry;
+    use crate::types::{BLDG_FLAG_RUINED, UNIT_FLAG_ALIVE};
+    use crate::view::BuildingSight;
+
+    let mut layout = minimal_symmetric_layout(256);
+    layout.rivers = vec![vec![[128.0, 4.0, 12.0], [128.0, 252.0, 12.0]]];
+    layout.bridges = vec![BridgeEntry {
+        a: [100.0, 128.0],
+        b: [156.0, 128.0],
+        width: 8.0,
+        ramp_len: 3.0,
+        infantry_only: false,
+        destructible: true,
+    }];
+    let mut config = MatchConfig::skirmish_1v1(99);
+    config.layout = Some(Arc::new(layout));
+    let mut w = World::new_match(config);
+    // Clear starting units so only our scout controls vision.
+    for i in 0..w.units.len() {
+        w.units.flags[i] &= !UNIT_FLAG_ALIVE;
+    }
+    for i in 0..w.buildings.len() {
+        if w.buildings.kind[i] != BuildingKind::Bridge as u8 {
+            w.buildings.flags[i] &= !crate::types::BLDG_FLAG_ALIVE;
+        }
+    }
+    let bi = (0..w.buildings.len())
+        .find(|&i| w.buildings.kind[i] == BuildingKind::Bridge as u8)
+        .expect("bridge entity spawned");
+    let bridge_id = w.buildings.ids[bi];
+
+    // Place a scout seeing the west abutment (100, 128) while the midpoint (128, 128) is far outside vision.
+    let scout = w.spawn_match_unit(UnitKind::Infantry, 0, 0, 96.0, 128.0, 0.0);
+    w.refresh_spatial_and_fow();
+    assert!(
+        !w.fow.is_live_visible(0, 128.0, 128.0),
+        "midpoint should be outside scout vision"
+    );
+    assert!(w.is_building_visible_to_team(bi, 0));
+    let view_intact = w.building_view_for(bi, 0);
+    assert_eq!(view_intact.flags & BLDG_FLAG_RUINED, 0);
+    assert!((view_intact.progress - 1.0).abs() < 1e-4);
+
+    // Destroy the bridge while only the west abutment is visible — team 0 must see it ruined!
+    w.buildings.hp[bi] = 0.0;
+    w.buildings.flags[bi] |= BLDG_FLAG_RUINED;
+    w.terrain.set_bridge_destroyed(0, true);
+    w.refresh_spatial_and_fow();
+    let view_broken_abutment = w.building_view_for(bi, 0);
+    assert_ne!(
+        view_broken_abutment.flags & BLDG_FLAG_RUINED,
+        0,
+        "observing one abutment of a long bridge must update known ruined state"
+    );
+    assert_eq!(view_broken_abutment.progress, 0.0);
+
+    // Move scout away so the entire bridge drops into Shroud, then repair the bridge out of sight.
+    let si = w.units.index_of(scout).unwrap();
+    w.units.pos_x[si] = 20.0;
+    w.units.pos_z[si] = 20.0;
+    w.refresh_spatial_and_fow();
+    w.buildings.hp[bi] = w.buildings.max_hp[bi];
+    w.buildings.flags[bi] &= !BLDG_FLAG_RUINED;
+    w.terrain.set_bridge_destroyed(0, false);
+    w.refresh_spatial_and_fow();
+
+    let view_shroud = w.building_view_for(bi, 0);
+    assert_ne!(
+        view_shroud.flags & BLDG_FLAG_RUINED,
+        0,
+        "repaired bridge in Shroud must stay remembered as ruined until re-scouted"
+    );
+    assert_eq!(view_shroud.progress, 0.0);
+    // Double-check `as_seen_by_enemy` masks progress directly.
+    let masked_intact = w.building_view(bi).as_seen_by_enemy(BuildingSight::Remembered(
+        w.last_seen_civ_state(0, bridge_id),
+    ));
+    assert_eq!(masked_intact.progress, 0.0);
+
+    // Destroy it out of sight after re-scouting intact -> stays intact in Shroud.
+    let si = w.units.index_of(scout).unwrap();
+    w.units.pos_x[si] = 96.0;
+    w.units.pos_z[si] = 128.0;
+    w.refresh_spatial_and_fow();
+    assert_eq!(w.building_view_for(bi, 0).flags & BLDG_FLAG_RUINED, 0);
+    assert!((w.building_view_for(bi, 0).progress - 1.0).abs() < 1e-4);
+
+    let si = w.units.index_of(scout).unwrap();
+    w.units.pos_x[si] = 20.0;
+    w.units.pos_z[si] = 20.0;
+    w.refresh_spatial_and_fow();
+    w.buildings.hp[bi] = 0.0;
+    w.buildings.flags[bi] |= BLDG_FLAG_RUINED;
+    w.terrain.set_bridge_destroyed(0, true);
+    w.refresh_spatial_and_fow();
+    let view_still_intact = w.building_view_for(bi, 0);
+    assert_eq!(view_still_intact.flags & BLDG_FLAG_RUINED, 0);
+    assert!((view_still_intact.progress - 1.0).abs() < 1e-4);
+}

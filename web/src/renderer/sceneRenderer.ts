@@ -233,6 +233,7 @@ export class SceneRenderer {
    */
   public forgetTrackedBuildings(): void {
     this.buildings.watch.forget();
+    this.buildings.resetUnseenBridges();
   }
 
   public exportVisualState(): SavedVisualState {
