@@ -628,7 +628,10 @@ impl ClientDeltaEncoder {
         if sight.is_omniscient() {
             return Some(sight.mask_building(b, BuildingSight::Live));
         }
-        let is_civilian = building_kind(&b).is_civilian();
+        let kind = building_kind(&b);
+        let is_civilian = kind.is_civilian();
+        let is_bridge = kind.is_bridge();
+        let remembers_state = is_civilian || is_bridge;
         if b.team == self.viewer_team {
             let seen = sight.mask_building(b, BuildingSight::Live);
             if is_civilian {
@@ -649,12 +652,12 @@ impl ClientDeltaEncoder {
             self.remember(seen);
             return Some(seen);
         }
-        if state == FowState::Unexplored as u8 {
+        if state == FowState::Unexplored as u8 && !(is_bridge && last_seen.is_some()) {
             return None;
         }
         let memory = self.remembered_buildings.get(&b.entity_id);
         let memory = memory.map(|m| m.building);
-        if is_civilian && last_seen.is_some() {
+        if remembers_state && last_seen.is_some() {
             let sanitized = last_seen.map(|s| {
                 if s.team == self.viewer_team {
                     LastSeenCivState {
@@ -668,7 +671,14 @@ impl ClientDeltaEncoder {
                 }
             });
             let known = BuildingSight::Remembered(sanitized);
-            let seen = mask_enemy_building(memory.unwrap_or(b), known);
+            let mut seen = mask_enemy_building(memory.unwrap_or(b), known);
+            if is_bridge {
+                if (seen.flags & BLDG_FLAG_RUINED) != 0 {
+                    seen.hp = 0;
+                } else if seen.hp == 0 {
+                    seen.hp = b.hp.max(1);
+                }
+            }
             self.remember(seen);
             Some(seen)
         } else if let Some(memory) = memory {
@@ -730,7 +740,11 @@ impl ClientDeltaEncoder {
 
 /// A building of another team that the viewer has seen, but does not see now.
 fn as_remembered(b: QuantizedBuilding, viewer_team: u8) -> QuantizedBuilding {
-    if building_kind(&b).is_civilian() {
+    let kind = building_kind(&b);
+    if kind.is_bridge() {
+        return b; // Already as last seen (preserves ruined flag, hp and progress).
+    }
+    if kind.is_civilian() {
         if b.team == viewer_team {
             let ruined = (b.flags & BLDG_FLAG_RUINED) != 0;
             mask_enemy_building(

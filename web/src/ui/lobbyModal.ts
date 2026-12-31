@@ -18,8 +18,8 @@ import { openNewestBuild } from '../net/webBuilds';
 import {
   SUPPORTED_MAP_SIZES,
   defaultMapSizeForPlayers,
-  SUPPORTED_MAPS,
   formatMapSizeBadge,
+  getEnabledMaps,
   getMapSpecByLabel,
   getMapSizeSpec,
   type AssignSlotTarget,
@@ -225,12 +225,13 @@ export class LobbyModal {
   constructor(parent: HTMLElement, callbacks: LobbyModalCallbacks) {
     this.callbacks = callbacks;
     this.commanderName = loadCommanderName();
-    const mapTypeOptions = SUPPORTED_MAPS.map(
-      (m) => `<option value="${escapeHtml(m.label)}">${escapeHtml(m.label)}</option>`
-    ).join('');
-    const skirmishMapOptions = SUPPORTED_MAPS.map(
-      (m) => `<option value="${m.id}">${escapeHtml(m.label)}</option>`
-    ).join('');
+    const enabledMaps = getEnabledMaps();
+    const mapTypeOptions = enabledMaps
+      .map((m) => `<option value="${escapeHtml(m.label)}">${escapeHtml(m.label)}</option>`)
+      .join('');
+    const skirmishMapOptions = enabledMaps
+      .map((m) => `<option value="${m.id}">${escapeHtml(m.label)}</option>`)
+      .join('');
     const mapSizeOptions = (selectedId: MapSizeId) =>
       SUPPORTED_MAP_SIZES.map(
         (s) =>
@@ -556,6 +557,7 @@ export class LobbyModal {
                 <option value="strategic_zoom_32p">strategic_zoom_32p (32-Player Theater)</option>
                 <option value="combat_ui_stress">combat_ui_stress (Mixed Arms + Scrap + Queue)</option>
                 <option value="oil_derrick_capture">oil_derrick_capture (Hilltop &amp; Flank Oil Derricks)</option>
+                <option value="terrain_mechanics">terrain_mechanics (Plateaus, Fords, Footbridge, Destructible Bridges, Air Oil)</option>
               </select>
             </label>
           </div>
@@ -1037,7 +1039,7 @@ export class LobbyModal {
   private applyHostMapCode(code: LayoutSettings): string | null {
     const problem = this.mapCodeProblem(code);
     if (problem) return problem;
-    this.hostLobbyMapTypeSelect.value = SUPPORTED_MAPS.find((m) => m.id === code.mapId)!.label;
+    this.hostLobbyMapTypeSelect.value = getEnabledMaps().find((m) => m.id === code.mapId)!.label;
     this.hostLobbyTeamsSelect.value = String(code.teams);
     this.hostLobbyMapSizeSelect.value = SUPPORTED_MAP_SIZES.find((s) => s.width === code.size)!.id;
     this.pushHostSettings(code.seed);
@@ -1046,7 +1048,7 @@ export class LobbyModal {
 
   private mapCodeProblem({ mapId, teams, size }: LayoutSettings): string | null {
     const known =
-      SUPPORTED_MAPS.some((m) => m.id === mapId) &&
+      getEnabledMaps().some((m) => m.id === mapId) &&
       teams >= 2 &&
       teams <= 4 &&
       SUPPORTED_MAP_SIZES.some((s) => s.width === size);

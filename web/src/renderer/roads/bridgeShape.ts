@@ -32,10 +32,14 @@ export class BridgeShape {
   public readonly deckY: number;
   /** The end of the first ramp, both ends of the deck, and the end of the second ramp. */
   public readonly sections: readonly BridgeSection[];
+  public readonly infantryOnly: boolean;
+  public readonly destructible: boolean;
+  public readonly bridgeIndex: number;
+  public destroyed: boolean;
 
   private readonly start: Vec2;
 
-  constructor(bridge: BridgeSpan, roads: RoadNetwork, ground: RoadGround) {
+  constructor(bridge: BridgeSpan, roads: RoadNetwork, ground: RoadGround, bridgeIndex = 0) {
     this.start = { x: bridge.x0, z: bridge.z0 };
     const end = { x: bridge.x1, z: bridge.z1 };
     this.length = distance(this.start, end);
@@ -44,6 +48,10 @@ export class BridgeShape {
     this.rampLength = Math.max(1.5, Math.min(bridge.ramp_len || 2.5, this.length * 0.3));
     this.halfWidth = bridge.width / 2;
     this.deckY = bridge.deck_height + DECK_LIFT;
+    this.infantryOnly = bridge.infantry_only === true;
+    this.destructible = bridge.destructible === true;
+    this.bridgeIndex = bridgeIndex;
+    this.destroyed = bridge.destroyed === true;
 
     const rampEnd = (along: number): BridgeSection => {
       const p = this.at(along);

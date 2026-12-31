@@ -193,8 +193,10 @@ export class BattleEffects {
     const { sim, vfx, sfx, surface } = this;
     const size = Math.max(3.6, radius || 4.8);
     vfx.spawnExplosion(x, y, z, size, 0xff4d4d, surface.placeCrater(x, z, size));
-    const rubbleSize = Math.max(0.85, Math.min(2.35, (sizeX || 3.6) / 3.4));
-    vfx.decals.addRubble(x, sim.sampleHeight(x, z), z, rubbleSize);
+    if (surface.isDryGround(x, z)) {
+      const rubbleSize = Math.max(0.85, Math.min(2.35, (sizeX || 3.6) / 3.4));
+      vfx.decals.addRubble(x, sim.sampleHeight(x, z), z, rubbleSize);
+    }
     sfx.playWorld('collapse', x, z, 1.25);
   }
 

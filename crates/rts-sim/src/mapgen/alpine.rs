@@ -175,16 +175,14 @@ pub(super) fn recipe(dice: &Dice, teams: u8, size: u32) -> Result<Recipe, &'stat
             continue;
         }
         let (before, middle, after) = (on_arm(c, -15.0), on_arm(c, 0.0), on_arm(c, 15.0));
-        d.add_road(
-            &[from, bow_out(from, before), before, middle],
-            3.0,
-            RoadKind::DirtTrack,
-        );
-        d.add_road(
-            &[middle, after, bow_out(to, after), to],
-            3.0,
-            RoadKind::DirtTrack,
-        );
+        // Smooth only the outer curved legs so the approach stays dead-straight across the bridge.
+        let mut pts = smooth(&[from, bow_out(from, before), before]);
+        pts.push(middle);
+        pts.extend(smooth(&[after, bow_out(to, after), to]));
+        for t in 0..d.teams {
+            let rotated = pts.iter().map(|&p| d.rotate(t, p)).collect();
+            d.push_road(rotated, 3.0, RoadKind::DirtTrack, false);
+        }
     }
     let square = (if two { 9.0 } else { 8.0 }) * if scale < 1.0 { 0.8 } else { scale.sqrt() };
     d.village_square = Some(square);

@@ -702,6 +702,18 @@ export class InputController {
         return;
       }
 
+      // 4. Ctrl+click force attack on intact bridges, buildings, or units
+      if (
+        (e.ctrlKey || e.metaKey) &&
+        this.sim.isPlaying &&
+        this.sim.selection.count > 0 &&
+        this.sim.selection.buildingIds.length === 0 &&
+        this.tryForceAttackClick(e.clientX, e.clientY, rect, e.shiftKey)
+      ) {
+        e.preventDefault();
+        return;
+      }
+
       this.isLeftDragging = true;
       this.dragStartX = e.clientX;
       this.dragStartY = e.clientY;
@@ -933,6 +945,20 @@ export class InputController {
         }
         return false;
       }
+      if (bHit.kind === BuildingKind.Bridge) {
+        const isRuined = (bHit.flags & BuildingFlags.Ruined) !== 0;
+        if (ctrl && !isRuined && this.sim.selection.count > 0) {
+          this.sim.commands.attackEntity(bHit.entityId, bHit.x, bHit.z, shiftQueue);
+          this.callbacks.onOrderRipple?.(bHit.x, bHit.z, true);
+          return true;
+        }
+        if (hasEngineer && (isRuined || bHit.hpRatio < 0.99)) {
+          this.sim.commands.repairOrAssist(bHit.entityId, bHit.x, bHit.z, shiftQueue);
+          this.callbacks.onOrderRipple?.(bHit.x, bHit.z, false);
+          return true;
+        }
+        return false;
+      }
       const hitCivilian = isCivilian(bHit.kind);
       if (bHit.team === localTeam) {
         if (
@@ -1119,10 +1145,45 @@ export class InputController {
     return bestIdx;
   }
 
+  /** Force-attack the intact bridge, building, or unit under the cursor (Ctrl+LMB). */
+  private tryForceAttackClick(
+    clientX: number,
+    clientY: number,
+    rect: DOMRect,
+    shiftQueue: boolean
+  ): boolean {
+    const bHit = this.pickBuildingAt(clientX, clientY, rect);
+    if (
+      bHit &&
+      bHit.kind !== BuildingKind.OilDerrick &&
+      (bHit.flags & BuildingFlags.Ruined) === 0
+    ) {
+      this.sim.commands.attackEntity(bHit.entityId, bHit.x, bHit.z, shiftQueue);
+      this.callbacks.onOrderRipple?.(bHit.x, bHit.z, true);
+      return true;
+    }
+
+    const unitIdx = this.pickUnitAt(clientX, clientY, rect, () => true);
+    if (unitIdx !== -1) {
+      const base = unitIdx * UNIT_STRIDE_WORDS;
+      const uf32 = this.sim.views.unitsF32;
+      const uu32 = this.sim.views.unitsU32;
+      const ux = uf32[base + UnitWord.PosX];
+      const uz = uf32[base + UnitWord.PosZ];
+      this.sim.commands.attackEntity(uu32[base + UnitWord.EntityId], ux, uz, shiftQueue);
+      this.callbacks.onOrderRipple?.(ux, uz, true);
+      return true;
+    }
+    return false;
+  }
+
   private buildingHitboxDims(
     kind: BuildingKind,
     look: number
   ): { hx: number; hz: number; h: number } {
+    if (kind === BuildingKind.Bridge) {
+      return { hx: 6.5, hz: 6.5, h: 2.2 };
+    }
     const footprint = footprintOf(look);
     if (footprint) {
       const [sizeX, sizeZ] = footprint;
@@ -1185,21 +1246,64 @@ export class InputController {
       const b = i * BUILDING_STRIDE_WORDS;
       const flagsSize = bu32[b + BuildingWord.FlagsSize];
       const flags = flagsSize & 0xffff;
-      if ((flags & BuildingFlags.Alive) === 0 || (flags & BuildingFlags.Ruined) !== 0) continue;
-
       const meta = bu32[b + BuildingWord.MetaPacked];
       const kind = (meta & 0xff) as BuildingKind;
+      if ((flags & BuildingFlags.Alive) === 0) continue;
+      if ((flags & BuildingFlags.Ruined) !== 0 && kind !== BuildingKind.Bridge) continue;
       const bx = bf32[b + BuildingWord.PosX];
       const by = bf32[b + BuildingWord.PosY];
       const bz = bf32[b + BuildingWord.PosZ];
-      const dims = this.buildingHitboxDims(kind, flagsSize >>> 24);
+      const look = flagsSize >>> 24;
+      const dims = this.buildingHitboxDims(kind, look);
       const buildProg = bf32[b + BuildingWord.BuildProgress];
       const hScale = (flags & BuildingFlags.UnderConstruction) !== 0 ? Math.max(0.35, buildProg) : 1.0;
 
-      this.pickBox.min.set(bx - dims.hx, by - 0.1, bz - dims.hz);
-      this.pickBox.max.set(bx + dims.hx, by + dims.h * hScale, bz + dims.hz);
-
-      const hit = this.pickRay.intersectBox(this.pickBox, this.pickBoxHit);
+      const bridgeSpan =
+        kind === BuildingKind.Bridge ? this.sim.getMapFeatures?.()?.bridges[look] : undefined;
+      let hit: THREE.Vector3 | null = null;
+      if (bridgeSpan) {
+        const halfW = bridgeSpan.width * 0.5 + 0.35;
+        const deckTop = Math.max(by + 0.8, bridgeSpan.deck_height + 0.85);
+        const deckBot = Math.min(by - 0.1, bridgeSpan.deck_height - 0.4);
+        const sx = bridgeSpan.x1 - bridgeSpan.x0;
+        const sz = bridgeSpan.z1 - bridgeSpan.z0;
+        const len = Math.hypot(sx, sz);
+        if (len > 0.01) {
+          const fx = sx / len;
+          const fz = sz / len;
+          const rx0 = this.pickRay.origin.x - bridgeSpan.x0;
+          const rz0 = this.pickRay.origin.z - bridgeSpan.z0;
+          const oAlong = rx0 * fx + rz0 * fz;
+          const oPerp = -rx0 * fz + rz0 * fx;
+          const dAlong = this.pickRay.direction.x * fx + this.pickRay.direction.z * fz;
+          const dPerp = -this.pickRay.direction.x * fz + this.pickRay.direction.z * fx;
+          let tMin = 0;
+          let tMax = Infinity;
+          const slab = (o: number, d: number, lo: number, hi: number): boolean => {
+            if (Math.abs(d) < 1e-8) return o >= lo && o <= hi;
+            const a = (lo - o) / d;
+            const b = (hi - o) / d;
+            tMin = Math.max(tMin, Math.min(a, b));
+            tMax = Math.min(tMax, Math.max(a, b));
+            return tMin <= tMax;
+          };
+          if (
+            slab(oAlong, dAlong, -bridgeSpan.ramp_len, len + bridgeSpan.ramp_len) &&
+            slab(this.pickRay.origin.y, this.pickRay.direction.y, deckBot, deckTop) &&
+            slab(oPerp, dPerp, -halfW, halfW)
+          ) {
+            hit = this.pickBoxHit.copy(this.pickRay.origin).addScaledVector(this.pickRay.direction, tMin);
+          }
+        } else {
+          this.pickBox.min.set(bx - dims.hx, deckBot, bz - dims.hz);
+          this.pickBox.max.set(bx + dims.hx, deckTop, bz + dims.hz);
+          hit = this.pickRay.intersectBox(this.pickBox, this.pickBoxHit);
+        }
+      } else {
+        this.pickBox.min.set(bx - dims.hx, by - 0.1, bz - dims.hz);
+        this.pickBox.max.set(bx + dims.hx, by + dims.h * hScale, bz + dims.hz);
+        hit = this.pickRay.intersectBox(this.pickBox, this.pickBoxHit);
+      }
       if (hit) {
         const d2 = hit.distanceToSquared(this.pickRay.origin);
         if (d2 < bestRayDistSq) {

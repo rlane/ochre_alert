@@ -88,10 +88,12 @@ var_structs! {
         civilian_block: CivilianVars,
         civilian_tower: CivilianVars,
         oil_derrick: DerrickVars,
+        bridge: BridgeVars,
     }
     ProductionVars { max_hp: f32, cost: u16, build_time: f32, vision: f32 }
     CivilianVars { max_hp: f32, garrison: u8, garrison_reach: f32, vision: f32 }
     DerrickVars { max_hp: f32, vision: f32 }
+    BridgeVars { max_hp: f32, cost: u16, vision: f32 }
     WeaponsVars {
         rifle: WeaponStats,
         bazooka: WeaponStats,
@@ -188,6 +190,7 @@ var_structs! {
     }
     RepairVars {
         building_per_sec: f32,
+        bridge_per_sec: f32,
         tank_per_sec: f32,
         tank_max: f32,
         garrison_max: f32,
@@ -280,6 +283,13 @@ impl GameVars {
                 cost: 0,
                 build_time: 0.0,
                 vision: all.oil_derrick.vision,
+                garrison: 0,
+            },
+            BuildingKind::Bridge => BuildingStats {
+                max_hp: all.bridge.max_hp,
+                cost: all.bridge.cost,
+                build_time: 20.0,
+                vision: all.bridge.vision,
                 garrison: 0,
             },
         }
@@ -549,6 +559,7 @@ pub(crate) fn limits(path: &str) -> (f64, f64) {
         "reset_time" | "bazooka_react_min" | "bazooka_react_max" | "bazooka_aim_time"
         | "bazooka_pack_time" | "bazooka_stow_min" | "bazooka_stow_max" => (0.0, 60.0),
         "cooldown_variation" => (0.0, 1.0),
+        "vision" if group == "buildings.bridge" => (0.0, 400.0),
         "vision" | "auto_repair_radius" => (0.5, 400.0),
         "cloud_radius" | "suppression_radius" | "radius" => (0.5, 100.0),
         "splash_radius"

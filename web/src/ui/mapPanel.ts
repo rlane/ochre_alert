@@ -20,6 +20,12 @@ const GROUND: Record<string, string> = {
   alpine_village: '#dde4e8',
   urban_desert: '#d6bb8c',
   farmland: '#b3bd8b',
+  timberline: '#d2dfe6',
+  high_rim_basin: '#9fa67e',
+  industrial_canals: '#9da2a8',
+  red_rock_mesa: '#c98c63',
+  great_lake: '#9db47d',
+  pacific_atoll: '#d8cb8d',
 };
 const ROADS: Record<string, string> = {
   DirtTrack: '#a07c4c',
@@ -278,15 +284,28 @@ function drawLayout(canvas: HTMLCanvasElement, map: MapLayoutData, mapId: string
   ctx.rect(0, 0, n, n);
   ctx.save();
   ctx.clip();
-  ctx.fillStyle = GROUND[mapId] ?? '#b3bd8b';
+  const groundColor = GROUND[mapId] ?? '#b3bd8b';
+  const waterColor = mapId === 'pacific_atoll' ? '#1c6b96' : '#3a86c0';
+  ctx.fillStyle = map.ocean_base ? waterColor : groundColor;
   ctx.fillRect(0, 0, n, n);
+  for (const body of map.water_bodies ?? []) {
+    ctx.fillStyle = body.is_island ? groundColor : waterColor;
+    ctx.beginPath();
+    if (body.polygon && body.polygon.length >= 3) {
+      for (const [px, pz] of body.polygon) ctx.lineTo(px, pz);
+      ctx.closePath();
+    } else {
+      ctx.ellipse(body.c[0], body.c[1], body.rx, body.rz, body.angle_rad, 0, Math.PI * 2);
+    }
+    ctx.fill();
+  }
   runs(map.crop_runs.grain, '#e0c458');
   runs(map.crop_runs.corn, '#8fae45');
   runs(map.forest_runs, '#2f6340');
   ctx.lineCap = ctx.lineJoin = 'round';
   for (const river of map.rivers) {
     for (let i = 1; i < river.length; i++) {
-      line([river[i - 1], river[i]], river[i - 1][2] + river[i][2], '#3a86c0');
+      line([river[i - 1], river[i]], river[i - 1][2] + river[i][2], waterColor);
     }
   }
   for (const [x, z, angle = 0] of map.squares) {
@@ -299,22 +318,64 @@ function drawLayout(canvas: HTMLCanvasElement, map: MapLayoutData, mapId: string
   }
   for (const road of map.roads) line(road.points, road.width, ROADS[road.kind] ?? '#777');
   ctx.lineCap = 'butt';
-  for (const b of map.bridges) line([b.a, b.b], b.width + 1, '#f4f1e6');
+  for (const f of map.fords ?? []) line([f.a, f.b], f.width, '#9ad4d6');
+  for (const b of map.bridges) {
+    line([b.a, b.b], b.width + 1, b.infantry_only ? '#b8895a' : '#f4f1e6');
+  }
   for (const hill of map.cliffs) {
     ctx.fillStyle = '#8a6242';
     ctx.beginPath();
-    ctx.ellipse(hill.c[0], hill.c[1], hill.rx, hill.rz, hill.angle_rad, 0, Math.PI * 2);
+    if (hill.polygon && hill.polygon.length >= 3) {
+      for (const [px, pz] of hill.polygon) ctx.lineTo(px, pz);
+      ctx.closePath();
+    } else {
+      ctx.ellipse(hill.c[0], hill.c[1], hill.rx, hill.rz, hill.angle_rad, 0, Math.PI * 2);
+    }
     ctx.fill();
     const reach = Math.max(hill.rx, hill.rz) * 1.3;
-    const ramp = [Math.cos(hill.ramp_angle_rad), Math.sin(hill.ramp_angle_rad)];
-    line([hill.c, [hill.c[0] + ramp[0] * reach, hill.c[1] + ramp[1] * reach]], 7, '#c9a67e');
+    const angles = [
+      ...(hill.ramp_angle_rad != null ? [hill.ramp_angle_rad] : []),
+      ...(hill.extra_ramps ?? []),
+    ];
+    for (const ang of angles) {
+      const ramp = [Math.cos(ang), Math.sin(ang)];
+      line([hill.c, [hill.c[0] + ramp[0] * reach, hill.c[1] + ramp[1] * reach]], 7, '#c9a67e');
+    }
+    for (const [rx, rz, hw] of hill.ramp_portals ?? []) {
+      const dx = rx - hill.c[0];
+      const dz = rz - hill.c[1];
+      const len = Math.hypot(dx, dz) || 1;
+      const ux = dx / len;
+      const uz = dz / len;
+      line(
+        [
+          [rx - ux * hw, rz - uz * hw],
+          [rx + ux * hw, rz + uz * hw],
+        ],
+        Math.max(5, hw * 1.2),
+        '#c9a67e'
+      );
+    }
   }
-  for (const [kind, x, z, look = 0] of map.buildings) {
+  const reachByIdx = new Map<number, 'tank' | 'infantry' | 'air'>(map.building_reach ?? []);
+  map.buildings.forEach(([kind, x, z, look = 0], idx) => {
     const [plainW, plainH, color] = BUILDINGS[kind] ?? [6, 6, DERRICK_COLOR];
-    const [w, h] = footprintOf(look) ?? [plainW, plainH];
+    const [w, h] =
+      (kind === 'OilDerrick' || kind === 'Bridge' ? undefined : footprintOf(look)) ?? [
+        plainW,
+        plainH,
+      ];
+    const reach = reachByIdx.get(idx);
+    if (reach === 'air' || reach === 'infantry') {
+      ctx.beginPath();
+      ctx.arc(x, z, Math.max(w, h) * 0.85, 0, Math.PI * 2);
+      ctx.lineWidth = 1.6;
+      ctx.strokeStyle = reach === 'air' ? '#38bdf8' : '#f59e0b';
+      ctx.stroke();
+    }
     ctx.fillStyle = color;
     ctx.fillRect(x - w / 2, z - h / 2, w, h);
-  }
+  });
   ctx.restore();
 
   // Bases go on top, with their numbers upright

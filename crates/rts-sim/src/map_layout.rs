@@ -17,9 +17,9 @@ use serde::{Deserialize, Serialize};
 use crate::civilian::{self, Look};
 use crate::farm_roads;
 use crate::map_features::{
-    BiomeKind, BridgeSpan, CliffRidge, CropField, CropKind, CrosswalkMarker, ForestSpecies,
-    MapFeatures, RiverPoint, RiverSpline, RoadKind, RoadPolyline, RoundSquare, UrbanPlaza,
-    BRIDGE_DECK_HEIGHT, SCREEN_0_DEG, SCREEN_90_DEG,
+    BiomeKind, BridgeSpan, CliffRidge, CropField, CropKind, CrosswalkMarker, FordSpan,
+    ForestSpecies, MapFeatures, RiverPoint, RiverSpline, RoadKind, RoadPolyline, RoundSquare,
+    UrbanPlaza, WaterBody, BRIDGE_DECK_HEIGHT, SCREEN_0_DEG, SCREEN_90_DEG,
 };
 use crate::mapgen;
 use crate::terrain::{
@@ -69,6 +69,12 @@ pub struct MapLayout {
     pub hill_phase: f32,
     /// Smoothed `[x, z, half_width]` centrelines.
     pub rivers: Vec<Vec<[f32; 3]>>,
+    /// When `true`, the map base outside all islands is open deep ocean (`sdf < 0`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ocean_base: bool,
+    /// Ordered open-water basins (`is_island: false`) and dry islands (`is_island: true`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub water_bodies: Vec<WaterBodyEntry>,
     pub bridges: Vec<BridgeEntry>,
     pub roads: Vec<RoadEntry>,
     pub buildings: Vec<BuildingEntry>,
@@ -85,6 +91,22 @@ pub struct MapLayout {
     /// Open city squares.
     #[serde(default)]
     pub squares: Vec<SquareEntry>,
+    /// Shallow Infantry/Engineer-only river crossings.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fords: Vec<FordEntry>,
+    /// Per-building reachability overrides indexed into `buildings`. Defaults to `Tank`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub building_reach: Vec<(usize, Reachability)>,
+}
+
+/// Which unit mobility layer must be able to reach a map building in [`map_check`](crate::map_check).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Reachability {
+    #[default]
+    Tank,
+    Infantry,
+    Air,
 }
 
 /// `[kind, x, z]`, or `[kind, x, z, look]` once it has a model.
@@ -171,6 +193,17 @@ pub struct BridgeEntry {
     pub b: [f32; 2],
     pub width: f32,
     pub ramp_len: f32,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub infantry_only: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub destructible: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FordEntry {
+    pub a: [f32; 2],
+    pub b: [f32; 2],
+    pub width: f32,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -186,13 +219,36 @@ pub struct VillageEntry {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WaterBodyEntry {
+    pub c: [f32; 2],
+    pub rx: f32,
+    pub rz: f32,
+    pub angle_rad: f32,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub polygon: Vec<[f32; 2]>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_island: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CliffEntry {
     pub c: [f32; 2],
     pub rx: f32,
     pub rz: f32,
     pub angle_rad: f32,
     pub top_height: f32,
-    pub ramp_angle_rad: f32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ramp_angle_rad: Option<f32>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub extra_ramps: Vec<f32>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub polygon: Vec<[f32; 2]>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ramp_portals: Vec<[f32; 3]>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub allow_spawn: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub flat_top: bool,
 }
 
 /// What every layout of a map has in common.
@@ -234,12 +290,24 @@ type Layout = (u8, u32, &'static str);
 const ALPINE_VILLAGE: &[Layout] = all_layouts!("alpine_village");
 const URBAN_DESERT: &[Layout] = all_layouts!("urban_desert");
 const FARMLAND: &[Layout] = all_layouts!("farmland");
+const TIMBERLINE: &[Layout] = all_layouts!("timberline");
+const HIGH_RIM_BASIN: &[Layout] = all_layouts!("high_rim_basin");
+const INDUSTRIAL_CANALS: &[Layout] = all_layouts!("industrial_canals");
+const RED_ROCK_MESA: &[Layout] = all_layouts!("red_rock_mesa");
+const GREAT_LAKE: &[Layout] = all_layouts!("great_lake");
+const PACIFIC_ATOLL: &[Layout] = all_layouts!("pacific_atoll");
 
 fn map_layouts(map: MapId) -> &'static [Layout] {
     match map {
         MapId::AlpineVillage => ALPINE_VILLAGE,
         MapId::UrbanDesert => URBAN_DESERT,
         MapId::Farmland => FARMLAND,
+        MapId::Timberline => TIMBERLINE,
+        MapId::HighRimBasin => HIGH_RIM_BASIN,
+        MapId::IndustrialCanals => INDUSTRIAL_CANALS,
+        MapId::RedRockMesa => RED_ROCK_MESA,
+        MapId::GreatLake => GREAT_LAKE,
+        MapId::PacificAtoll => PACIFIC_ATOLL,
     }
 }
 
@@ -256,12 +324,30 @@ fn map_style(map: MapId) -> MapStyle {
             MapBiome::TemperateTown,
             ForestSpecies::Broadleaf,
         ),
+        MapId::Timberline => ("Timberline", MapBiome::SnowyAlpine, ForestSpecies::Pine),
+        MapId::HighRimBasin => (
+            "High-Rim Basin",
+            MapBiome::TemperateTown,
+            ForestSpecies::Pine,
+        ),
+        MapId::IndustrialCanals => (
+            "Industrial Canals",
+            MapBiome::IndustrialQuays,
+            ForestSpecies::Broadleaf,
+        ),
+        MapId::RedRockMesa => ("Red-Rock Mesa", MapBiome::Badlands, ForestSpecies::Mixed),
+        MapId::GreatLake => ("Great Lake", MapBiome::TemperateTown, ForestSpecies::Pine),
+        MapId::PacificAtoll => (
+            "Pacific Atoll",
+            MapBiome::TropicalAtoll,
+            ForestSpecies::Broadleaf,
+        ),
     };
     MapStyle {
         name,
         biome,
         forest_species,
-        level_ground: (map == MapId::UrbanDesert).then_some(1.0),
+        level_ground: matches!(map, MapId::UrbanDesert | MapId::IndustrialCanals).then_some(1.0),
     }
 }
 
@@ -301,6 +387,13 @@ pub fn layout_for_seed(map: MapId, seed: u64, teams: u8, size: u32) -> Option<Ma
 impl MapLayout {
     pub fn is_standard(&self) -> bool {
         self.generator_version == 0
+    }
+
+    pub fn reachability_of(&self, building_idx: usize) -> Reachability {
+        self.building_reach
+            .iter()
+            .find(|&&(i, _)| i == building_idx)
+            .map_or(Reachability::Tank, |&(_, r)| r)
     }
 
     /// Compressed form for the network and replays.
@@ -348,6 +441,17 @@ impl MapLayout {
         {
             return bad("rivers");
         }
+        let water_ok = |w: &WaterBodyEntry| {
+            w.c.iter().all(|&v| near(v))
+                && (0.0..=side * 2.0).contains(&w.rx)
+                && (0.0..=side * 2.0).contains(&w.rz)
+                && angle(w.angle_rad)
+                && (w.polygon.is_empty() || (3..=128).contains(&w.polygon.len()))
+                && w.polygon.iter().flatten().all(|&v| near(v))
+        };
+        if self.water_bodies.len() > 64 || !self.water_bodies.iter().all(water_ok) {
+            return bad("water_bodies");
+        }
         let road_ok = |r: &RoadEntry| small(r.width) && r.points.iter().flatten().all(|&c| near(c));
         if road_points > 8000 || !self.roads.iter().all(road_ok) {
             return bad("roads");
@@ -360,6 +464,14 @@ impl MapLayout {
         };
         if self.bridges.len() > 64 || !self.bridges.iter().all(bridge_ok) {
             return bad("bridges");
+        }
+        let ford_ok = |f: &FordEntry| {
+            f.a.iter().chain(&f.b).all(|&c| near(c))
+                && small(f.width)
+                && (f.a[0] - f.b[0]).abs() + (f.a[1] - f.b[1]).abs() > 0.5
+        };
+        if self.fords.len() > 32 || !self.fords.iter().all(ford_ok) {
+            return bad("fords");
         }
         if !self.bases.iter().flatten().all(|&c| on_map(c)) || !angle(self.hill_phase) {
             return bad("bases");
@@ -398,7 +510,15 @@ impl MapLayout {
             c.c.iter().all(|&v| near(v))
                 && [c.rx, c.rz, c.top_height].iter().all(|&v| small(v))
                 && angle(c.angle_rad)
-                && angle(c.ramp_angle_rad)
+                && c.ramp_angle_rad.iter().all(|&a| angle(a))
+                && c.extra_ramps.len() <= 8
+                && c.extra_ramps.iter().all(|&a| angle(a))
+                && (c.polygon.is_empty() || (3..=64).contains(&c.polygon.len()))
+                && c.polygon.iter().flatten().all(|&v| near(v))
+                && c.ramp_portals.len() <= 8
+                && c.ramp_portals
+                    .iter()
+                    .all(|p| near(p[0]) && near(p[1]) && small(p[2]))
         };
         if self.cliffs.len() > 64 || !self.cliffs.iter().all(cliff_ok) {
             return bad("hills");
@@ -412,6 +532,18 @@ impl MapLayout {
         }
         if !self.village.iter().all(|v| small(v.square_radius)) {
             return bad("village");
+        }
+        if self.building_reach.len() > self.buildings.len() {
+            return bad("building_reach");
+        }
+        for (k, &(idx, _)) in self.building_reach.iter().enumerate() {
+            if idx >= self.buildings.len()
+                || self.building_reach[..k]
+                    .iter()
+                    .any(|&(prev, _)| prev == idx)
+            {
+                return bad("building_reach");
+            }
         }
         Ok(())
     }
@@ -493,6 +625,20 @@ fn map_features(file: &MapLayout, spec: &MapStyle) -> MapFeatures {
             deck_height: BRIDGE_DECK_HEIGHT,
             ramp_len: b.ramp_len,
             screen_angle_deg: screen_angle_deg(b.b[0] - b.a[0], b.b[1] - b.a[1]),
+            infantry_only: b.infantry_only,
+            destructible: b.destructible,
+            destroyed: false,
+        })
+        .collect();
+    let fords = file
+        .fords
+        .iter()
+        .map(|f| FordSpan {
+            x0: f.a[0],
+            z0: f.a[1],
+            x1: f.b[0],
+            z1: f.b[1],
+            width: f.width,
         })
         .collect();
     let roads = file
@@ -546,6 +692,19 @@ fn map_features(file: &MapLayout, spec: &MapStyle) -> MapFeatures {
                 .filter(|&[x, z]| !has_derrick(x, z)),
         )
         .collect();
+    let water_bodies = file
+        .water_bodies
+        .iter()
+        .map(|w| WaterBody {
+            x: w.c[0],
+            z: w.c[1],
+            rx: w.rx,
+            rz: w.rz,
+            angle_rad: w.angle_rad,
+            polygon: w.polygon.clone(),
+            is_island: w.is_island,
+        })
+        .collect();
     let cliffs = file
         .cliffs
         .iter()
@@ -556,7 +715,12 @@ fn map_features(file: &MapLayout, spec: &MapStyle) -> MapFeatures {
             rz: c.rz,
             angle_rad: c.angle_rad,
             top_height: c.top_height,
-            ramp_angle_rad: Some(c.ramp_angle_rad),
+            ramp_angle_rad: c.ramp_angle_rad,
+            extra_ramps: c.extra_ramps.clone(),
+            polygon: c.polygon.clone(),
+            ramp_portals: c.ramp_portals.clone(),
+            allow_spawn: c.allow_spawn,
+            flat_top: c.flat_top,
         })
         .collect();
 
@@ -576,9 +740,12 @@ fn map_features(file: &MapLayout, spec: &MapStyle) -> MapFeatures {
     let mut features = MapFeatures {
         schema_version: 1,
         biome: BiomeKind::from(spec.biome),
+        ocean_base: file.ocean_base,
         rivers,
+        water_bodies,
         roads,
         bridges,
+        fords,
         plazas,
         cliffs,
         forest_species: spec.forest_species,

@@ -16,7 +16,7 @@ const MIN_RIVER_SDF: f32 = 0.75;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PlacementProblem {
     MapEdge,
-    RoadOrBridge,
+    Bridge,
     BlockedTerrain,
     RiverBank,
     Forest,
@@ -29,7 +29,7 @@ impl PlacementProblem {
     pub fn message(self) -> String {
         match self {
             Self::MapEdge => "Too close to map edge".into(),
-            Self::RoadOrBridge => "Cannot build on road or bridge".into(),
+            Self::Bridge => "Cannot build on bridge".into(),
             Self::BlockedTerrain => "Blocked terrain (must build on open ground)".into(),
             Self::RiverBank => "Too close to river bank".into(),
             Self::Forest => format!(
@@ -98,10 +98,11 @@ pub(crate) fn footprint_problem(
     for iz in min_z as u32..=max_z as u32 {
         for ix in min_x as u32..=max_x as u32 {
             match terrain.cell_at(ix, iz) {
-                TerrainCell::Open | TerrainCell::Crops | TerrainCell::FlattenedCrops => {}
-                TerrainCell::Road | TerrainCell::Bridge => {
-                    return Some(PlacementProblem::RoadOrBridge)
-                }
+                TerrainCell::Open
+                | TerrainCell::Crops
+                | TerrainCell::FlattenedCrops
+                | TerrainCell::Road => {}
+                TerrainCell::Bridge => return Some(PlacementProblem::Bridge),
                 TerrainCell::Forest => return Some(PlacementProblem::Forest),
                 _ => return Some(PlacementProblem::BlockedTerrain),
             }

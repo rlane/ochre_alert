@@ -146,6 +146,8 @@ export function collectSelectionEffects(sim: SimBridge): SelectionEffectLine[] {
         `${cropsDmgRed}% damage reduction, light stealth`,
         'buff'
       );
+    } else if (cell === TerrainKind.Ford && kind !== UnitKind.Helicopter) {
+      add('ford-slow', 'Wading Ford', '-28% move speed', 'debuff');
     }
 
     if (smokeCount > 0 && isPointInSmoke(smokeClouds, smokeCount, px, pz)) {

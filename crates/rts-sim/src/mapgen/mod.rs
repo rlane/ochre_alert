@@ -11,21 +11,27 @@
 mod alpine;
 mod city;
 mod farm;
+mod great_lake;
+mod high_rim_basin;
+mod industrial_canals;
 mod kit;
+mod pacific_atoll;
+mod red_rock_mesa;
+mod timberline;
 
 use crate::civilian;
 use crate::farm_roads;
 use crate::map_check;
 use crate::map_features::{CropKind, RoadKind};
 use crate::map_layout::{
-    standard_layout, BridgeEntry, BuildingEntry, CliffEntry, CropRuns, FieldEntry, MapLayout,
-    RoadEntry, SquareEntry, VillageEntry,
+    standard_layout, BridgeEntry, BuildingEntry, CliffEntry, CropRuns, FieldEntry, FordEntry,
+    MapLayout, RoadEntry, SquareEntry, VillageEntry, WaterBodyEntry,
 };
 use crate::types::{MapId, MAP_SIZES, MAP_TEAM_COUNTS};
 use kit::{Dice, Draft, Frame, Point, Rng, HILL_HEIGHT, HILL_RADIUS};
 
 /// Part of every share code. The same seed may give a different map under another version.
-pub const GENERATOR_VERSION: u8 = 4;
+pub const GENERATOR_VERSION: u8 = 5;
 
 /// Each attempt as `(structure, scatter, cautious)`: first other furniture on the same map, then other
 /// maps, and at last maps closer to the middle of every range.
@@ -122,6 +128,12 @@ fn draft_attempt(
         MapId::AlpineVillage => alpine::recipe(&dice, teams, size)?,
         MapId::UrbanDesert => city::recipe(&dice, teams, size)?,
         MapId::Farmland => farm::recipe(&dice, teams, size)?,
+        MapId::Timberline => timberline::recipe(&dice, teams, size)?,
+        MapId::HighRimBasin => high_rim_basin::recipe(&dice, teams, size)?,
+        MapId::IndustrialCanals => industrial_canals::recipe(&dice, teams, size)?,
+        MapId::RedRockMesa => red_rock_mesa::recipe(&dice, teams, size)?,
+        MapId::GreatLake => great_lake::recipe(&dice, teams, size)?,
+        MapId::PacificAtoll => pacific_atoll::recipe(&dice, teams, size)?,
     };
     let frame = Frame {
         centre: f64::from(size) * 0.5,
@@ -150,7 +162,9 @@ fn finish(recipe: &Recipe, frame: Frame) -> MapLayout {
     let forest = tile_runs(d, frame, 1, |p| {
         let tree = recipe.forest.as_ref().is_some_and(|f| f(d, p))
             && d.base_distance(p) >= 26.0
-            && !derricks.iter().any(|&q| kit::dist(p, q) < 6.5);
+            && !derricks
+                .iter()
+                .any(|&q| kit::dist(p, q) < d.derrick_forest_clearance);
         usize::from(tree)
     });
     let crops = tile_runs(d, frame, 2, |p| {
@@ -183,6 +197,19 @@ fn finish(recipe: &Recipe, frame: Frame) -> MapLayout {
                 snapped.collect()
             })
             .collect(),
+        ocean_base: d.ocean_base,
+        water_bodies: d
+            .water_bodies
+            .iter()
+            .map(|wb| WaterBodyEntry {
+                c: point(wb.p),
+                rx: wb.rx as f32,
+                rz: wb.rz as f32,
+                angle_rad: frame.angle(wb.angle),
+                polygon: wb.polygon.iter().map(|&pt| point(pt)).collect(),
+                is_island: wb.is_island,
+            })
+            .collect(),
         bridges: d
             .bridges
             .iter()
@@ -191,6 +218,8 @@ fn finish(recipe: &Recipe, frame: Frame) -> MapLayout {
                 b: point(b.b),
                 width: b.width as f32,
                 ramp_len: 3.2,
+                infantry_only: b.infantry_only,
+                destructible: b.destructible,
             })
             .collect(),
         roads: joined_roads(d)
@@ -233,8 +262,38 @@ fn finish(recipe: &Recipe, frame: Frame) -> MapLayout {
                 rz: HILL_RADIUS as f32,
                 angle_rad: 0.0,
                 top_height: HILL_HEIGHT as f32,
-                ramp_angle_rad: frame.angle(kit::atan2(h.ramp[1], h.ramp[0])),
+                ramp_angle_rad: Some(frame.angle(kit::atan2(h.ramp[1], h.ramp[0]))),
+                extra_ramps: Vec::new(),
+                polygon: Vec::new(),
+                ramp_portals: Vec::new(),
+                allow_spawn: false,
+                flat_top: false,
             })
+            .chain(d.cliffs.iter().map(|c| {
+                let mut ramps = c.ramps.iter().map(|&a| frame.angle(a));
+                let ramp_angle_rad = ramps.next();
+                let extra_ramps = ramps.collect();
+                CliffEntry {
+                    c: point(c.p),
+                    rx: c.rx as f32,
+                    rz: c.rz as f32,
+                    angle_rad: frame.angle(c.angle),
+                    top_height: c.top_height as f32,
+                    ramp_angle_rad,
+                    extra_ramps,
+                    polygon: c.polygon.iter().map(|&pt| point(pt)).collect(),
+                    ramp_portals: c
+                        .ramp_portals
+                        .iter()
+                        .map(|&[u, v, hw]| {
+                            let [x, z] = point([u, v]);
+                            [x, z, hw as f32]
+                        })
+                        .collect(),
+                    allow_spawn: c.allow_spawn,
+                    flat_top: c.flat_top,
+                }
+            }))
             .collect(),
         squares: d
             .squares
@@ -248,6 +307,16 @@ fn finish(recipe: &Recipe, frame: Frame) -> MapLayout {
                 SquareEntry::Turned([x, z, if a.abs() < 1e-3 { 0.0 } else { a as f32 }])
             })
             .collect(),
+        fords: d
+            .fords
+            .iter()
+            .map(|f| FordEntry {
+                a: point(f.a),
+                b: point(f.b),
+                width: f.width as f32,
+            })
+            .collect(),
+        building_reach: d.building_reach.clone(),
     }
 }
 

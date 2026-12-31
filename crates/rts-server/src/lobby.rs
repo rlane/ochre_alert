@@ -6,9 +6,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use rts_ai::BotProfile;
 use rts_proto::{
     compute_slot_team_id, default_map_size_for_players, map_size_dimensions, map_size_from_dims,
-    map_type_to_map_id, normalize_map_size, normalize_map_type, LobbyHumanInfo, LobbySlotView,
-    LobbySummary, ServerLobbyMsg, SlotAssignTarget, SlotOccupant, DEFAULT_AI_DIFFICULTY,
-    DEFAULT_MAP_TYPE, MAX_PLAYERS,
+    map_type_to_map_id, normalize_map_size, normalize_map_type_for_env, LobbyHumanInfo,
+    LobbySlotView, LobbySummary, ServerLobbyMsg, SlotAssignTarget, SlotOccupant,
+    DEFAULT_AI_DIFFICULTY, DEFAULT_MAP_TYPE, MAX_PLAYERS,
 };
 use rts_sim::types::{clamp_team_count, nearest_map_size, MapId};
 
@@ -132,11 +132,18 @@ pub(crate) struct Lobby {
     spectators: Vec<u64>,
     host: Option<u64>,
     max_spectators: usize,
+    allow_dev_maps: bool,
 }
 
 impl Lobby {
     /// A lobby hosted by `client_id`, in slot 0, with bots in all other slots.
-    pub fn hosted(match_id: u32, client_id: u64, new: NewLobby, max_spectators: u8) -> Self {
+    pub fn hosted(
+        match_id: u32,
+        client_id: u64,
+        new: NewLobby,
+        max_spectators: u8,
+        allow_dev_maps: bool,
+    ) -> Self {
         let max_players = new.max_players.clamp(2, MAX_PLAYERS);
         let map_size = normalize_map_size(
             new.map_size.as_deref(),
@@ -146,7 +153,7 @@ impl Lobby {
         let info = MatchInfo {
             match_id,
             match_name: sanitize_name(&new.match_name, "Ochre Skirmish", 48),
-            map_type: normalize_map_type(new.map_type.as_deref()),
+            map_type: normalize_map_type_for_env(new.map_type.as_deref(), allow_dev_maps),
             settings: MatchSettings {
                 map_seed: new.map_seed,
                 map_width,
@@ -163,6 +170,7 @@ impl Lobby {
                 profile: BotProfile::default(),
             },
             max_spectators,
+            allow_dev_maps,
         );
         let name = sanitize_name(&new.commander_name, "Commander", 32);
         lobby.slots[0].occupant = Occupant::Human { client_id };
@@ -190,14 +198,19 @@ impl Lobby {
             map_type: DEFAULT_MAP_TYPE.to_string(),
             settings,
         };
-        let mut lobby = Self::with_slots(info, Occupant::Unoccupied, max_spectators);
+        let mut lobby = Self::with_slots(info, Occupant::Unoccupied, max_spectators, false);
         for (slot, &team) in lobby.slots.iter_mut().zip(slot_teams) {
             slot.team_id = team.min(last_team);
         }
         lobby
     }
 
-    fn with_slots(info: MatchInfo, occupant: Occupant, max_spectators: u8) -> Self {
+    fn with_slots(
+        info: MatchInfo,
+        occupant: Occupant,
+        max_spectators: u8,
+        allow_dev_maps: bool,
+    ) -> Self {
         let slot = Slot {
             team_id: 0,
             occupant,
@@ -210,6 +223,7 @@ impl Lobby {
             spectators: Vec::new(),
             host: None,
             max_spectators: max_spectators as usize,
+            allow_dev_maps,
         };
         lobby.balance_teams();
         lobby
@@ -283,7 +297,7 @@ impl Lobby {
             info.settings.map_seed = seed;
         }
         if let Some(map_type) = update.map_type {
-            info.map_type = normalize_map_type(Some(&map_type));
+            info.map_type = normalize_map_type_for_env(Some(&map_type), self.allow_dev_maps);
         }
         if let Some(size) = update.map_size {
             let size = normalize_map_size(Some(&size), &info.map_size());

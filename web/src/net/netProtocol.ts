@@ -8,6 +8,7 @@ import {
   UnitKind,
 } from '../bridge/abi';
 import { buildingMaxHp, unitVars } from '../bridge/gameVars';
+import { isDevServer } from '../buildInfo';
 import type { PingKind } from '../renderer/vfx/teamMarks';
 
 export const NET_PROTOCOL_VERSION = 6;
@@ -82,13 +83,26 @@ export interface MapSpec {
   id: string;
   /** Lobby `map_type` label; mirrors `SUPPORTED_MAP_TYPES` in `rts-proto`. */
   label: string;
+  /** Experimental maps only selectable when served by a dev server (`ochre-env=dev`). */
+  devOnly?: boolean;
 }
 
 export const SUPPORTED_MAPS: readonly MapSpec[] = [
   { id: 'alpine_village', label: 'Alpine Village' },
   { id: 'urban_desert', label: 'Urban Desert' },
   { id: 'farmland', label: 'Farmland' },
+  { id: 'timberline', label: 'Timberline', devOnly: true },
+  { id: 'high_rim_basin', label: 'High-Rim Basin', devOnly: true },
+  { id: 'industrial_canals', label: 'Industrial Canals', devOnly: true },
+  { id: 'red_rock_mesa', label: 'Red-Rock Mesa', devOnly: true },
+  { id: 'great_lake', label: 'Great Lake', devOnly: true },
+  { id: 'pacific_atoll', label: 'Pacific Atoll', devOnly: true },
 ];
+
+/** Maps selectable in Skirmish and Host menus for the current runtime environment. */
+export function getEnabledMaps(includeDevMaps = isDevServer()): readonly MapSpec[] {
+  return includeDevMaps ? SUPPORTED_MAPS : SUPPORTED_MAPS.filter((m) => !m.devOnly);
+}
 
 export function getMapSpecByLabel(label: string): MapSpec {
   return SUPPORTED_MAPS.find((m) => m.label === label) ?? SUPPORTED_MAPS[0];

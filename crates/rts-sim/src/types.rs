@@ -295,6 +295,7 @@ pub enum BuildingKind {
     OilDerrick = 5,
     CivilianBlock = 6,
     CivilianTower = 7,
+    Bridge = 8,
 }
 
 impl BuildingKind {
@@ -309,6 +310,7 @@ impl BuildingKind {
             5 => Some(Self::OilDerrick),
             6 => Some(Self::CivilianBlock),
             7 => Some(Self::CivilianTower),
+            8 => Some(Self::Bridge),
             _ => None,
         }
     }
@@ -324,6 +326,7 @@ impl BuildingKind {
             Self::CivilianBlock => (6, 6),
             Self::CivilianTower => (8, 8),
             Self::OilDerrick => (4, 4),
+            Self::Bridge => (4, 4),
         }
     }
 
@@ -356,6 +359,17 @@ impl BuildingKind {
     }
 
     #[inline]
+    pub const fn is_bridge(self) -> bool {
+        matches!(self, Self::Bridge)
+    }
+
+    /// True for buildings that occupy solid ground tiles and block movement/shots.
+    #[inline]
+    pub const fn is_solid(self) -> bool {
+        !self.is_bridge()
+    }
+
+    #[inline]
     pub const fn can_produce(self, unit: UnitKind) -> bool {
         matches!(
             (self, unit),
@@ -380,6 +394,8 @@ pub enum TerrainCell {
     Crops = 6,
     /// Crops that a Tank drove over. Like [`Self::Crops`], but without cover.
     FlattenedCrops = 7,
+    /// Shallow rocky river crossing: passable to Infantry and Engineers (slower), blocks Tanks.
+    Ford = 8,
 }
 
 impl TerrainCell {
@@ -394,6 +410,7 @@ impl TerrainCell {
             5 => Self::Bridge,
             6 => Self::Crops,
             7 => Self::FlattenedCrops,
+            8 => Self::Ford,
             _ => Self::Open,
         }
     }
@@ -416,6 +433,7 @@ impl TerrainCell {
                         | Self::Bridge
                         | Self::Crops
                         | Self::FlattenedCrops
+                        | Self::Ford
                 )
             }
         }
@@ -424,7 +442,10 @@ impl TerrainCell {
     /// Whether buildings may stand here.
     #[inline]
     pub const fn is_buildable(self) -> bool {
-        matches!(self, Self::Open | Self::Crops | Self::FlattenedCrops)
+        matches!(
+            self,
+            Self::Open | Self::Crops | Self::FlattenedCrops | Self::Road
+        )
     }
 
     /// Cover flags this terrain gives a unit standing on it.
@@ -445,6 +466,7 @@ impl TerrainCell {
             (Self::Road | Self::Bridge, UnitKind::Tank) => 1.28,
             (Self::Road | Self::Bridge, _) => 1.2,
             (Self::Forest, UnitKind::Infantry | UnitKind::Engineer) => 0.85,
+            (Self::Ford, UnitKind::Infantry | UnitKind::Engineer) => 0.45,
             _ => 1.0,
         }
     }
@@ -617,6 +639,9 @@ pub enum MapBiome {
     TemperateTown,
     DesertIndustrial,
     SnowyAlpine,
+    IndustrialQuays,
+    Badlands,
+    TropicalAtoll,
 }
 
 /// Which map a match is played on. Each comes in many layouts, see
@@ -628,10 +653,26 @@ pub enum MapId {
     AlpineVillage,
     UrbanDesert,
     Farmland,
+    Timberline,
+    HighRimBasin,
+    IndustrialCanals,
+    RedRockMesa,
+    GreatLake,
+    PacificAtoll,
 }
 
 impl MapId {
-    pub const ALL: [Self; 3] = [Self::AlpineVillage, Self::UrbanDesert, Self::Farmland];
+    pub const ALL: [Self; 9] = [
+        Self::AlpineVillage,
+        Self::UrbanDesert,
+        Self::Farmland,
+        Self::Timberline,
+        Self::HighRimBasin,
+        Self::IndustrialCanals,
+        Self::RedRockMesa,
+        Self::GreatLake,
+        Self::PacificAtoll,
+    ];
 
     /// Stable identifier used on the wire, in replays, and in bug reports.
     pub const fn id(self) -> &'static str {
@@ -639,6 +680,12 @@ impl MapId {
             Self::AlpineVillage => "alpine_village",
             Self::UrbanDesert => "urban_desert",
             Self::Farmland => "farmland",
+            Self::Timberline => "timberline",
+            Self::HighRimBasin => "high_rim_basin",
+            Self::IndustrialCanals => "industrial_canals",
+            Self::RedRockMesa => "red_rock_mesa",
+            Self::GreatLake => "great_lake",
+            Self::PacificAtoll => "pacific_atoll",
         }
     }
 

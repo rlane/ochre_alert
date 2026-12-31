@@ -284,3 +284,32 @@ fn checkpoint_after_obstacle_change_with_many_active_flow_fields_is_exact() {
         );
     }
 }
+
+#[test]
+fn checkpoint_restore_keeps_bridge_tiles_unoccupied() {
+    let mut cfg = MatchConfig::skirmish_1v1(0);
+    cfg.map = MapId::Timberline;
+    let w = World::new_match(cfg);
+    let bridge_bi = (0..w.buildings.len())
+        .find(|&bi| {
+            w.buildings.kind[bi] == BuildingKind::Bridge as u8
+                && (w.buildings.flags[bi] & crate::types::BLDG_FLAG_ALIVE) != 0
+        })
+        .expect("Timberline has an intact destructible bridge");
+    let (bx, bz) = (w.buildings.pos_x[bridge_bi], w.buildings.pos_z[bridge_bi]);
+    let (ix, iz) = w.terrain.tile_at_world(bx, bz);
+    let idx = w.terrain.index(ix, iz);
+    assert_eq!(w.terrain.building_occ[idx], 0);
+
+    let cp = w.to_checkpoint_struct();
+    let restored = World::try_from_checkpoint_struct(cp).expect("restore checkpoint");
+    assert_eq!(
+        restored.terrain.building_occ[idx], 0,
+        "non-solid bridge must not occupy ground tiles after checkpoint restore"
+    );
+    assert!(
+        restored.terrain.is_passable(UnitKind::Tank, bx, bz)
+            || restored.terrain.is_passable(UnitKind::Infantry, bx, bz),
+        "units must still be able to cross restored intact bridge"
+    );
+}

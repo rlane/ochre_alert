@@ -49,6 +49,14 @@ impl World {
         };
         if view.kind.is_oil_derrick() {
             self.derrick_view(i, view)
+        } else if view.kind.is_bridge() {
+            BuildingView {
+                team: NEUTRAL_ID,
+                owner: NEUTRAL_ID,
+                progress: (b.hp[i] / b.max_hp[i].max(1.0)).clamp(0.0, 1.0),
+                detail: 0,
+                ..view
+            }
         } else if view.kind.is_production() {
             self.production_building_view(i, view)
         } else {
@@ -76,10 +84,19 @@ impl World {
             return view;
         }
         let b = &self.buildings;
-        let sight = if self
-            .fow
-            .is_live_visible(viewer_team, b.pos_x[i], b.pos_z[i])
-        {
+        let is_live = if view.kind.is_bridge() {
+            self.fow.is_bridge_live_visible(
+                &self.terrain,
+                viewer_team,
+                b.look[i] as usize,
+                b.pos_x[i],
+                b.pos_z[i],
+            )
+        } else {
+            self.fow
+                .is_live_visible(viewer_team, b.pos_x[i], b.pos_z[i])
+        };
+        let sight = if is_live {
             BuildingSight::Live
         } else {
             let remembered = self.last_seen_civ_state(viewer_team, b.ids[i]).map(|s| {
@@ -196,9 +213,19 @@ impl BuildingView {
         } else {
             0
         };
+        let progress = if self.kind.is_bridge() {
+            if last_seen.ruined {
+                0.0
+            } else {
+                1.0
+            }
+        } else {
+            self.progress
+        };
         Self {
             team: last_seen.team,
             owner: last_seen.owner,
+            progress,
             detail: last_seen.garrison_count,
             flags: self.flags & !BLDG_FLAG_RUINED | ruined,
             ..self

@@ -13,9 +13,9 @@ use crate::spatial::SpatialHash;
 use crate::terrain::TerrainGrid;
 use crate::types::{
     is_pos_in_smoke, wrap_angle, BuildingKind, SmokeCloud, UnitKind, UnitOrder, BLDG_FLAG_ALIVE,
-    NEUTRAL_ID, UNIT_FLAG_ALIVE, UNIT_FLAG_DOCKED, UNIT_FLAG_FORTIFIED, UNIT_FLAG_FORTIFYING,
-    UNIT_FLAG_GARRISONED, UNIT_FLAG_HOLD_FIRE, UNIT_FLAG_MOVING, UNIT_FLAG_REVEALED,
-    UNIT_FLAG_STEALTH,
+    BLDG_FLAG_RUINED, NEUTRAL_ID, UNIT_FLAG_ALIVE, UNIT_FLAG_DOCKED, UNIT_FLAG_FORTIFIED,
+    UNIT_FLAG_FORTIFYING, UNIT_FLAG_GARRISONED, UNIT_FLAG_HOLD_FIRE, UNIT_FLAG_MOVING,
+    UNIT_FLAG_REVEALED, UNIT_FLAG_STEALTH,
 };
 use crate::vars::GameVars;
 
@@ -478,6 +478,7 @@ impl<'a> Shooter<'a> {
         let kind = BuildingKind::from_u8(buildings.kind[bi]).unwrap_or(BuildingKind::Barracks);
         if (buildings.flags[bi] & BLDG_FLAG_ALIVE) == 0
             || kind.is_indestructible()
+            || (kind.is_bridge() && (buildings.flags[bi] & BLDG_FLAG_RUINED) != 0)
             || buildings.team[bi] == self.team
         {
             return false;
@@ -567,10 +568,12 @@ impl<'a> Search<'_, 'a> {
             }
         } else if let Some(bi) = s.buildings.index_of(id) {
             if s.can_engage_building(bi) {
-                let is_civ = BuildingKind::from_u8(s.buildings.kind[bi])
-                    .is_some_and(BuildingKind::is_civilian);
+                let bkind = BuildingKind::from_u8(s.buildings.kind[bi]);
+                let is_civ = bkind.is_some_and(BuildingKind::is_civilian);
+                let is_bridge = bkind.is_some_and(BuildingKind::is_bridge);
                 if !is_civ || s.has_enemy_inside(bi) {
-                    self.add(s.building_target(bi, 1.2, true), 3.0);
+                    let aim_height = if is_bridge { 0.0 } else { 1.2 };
+                    self.add(s.building_target(bi, aim_height, true), 3.0);
                 }
             }
         }
@@ -618,6 +621,10 @@ impl<'a> Search<'_, 'a> {
         };
         let priority = if s.kind == UnitKind::Tank { 1.4 } else { 0.85 };
         s.spatial.for_each_building(s.px, s.pz, scan_range, |bi| {
+            // Never auto-target intact bridges; only explicit AttackEntity demolishes them.
+            if BuildingKind::from_u8(s.buildings.kind[bi]).is_some_and(BuildingKind::is_bridge) {
+                return;
+            }
             // Civilian buildings are only worth shooting at with an enemy inside.
             if s.buildings.team[bi] == NEUTRAL_ID && !s.has_revealed_enemy_inside(bi) {
                 return;

@@ -1,7 +1,13 @@
 import * as THREE from 'three';
 import { TerrainKind } from '../bridge/abi';
 import { computeFallbackRiverSdf, emptyMapFeatures, type MapFeatures } from '../bridge/mapFeatures';
-import { GroundDecor, type GroundDecorSnapshot } from './decor/groundDecor';
+import {
+  GROUND_FADE_END,
+  GROUND_FADE_MAX,
+  GROUND_FADE_START,
+  GroundDecor,
+  type GroundDecorSnapshot,
+} from './decor/groundDecor';
 import {
   buildFoliagePropsVisuals,
   type FoliageCrushedSnapshot,
@@ -18,11 +24,6 @@ import { RoadSurface } from './roads/roadSurface';
 
 const WATER_LEVEL_Y = 0.28;
 const RIVERBED_MIN_Y = -0.62;
-// Zoom (the camera's vertical half-extent) at which the grass texture starts and stops giving way to
-// its average colour and noise that doesn't repeat. Zoomed out further, its tiling would show.
-const GRASS_FADE_START = 24;
-const GRASS_FADE_END = 90;
-const GRASS_FADE_MAX = 0.85;
 const SDF_ENCODE_RANGE = 10.0; // maps [-10..+10] -> [0..1] in splatMap.R
 
 export interface DecorVisualState {
@@ -47,6 +48,10 @@ export interface TerrainVisuals {
   exportDecorState: () => DecorVisualState;
   restoreDecorState: (state: DecorVisualState | undefined) => void;
   updateWaterTime: (elapsedSec: number) => void;
+  setBridgeDestroyed: (bridgeIndex: number, destroyed: boolean) => boolean;
+  bridgeDecalClearer: (
+    bridgeIndex: number
+  ) => ((x: number, z: number, radius: number) => boolean) | null;
   dispose: () => void;
 }
 
@@ -164,6 +169,7 @@ export function buildTerrainVisuals(
   // --- 1. Build smooth RGBA splat-weight DataTexture (LinearFilter -> sub-pixel smooth curves!) ---
   const forestRaw = new Float32Array(nCells);
   const dirtRaw = new Float32Array(nCells);
+  const fordRaw = new Float32Array(nCells);
 
   for (let i = 0; i < nCells; i++) {
     const k = types[i] as TerrainKind;
@@ -171,6 +177,10 @@ export function buildTerrainVisuals(
     if (k === TerrainKind.Cliff) dirtRaw[i] = 0.65;
     // Tilled soil between the rows
     if (k === TerrainKind.Crops || k === TerrainKind.FlattenedCrops) dirtRaw[i] = 0.8;
+    if (k === TerrainKind.Ford) {
+      fordRaw[i] = 1.0;
+      dirtRaw[i] = 0.9;
+    }
   }
 
   // Stamp subtle dirt clearings around DirtTrack roads & cliff skirts
@@ -200,6 +210,7 @@ export function buildTerrainVisuals(
 
   const forestSmooth = blurField(forestRaw, mapWidth, mapHeight, 3);
   const dirtSmooth = blurField(dirtRaw, mapWidth, mapHeight, 3);
+  const fordSmooth = blurField(fordRaw, mapWidth, mapHeight, 1);
 
   const splatBytes = new Uint8Array(nCells * 4);
   for (let i = 0; i < nCells; i++) {
@@ -208,7 +219,7 @@ export function buildTerrainVisuals(
     splatBytes[o] = Math.round(sdfNorm * 255);
     splatBytes[o + 1] = Math.round(Math.max(0, Math.min(1, forestSmooth[i])) * 255);
     splatBytes[o + 2] = Math.round(Math.max(0, Math.min(1, dirtSmooth[i])) * 255);
-    splatBytes[o + 3] = 255;
+    splatBytes[o + 3] = Math.round(Math.max(0, Math.min(1, fordSmooth[i])) * 255);
   }
   const splatTex = new THREE.DataTexture(splatBytes, mapWidth, mapHeight, THREE.RGBAFormat);
   splatTex.magFilter = THREE.LinearFilter;
@@ -234,7 +245,10 @@ export function buildTerrainVisuals(
     for (let x = 0; x < mapWidth; x++) {
       const idx = z * mapWidth + x;
       const sdf = riverSdf[idx];
-      const vy = sculptedTerrainY(heights[idx], sdf);
+      const vy =
+        (types[idx] as TerrainKind) === TerrainKind.Ford
+          ? WATER_LEVEL_Y - 0.07
+          : sculptedTerrainY(heights[idx], sdf);
       surfaceHeights[idx] = vy;
       posAttr.setY(idx, vy);
       const n3 = idx * 3;
@@ -246,6 +260,10 @@ export function buildTerrainVisuals(
   terrainGeo.setAttribute('aTerrainNoise', new THREE.BufferAttribute(terrainNoiseArr, 3));
   terrainGeo.computeVertexNormals();
   ownedGeos.push(terrainGeo);
+
+  const bankWidth = palette.bankWidth ?? 2.55;
+  const waterShoalRange = palette.waterShoalRange ?? 2.0;
+  const waterDeepRange = palette.waterDeepRange ?? 3.8;
 
   // --- 3. Multi-Layer Procedural Texture Splatting + Normal-Mapped Matte Terrain Material ---
   // Per-fragment MeshLambertMaterial avoids expensive GGX specular BRDF on matte (roughness ~0.92) ground.
@@ -285,7 +303,7 @@ vWorldNorm = normalize(normal);
 vTerrainNoise = aTerrainNoise;
 // The camera is orthographic, so this is its vertical half-extent. It doesn't depend on the resolution.
 float tZoom = 1.0 / projectionMatrix[1][1];
-vGrassFade = ${GRASS_FADE_MAX.toFixed(2)} * smoothstep(${GRASS_FADE_START.toFixed(1)}, ${GRASS_FADE_END.toFixed(1)}, tZoom);`
+vGrassFade = ${GROUND_FADE_MAX.toFixed(2)} * smoothstep(${GROUND_FADE_START.toFixed(1)}, ${GROUND_FADE_END.toFixed(1)}, tZoom);`
       );
 
     shader.fragmentShader = shader.fragmentShader
@@ -370,9 +388,15 @@ vec3 tTriW = vec3(0.0);
   // Stronger when zoomed out, in place of the faded texture
   grassCol *= mix(0.90 + medPatch * 0.22, 0.80 + medPatch * 0.42, vGrassFade);
 
-  // 2. Woodland Forest Floor (rich mossy shaded earth under tree canopies)
-  vec3 forestCol = grassCol * ${glslVec3(palette.forestFloorTint)};
-  vec3 groundCol = mix(grassCol, forestCol, smoothstep(0.15, 0.82, forestW) * 0.78);
+  // 2. Woodland Forest Floor (rich mossy shaded earth under tree canopies, or green park turf on concrete biomes)
+  ${
+    palette.forestFloorColor
+      ? `float turfLum = clamp(dot(grassCol, vec3(0.299, 0.587, 0.114)) * 4.15, 0.65, 1.35);
+  vec3 forestCol = ${glslVec3(palette.forestFloorColor)} * turfLum * mix(vec3(0.88, 1.0, 0.85), vec3(1.12, 1.06, 0.84), smoothstep(0.28, 0.74, macroPatch));
+  vec3 groundCol = mix(grassCol, forestCol, smoothstep(0.10, 0.70, forestW) * 0.94);`
+      : `vec3 forestCol = grassCol * ${glslVec3(palette.forestFloorTint)};
+  vec3 groundCol = mix(grassCol, forestCol, smoothstep(0.15, 0.82, forestW) * 0.78);`
+  }
 
   // 3. Organic Earth / Dirt Clearings & Subtle Meadow Wear (only sample dirt textures where visible!)
   float organicDirt = forestW < 0.995
@@ -387,11 +411,11 @@ vec3 tTriW = vec3(0.0);
   }
 
   // 4. Smooth SDF Rural Sandy/Pebble Riverbank + Crisp Wet-Sand Waterline Rim (Ticket 5!)
-  if (tRiverSdf < 2.95) {
+  if (tRiverSdf < ${(bankWidth + 0.4).toFixed(2)}) {
     vec3 bankCol = texture2D(uBankTex, vTerrainXZ * 0.145).rgb;
     float shoreFbm = (tFbm(vTerrainXZ * 0.78 + vec2(3.1, 7.4)) - 0.5) * 0.24;
     float bankNoise = (medPatch - 0.5) * 0.45 + shoreFbm;
-    float sandOuter = smoothstep(2.55, 0.48, tRiverSdf + bankNoise);
+    float sandOuter = smoothstep(${bankWidth.toFixed(2)}, 0.48, tRiverSdf + bankNoise);
     // Crisp narrow wet-sand waterline rim (sdf in [0.0..0.44]) grounding water into dry beach!
     float wetSandRim = smoothstep(0.46, 0.02, tRiverSdf + shoreFbm * 0.75);
     float riverbedDark = smoothstep(0.05, -0.35, tRiverSdf);
@@ -436,7 +460,7 @@ vec3 tTriW = vec3(0.0);
     tNorm = mix(tNorm, nDirt * 0.58, clamp(tDirtMask, 0.0, 0.9));
   }
 
-  float ruralBankN = smoothstep(2.4, 0.4, tRiverSdf);
+  float ruralBankN = smoothstep(${(bankWidth - 0.15).toFixed(2)}, 0.4, tRiverSdf);
   if (ruralBankN > 0.005) {
     vec3 nBank = texture2D(uBankNorm, vTerrainXZ * 0.145).xyz * 2.0 - 1.0;
     tNorm = mix(tNorm, nBank * 0.58, ruralBankN);
@@ -499,8 +523,10 @@ vec3 tTriW = vec3(0.0);
       uniforms: waterUniforms,
       vertexShader: /* glsl */ `
         varying vec2 vWxz;
+        varying float vZoom;
         void main() {
           vWxz = position.xz;
+          vZoom = 1.0 / projectionMatrix[1][1];
           gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
         }
       `,
@@ -513,6 +539,7 @@ vec3 tTriW = vec3(0.0);
         uniform vec3 uShoalCol;
         uniform vec3 uFoamCol;
         varying vec2 vWxz;
+        varying float vZoom;
 
         float wHash(vec2 p) {
           return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453123);
@@ -535,6 +562,7 @@ vec3 tTriW = vec3(0.0);
           vec2 uv = (vWxz + 0.5) / uMapSize;
           vec4 splat = texture2D(uSplatMap, uv);
           float sdf = (splat.r - 0.5) * ${(SDF_ENCODE_RANGE * 2).toFixed(1)};
+          float fordW = splat.a;
         
           // High-frequency organic shoreline ripple perturbation eliminates curve faceting (Ticket 5!)
           float shoreWobble = (wFbm(vWxz * 0.78 + vec2(3.1, 7.4)) - 0.5) * 0.24;
@@ -545,36 +573,45 @@ vec3 tTriW = vec3(0.0);
           if (waterAlpha < 0.01) discard;
 
           float depth = max(0.0, -sdfP);
-          // Anisotropic multi-octave flowing river ribbons (zero circular polka dots!)
-          vec2 flowUv = vec2(
-            vWxz.x * 0.68 + vWxz.y * 0.73,
-            -vWxz.x * 0.73 + vWxz.y * 0.68
-          );
-          float warp = sin(flowUv.x * 0.24 + flowUv.y * 0.36 + uTime * 0.42) * 0.62;
-          float s1 = sin(flowUv.x * 0.35 + flowUv.y * 1.42 + warp + uTime * 1.05);
-          float s2 = sin(flowUv.x * 0.64 - flowUv.y * 1.04 + uTime * 0.74 + 1.7);
-          float s3 = sin(flowUv.x * 1.08 + flowUv.y * 2.18 - uTime * 1.28 + warp * 0.65);
-          float wave = s1 * 0.48 + s2 * 0.32 + s3 * 0.20;
+          // Aperiodic domain-warped fBM water ripples (zero regular sine tile grid at any altitude).
+          float wZoomFade = 1.0 - 0.68 * smoothstep(28.0, 95.0, vZoom);
+          vec2 pA = vec2(vWxz.x * 0.19 + vWxz.y * 0.11, -vWxz.x * 0.11 + vWxz.y * 0.19);
+          vec2 pB = vec2(vWxz.x * 0.13 - vWxz.y * 0.23, vWxz.x * 0.23 + vWxz.y * 0.13);
+          float wWarpX = wFbm(pA * 0.62 + vec2(uTime * 0.09, -uTime * 0.06));
+          float wWarpY = wFbm(pB * 0.58 + vec2(-uTime * 0.07, uTime * 0.08));
+          vec2 warpOff = (vec2(wWarpX, wWarpY) - 0.5) * 1.45;
+          float n1 = wFbm(pA + warpOff + vec2(uTime * 0.16, uTime * 0.08));
+          float n2 = wFbm(pB * 1.73 - warpOff * 0.8 + vec2(-uTime * 0.14, uTime * 0.11));
+          float wave = (n1 * 0.58 + n2 * 0.42) * 2.0 - 1.0;
 
-          float ribbon = 0.5 + 0.5 * sin(flowUv.y * 1.85 + warp * 1.3 + flowUv.x * 0.18 + uTime * 0.88);
-          float sheen = ribbon * ribbon * ribbon * (0.55 + 0.45 * s2) * 0.022;
+          float macroVar = wFbm(vWxz * 0.032 + vec2(4.7, 9.2));
+          float sheenRidge = smoothstep(0.58, 0.88, n1 * 0.5 + n2 * 0.5);
+          float sheen = sheenRidge * sheenRidge * 0.045 * wZoomFade;
 
           // Depth-graded deep RA2 slate-navy core -> mid slate -> rural turquoise shoal
-          float deepFactor = smoothstep(0.0, 3.8, depth);
+          float deepFactor = smoothstep(0.0, ${waterDeepRange.toFixed(1)}, depth);
           vec3 col = mix(uMidCol, uDeepCol, deepFactor);
-          col = mix(col, uMidCol * 1.18, clamp(0.32 + wave * 0.24, 0.0, 1.0) * 0.45);
+          col *= 0.90 + macroVar * 0.20;
+          col = mix(col, uMidCol * 1.16, clamp(0.35 + wave * 0.28, 0.0, 1.0) * 0.38 * wZoomFade);
 
           // Rural shallow shoal & delicate crisp shoreline foam/ripple lace (sdf in [-0.26..0.02])
-          float shoalT = smoothstep(2.0, 0.0, depth);
+          float shoalT = smoothstep(${waterShoalRange.toFixed(1)}, 0.0, depth);
           col = mix(col, uShoalCol, shoalT * 0.58);
 
-          float laceNoise = wFbm(vWxz * 1.9 + vec2(uTime * 0.25, -uTime * 0.18));
-          float foamLine = smoothstep(0.26, 0.02, depth + (laceNoise - 0.5) * 0.12);
-          col = mix(col, uFoamCol, foamLine * (0.30 + 0.16 * wave));
+          float laceNoise = wFbm(vWxz * 1.45 + vec2(uTime * 0.20, -uTime * 0.14));
+          float foamLine = smoothstep(0.26, 0.02, depth + (laceNoise - 0.5) * 0.14);
+          col = mix(col, uFoamCol, foamLine * (0.28 + 0.14 * wave));
+
+          // Shallow rocky river fords: brighter shoal water, lively riffles, clearer gravel bar beneath
+          if (fordW > 0.02) {
+            float riffle = smoothstep(0.15, 0.85, 0.5 + 0.5 * wave + (laceNoise - 0.5) * 0.5);
+            vec3 fordCol = mix(uShoalCol * 1.35, uFoamCol, riffle * 0.42);
+            col = mix(col, fordCol, fordW * 0.72);
+          }
 
           col += vec3(0.22, 0.42, 0.58) * sheen;
 
-          gl_FragColor = vec4(col, waterAlpha * 0.96);
+          gl_FragColor = vec4(col, waterAlpha * mix(0.96, 0.55, fordW));
           #include <tonemapping_fragment>
           #include <colorspace_fragment>
         }
@@ -670,6 +707,8 @@ vec3 tTriW = vec3(0.0);
     updateWaterTime: (elapsedSec: number) => {
       waterUniforms.uTime.value = elapsedSec;
     },
+    setBridgeDestroyed: roadBridge.setBridgeDestroyed,
+    bridgeDecalClearer: roadBridge.bridgeDecalClearer,
     dispose: () => {
       roadBridge.dispose();
       foliage.dispose();

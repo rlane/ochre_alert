@@ -523,9 +523,9 @@ mod tests {
             let mut world = World::new_match(MatchConfig::skirmish_1v1(88));
             let (x, z) = (world.units.pos_x[0], world.units.pos_z[0]);
             let enemy = |w: &mut World, x| w.spawn_match_unit(UnitKind::Engineer, 1, 1, x, z, 0.0);
-            let edge = (x - 9.0).floor() + 0.1;
+            let edge = (x - 6.0).floor() + 0.1;
             let hidden = enemy(&mut world, edge);
-            let seen = enemy(&mut world, x + 9.0);
+            let seen = enemy(&mut world, x + 6.0);
             world.smoke_clouds.push(SmokeCloud {
                 x: edge - 1.9,
                 z,
