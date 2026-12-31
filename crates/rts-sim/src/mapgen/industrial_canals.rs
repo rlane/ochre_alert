@@ -158,7 +158,8 @@ fn recipe_2t(dice: &Dice, size: u32) -> Result<Recipe, &'static str> {
         .clamp(14.2, cross_z - canal_hw - 11.0);
     let outer_z = (cross_z + 20.0 * scale + dice.knob("outer z", -1.6, 1.6) * scale)
         .clamp(cross_z + canal_hw + 12.0, half - 33.0 * scale.max(0.85));
-    let foot_z = (outer_z + 12.5).min(half - 16.0);
+    let park_start_z = outer_z + HWY_HW + 2.2;
+    let foot_z = ((park_start_z + half) * 0.5).clamp(outer_z + 18.0, half - 14.0);
     let home_ring_x = (canal_x + 25.0 * scale + dice.knob("ring x", -1.8, 1.8) * scale)
         .clamp(canal_x + bridge_span * 0.5 + 9.0, base_x - 20.0);
 
@@ -373,9 +374,8 @@ fn recipe_2t(dice: &Dice, size: u32) -> Result<Recipe, &'static str> {
 
     // 3a. Quay-side Infantry-only forest-park derricks tucked beyond the outer flank highway
     // between the two parallel canals.
-    let park_start_z = outer_z + HWY_HW + 2.2;
     if inf_per_team > 0 {
-        let park_z = (outer_z + 24.5 * scale).clamp(outer_z + 18.0, half - 14.5);
+        let park_z = foot_z.clamp(outer_z + 18.0, half - 14.5);
         let cands = [
             grid(rng.range(-4.0, 4.0), park_z),
             grid(0.0, park_z),
@@ -715,7 +715,11 @@ fn recipe_3t(dice: &Dice, size: u32) -> Result<Recipe, &'static str> {
     let r_inner = (29.0 * scale + dice.knob("inner r", -2.0, 2.0) * scale).clamp(22.0, 48.0);
     let r_outer =
         (0.64 * edge + dice.knob("outer r", -2.5, 2.5) * scale).clamp(r_inner + 26.0, edge - 24.0);
-    let r_foot = (r_outer + 13.0).min(edge - 12.0);
+    let div_edge_min = (0..3)
+        .map(|i| d.edge(div_ang + i as f64 * turn))
+        .fold(f64::INFINITY, f64::min);
+    let r_foot =
+        ((r_outer + HWY_HW + 2.2 + div_edge_min) * 0.5).clamp(r_outer + 18.0, div_edge_min - 12.0);
 
     d.add_bridge_ex(
         on(r_inner, 0.0),
@@ -1285,7 +1289,8 @@ fn recipe_4t(dice: &Dice, size: u32) -> Result<Recipe, &'static str> {
     // 2. Orthogonal Highways & Bridges (0.0° angle error across all 12 vehicle bridges).
     let ring_c = (canal_c + 26.5 * scale + dice.knob("ring offset", -2.0, 2.0) * scale)
         .clamp(canal_c + bridge_span * 0.5 + 9.0, base_c - 18.0);
-    let foot_off = (ring_c + 13.0).min(half - 16.0);
+    let park_start = ring_c + HWY_HW + 2.2;
+    let foot_off = ((park_start + half) * 0.5).clamp(ring_c + 18.0, half - 14.0);
     let gx_ang = -PI / 4.0;
 
     // 4 central destructible highway bridges entering the central square port island.
@@ -1451,9 +1456,8 @@ fn recipe_4t(dice: &Dice, size: u32) -> Result<Recipe, &'static str> {
     let mut inf_derricks: Vec<Point> = Vec::new();
     let mut rng = dice.scatter("derricks");
 
-    let park_start = ring_c + HWY_HW + 2.2;
     if inf_per_team > 0 {
-        let park_z = (ring_c + 24.5 * scale).clamp(ring_c + 18.5, half - 14.5);
+        let park_z = foot_off.clamp(ring_c + 18.5, half - 14.5);
         let cands = [
             grid(rng.range(-3.0, 3.0), park_z),
             grid(0.0, park_z),

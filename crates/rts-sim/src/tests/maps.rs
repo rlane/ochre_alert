@@ -1700,9 +1700,17 @@ fn industrial_canals_standard_layouts_have_bridges_footbridges_infantry_derricks
             tile(base.center_x, base.center_z),
         );
 
-        // Footbridge centers must pass Infantry and block Tanks.
+        // Footbridge centers must pass Infantry, block Tanks, and stay well separated from road bridges.
         for fb in &foot_bridges {
             let (mx, mz) = ((fb.a[0] + fb.b[0]) * 0.5, (fb.a[1] + fb.b[1]) * 0.5);
+            for vb in &veh_bridges {
+                let (vx, vz) = ((vb.a[0] + vb.b[0]) * 0.5, (vb.a[1] + vb.b[1]) * 0.5);
+                let sep = (mx - vx).hypot(mz - vz);
+                assert!(
+                    sep >= 17.0,
+                    "industrial_canals {teams}t {size}: footbridge ({mx}, {mz}) too close to road bridge ({vx}, {vz}) ({sep:.2} < 17.0)"
+                );
+            }
             assert!(
                 grid.is_terrain_passable(UnitKind::Infantry, mx, mz),
                 "industrial_canals {teams}t {size}: footbridge center ({mx}, {mz}) blocked Infantry"

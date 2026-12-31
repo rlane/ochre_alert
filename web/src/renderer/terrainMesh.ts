@@ -388,9 +388,15 @@ vec3 tTriW = vec3(0.0);
   // Stronger when zoomed out, in place of the faded texture
   grassCol *= mix(0.90 + medPatch * 0.22, 0.80 + medPatch * 0.42, vGrassFade);
 
-  // 2. Woodland Forest Floor (rich mossy shaded earth under tree canopies)
-  vec3 forestCol = grassCol * ${glslVec3(palette.forestFloorTint)};
-  vec3 groundCol = mix(grassCol, forestCol, smoothstep(0.15, 0.82, forestW) * 0.78);
+  // 2. Woodland Forest Floor (rich mossy shaded earth under tree canopies, or green park turf on concrete biomes)
+  ${
+    palette.forestFloorColor
+      ? `float turfLum = clamp(dot(grassCol, vec3(0.299, 0.587, 0.114)) * 4.15, 0.65, 1.35);
+  vec3 forestCol = ${glslVec3(palette.forestFloorColor)} * turfLum * mix(vec3(0.88, 1.0, 0.85), vec3(1.12, 1.06, 0.84), smoothstep(0.28, 0.74, macroPatch));
+  vec3 groundCol = mix(grassCol, forestCol, smoothstep(0.10, 0.70, forestW) * 0.94);`
+      : `vec3 forestCol = grassCol * ${glslVec3(palette.forestFloorTint)};
+  vec3 groundCol = mix(grassCol, forestCol, smoothstep(0.15, 0.82, forestW) * 0.78);`
+  }
 
   // 3. Organic Earth / Dirt Clearings & Subtle Meadow Wear (only sample dirt textures where visible!)
   float organicDirt = forestW < 0.995

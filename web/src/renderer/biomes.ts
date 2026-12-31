@@ -52,6 +52,8 @@ export interface BiomePalette {
   groundTintLow: Rgb;
   groundTintHigh: Rgb;
   forestFloorTint: Rgb;
+  /** Optional linear-space base color replacing main ground cover under forest tiles. */
+  forestFloorColor?: Rgb;
   /** Strength of the worn dirt patches in open ground. */
   wornPatches: number;
   /** How much the ground darkens where it is wet, right at the waterline. */
@@ -261,6 +263,7 @@ export const INDUSTRIAL_QUAYS_BIOME: BiomePalette = {
   groundTintLow: [0.90, 0.92, 0.94],
   groundTintHigh: [1.06, 1.06, 1.05],
   forestFloorTint: [0.58, 0.68, 0.56],
+  forestFloorColor: [0.048, 0.145, 0.024],
   wornPatches: 0.16,
   wetBank: 0.88,
   cliffCover: 0,

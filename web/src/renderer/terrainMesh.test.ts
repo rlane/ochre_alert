@@ -31,6 +31,10 @@ test('all biome kinds resolve to distinct biome palettes', () => {
   expect(biomePalette('TropicalAtoll').waterShoalRange).toBeGreaterThan(4);
   expect(biomePalette('Badlands').palms).toBe(false);
   expect(biomePalette('IndustrialQuays').bankWidth).toBeLessThan(2);
+  const iqForest = biomePalette('IndustrialQuays').forestFloorColor;
+  expect(iqForest).toBeDefined();
+  expect(iqForest![1]).toBeGreaterThan(iqForest![0] * 2);
+  expect(iqForest![1]).toBeGreaterThan(iqForest![2] * 2);
 });
 
 test('parseMapFeaturesJson preserves ocean_base, water_bodies, and cliff flat_top', () => {
