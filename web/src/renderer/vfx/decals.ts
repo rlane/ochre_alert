@@ -257,11 +257,25 @@ export class Decals {
 
   /** Removes craters, rubble, and tread tracks matching `(x, z, radius)` (e.g. a collapsed bridge). */
   public clearArea(shouldRemove: (x: number, z: number, radius: number) => boolean): void {
-    this.craters.removeWhere((e, o) => {
-      const radius = Math.hypot(e[o], e[o + 2]) * 1.3;
-      return shouldRemove(e[o + 12], e[o + 14], radius);
-    });
-    this.rubble.removeWhere(
+    const syncMeta = (ring: DecalRing, meta: DecalRingMeta, removed: number): void => {
+      if (removed > 0) {
+        meta.used = ring.count;
+        meta.next = ring.count % meta.capacity;
+      }
+    };
+
+    const removedCraters = this.craters.removeWhere(
+      (e, o) => {
+        const radius = Math.hypot(e[o], e[o + 2]) * 1.3;
+        return shouldRemove(e[o + 12], e[o + 14], radius);
+      },
+      (from, to) => {
+        this.craterMeta.ticks[to] = this.craterMeta.ticks[from];
+      }
+    );
+    syncMeta(this.craters, this.craterMeta, removedCraters);
+
+    const removedRubble = this.rubble.removeWhere(
       (e, o) => {
         const radius = Math.hypot(e[o], e[o + 2]);
         return shouldRemove(e[o + 12], e[o + 14], radius);
@@ -269,8 +283,17 @@ export class Decals {
       (from, to) => {
         this.rubbleXZ[to * 2] = this.rubbleXZ[from * 2];
         this.rubbleXZ[to * 2 + 1] = this.rubbleXZ[from * 2 + 1];
+        this.rubbleMeta.ticks[to] = this.rubbleMeta.ticks[from];
       }
     );
-    this.treads.removeWhere((e, o) => shouldRemove(e[o + 12], e[o + 14], 0.6));
+    syncMeta(this.rubble, this.rubbleMeta, removedRubble);
+
+    const removedTreads = this.treads.removeWhere(
+      (e, o) => shouldRemove(e[o + 12], e[o + 14], 0.6),
+      (from, to) => {
+        this.treadMeta.ticks[to] = this.treadMeta.ticks[from];
+      }
+    );
+    syncMeta(this.treads, this.treadMeta, removedTreads);
   }
 }

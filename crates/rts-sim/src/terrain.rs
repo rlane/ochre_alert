@@ -676,7 +676,9 @@ impl TerrainGrid {
         self.building_occ.clear();
         self.building_occ.resize(cells_n, 0);
         for bi in 0..buildings.len() {
-            if (buildings.flags[bi] & crate::types::BLDG_FLAG_ALIVE) == 0 {
+            let is_solid =
+                BuildingKind::from_u8(buildings.kind[bi]).is_some_and(BuildingKind::is_solid);
+            if !is_solid || (buildings.flags[bi] & crate::types::BLDG_FLAG_ALIVE) == 0 {
                 continue;
             }
             let building_id = buildings.ids[bi];

@@ -74,4 +74,50 @@ describe('Decals.clearArea', () => {
     expect(decals.hasRubbleNear(10, 10, 1.5)).toBe(true);
     expect(decals.hasRubbleNear(50, 50, 1.5)).toBe(false);
   });
+
+  it('keeps decal metadata aligned for exportState, restoreState, and rewindToTick', () => {
+    const decals = makeDecals();
+
+    decals.currentSimTick = 10;
+    decals.addCrater(10, 1.0, 10, 3.0);
+    decals.addRubble(10, 1.0, 10, 1.2);
+    decals.addTreadTrack(10, 1.0, 10, 0);
+
+    decals.currentSimTick = 20;
+    decals.addCrater(50, 1.5, 50, 3.0);
+    decals.addRubble(50, 1.5, 50, 1.2);
+    decals.addTreadTrack(50, 1.5, 50, 0);
+
+    decals.currentSimTick = 30;
+    decals.addCrater(90, 1.0, 90, 3.0);
+    decals.addRubble(90, 1.0, 90, 1.2);
+    decals.addTreadTrack(90, 1.0, 90, 0);
+
+    decals.clearArea((x, z) => Math.abs(x - 50) < 5 && Math.abs(z - 50) < 5);
+
+    const snap = decals.exportState();
+    expect(snap.craters.map((e) => e.t)).toEqual([10, 30]);
+    expect(snap.rubble.map((e) => e.t)).toEqual([10, 30]);
+    expect(snap.treads.map((e) => e.t)).toEqual([10, 30]);
+    expect(snap.craters.map((e) => e.m[12])).toEqual([10, 90]);
+    expect(snap.rubble.map((e) => e.x)).toEqual([10, 90]);
+    expect(snap.treads.map((e) => e.m[12])).toEqual([10, 90]);
+
+    const restored = makeDecals();
+    restored.restoreState(snap);
+    expect(restored.craterCount).toBe(2);
+    expect(restored.rubbleCount).toBe(2);
+    expect(restored.hasRubbleNear(50, 50, 1.5)).toBe(false);
+    expect(restored.hasRubbleNear(90, 90, 1.5)).toBe(true);
+
+    restored.rewindToTick(25);
+    expect(restored.craterCount).toBe(1);
+    expect(restored.rubbleCount).toBe(1);
+    expect(restored.hasRubbleNear(10, 10, 1.5)).toBe(true);
+    expect(restored.hasRubbleNear(90, 90, 1.5)).toBe(false);
+    const afterRewind = restored.exportState();
+    expect(afterRewind.craters.map((e) => e.t)).toEqual([10]);
+    expect(afterRewind.rubble.map((e) => e.t)).toEqual([10]);
+    expect(afterRewind.treads.map((e) => e.t)).toEqual([10]);
+  });
 });
