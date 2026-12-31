@@ -131,8 +131,7 @@ pub fn acquire_and_plan_fire_detailed(
     let candidate = match shooter.choose_target(forced_target_id, demands_out)? {
         Choice::Safe(candidate) => {
             if candidate.spotted_init.is_none() {
-                let keep_baz = shooter.keep_bazooka_demands();
-                demands_out.retain(|d| d.is_ordered || (keep_baz && d.is_priority));
+                demands_out.retain(|d| d.is_ordered);
             }
             candidate
         }

@@ -121,8 +121,8 @@ pub(crate) struct BazookaDemand {
 }
 
 /// Evaluates whether stationary Infantry `i` wants to deploy/keep its bazooka without any
-/// cross-unit coordination inside the simulation. Also emits `SpotDemand` for spotted bazooka
-/// targets so spotters can report them before the Infantry switches to Bazooka mode.
+/// cross-unit coordination inside the simulation. Only direct-sight targets count (indirect
+/// spotting fire is Tank-only).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn bazooka_target_demand(
     vars: &GameVars,
@@ -136,7 +136,6 @@ pub(crate) fn bazooka_target_demand(
     terrain: Option<&TerrainGrid>,
     smoke_clouds: &[SmokeCloud],
     ordered_target_id: u32,
-    demands_out: &mut Vec<SpotDemand>,
 ) -> BazookaDemand {
     let flags = units.flags[i];
     if (flags & UNIT_FLAG_ALIVE) == 0 || (flags & UNIT_FLAG_DOCKED) != 0 {
@@ -174,31 +173,11 @@ pub(crate) fn bazooka_target_demand(
     };
     let baz_range = vars.weapons.bazooka.range * reach_mult;
     let baz_range_sq = baz_range * baz_range;
-    let scan_range = baz_range + MAX_SPOT_DRIFT;
-    let demand_range_sq = scan_range * scan_range;
+    let scan_range = baz_range;
 
-    let check_baz_target = |target: &Target, demands_out: &mut Vec<SpotDemand>| -> bool {
+    let check_baz_target = |target: &Target| -> bool {
         let d_sq = (target.x - px).powi(2) + (target.z - pz).powi(2);
-        if shooter.has_direct_sight_to(target) {
-            return d_sq <= baz_range_sq;
-        }
-        if d_sq <= demand_range_sq {
-            let warm = units.last_direct_target_id[i] == target.entity_id
-                && tick.saturating_sub(units.last_direct_tick[i]) <= WARM_HANDOFF_TICKS;
-            demands_out.push(SpotDemand {
-                target_id: target.entity_id,
-                is_building: target.is_building,
-                is_ordered: target.is_ordered,
-                is_priority: target.is_armored || target.is_air,
-                warm_handoff: warm,
-                in_range: d_sq <= baz_range_sq,
-            });
-        }
-        let Some(report) = spotting.active_report(shooter.team, target.entity_id) else {
-            return false;
-        };
-        let (rx, rz) = extrapolate_report(vars, report, tick);
-        (rx - px).powi(2) + (rz - pz).powi(2) <= baz_range_sq
+        shooter.has_direct_sight_to(target) && d_sq <= baz_range_sq
     };
 
     if ordered_target_id != 0 {
@@ -210,7 +189,7 @@ pub(crate) fn bazooka_target_demand(
                     let is_air = kind == UnitKind::Helicopter;
                     let tgt = shooter.unit_target(ti, if is_air { 0.0 } else { 0.5 }, true);
                     return BazookaDemand {
-                        force_bazooka: check_baz_target(&tgt, demands_out),
+                        force_bazooka: check_baz_target(&tgt),
                         ..Default::default()
                     };
                 }
@@ -228,7 +207,7 @@ pub(crate) fn bazooka_target_demand(
                     let aim_height = if is_bridge { 0.0 } else { 1.2 };
                     let tgt = shooter.building_target(bi, aim_height, true);
                     return BazookaDemand {
-                        force_bazooka: check_baz_target(&tgt, demands_out),
+                        force_bazooka: check_baz_target(&tgt),
                         ..Default::default()
                     };
                 }
@@ -245,7 +224,7 @@ pub(crate) fn bazooka_target_demand(
     spatial.for_each_air_unit(px, pz, scan_range, |ti| {
         if ti != i && shooter.can_engage_unit(ti) {
             let tgt = shooter.unit_target(ti, 0.0, false);
-            if check_baz_target(&tgt, demands_out) {
+            if check_baz_target(&tgt) {
                 w_baz += 4.0;
             }
         }
@@ -257,13 +236,13 @@ pub(crate) fn bazooka_target_demand(
         match UnitKind::from_u8(units.kind[ti]).unwrap_or(UnitKind::Infantry) {
             UnitKind::Tank => {
                 let tgt = shooter.unit_target(ti, 0.5, false);
-                if check_baz_target(&tgt, demands_out) {
+                if check_baz_target(&tgt) {
                     w_baz += 3.0;
                 }
             }
             UnitKind::Helicopter => {
                 let tgt = shooter.unit_target(ti, 0.0, false);
-                if check_baz_target(&tgt, demands_out) {
+                if check_baz_target(&tgt) {
                     w_baz += 4.0;
                 }
             }
@@ -288,7 +267,7 @@ pub(crate) fn bazooka_target_demand(
         }
         if shooter.can_engage_building(bi) {
             let tgt = shooter.building_target(bi, 1.4, false);
-            if check_baz_target(&tgt, demands_out) {
+            if check_baz_target(&tgt) {
                 w_baz += 2.0;
             }
         }
@@ -531,11 +510,6 @@ impl<'a> Shooter<'a> {
 
     fn unit_uses_spotting(&self) -> bool {
         self.kind == UnitKind::Tank
-            || (self.kind == UnitKind::Infantry && self.bazooka_state == BAZOOKA_STATE_BAZOOKA)
-    }
-
-    pub(super) fn keep_bazooka_demands(&self) -> bool {
-        self.kind == UnitKind::Infantry && self.bazooka_state != BAZOOKA_STATE_BAZOOKA
     }
 
     /// True if this shooter has direct, unassisted line of sight to `target`.
@@ -845,10 +819,7 @@ impl<'a> Search<'_, 'a> {
         let dz = target.z - s.pz;
         let d_sq = dx * dx + dz * dz;
         let range = s.range(&weapon);
-        let uses_spotting = matches!(
-            weapon.projectile,
-            ProjectileKind::TankShell | ProjectileKind::Bazooka
-        );
+        let uses_spotting = weapon.projectile == ProjectileKind::TankShell;
         let direct = s.has_direct_sight_to(&target);
         if direct {
             if d_sq > range * range || d_sq < 0.01 {
@@ -937,9 +908,7 @@ impl<'a> Search<'_, 'a> {
             vz: report.vz,
             ..target
         };
-        let sticky = target.entity_id == s.units.spot_target_id[s.i]
-            || (s.kind == UnitKind::Infantry
-                && target.entity_id == s.units.bazooka_aim_target_id[s.i]);
+        let sticky = target.entity_id == s.units.spot_target_id[s.i];
         let score = (aim_dist * aim_dist / priority) * 1.35 * if sticky { 0.85 } else { 1.0 };
         self.group.push(Candidate {
             target: aim_target,

@@ -307,7 +307,7 @@ export class UnitRenderer {
     const border = Math.max(0.28, Math.min(0.85, frame.zoom * 0.0115));
     rings.addWeaponRange(unit.x, y, unit.z, range, border);
 
-    if (unit.kind === UnitKind.Tank || isBazooka) {
+    if (unit.kind === UnitKind.Tank) {
       let directSight = directVisionRange(unit.kind, unit.y);
       const smokeCount = sim.getSmokeCloudCount();
       if (smokeCount > 0) {

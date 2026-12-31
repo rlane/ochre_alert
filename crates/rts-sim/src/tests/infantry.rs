@@ -1052,17 +1052,16 @@ fn bazooka_range_28_and_unfortified_3s_wait_vs_fortified_0s() {
         "25-tile Bazooka projectile must reach and damage enemy Tank"
     );
 
-    // 2. Fortified Infantry at 27.5 tiles (with friendly forward spotter) still goes through
-    //    react + laser aim, and projectile max lifetime comfortably covers >= 34.0 tiles!
+    // 2. Fortified Infantry at 27.5 tiles (given direct vision since only Tanks use spotting)
+    //    still goes through react + laser aim, and projectile max lifetime comfortably covers >= 34.0 tiles!
     let mut w2 = new_open_arena();
     skip_reactions(&mut w2);
+    w2.vars.units.infantry.vision = 31.0;
     w2.vars.infantry.bazooka_react_min = 0.0;
     w2.vars.infantry.bazooka_react_max = 0.0;
     let fort_inf = w2.spawn_match_unit(UnitKind::Infantry, 0, 0, 100.0, 128.0, 0.0);
     let fui = w2.units.index_of(fort_inf).unwrap();
     w2.units.flags[fui] |= UNIT_FLAG_FORTIFIED;
-    // Forward spotter off to the side so 27.5-tile Tank (beyond 27.0 Inf sight) is visible
-    let _spotter = w2.spawn_match_unit(UnitKind::Engineer, 0, 0, 120.0, 118.0, 0.0);
     let far_tank = w2.spawn_match_unit(UnitKind::Tank, 1, 1, 127.5, 128.0, std::f32::consts::PI);
     let fti = w2.units.index_of(far_tank).unwrap();
     w2.units.weapon_cd[fti] = 99.0;

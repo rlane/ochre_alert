@@ -55,29 +55,11 @@ export interface RadioLinkInfo {
   is_bracketed: boolean;
 }
 
-export type RadioPacketKind = 'report' | 'bracket';
-
-export interface RadioPacketInfo {
-  from_id: number;
-  to_id: number;
-  from_x: number;
-  from_y: number;
-  from_z: number;
-  to_x: number;
-  to_y: number;
-  to_z: number;
-  kind: RadioPacketKind;
-  start_tick: number;
-  end_tick: number;
-  is_bracketed: boolean;
-}
-
 export interface SelectedSpottingInfo {
   tick: number;
   shooters: SpottedShooterInfo[];
   spotters: SpotterInfo[];
   radio_links: RadioLinkInfo[];
-  packets: RadioPacketInfo[];
 }
 
 export const EMPTY_SPOTTING_INFO: SelectedSpottingInfo = {
@@ -85,7 +67,6 @@ export const EMPTY_SPOTTING_INFO: SelectedSpottingInfo = {
   shooters: [],
   spotters: [],
   radio_links: [],
-  packets: [],
 };
 
 /**
@@ -93,7 +74,7 @@ export const EMPTY_SPOTTING_INFO: SelectedSpottingInfo = {
  *
  * Only available when running the local simulation (`hasLocalSim`): multiplayer clients currently
  * still display dual range rings and generic indirect-range HUD hints, but receive empty live
- * error-circle, radio-packet, and spotter-bandwidth telemetry until server support is added.
+ * error-circle, radio-link, and spotter-bandwidth telemetry until server support is added.
  */
 export class SpottingQuery {
   private readonly fromSim = new LiveQuery<SelectedSpottingInfo>(EMPTY_SPOTTING_INFO);

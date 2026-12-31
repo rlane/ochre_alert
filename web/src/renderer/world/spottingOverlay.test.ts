@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { describe, expect, test } from 'vitest';
 import { UnitKind } from '../../bridge/abi';
-import type { RadioPacketInfo, SelectedSpottingInfo, SpottedShooterInfo } from '../../bridge/spottingInfo';
+import type { RadioLinkInfo, SelectedSpottingInfo, SpottedShooterInfo } from '../../bridge/spottingInfo';
 import type { WorldContext } from './frame';
 import { SpottingOverlay } from './spottingOverlay';
 import type { VisibleSurface } from './surface';
@@ -50,20 +50,17 @@ function makeShooter(unitId: number, targetId: number, errorRadius: number): Spo
   };
 }
 
-function makePacket(kind: 'report' | 'bracket', startTick: number, endTick: number): RadioPacketInfo {
+function makeLink(fromId: number, toId: number, isBracketed = true): RadioLinkInfo {
   return {
-    from_id: 99,
-    to_id: 1,
+    from_id: fromId,
+    to_id: toId,
     from_x: 118,
     from_y: 0,
     from_z: 134,
     to_x: 80,
     to_y: 0,
     to_z: 128,
-    kind,
-    start_tick: startTick,
-    end_tick: endTick,
-    is_bracketed: true,
+    is_bracketed: isBracketed,
   };
 }
 
@@ -74,7 +71,6 @@ describe('SpottingOverlay', () => {
       shooters: Array.from({ length: 10 }, (_, i) => makeShooter(i + 1, 500, 1.5 + i * 0.2)),
       spotters: [],
       radio_links: [],
-      packets: [],
     };
     const overlay = new SpottingOverlay(makeContext(info), flatSurface);
     overlay.update();
@@ -88,28 +84,24 @@ describe('SpottingOverlay', () => {
     expect(discsMesh.count).toBe(2);
   });
 
-  test('renders real report and bracket packets only within [start_tick, end_tick]', () => {
+  test('renders dotted radio carrier arcs without flying packets', () => {
     const info: SelectedSpottingInfo = {
       tick: 50,
       shooters: [],
       spotters: [],
-      radio_links: [],
-      packets: [
-        makePacket('report', 44, 56), // active: u = 0.5
-        makePacket('bracket', 48, 56), // active: u = 0.25
-        makePacket('report', 60, 72), // future: skipped
-        makePacket('bracket', 30, 38), // expired: skipped
-      ],
+      radio_links: [makeLink(99, 1, true), makeLink(98, 2, false)],
     };
     const overlay = new SpottingOverlay(makeContext(info), flatSurface);
+    expect(overlay.meshes).toHaveLength(3);
     overlay.update();
 
-    const packetsMesh = overlay.meshes[4] as THREE.InstancedMesh;
-    expect(packetsMesh.count).toBe(2);
+    const carriersMesh = overlay.meshes[2] as THREE.LineSegments;
+    // Each arc draws 8 dashed segments (16 vertices).
+    expect(carriersMesh.geometry.drawRange.count).toBe(32);
 
     overlay.clear();
-    info.packets = [];
+    info.radio_links = [];
     overlay.update();
-    expect(packetsMesh.count).toBe(0);
+    expect(carriersMesh.geometry.drawRange.count).toBe(0);
   });
 });

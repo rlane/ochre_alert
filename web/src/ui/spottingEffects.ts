@@ -2,7 +2,6 @@ import {
   SMOKE_CLOUD_STRIDE_WORDS,
   SmokeCloudWord,
   UNIT_STRIDE_WORDS,
-  UnitFlags,
   UnitKind,
   UnitWord,
 } from '../bridge/abi';
@@ -223,10 +222,8 @@ function describeIndirectRangeHints(
     const id = u32[b + UnitWord.EntityId];
     if (activeShooterIds.has(id)) continue;
     const meta = u32[b + UnitWord.MetaPacked];
-    const flags = u32[b + UnitWord.Flags];
     const kind = (meta & 0xff) as UnitKind;
-    const isBazooka = kind === UnitKind.Infantry && (flags & UnitFlags.BazookaMode) !== 0;
-    if (kind !== UnitKind.Tank && !isBazooka) continue;
+    if (kind !== UnitKind.Tank) continue;
 
     const px = f32[b + UnitWord.PosX];
     const py = f32[b + UnitWord.PosY];
@@ -235,7 +232,7 @@ function describeIndirectRangeHints(
     if (smokeCount > 0 && isInSmoke(smokeClouds, smokeCount, px, pz)) {
       direct = Math.min(direct, vars.smoke.vision);
     }
-    const maxR = unitWeaponRange(kind, isBazooka) * highGroundRangeMult(kind, py);
+    const maxR = unitWeaponRange(kind, false) * highGroundRangeMult(kind, py);
     if (direct >= maxR - 0.5) continue;
 
     count++;

@@ -252,7 +252,7 @@ sim.select_building_ids(ids: Uint32Array): number; // Atomic entity-ID multi-bui
 sim.preview_formation_slots(x0: number, z0: number, x1: number, z1: number): Float32Array; // Exact reversed-axis multi-row, radius-aware, terrain-snapped `[x, z, ...]` preview slots for currently selected units (short drag -> 8 abreast at 2.70x, long drag -> single-file column, facing `start -> end`)
 sim.placement_problem(gx: number, gz: number, kind: number, teamId: number, knownBuildings?: Float32Array): string | undefined; // Why a building cannot stand there, or undefined if it can. The rule is in crates/rts-sim/src/placement_rule.rs. knownBuildings ([kind, team, x, z] each) replaces the buildings of this simulation; multiplayer uses that
 sim.selected_order_chains_json(): string;  // JSON Array<{ unit_id, x, z, waypoints: Array<{ kind, x, z }> }> of full queued Shift+RMB order chains for all selected local-player units (resolving entity-target orders to current `(x, z)`)
-sim.selected_spotting_info_json(unitIds: Uint32Array, buildingIds: Uint32Array): string; // JSON { tick, shooters, spotters, radio_links, packets } of live team-scoped spotting telemetry for the selected entities (local-sim only)
+sim.selected_spotting_info_json(unitIds: Uint32Array, buildingIds: Uint32Array): string; // JSON { tick, shooters, spotters, radio_links } of live team-scoped spotting telemetry for the selected entities (local-sim only)
 sim.allow_cheats(): void;                  // Until another match replaces this one
 sim.cheats_allowed(): boolean;
 sim.run_console_command(input: string): string; // Runs a cheat (crates/rts-sim/src/console.rs) and returns what to print. Throws the reason if it is refused

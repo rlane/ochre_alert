@@ -124,7 +124,7 @@ pub(super) fn attack_stop_radius(
         );
     }
 
-    let can_use_spotting = kind == UnitKind::Tank || (kind == UnitKind::Infantry && is_baz_target);
+    let can_use_spotting = kind == UnitKind::Tank;
     let has_spot_coverage = can_use_spotting
         && fow_vis
         && !target_in_smoke

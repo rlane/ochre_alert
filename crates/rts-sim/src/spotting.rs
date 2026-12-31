@@ -1,6 +1,6 @@
 //! Multi-spotter latency, localization error, capacity limits, and bracketing for indirect fire.
 //!
-//! Only `TankCannon` and `Bazooka` use spotted fire. Direct-sight targets and other weapons bypass
+//! Only `TankCannon` uses spotted fire. Direct-sight targets and other weapons bypass
 //! this system entirely.
 
 use std::collections::BTreeMap;
@@ -359,10 +359,8 @@ impl SpottingSystem {
                 units.bracket_anchor_z[i] = tinfo.z;
                 let dist = (tinfo.x - units.pos_x[i]).hypot(tinfo.z - units.pos_z[i]);
                 let kind = UnitKind::from_u8(units.kind[i]).unwrap_or(UnitKind::Tank);
-                let range = match kind {
-                    UnitKind::Tank => vars.weapons.tank_cannon.range,
-                    _ => vars.weapons.bazooka.range,
-                } * vars.reach_mult(units, i, buildings)
+                let range = vars.weapons.tank_cannon.range
+                    * vars.reach_mult(units, i, buildings)
                     * vars.fog.range_mult(kind, units.pos_y[i]);
                 let in_smoke = !units.is_airborne(i)
                     && is_pos_in_smoke(smoke_clouds, units.pos_x[i], units.pos_z[i]);
@@ -1021,7 +1019,7 @@ impl SpottingSystem {
         impact_x: f32,
         impact_z: f32,
     ) {
-        if !matches!(kind, ProjectileKind::TankShell | ProjectileKind::Bazooka) {
+        if kind != ProjectileKind::TankShell {
             return;
         }
         let Some(si) = units.index_of(source_id) else {

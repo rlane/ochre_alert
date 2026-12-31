@@ -19,7 +19,6 @@ function makeBridge(hasLocalSim: boolean, unitIds: number[]): {
         shooters: [],
         spotters: [],
         radio_links: [],
-        packets: [],
       } satisfies SelectedSpottingInfo)
     )
   );

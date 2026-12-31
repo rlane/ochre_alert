@@ -92,7 +92,7 @@ Each player has a supply cap in which heavier units weigh more. The cap shrinks 
 ### Off-Map Support
 Two paid abilities, each with its own cooldown, can target any explored ground:
 - **Artillery (`K`):** After a visible warning, a barrage of heavy shells lands around the target. Shells scatter more widely when the target is not in live vision, and do nearly full damage to fortified Infantry. This is the answer to dug-in positions.
-- **Smoke (`M`):** Smoke shells create clouds that block ground sight lines and protect anything inside from distant fire (and from airborne Helicopters entirely). Ground Tanks and Bazookas can still fire *out* of smoke at spotted targets outside using external spotters, while airborne Helicopters ignore smoke under themselves or along the way.
+- **Smoke (`M`):** Smoke shells create clouds that block ground sight lines and protect anything inside from distant fire (and from airborne Helicopters entirely). Ground Tanks can still fire *out* of smoke at spotted targets outside using external spotters, while airborne Helicopters ignore smoke under themselves or along the way.
 
 ---
 
@@ -194,7 +194,7 @@ A match's map comes from `(map, seed, size, team_count)` as a `MapLayout`, from 
 
 ### Fog of War & Stealth
 - **Two-Layer Visibility:** `Unexplored`, `Shroud` (terrain, elevation, forests, last-seen buildings & sticky garrison state), and `Visible` (live enemy units, scrap piles, live HP/construction/production updates).
-- **Stealth Reveal & Spotting:** Infantry in forests or civilian buildings remain hidden even inside enemy live vision until they fire or an enemy comes close. In crops, "close" is much further. Rifles and Helicopter weapons require direct sight; Tank Cannons and Bazookas firing without direct sight (beyond self-vision, over cliffs, through or out of smoke, or at unrevealed-by-firing stealth exposed by a close ally) rely on finite-capacity team spotters with call-in delay, localization error, multi-spotter triangulation, and per-shooter bracketing. (Tanks' 50% full-range hit rate applies under direct sight.)
+- **Stealth Reveal & Spotting:** Infantry in forests or civilian buildings remain hidden even inside enemy live vision until they fire or an enemy comes close. In crops, "close" is much further. Rifles, Bazookas, and Helicopter weapons require direct sight; Tank Cannons firing without direct sight (beyond self-vision, over cliffs, through or out of smoke, or at unrevealed-by-firing stealth exposed by a close ally) rely on finite-capacity team spotters with call-in delay, localization error, multi-spotter triangulation, and per-shooter bracketing. (Tanks' 50% full-range hit rate applies under direct sight.)
 - **Tracks:** A team sees that crops were flattened only once the place is in its live vision, so tracks don't give away tanks in the Fog of War.
 - **Noise:** Ground units hear enemy gunfire from further away than they can see, louder weapons the furthest. A short pulse shows the team the shooter's exact position and kind of weapon. Units can't aim at it, but it says where to scout, shell or run from.
 

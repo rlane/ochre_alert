@@ -84,7 +84,7 @@ fn tank_and_bazooka_wait_for_spotter_call_in_delay_while_direct_sight_is_immedia
     assert!(fired, "Tank must fire once spotter report is delivered");
     assert!(ws.spotting.active_report(0, enemy_s).is_some());
 
-    // 3. Spotted Bazooka (29.5t > 27t vision, < 31t range): laser paints reported point.
+    // 3. Spotted-only Bazooka (29.5t > 27t vision, < 31t range): must NOT use spotter reports.
     let mut wb = new_open_arena();
     let inf = wb.spawn_match_unit(UnitKind::Infantry, 0, 0, 80.0, 128.0, 0.0);
     let scout_b = wb.spawn_match_unit(UnitKind::Infantry, 0, 0, 106.0, 134.0, 0.0);
@@ -98,30 +98,21 @@ fn tank_and_bazooka_wait_for_spotter_call_in_delay_while_direct_sight_is_immedia
     wb.units.weapon_cd[ebi] = 999.0;
     wb.refresh_spatial_and_fow();
 
-    wb.step();
-    assert!(
-        wb.fx.bazooka_lasers.is_empty(),
-        "No bazooka laser before spot report arrives"
-    );
     let mut saw_laser = false;
     for _ in 0..60 {
         wb.step();
-        if let Some(laser) = wb.fx.bazooka_lasers.first() {
+        if !wb.fx.bazooka_lasers.is_empty() {
             saw_laser = true;
-            let report = wb.spotting.active_report(0, enemy_b).unwrap();
-            let ii = wb.units.index_of(inf).unwrap();
-            assert_eq!(wb.units.spot_target_id[ii], enemy_b);
-            let true_dist = (laser.end[0] - 109.5).hypot(laser.end[2] - 128.0);
-            assert!(
-                true_dist <= report.error_radius + wb.vars.spotting.base_lay_error + 1.0,
-                "Laser end should track reported point (offset={true_dist:.2})"
-            );
             break;
         }
     }
     assert!(
-        saw_laser,
-        "Bazooka must paint laser once spotter report arrives"
+        !saw_laser,
+        "Bazooka must NOT engage targets beyond direct sight via spotter reports"
+    );
+    assert!(
+        wb.spotting.track(0, enemy_b).is_none(),
+        "Bazooka must NOT create a spot track for indirect fire"
     );
 }
 
@@ -361,7 +352,7 @@ fn bracketing_resets_when_target_or_shooter_moves() {
 }
 
 #[test]
-fn rifles_never_use_spotting_and_bazookas_shoot_out_of_smoke() {
+fn infantry_rifles_and_bazookas_never_use_spotting_even_in_smoke() {
     let mut w = new_open_arena();
     // Put a Rifle infantry and a Bazooka infantry inside smoke, with an external scout seeing
     // an enemy Tank (20t) and enemy Infantry (12t) outside smoke.
@@ -410,8 +401,8 @@ fn rifles_never_use_spotting_and_bazookas_shoot_out_of_smoke() {
         "Rifle infantry inside smoke must NOT shoot spotted targets > 3.5t"
     );
     assert!(
-        baz_fired,
-        "Bazooka infantry inside smoke MUST shoot spotted tanks outside smoke"
+        !baz_fired,
+        "Bazooka infantry inside smoke must NOT shoot spotted tanks > 3.5t"
     );
 }
 
@@ -616,7 +607,7 @@ fn selected_spotting_info_json_reports_shooters_spotters_and_radio_links() {
     w.units.weapon_cd[ei] = 999.0;
     w.refresh_spatial_and_fow();
 
-    // Tick 1: pending call-in state with real in-flight report packet.
+    // Tick 1: pending call-in state.
     w.step();
     let pending_json: serde_json::Value =
         serde_json::from_str(&w.selected_spotting_info_json(0, &[tank, scout], &[])).unwrap();
@@ -627,63 +618,23 @@ fn selected_spotting_info_json_reports_shooters_spotters_and_radio_links() {
     assert_eq!(pending_json["radio_links"].as_array().unwrap().len(), 1);
     assert_eq!(pending_json["radio_links"][0]["from_id"], scout);
     assert_eq!(pending_json["radio_links"][0]["to_id"], tank);
-    let pending_packets = pending_json["packets"].as_array().unwrap();
-    assert!(
-        pending_packets.iter().any(|p| {
-            p["kind"] == "report"
-                && p["from_id"] == scout
-                && p["to_id"] == tank
-                && p["start_tick"].as_u64().unwrap() <= w.tick as u64
-                && p["end_tick"].as_u64().unwrap() > w.tick as u64
-        }),
-        "expected an in-flight report packet during call-in, got {pending_packets:?}"
-    );
 
-    // Spotter-only and shooter-only queries must emit the exact same packets.
+    // Spotter-only and shooter-only queries must emit the exact same radio links.
     let scout_only_json: serde_json::Value =
         serde_json::from_str(&w.selected_spotting_info_json(0, &[scout], &[])).unwrap();
     let tank_only_json: serde_json::Value =
         serde_json::from_str(&w.selected_spotting_info_json(0, &[tank], &[])).unwrap();
-    assert_eq!(scout_only_json["packets"], tank_only_json["packets"]);
+    assert_eq!(
+        scout_only_json["radio_links"],
+        tank_only_json["radio_links"]
+    );
 
-    // Advance until active & bracketed, tracking real report and bracket packets.
-    let mut saw_active_report_packet = false;
-    let mut saw_bracket_packet = false;
+    // Advance until active & bracketed.
     for _ in 0..160 {
         let ei = w.units.index_of(enemy).unwrap();
         w.units.hp[ei] = 50_000.0;
         w.step();
-        let snap: serde_json::Value =
-            serde_json::from_str(&w.selected_spotting_info_json(0, &[tank, scout], &[])).unwrap();
-        let tick = snap["tick"].as_u64().unwrap();
-        let pending = snap["shooters"]
-            .as_array()
-            .unwrap()
-            .first()
-            .and_then(|s| s["pending_call_in"].as_bool())
-            .unwrap_or(true);
-        for p in snap["packets"].as_array().unwrap() {
-            if p["from_id"] == scout
-                && p["to_id"] == tank
-                && p["start_tick"].as_u64().unwrap() <= tick
-                && p["end_tick"].as_u64().unwrap() > tick
-            {
-                if p["kind"] == "report" && !pending {
-                    saw_active_report_packet = true;
-                } else if p["kind"] == "bracket" {
-                    saw_bracket_packet = true;
-                }
-            }
-        }
     }
-    assert!(
-        saw_active_report_packet,
-        "expected at least one in-flight report packet while active"
-    );
-    assert!(
-        saw_bracket_packet,
-        "expected at least one in-flight bracket correction packet after impacts"
-    );
 
     let active_json: serde_json::Value =
         serde_json::from_str(&w.selected_spotting_info_json(0, &[tank, scout], &[])).unwrap();
@@ -713,7 +664,6 @@ fn selected_spotting_info_json_reports_shooters_spotters_and_radio_links() {
     assert!(foreign_json["shooters"].as_array().unwrap().is_empty());
     assert!(foreign_json["spotters"].as_array().unwrap().is_empty());
     assert!(foreign_json["radio_links"].as_array().unwrap().is_empty());
-    assert!(foreign_json["packets"].as_array().unwrap().is_empty());
 }
 
 #[test]
@@ -1059,23 +1009,21 @@ fn attack_orders_close_in_for_forest_stealth_and_saturated_spotters() {
 fn nearby_ally_never_degrades_direct_sight() {
     let check = |with_ally: bool| -> u32 {
         let mut w = new_open_arena();
-        let inf = w.spawn_match_unit(UnitKind::Infantry, 0, 0, 100.0, 128.0, 0.0);
-        let ii = w.units.index_of(inf).unwrap();
-        w.units.flags[ii] |= UNIT_FLAG_BAZOOKA_MODE;
-        w.units.bazooka_state[ii] = BAZOOKA_STATE_BAZOOKA;
+        let tank = w.spawn_match_unit(UnitKind::Tank, 0, 0, 100.0, 128.0, 0.0);
+        let ti = w.units.index_of(tank).unwrap();
         if with_ally {
-            let ally = w.spawn_match_unit(UnitKind::Infantry, 0, 0, 120.0, 134.0, 0.0);
+            let ally = w.spawn_match_unit(UnitKind::Infantry, 0, 0, 124.0, 134.0, 0.0);
             let ai = w.units.index_of(ally).unwrap();
             w.units.flags[ai] |= UNIT_FLAG_HOLD_FIRE;
         }
-        // Enemy at 27.5t (outside 27.0t vision — previously lone shooter got direct sight while ally degraded it!).
-        let enemy = w.spawn_match_unit(UnitKind::Tank, 1, 1, 127.5, 128.0, std::f32::consts::PI);
+        // Enemy at 31.0t (outside 30.0t tank vision — previously lone shooter got direct sight while ally degraded it!).
+        let enemy = w.spawn_match_unit(UnitKind::Tank, 1, 1, 131.0, 128.0, std::f32::consts::PI);
         let ei = w.units.index_of(enemy).unwrap();
         w.units.weapon_cd[ei] = 999.0;
         w.refresh_spatial_and_fow();
         let plan = acquire_and_plan_fire_detailed(
             &w.vars,
-            ii,
+            ti,
             w.tick,
             &w.units,
             &w.buildings,
@@ -1093,7 +1041,7 @@ fn nearby_ally_never_degrades_direct_sight() {
     let with_ally = check(true);
     assert_eq!(
         solo, 0,
-        "Lone bazooka past 27.0t vision must not get inflated direct sight"
+        "Lone tank past 30.0t vision must not get inflated direct sight"
     );
     assert_eq!(
         with_ally, solo,

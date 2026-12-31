@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import type { RadioLinkInfo, RadioPacketInfo, SpottedShooterInfo } from '../../bridge/spottingInfo';
+import type { RadioLinkInfo, SpottedShooterInfo } from '../../bridge/spottingInfo';
 import { InstancedPool, LineBuffer } from '../instancing';
 import type { WorldContext } from './frame';
 import type { VisibleSurface } from './surface';
@@ -20,44 +20,35 @@ interface TargetDisc {
 
 const RING_SEGMENTS = 48;
 const ARC_STEPS = 16;
-const SIM_TICKS_PER_SEC = 20;
 const ERROR_DISC_OPACITY = 0.11;
 const ERROR_RING_OPACITY = 0.82;
 const CARRIER_LINE_OPACITY = 0.24;
-const PACKET_OPACITY = 0.9;
-const PACKET_TAIL_OPACITY = 0.68;
 
 const COLOR_CYAN = new THREE.Color(0x5eead4);
 const COLOR_EMERALD = new THREE.Color(0x4ef28e);
 const COLOR_AMBER = new THREE.Color(0xf59e0b);
 const COLOR_ACQUIRING = new THREE.Color(0x7dd3fc);
-const COLOR_PACKET_BRACKETED = new THREE.Color(0x67e8f9);
-const COLOR_PACKET_UNBRACKETED = new THREE.Color(0xfbbf24);
+const COLOR_LINK_BRACKETED = new THREE.Color(0x67e8f9);
+const COLOR_LINK_UNBRACKETED = new THREE.Color(0xfbbf24);
 
 /**
  * Selection-only spotting overlay:
- * - Shrinking terrain-draped error circles for selected Tanks/Bazookas firing indirectly
- * - Simulation-driven radio report and bracket-correction packets arcing from spotters to shooters
+ * - Shrinking terrain-draped error circles for selected Tanks firing indirectly
+ * - Subtle dotted radio carrier arcs from spotters to supported shooters
  */
 export class SpottingOverlay {
   public readonly meshes: readonly THREE.Object3D[];
   private readonly ringMaterial: THREE.LineBasicMaterial;
   private readonly discMaterial: THREE.MeshBasicMaterial;
   private readonly carrierMaterial: THREE.LineBasicMaterial;
-  private readonly tailMaterial: THREE.LineBasicMaterial;
-  private readonly packetMaterial: THREE.MeshBasicMaterial;
 
   private readonly rings: LineBuffer;
   private readonly discs: InstancedPool;
   private readonly carriers: LineBuffer;
-  private readonly tails: LineBuffer;
-  private readonly packets: InstancedPool;
 
   private readonly smoothed = new Map<number, SmoothedCircle>();
   private readonly targetDiscs = new Map<number, TargetDisc>();
   private readonly seenIds = new Set<number>();
-  private lastInfoTick = -1;
-  private subTick = 0;
   private readonly colorTmp = new THREE.Color();
   private readonly matrixTmp = new THREE.Matrix4();
   private readonly posTmp = new THREE.Vector3();
@@ -65,8 +56,6 @@ export class SpottingOverlay {
   private readonly p1Tmp = new THREE.Vector3();
   private readonly quatTmp = new THREE.Quaternion();
   private readonly scaleTmp = new THREE.Vector3();
-  private readonly dirTmp = new THREE.Vector3();
-  private readonly xAxis = new THREE.Vector3(1, 0, 0);
 
   constructor(
     private readonly context: WorldContext,
@@ -104,42 +93,12 @@ export class SpottingOverlay {
     });
     this.carriers = new LineBuffer(8192, this.carrierMaterial, 18);
 
-    this.tailMaterial = new THREE.LineBasicMaterial({
-      vertexColors: true,
-      transparent: true,
-      opacity: PACKET_TAIL_OPACITY,
-      depthWrite: false,
-      depthTest: false,
-    });
-    this.tails = new LineBuffer(4096, this.tailMaterial, 19);
-
-    const packetGeo = new THREE.OctahedronGeometry(0.28, 0);
-    this.packetMaterial = new THREE.MeshBasicMaterial({
-      color: 0xffffff,
-      transparent: true,
-      opacity: PACKET_OPACITY,
-      depthWrite: false,
-      depthTest: false,
-    });
-    this.packets = new InstancedPool(packetGeo, this.packetMaterial, 1024, {
-      colored: true,
-      renderOrder: 20,
-    });
-
-    this.meshes = [
-      this.discs.mesh,
-      this.rings.mesh,
-      this.carriers.mesh,
-      this.tails.mesh,
-      this.packets.mesh,
-    ];
+    this.meshes = [this.discs.mesh, this.rings.mesh, this.carriers.mesh];
   }
 
   public clear(): void {
     this.smoothed.clear();
     this.targetDiscs.clear();
-    this.lastInfoTick = -1;
-    this.subTick = 0;
   }
 
   public update(): void {
@@ -148,26 +107,13 @@ export class SpottingOverlay {
     this.rings.begin();
     this.discs.begin();
     this.carriers.begin();
-    this.tails.begin();
-    this.packets.begin();
 
-    const packets = info.packets ?? [];
-    if (info.shooters.length === 0 && info.radio_links.length === 0 && packets.length === 0) {
+    if (info.shooters.length === 0 && info.radio_links.length === 0) {
       this.smoothed.clear();
       this.targetDiscs.clear();
-      this.lastInfoTick = -1;
-      this.subTick = 0;
       this.flush(0);
       return;
     }
-
-    if (info.tick !== this.lastInfoTick) {
-      this.lastInfoTick = info.tick;
-      this.subTick = 0;
-    } else {
-      this.subTick = Math.min(0.98, this.subTick + Math.max(0, frame.dt) * SIM_TICKS_PER_SEC);
-    }
-    const simTickSmooth = info.tick + this.subTick;
 
     const overlayOpacity = Math.max(frame.worldOpacity, 0.55);
     const smoothT = 1 - Math.exp(-9 * Math.max(frame.dt, 0.016));
@@ -193,11 +139,6 @@ export class SpottingOverlay {
       this.drawRadioLink(link);
     }
 
-    const packetScale = Math.max(0.75, Math.min(2.2, frame.zoom * 0.032));
-    for (const pkt of packets) {
-      this.drawRadioPacket(pkt, simTickSmooth, packetScale);
-    }
-
     this.flush(overlayOpacity);
   }
 
@@ -205,14 +146,10 @@ export class SpottingOverlay {
     this.ringMaterial.opacity = ERROR_RING_OPACITY * opacity;
     this.discMaterial.opacity = ERROR_DISC_OPACITY * opacity;
     this.carrierMaterial.opacity = CARRIER_LINE_OPACITY * opacity;
-    this.tailMaterial.opacity = PACKET_TAIL_OPACITY * opacity;
-    this.packetMaterial.opacity = PACKET_OPACITY * opacity;
 
     this.rings.flush();
     this.discs.flush();
     this.carriers.flush();
-    this.tails.flush();
-    this.packets.flush();
   }
 
   private drawErrorCircle(shooter: SpottedShooterInfo, smoothT: number, seconds: number): void {
@@ -313,7 +250,7 @@ export class SpottingOverlay {
     const dist = Math.hypot(link.to_x - link.from_x, link.to_z - link.from_z);
     if (dist < 1.0) return;
 
-    const color = link.is_bracketed ? COLOR_PACKET_BRACKETED : COLOR_PACKET_UNBRACKETED;
+    const color = link.is_bracketed ? COLOR_LINK_BRACKETED : COLOR_LINK_UNBRACKETED;
     const arcLift = Math.min(6.0, Math.max(1.2, dist * 0.14));
 
     // Faint dotted carrier line along the arc.
@@ -350,84 +287,5 @@ export class SpottingOverlay {
         color
       );
     }
-  }
-
-  private drawRadioPacket(pkt: RadioPacketInfo, simTickSmooth: number, packetScale: number): void {
-    const dist = Math.hypot(pkt.to_x - pkt.from_x, pkt.to_z - pkt.from_z);
-    if (dist < 1.0) return;
-
-    const span = Math.max(1, pkt.end_tick - pkt.start_tick);
-    const u = (simTickSmooth - pkt.start_tick) / span;
-    if (u < 0 || u > 1) return;
-
-    const fade = Math.min(1, u * 5, (1 - u) * 5);
-    if (fade < 0.05) return;
-
-    const isBracket = pkt.kind === 'bracket';
-    const color = isBracket
-      ? COLOR_EMERALD
-      : pkt.is_bracketed
-        ? COLOR_PACKET_BRACKETED
-        : COLOR_PACKET_UNBRACKETED;
-    const kindScale = isBracket ? 1.22 : 1.0;
-    const arcLift = Math.min(6.0, Math.max(1.2, dist * 0.14));
-    const tailLenT = Math.min(0.14, 2.2 / dist);
-
-    this.sampleArc(
-      pkt.from_x,
-      pkt.from_y,
-      pkt.from_z,
-      pkt.to_x,
-      pkt.to_y,
-      pkt.to_z,
-      arcLift,
-      u,
-      this.posTmp
-    );
-    const uNext = Math.min(1, u + 0.02);
-    this.sampleArc(
-      pkt.from_x,
-      pkt.from_y,
-      pkt.from_z,
-      pkt.to_x,
-      pkt.to_y,
-      pkt.to_z,
-      arcLift,
-      uNext,
-      this.p1Tmp
-    );
-    this.dirTmp.subVectors(this.p1Tmp, this.posTmp);
-    if (this.dirTmp.lengthSq() > 1e-6) {
-      this.dirTmp.normalize();
-      this.quatTmp.setFromUnitVectors(this.xAxis, this.dirTmp);
-    } else {
-      this.quatTmp.identity();
-    }
-    const s = packetScale * kindScale * (0.65 + 0.55 * fade);
-    this.scaleTmp.set(s * 1.9, s * 0.6, s * 0.72);
-    this.matrixTmp.compose(this.posTmp, this.quatTmp, this.scaleTmp);
-    this.packets.add(this.matrixTmp, color);
-
-    const uTail = Math.max(0, u - tailLenT);
-    this.sampleArc(
-      pkt.from_x,
-      pkt.from_y,
-      pkt.from_z,
-      pkt.to_x,
-      pkt.to_y,
-      pkt.to_z,
-      arcLift,
-      uTail,
-      this.p0Tmp
-    );
-    this.tails.add(
-      this.p0Tmp.x,
-      this.p0Tmp.y,
-      this.p0Tmp.z,
-      this.posTmp.x,
-      this.posTmp.y,
-      this.posTmp.z,
-      color
-    );
   }
 }

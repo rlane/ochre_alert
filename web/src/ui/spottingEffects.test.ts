@@ -103,7 +103,6 @@ test('single bracketed triangulated shooter and saturated spotter', () => {
       },
     ],
     radio_links: [],
-    packets: [],
   };
   const lines = collectSpottingEffects(sim, info).map((l) => formatSelectionEffectText(l, 2));
   expect(lines).toEqual([
@@ -145,7 +144,6 @@ test('multi-tank mixed bracketed, unbracketed, and acquiring summary', () => {
     ],
     spotters: [],
     radio_links: [],
-    packets: [],
   };
   const lines = collectSpottingEffects(sim, info).map((l) => formatSelectionEffectText(l, 4));
   expect(lines).toEqual([
@@ -184,7 +182,6 @@ test('idle spotter capacity, building spotter, and tank indirect range hint in s
       },
     ],
     radio_links: [],
-    packets: [],
   };
   const lines = collectSpottingEffects(sim, info).map((l) => formatSelectionEffectText(l, 1));
   expect(lines).toEqual([
@@ -217,7 +214,6 @@ test('idle spotter capacity, building spotter, and tank indirect range hint in s
       },
     ],
     radio_links: [],
-    packets: [],
   };
   expect(collectSpottingEffects(infSim, infInfo).map((l) => formatSelectionEffectText(l, 1))).toEqual(
     ['Spotter Capacity (Fortified): 0/3 targets, 0/2 brackets, -20% error']
@@ -249,7 +245,6 @@ test('idle spotter capacity, building spotter, and tank indirect range hint in s
       },
     ],
     radio_links: [],
-    packets: [],
   };
   const bLines = collectSpottingEffects(bSim, bInfo).map((l) => formatSelectionEffectText(l, 1));
   expect(bLines).toEqual([

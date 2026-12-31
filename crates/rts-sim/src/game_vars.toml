@@ -387,7 +387,7 @@ vision = 3.5                 # how far units see into, out of and through smoke
 high_ground_vision = 2.0     # vision added for each tile of height
 high_ground_range = 0.05     # share of its range that a ground unit gains for each tile of height
 
-# --- Spotting (indirect fire for tank cannons and bazookas) ---
+# --- Spotting (indirect fire for tank cannons) ---
 
 [spotting]
 acquire_min = 0.7            # seconds before a newly spotted target is first relayed

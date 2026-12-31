@@ -5,9 +5,8 @@ use crate::sim::World;
 use crate::spotting::extrapolate_report;
 use crate::types::{
     is_pos_in_smoke, BuildingKind, UnitKind, UnitOrder, BLDG_FLAG_ALIVE, BLDG_FLAG_SELECTED,
-    NEUTRAL_ID, SCRAP_FLAG_ACTIVE, SIM_TICK_DT, UNIT_FLAG_ALIVE, UNIT_FLAG_BAZOOKA_MODE,
-    UNIT_FLAG_DOCKED, UNIT_FLAG_FORTIFIED, UNIT_FLAG_GARRISONED, UNIT_FLAG_MOVING,
-    UNIT_FLAG_SELECTED,
+    NEUTRAL_ID, SCRAP_FLAG_ACTIVE, SIM_TICK_DT, UNIT_FLAG_ALIVE, UNIT_FLAG_DOCKED,
+    UNIT_FLAG_FORTIFIED, UNIT_FLAG_GARRISONED, UNIT_FLAG_MOVING, UNIT_FLAG_SELECTED,
 };
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
@@ -266,7 +265,7 @@ impl World {
     }
 
     /// Exports live spotting telemetry for the selected friendly units and buildings as JSON:
-    /// `{ tick, shooters, spotters, radio_links, packets }`. Strictly scoped to `player_id`'s
+    /// `{ tick, shooters, spotters, radio_links }`. Strictly scoped to `player_id`'s
     /// team (or all teams for `NEUTRAL_ID` spectators).
     pub fn selected_spotting_info_json(
         &self,
@@ -328,34 +327,14 @@ impl World {
             is_bracketed: bool,
         }
         #[derive(Serialize)]
-        struct RadioPacket {
-            from_id: u32,
-            to_id: u32,
-            from_x: f32,
-            from_y: f32,
-            from_z: f32,
-            to_x: f32,
-            to_y: f32,
-            to_z: f32,
-            kind: &'static str, // "report" | "bracket"
-            start_tick: u32,
-            end_tick: u32,
-            is_bracketed: bool,
-        }
-        #[derive(Serialize)]
         struct Payload {
             tick: u32,
             shooters: Vec<ShooterInfo>,
             spotters: Vec<SpotterInfo>,
             radio_links: Vec<RadioLink>,
-            packets: Vec<RadioPacket>,
         }
         struct SupportedLink {
-            shooter_ui: usize,
             shooter_id: u32,
-            target_id: Option<u32>,
-            is_primary: bool,
-            is_bracket: bool,
             is_bracketed: bool,
         }
 
@@ -365,8 +344,6 @@ impl World {
             self.player_team(player_id)
         };
         let sp = &self.vars.spotting;
-        // Brief 0.4s visual pulse for an impact-triggered bracket correction (sim applies immediately).
-        let bracket_flight_ticks = 8_u32;
         let entity_pos = |id: u32| -> Option<(f32, f32, f32)> {
             if let Some(ui) = self.units.index_of(id) {
                 let f = self.units.flags[ui];
@@ -423,7 +400,6 @@ impl World {
         let mut shooters: Vec<ShooterInfo> = Vec::new();
         let mut spotters: Vec<SpotterInfo> = Vec::new();
         let mut links: BTreeMap<(u32, u32), RadioLink> = BTreeMap::new();
-        let mut packets: BTreeMap<(u32, u32, u8, u32), RadioPacket> = BTreeMap::new();
 
         let add_link = |links: &mut BTreeMap<(u32, u32), RadioLink>,
                         from_id: u32,
@@ -454,91 +430,6 @@ impl World {
                     is_bracketed,
                 },
             );
-        };
-
-        let add_packet = |packets: &mut BTreeMap<(u32, u32, u8, u32), RadioPacket>,
-                          from_id: u32,
-                          to_id: u32,
-                          kind_tag: u8,
-                          kind: &'static str,
-                          start_tick: u32,
-                          end_tick: u32,
-                          is_bracketed: bool| {
-            if from_id == 0 || to_id == 0 || from_id == to_id {
-                return;
-            }
-            let key = (from_id, to_id, kind_tag, start_tick);
-            if packets.contains_key(&key) {
-                return;
-            }
-            let (Some((fx, fy, fz)), Some((tx, ty, tz))) = (entity_pos(from_id), entity_pos(to_id))
-            else {
-                return;
-            };
-            packets.insert(
-                key,
-                RadioPacket {
-                    from_id,
-                    to_id,
-                    from_x: fx,
-                    from_y: fy,
-                    from_z: fz,
-                    to_x: tx,
-                    to_y: ty,
-                    to_z: tz,
-                    kind,
-                    start_tick,
-                    end_tick,
-                    is_bracketed,
-                },
-            );
-        };
-
-        let emit_link_packets = |packets: &mut BTreeMap<(u32, u32, u8, u32), RadioPacket>,
-                                 from_id: u32,
-                                 shooter_ui: usize,
-                                 shooter_id: u32,
-                                 team: u8,
-                                 target_id: Option<u32>,
-                                 is_primary: bool,
-                                 is_bracket: bool| {
-            if is_primary {
-                if let Some(tid) = target_id {
-                    if let Some(track) = self.spotting.track(team, tid) {
-                        if track.spotters.first() == Some(&from_id) {
-                            if let Some(p) = track.pending {
-                                if p.deliver_tick > self.tick {
-                                    add_packet(
-                                        packets,
-                                        from_id,
-                                        shooter_id,
-                                        0,
-                                        "report",
-                                        p.obs_tick,
-                                        p.deliver_tick.max(p.obs_tick + 1),
-                                        self.units.bracket_spotter_id[shooter_ui] != 0,
-                                    );
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-            if is_bracket && self.units.bracket_spotter_id[shooter_ui] == from_id {
-                let bt = self.units.last_bracket_tick[shooter_ui];
-                if bt != 0 && self.tick >= bt && self.tick - bt < bracket_flight_ticks {
-                    add_packet(
-                        packets,
-                        from_id,
-                        shooter_id,
-                        1,
-                        "bracket",
-                        bt,
-                        bt + bracket_flight_ticks,
-                        true,
-                    );
-                }
-            }
         };
 
         // Precompute per-spotter usage across teams present in selection.
@@ -578,20 +469,11 @@ impl World {
                 .unwrap_or(0);
             if bsid != 0 {
                 *used_brackets_map.entry((team, bsid)).or_default() += 1;
-                let same_as_primary = bsid == primary_pid && primary_pid != 0;
                 supported_by_map
                     .entry((team, bsid))
                     .or_default()
                     .push(SupportedLink {
-                        shooter_ui: ui,
                         shooter_id,
-                        target_id: if same_as_primary {
-                            target_info.map(|(tid, _)| tid)
-                        } else {
-                            None
-                        },
-                        is_primary: same_as_primary,
-                        is_bracket: true,
                         is_bracketed: true,
                     });
             }
@@ -600,11 +482,7 @@ impl World {
                     .entry((team, primary_pid))
                     .or_default()
                     .push(SupportedLink {
-                        shooter_ui: ui,
                         shooter_id,
-                        target_id: target_info.map(|(tid, _)| tid),
-                        is_primary: true,
-                        is_bracket: false,
                         is_bracketed: bsid != 0,
                     });
             }
@@ -634,10 +512,8 @@ impl World {
             let in_smoke =
                 !self.units.is_airborne(ui) && is_pos_in_smoke(&self.smoke_clouds, ux, uz);
 
-            // Indirect shooter telemetry (Tanks and Bazooka Infantry only).
-            let can_indirect = kind == UnitKind::Tank
-                || (kind == UnitKind::Infantry && (flags & UNIT_FLAG_BAZOOKA_MODE) != 0);
-            if can_indirect {
+            // Indirect shooter telemetry (Tanks only).
+            if kind == UnitKind::Tank {
                 if let Some((tid, pending_call_in)) = shooter_target_of(ui, team) {
                     if let Some(track) = self.spotting.track(team, tid) {
                         let report_opt = if pending_call_in {
@@ -656,10 +532,8 @@ impl World {
                                 )
                             };
                             let dist = (report.x - ux).hypot(report.z - uz);
-                            let range = match kind {
-                                UnitKind::Tank => self.vars.weapons.tank_cannon.range,
-                                _ => self.vars.weapons.bazooka.range,
-                            } * self.vars.reach_mult(&self.units, ui, &self.buildings)
+                            let range = self.vars.weapons.tank_cannon.range
+                                * self.vars.reach_mult(&self.units, ui, &self.buildings)
                                 * self.vars.fog.range_mult(kind, uy);
                             let dist_share =
                                 (dist / range.max(1.0)).clamp(sp.near_error_share, 1.0);
@@ -713,30 +587,10 @@ impl World {
                                 in_smoke,
                             });
                             if primary_spotter_id != 0 {
-                                add_link(&mut links, primary_spotter_id, uid, bsid != 0);
-                                emit_link_packets(
-                                    &mut packets,
-                                    primary_spotter_id,
-                                    ui,
-                                    uid,
-                                    team,
-                                    Some(tid),
-                                    true,
-                                    raw_bsid == primary_spotter_id,
-                                );
+                                add_link(&mut links, primary_spotter_id, uid, raw_bsid != 0);
                             }
                             if raw_bsid != 0 && raw_bsid != primary_spotter_id {
                                 add_link(&mut links, raw_bsid, uid, true);
-                                emit_link_packets(
-                                    &mut packets,
-                                    raw_bsid,
-                                    ui,
-                                    uid,
-                                    team,
-                                    None,
-                                    false,
-                                    true,
-                                );
                             }
                         }
                     }
@@ -772,16 +626,6 @@ impl World {
                 if let Some(v) = supported {
                     for link in v {
                         add_link(&mut links, uid, link.shooter_id, link.is_bracketed);
-                        emit_link_packets(
-                            &mut packets,
-                            uid,
-                            link.shooter_ui,
-                            link.shooter_id,
-                            team,
-                            link.target_id,
-                            link.is_primary,
-                            link.is_bracket,
-                        );
                     }
                 }
                 spotters.push(SpotterInfo {
@@ -832,16 +676,6 @@ impl World {
             if let Some(v) = supported {
                 for link in v {
                     add_link(&mut links, bid, link.shooter_id, link.is_bracketed);
-                    emit_link_packets(
-                        &mut packets,
-                        bid,
-                        link.shooter_ui,
-                        link.shooter_id,
-                        team,
-                        link.target_id,
-                        link.is_primary,
-                        link.is_bracket,
-                    );
                 }
             }
             spotters.push(SpotterInfo {
@@ -869,10 +703,9 @@ impl World {
             shooters,
             spotters,
             radio_links: links.into_values().collect(),
-            packets: packets.into_values().collect(),
         };
         serde_json::to_string(&payload).unwrap_or_else(|_| {
-            r#"{"tick":0,"shooters":[],"spotters":[],"radio_links":[],"packets":[]}"#.to_string()
+            r#"{"tick":0,"shooters":[],"spotters":[],"radio_links":[]}"#.to_string()
         })
     }
 
