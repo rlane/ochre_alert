@@ -102,6 +102,7 @@ impl World {
             &mut self.next_entity_id,
             &mut self.fx,
             &mut self.counters,
+            &mut self.spot_demands_scratch,
         );
     }
 

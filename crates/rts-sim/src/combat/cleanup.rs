@@ -23,6 +23,7 @@ pub fn cleanup_destroyed_entities(
     next_entity_id: &mut u32,
     fx: &mut WorldFxQueue,
     counters: &mut MechanicsCounters,
+    spot_demands_scratch: &mut Vec<Vec<crate::spotting::SpotDemand>>,
 ) {
     for pid in fx.building_kills.drain(..) {
         if let Some(p) = players.iter_mut().find(|p| p.player_id == pid) {
@@ -140,6 +141,9 @@ pub fn cleanup_destroyed_entities(
             counters.scrap_spawned += 1;
         }
         units.swap_remove(ui);
+        if ui < spot_demands_scratch.len() {
+            spot_demands_scratch.swap_remove(ui);
+        }
     }
 
     let mut si = 0;

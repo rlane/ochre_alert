@@ -173,28 +173,23 @@ function describeSpotters(spotters: readonly SpotterInfo[]): SelectionEffectLine
     });
   }
 
-  if (idle.length === 1 && active.length === 0) {
+  if (
+    idle.length === 1 &&
+    active.length === 0 &&
+    !idle[0].is_building &&
+    (idle[0].kind === UnitKind.Infantry || idle[0].kind === UnitKind.Helicopter)
+  ) {
     const s = idle[0];
     const bPart = s.bracket_cap > 0 ? `0/${s.bracket_cap} brackets` : 'no bracket slots';
     const mods = formatSpotterModifiers(s);
-    const bonus =
-      !s.is_building && s.fortified_or_garrisoned
-        ? `, -${Math.round((1 - vars.spotting.fortified_inf_error_mult) * 100)}% error`
-        : '';
+    const bonus = s.fortified_or_garrisoned
+      ? `, -${Math.round((1 - vars.spotting.fortified_inf_error_mult) * 100)}% error`
+      : '';
     out.push({
       count: 1,
       name: `Spotter Capacity${formatRoleTag(s)}`,
       detail: `0/${s.target_cap} targets, ${bPart}${bonus}${mods}`,
       tone: s.suppressed >= 0.45 ? 'debuff' : 'neutral',
-    });
-  } else if (idle.length > 0) {
-    const sumCapT = idle.reduce((a, s) => a + s.target_cap, 0);
-    const sumCapB = idle.reduce((a, s) => a + s.bracket_cap, 0);
-    out.push({
-      count: idle.length,
-      name: 'Idle Spotter Capacity',
-      detail: `0/${sumCapT} targets, 0/${sumCapB} brackets`,
-      tone: 'neutral',
     });
   }
 

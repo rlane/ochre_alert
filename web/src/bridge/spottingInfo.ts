@@ -1,4 +1,4 @@
-import type { UnitKind } from './abi';
+import { UNIT_STRIDE_WORDS, UnitWord, type UnitKind } from './abi';
 import { LiveQuery } from './liveQuery';
 import type { SimBridge } from './simBridge';
 
@@ -89,33 +89,91 @@ export const EMPTY_SPOTTING_INFO: SelectedSpottingInfo = {
 };
 
 /**
- * Live spotting telemetry for the current selection. Available when running the local simulation.
+ * Live spotting telemetry for the current selection.
+ *
+ * Only available when running the local simulation (`hasLocalSim`): multiplayer clients currently
+ * still display dual range rings and generic indirect-range HUD hints, but receive empty live
+ * error-circle, radio-packet, and spotter-bandwidth telemetry until server support is added.
  */
 export class SpottingQuery {
   private readonly fromSim = new LiveQuery<SelectedSpottingInfo>(EMPTY_SPOTTING_INFO);
+  private lastTick = -1;
+  private lastUnitCount = 0;
+  private lastBldgCount = 0;
+  private lastUnitIds: number[] = [];
+  private lastBldgIds: number[] = [];
+  private lastKey = '';
 
   constructor(private readonly sim: SimBridge) {}
 
   public reset(): void {
     this.fromSim.reset(EMPTY_SPOTTING_INFO);
+    this.lastTick = -1;
+    this.lastUnitCount = 0;
+    this.lastBldgCount = 0;
+    this.lastUnitIds.length = 0;
+    this.lastBldgIds.length = 0;
+    this.lastKey = '';
   }
 
   public getSelected(): SelectedSpottingInfo {
     const unitCount = this.sim.selection.count;
     const bldgIds = this.sim.selection.buildingIds;
-    if ((unitCount === 0 && bldgIds.length === 0) || !this.sim.hasLocalSim) {
-      this.fromSim.reset(EMPTY_SPOTTING_INFO);
+    const bldgCount = bldgIds.length;
+    if ((unitCount === 0 && bldgCount === 0) || !this.sim.hasLocalSim) {
+      if (this.lastTick !== -1) this.reset();
       return EMPTY_SPOTTING_INFO;
     }
-    const unitIds = this.sim.selection.unitIds();
-    const key = `${this.sim.getTick()}:${unitIds.join(',')}|${bldgIds.join(',')}`;
-    return this.fromSim.get(key, async () =>
-      JSON.parse(
+
+    const tick = this.sim.getTick();
+    const u32 = this.sim.views.unitsU32;
+    const indices = this.sim.selection.indices;
+    let same =
+      tick === this.lastTick &&
+      unitCount === this.lastUnitCount &&
+      bldgCount === this.lastBldgCount;
+
+    if (same) {
+      for (let i = 0; i < unitCount; i++) {
+        if (u32[indices[i] * UNIT_STRIDE_WORDS + UnitWord.EntityId] !== this.lastUnitIds[i]) {
+          same = false;
+          break;
+        }
+      }
+    }
+    if (same) {
+      for (let i = 0; i < bldgCount; i++) {
+        if (bldgIds[i] !== this.lastBldgIds[i]) {
+          same = false;
+          break;
+        }
+      }
+    }
+
+    if (!same) {
+      this.lastTick = tick;
+      this.lastUnitCount = unitCount;
+      this.lastBldgCount = bldgCount;
+      this.lastUnitIds.length = unitCount;
+      for (let i = 0; i < unitCount; i++) {
+        this.lastUnitIds[i] = u32[indices[i] * UNIT_STRIDE_WORDS + UnitWord.EntityId];
+      }
+      this.lastBldgIds.length = bldgCount;
+      for (let i = 0; i < bldgCount; i++) {
+        this.lastBldgIds[i] = bldgIds[i];
+      }
+      this.lastKey = `${tick}:${this.lastUnitIds.join(',')}|${this.lastBldgIds.join(',')}`;
+    }
+
+    return this.fromSim.get(this.lastKey, async () => {
+      const unitIds = this.lastUnitIds.filter((id) => id > 0);
+      const buildingIds = this.lastBldgIds.slice();
+      return JSON.parse(
         await this.sim.request('get_selected_spotting_info', {
           unitIds: new Uint32Array(unitIds),
-          buildingIds: new Uint32Array(bldgIds),
+          buildingIds: new Uint32Array(buildingIds),
         })
-      ) as SelectedSpottingInfo
-    );
+      ) as SelectedSpottingInfo;
+    });
   }
 }

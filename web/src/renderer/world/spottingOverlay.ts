@@ -10,6 +10,14 @@ interface SmoothedCircle {
   radius: number;
 }
 
+interface TargetDisc {
+  x: number;
+  y: number;
+  z: number;
+  radius: number;
+  color: THREE.Color;
+}
+
 const RING_SEGMENTS = 48;
 const ARC_STEPS = 16;
 const SIM_TICKS_PER_SEC = 20;
@@ -46,6 +54,7 @@ export class SpottingOverlay {
   private readonly packets: InstancedPool;
 
   private readonly smoothed = new Map<number, SmoothedCircle>();
+  private readonly targetDiscs = new Map<number, TargetDisc>();
   private readonly seenIds = new Set<number>();
   private lastInfoTick = -1;
   private subTick = 0;
@@ -128,6 +137,7 @@ export class SpottingOverlay {
 
   public clear(): void {
     this.smoothed.clear();
+    this.targetDiscs.clear();
     this.lastInfoTick = -1;
     this.subTick = 0;
   }
@@ -144,6 +154,7 @@ export class SpottingOverlay {
     const packets = info.packets ?? [];
     if (info.shooters.length === 0 && info.radio_links.length === 0 && packets.length === 0) {
       this.smoothed.clear();
+      this.targetDiscs.clear();
       this.lastInfoTick = -1;
       this.subTick = 0;
       this.flush(0);
@@ -161,6 +172,7 @@ export class SpottingOverlay {
     const overlayOpacity = Math.max(frame.worldOpacity, 0.55);
     const smoothT = 1 - Math.exp(-9 * Math.max(frame.dt, 0.016));
     this.seenIds.clear();
+    this.targetDiscs.clear();
 
     for (const shooter of info.shooters) {
       this.seenIds.add(shooter.unit_id);
@@ -168,6 +180,13 @@ export class SpottingOverlay {
     }
     for (const id of this.smoothed.keys()) {
       if (!this.seenIds.has(id)) this.smoothed.delete(id);
+    }
+    for (const disc of this.targetDiscs.values()) {
+      this.posTmp.set(disc.x, disc.y, disc.z);
+      this.quatTmp.identity();
+      this.scaleTmp.set(disc.radius, 1, disc.radius);
+      this.matrixTmp.compose(this.posTmp, this.quatTmp, this.scaleTmp);
+      this.discs.add(this.matrixTmp, disc.color);
     }
 
     for (const link of info.radio_links) {
@@ -227,11 +246,23 @@ export class SpottingOverlay {
       ? radius * (0.94 + 0.06 * Math.sin(seconds * 6.0))
       : radius;
 
-    this.posTmp.set(x, y, z);
-    this.quatTmp.identity();
-    this.scaleTmp.set(drawRadius, 1, drawRadius);
-    this.matrixTmp.compose(this.posTmp, this.quatTmp, this.scaleTmp);
-    this.discs.add(this.matrixTmp, this.colorTmp);
+    // Deduplicate filled translucent discs per target so 20 tanks don't stack to ~90% opacity.
+    const existingDisc = this.targetDiscs.get(shooter.target_id);
+    if (!existingDisc) {
+      this.targetDiscs.set(shooter.target_id, {
+        x,
+        y,
+        z,
+        radius: drawRadius,
+        color: this.colorTmp.clone(),
+      });
+    } else if (drawRadius > existingDisc.radius) {
+      existingDisc.x = x;
+      existingDisc.y = y;
+      existingDisc.z = z;
+      existingDisc.radius = drawRadius;
+      existingDisc.color.copy(this.colorTmp);
+    }
 
     // Segmented dashed ring draped over terrain (every other segment dashed when unbracketed/acquiring).
     const step = shooter.bracket_spotter_id === 0 || shooter.pending_call_in ? 2 : 1;

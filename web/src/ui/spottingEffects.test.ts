@@ -188,9 +188,40 @@ test('idle spotter capacity, building spotter, and tank indirect range hint in s
   };
   const lines = collectSpottingEffects(sim, info).map((l) => formatSelectionEffectText(l, 1));
   expect(lines).toEqual([
-    'Spotter Capacity (Tank): 0/1 targets, 0/1 brackets',
     'Indirect Range: 3.5t direct sight / 48t max (spotters required past 3.5t)',
   ]);
+
+  // Single idle Infantry (dedicated spotter) shows capacity summary.
+  const infSim = makeSim([{ id: 7, kind: UnitKind.Infantry, flags: UnitFlags.Fortified }]);
+  const infInfo: SelectedSpottingInfo = {
+    tick: 0,
+    shooters: [],
+    spotters: [
+      {
+        entity_id: 7,
+        is_building: false,
+        kind: UnitKind.Infantry,
+        x: 10,
+        z: 10,
+        used_targets: 0,
+        target_cap: 3,
+        used_brackets: 0,
+        bracket_cap: 2,
+        primary_targets: 0,
+        supported_shooters: 0,
+        suppressed: 0,
+        moving: false,
+        fortified_or_garrisoned: true,
+        error_mult: 0.8,
+        latency_mult: 0.85,
+      },
+    ],
+    radio_links: [],
+    packets: [],
+  };
+  expect(collectSpottingEffects(infSim, infInfo).map((l) => formatSelectionEffectText(l, 1))).toEqual(
+    ['Spotter Capacity (Fortified): 0/3 targets, 0/2 brackets, -20% error']
+  );
 
   // Building spotter with 0 bracket slots.
   const bSim = new SimBridge();

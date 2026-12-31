@@ -365,7 +365,8 @@ impl World {
             self.player_team(player_id)
         };
         let sp = &self.vars.spotting;
-        let bracket_flight_ticks = u32::from(crate::vars::ticks(sp.relay_latency)).max(8);
+        // Brief 0.4s visual pulse for an impact-triggered bracket correction (sim applies immediately).
+        let bracket_flight_ticks = 8_u32;
         let entity_pos = |id: u32| -> Option<(f32, f32, f32)> {
             if let Some(ui) = self.units.index_of(id) {
                 let f = self.units.flags[ui];
@@ -664,13 +665,13 @@ impl World {
                                 1.0
                             };
                             let base_lay_r = sp.base_lay_error * dist_share * smoke_mult;
-                            let initial_error_radius = report.error_radius.hypot(base_lay_r);
+                            let initial_error_radius = report.error_radius + base_lay_r;
                             let error_radius = if pending_call_in {
                                 initial_error_radius
                             } else {
                                 let lay_r = self.units.lay_bias_x[ui]
                                     .hypot(self.units.lay_bias_z[ui]);
-                                report.error_radius.hypot(lay_r)
+                                report.error_radius + lay_r
                             };
                             let primary_spotter_id = track.spotters.first().copied().unwrap_or(0);
                             let (primary_spotter_x, primary_spotter_z) =
