@@ -1464,8 +1464,10 @@ fn shells_from_the_fog_are_reported_once_where_they_come_into_sight() {
     skip_reactions(&mut w);
     let shooter = w.spawn_match_unit(UnitKind::Tank, 1, 1, 165.0, 130.0, std::f32::consts::PI);
     let target = w.spawn_match_unit(UnitKind::Tank, 0, 0, 120.0, 130.0, 0.0);
-    // Sees the target for the shooter.
-    w.spawn_match_unit(UnitKind::Engineer, 1, 1, 120.0, 142.0, 0.0);
+    // Sees the target for the shooter (only infantry and helicopters can spot).
+    let spotter = w.spawn_match_unit(UnitKind::Infantry, 1, 1, 120.0, 142.0, 0.0);
+    let si = w.units.index_of(spotter).unwrap();
+    w.units.flags[si] |= UNIT_FLAG_HOLD_FIRE;
     w.refresh_spatial_and_fow();
     assert!(!w.fow.is_live_visible(0, 165.0, 130.0));
     let (mut launched, mut sighted) = (0, 0);

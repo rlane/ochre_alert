@@ -614,7 +614,8 @@ fn selected_spotting_info_json_reports_shooters_spotters_and_radio_links() {
     assert_eq!(pending_json["tick"], w.tick);
     assert_eq!(pending_json["shooters"].as_array().unwrap().len(), 1);
     assert_eq!(pending_json["shooters"][0]["pending_call_in"], true);
-    assert_eq!(pending_json["spotters"].as_array().unwrap().len(), 2);
+    assert_eq!(pending_json["spotters"].as_array().unwrap().len(), 1);
+    assert_eq!(pending_json["spotters"][0]["entity_id"], scout);
     assert_eq!(pending_json["radio_links"].as_array().unwrap().len(), 1);
     assert_eq!(pending_json["radio_links"][0]["from_id"], scout);
     assert_eq!(pending_json["radio_links"][0]["to_id"], tank);
@@ -1383,5 +1384,98 @@ fn helicopter_ordered_on_smoked_target_holds_standoff() {
     assert!(
         dist >= 12.0,
         "Helicopter ordered onto smoked target must hold standoff >= 12t, not hover overhead (dist={dist:.2})"
+    );
+}
+
+#[test]
+fn only_infantry_and_helicopters_can_spot() {
+    let run_with_observer = |spawn: &dyn Fn(&mut World) -> u32| -> (bool, bool, bool) {
+        let mut w = new_open_arena();
+        let tank = w.spawn_match_unit(UnitKind::Tank, 0, 0, 80.0, 128.0, 0.0);
+        let obs_id = spawn(&mut w);
+        let enemy = w.spawn_match_unit(UnitKind::Tank, 1, 1, 124.0, 128.0, std::f32::consts::PI);
+        let ei = w.units.index_of(enemy).unwrap();
+        w.units.hp[ei] = 50_000.0;
+        w.units.max_hp[ei] = 50_000.0;
+        w.units.weapon_cd[ei] = 999.0;
+        w.refresh_spatial_and_fow();
+
+        let mut ever_covered = false;
+        let mut fired = false;
+        for _ in 0..80 {
+            w.step();
+            if w.spotting.has_spot_coverage(0, enemy) {
+                ever_covered = true;
+            }
+            let ti = w.units.index_of(tank).unwrap();
+            if w.units.weapon_cd[ti] > 0.0 {
+                fired = true;
+            }
+        }
+        let bldgs = if w.buildings.index_of(obs_id).is_some() {
+            vec![obs_id]
+        } else {
+            vec![]
+        };
+        let units = if w.units.index_of(obs_id).is_some() {
+            vec![obs_id]
+        } else {
+            vec![]
+        };
+        let json: serde_json::Value =
+            serde_json::from_str(&w.selected_spotting_info_json(0, &units, &bldgs)).unwrap();
+        let reported_as_spotter = !json["spotters"].as_array().unwrap().is_empty();
+        (ever_covered, fired, reported_as_spotter)
+    };
+
+    // Tank, Engineer, and Building cannot spot (even with direct live vision of the enemy).
+    assert_eq!(
+        run_with_observer(&|w| {
+            let id = w.spawn_match_unit(UnitKind::Tank, 0, 0, 114.0, 134.0, 0.0);
+            let i = w.units.index_of(id).unwrap();
+            w.units.flags[i] |= UNIT_FLAG_HOLD_FIRE;
+            id
+        }),
+        (false, false, false),
+        "Tank must NOT act as a spotter"
+    );
+    assert_eq!(
+        run_with_observer(&|w| w.spawn_match_unit(UnitKind::Engineer, 0, 0, 114.0, 134.0, 0.0)),
+        (false, false, false),
+        "Engineer must NOT act as a spotter"
+    );
+    assert_eq!(
+        run_with_observer(&|w| w.spawn_match_building(
+            BuildingKind::Barracks,
+            0,
+            0,
+            116.0,
+            134.0,
+            1.0
+        )),
+        (false, false, false),
+        "Building must NOT act as a spotter"
+    );
+
+    // Infantry and Helicopter DO spot and allow the Tank at 44t to fire.
+    assert_eq!(
+        run_with_observer(&|w| {
+            let id = w.spawn_match_unit(UnitKind::Infantry, 0, 0, 118.0, 134.0, 0.0);
+            let i = w.units.index_of(id).unwrap();
+            w.units.flags[i] |= UNIT_FLAG_FORTIFIED | UNIT_FLAG_HOLD_FIRE;
+            id
+        }),
+        (true, true, true),
+        "Infantry must act as a spotter"
+    );
+    assert_eq!(
+        run_with_observer(&|w| {
+            let id = w.spawn_match_unit(UnitKind::Helicopter, 0, 0, 118.0, 134.0, 0.0);
+            let i = w.units.index_of(id).unwrap();
+            w.units.flags[i] |= UNIT_FLAG_HOLD_FIRE;
+            id
+        }),
+        (true, true, true),
+        "Helicopter must act as a spotter"
     );
 }

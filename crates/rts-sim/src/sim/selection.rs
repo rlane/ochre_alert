@@ -597,7 +597,10 @@ impl World {
                 }
             }
 
-            // Spotter telemetry.
+            // Spotter telemetry (Infantry and Helicopters only).
+            if !matches!(kind, UnitKind::Infantry | UnitKind::Helicopter) {
+                continue;
+            }
             let is_fort_or_garr = (flags & (UNIT_FLAG_FORTIFIED | UNIT_FLAG_GARRISONED)) != 0;
             let prof = sp.unit_spotter_profile(kind, is_fort_or_garr);
             if prof.target_cap > 0 || prof.bracket_cap > 0 {
@@ -649,54 +652,8 @@ impl World {
             }
         }
 
-        // Selected buildings: spotter roles only.
-        for &bid in &sel_bldgs {
-            let Some(bi) = self.buildings.index_of(bid) else {
-                continue;
-            };
-            if (self.buildings.flags[bi] & BLDG_FLAG_ALIVE) == 0 {
-                continue;
-            }
-            let team = self.buildings.team[bi];
-            if team == NEUTRAL_ID || (viewer_team != NEUTRAL_ID && team != viewer_team) {
-                continue;
-            }
-            let prof = sp.building_spotter_profile();
-            if prof.target_cap == 0 && prof.bracket_cap == 0 {
-                continue;
-            }
-            let supported = supported_by_map.get(&(team, bid));
-            let supported_count = supported.map_or(0, |v| {
-                let mut uniq = BTreeSet::new();
-                for link in v {
-                    uniq.insert(link.shooter_id);
-                }
-                uniq.len() as u16
-            });
-            if let Some(v) = supported {
-                for link in v {
-                    add_link(&mut links, bid, link.shooter_id, link.is_bracketed);
-                }
-            }
-            spotters.push(SpotterInfo {
-                entity_id: bid,
-                is_building: true,
-                kind: self.buildings.kind[bi],
-                x: self.buildings.pos_x[bi],
-                z: self.buildings.pos_z[bi],
-                used_targets: used_targets_map.get(&(team, bid)).copied().unwrap_or(0),
-                target_cap: prof.target_cap,
-                used_brackets: used_brackets_map.get(&(team, bid)).copied().unwrap_or(0),
-                bracket_cap: prof.bracket_cap,
-                primary_targets: primary_targets_map.get(&(team, bid)).copied().unwrap_or(0),
-                supported_shooters: supported_count,
-                suppressed: 0.0,
-                moving: false,
-                fortified_or_garrisoned: false,
-                error_mult: prof.error_mult,
-                latency_mult: prof.latency_mult,
-            });
-        }
+        // Selected buildings cannot spot (only Infantry and Helicopters act as spotters).
+        let _ = sel_bldgs;
 
         let payload = Payload {
             tick: self.tick,

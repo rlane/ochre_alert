@@ -870,6 +870,7 @@ impl FogVars {
 
 impl SpottingVars {
     /// Spotting capacities and quality multipliers for a unit of `kind`.
+    /// Only Infantry and Helicopters can spot; Tanks and Engineers always return zero capacity.
     #[inline]
     pub fn unit_spotter_profile(
         &self,
@@ -896,26 +897,26 @@ impl SpottingVars {
                 latency_mult: self.heli_latency_mult,
             },
             UnitKind::Tank => SpotterProfile {
-                target_cap: self.tank_targets,
-                bracket_cap: self.tank_brackets,
+                target_cap: 0,
+                bracket_cap: 0,
                 error_mult: self.tank_error_mult,
                 latency_mult: self.tank_latency_mult,
             },
             UnitKind::Engineer => SpotterProfile {
-                target_cap: self.engineer_targets,
-                bracket_cap: self.engineer_brackets,
+                target_cap: 0,
+                bracket_cap: 0,
                 error_mult: self.engineer_error_mult,
                 latency_mult: self.engineer_latency_mult,
             },
         }
     }
 
-    /// Spotting capacities and quality multipliers for a building.
+    /// Spotting capacities and quality multipliers for a building (buildings cannot spot).
     #[inline]
     pub fn building_spotter_profile(&self) -> SpotterProfile {
         SpotterProfile {
-            target_cap: self.building_targets,
-            bracket_cap: self.building_brackets,
+            target_cap: 0,
+            bracket_cap: 0,
             error_mult: self.building_error_mult,
             latency_mult: self.building_latency_mult,
         }

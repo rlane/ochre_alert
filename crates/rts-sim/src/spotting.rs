@@ -1,7 +1,7 @@
 //! Multi-spotter latency, localization error, capacity limits, and bracketing for indirect fire.
 //!
-//! Only `TankCannon` uses spotted fire. Direct-sight targets and other weapons bypass
-//! this system entirely.
+//! Only `TankCannon` uses spotted fire, and only Infantry (including garrisoned) and Helicopters
+//! can act as spotters. Direct-sight targets and other weapons bypass this system entirely.
 
 use std::collections::BTreeMap;
 use std::f32::consts::TAU;
@@ -436,18 +436,8 @@ impl SpottingSystem {
             .units
             .helicopter
             .vision
-            .max(vars.units.tank.vision * 1.5 + 10.0)
             .max(vars.units.infantry.vision * 1.5 + 10.0)
             + 12.0;
-        let max_bldg_search = vars
-            .buildings
-            .helipad
-            .vision
-            .max(vars.buildings.barracks.vision)
-            .max(vars.buildings.factory.vision)
-            .max(vars.buildings.civilian_tower.vision)
-            .max(vars.buildings.oil_derrick.vision)
-            + 6.0;
 
         // 3. Per-team track lifecycle, 3-pass assignment, and report sampling.
         for (team_idx, demands) in team_demands.iter().enumerate().take(tc) {
@@ -560,7 +550,6 @@ impl SpottingSystem {
                         team,
                         &tinfo,
                         max_unit_search,
-                        max_bldg_search,
                     );
                     cands.sort_by_key(|c| c.id);
                     candidates_by_target.insert(target_id, cands);
@@ -1248,7 +1237,7 @@ pub(crate) fn has_target_los(
     )
 }
 
-/// Validates and scores a single friendly spotter entity (unit or building) against `target`.
+/// Validates and scores a single friendly spotter unit (Infantry or Helicopter) against `target`.
 #[allow(clippy::too_many_arguments)]
 fn spotter_candidate(
     vars: &GameVars,
@@ -1261,128 +1250,75 @@ fn spotter_candidate(
     spotter_id: u32,
     target: &TargetInfo,
 ) -> Option<SpotterCandidate> {
-    if let Some(ui) = units.index_of(spotter_id) {
-        let flags = units.flags[ui];
-        if (flags & UNIT_FLAG_ALIVE) == 0
-            || (flags & UNIT_FLAG_DOCKED) != 0
-            || units.team[ui] != team
-        {
-            return None;
-        }
-        let kind = UnitKind::from_u8(units.kind[ui]).unwrap_or(UnitKind::Infantry);
-        let (ox, oy, oz) = (units.pos_x[ui], units.pos_y[ui], units.pos_z[ui]);
-        let vision = vars.unit(kind).vision * vars.reach_mult(units, ui, buildings)
-            + vars.fog.vision_bonus(kind, oy);
-        let is_air = units.is_airborne(ui);
-        if !has_target_los(
-            fow,
-            terrain,
-            ox,
-            oy,
-            oz,
-            vision,
-            is_air,
-            target.x,
-            target.z,
-            target.is_building,
-            target.half_extent,
-            smoke_clouds,
-            vars.smoke.vision,
-        ) {
-            return None;
-        }
-        let dx = target.x - ox;
-        let dz = target.z - oz;
-        let dist = dx.hypot(dz);
-        if !target.is_building
-            && (target.flags & (UNIT_FLAG_STEALTH | UNIT_FLAG_GARRISONED)) != 0
-            && target.reveal_timer <= 0.0
-        {
-            let det_r = vars.stealth_detect_radius_for(kind, target.flags);
-            if dist > det_r {
-                return None;
-            }
-        }
-        let sp = &vars.spotting;
-        let is_fort_or_garr = (flags & (UNIT_FLAG_FORTIFIED | UNIT_FLAG_GARRISONED)) != 0;
-        let prof = sp.unit_spotter_profile(kind, is_fort_or_garr);
-        let dist_share = sp.near_error_share
-            + (1.0 - sp.near_error_share) * (dist / vision.max(1.0)).clamp(0.0, 1.0);
-        let moving = (flags & UNIT_FLAG_MOVING) != 0;
-        let supp = units
-            .suppression
-            .get(ui)
-            .copied()
-            .unwrap_or(0.0)
-            .clamp(0.0, 1.0);
-        let err_state = (if moving { sp.moving_error_mult } else { 1.0 })
-            * (1.0 + sp.suppressed_error_inc * supp);
-        let lat_state = (if moving { sp.moving_latency_mult } else { 1.0 })
-            * (1.0 + sp.suppressed_latency_inc * supp);
-        return Some(SpotterCandidate {
-            id: spotter_id,
-            target_cap: prof.target_cap,
-            bracket_cap: prof.bracket_cap,
-            error_sigma: sp.base_target_error * dist_share * prof.error_mult * err_state,
-            latency_mult: prof.latency_mult * lat_state,
-            angle: (oz - target.z).atan2(ox - target.x),
-        });
+    let ui = units.index_of(spotter_id)?;
+    let flags = units.flags[ui];
+    if (flags & UNIT_FLAG_ALIVE) == 0 || (flags & UNIT_FLAG_DOCKED) != 0 || units.team[ui] != team {
+        return None;
     }
-
-    if let Some(bi) = buildings.index_of(spotter_id) {
-        if (buildings.flags[bi] & BLDG_FLAG_ALIVE) == 0 || buildings.team[bi] != team {
-            return None;
-        }
-        let bkind = BuildingKind::from_u8(buildings.kind[bi]).unwrap_or(BuildingKind::Barracks);
-        let (ox, oy, oz) = (
-            buildings.pos_x[bi],
-            buildings.pos_y[bi] + 1.5,
-            buildings.pos_z[bi],
-        );
-        let vision = vars.building(bkind).vision;
-        if vision <= 0.0 {
-            return None;
-        }
-        if !has_target_los(
-            fow,
-            terrain,
-            ox,
-            oy,
-            oz,
-            vision,
-            false,
-            target.x,
-            target.z,
-            target.is_building,
-            target.half_extent,
-            smoke_clouds,
-            vars.smoke.vision,
-        ) {
-            return None;
-        }
-        // Buildings cannot proximity-detect unrevealed stealthed units.
-        if !target.is_building
-            && (target.flags & (UNIT_FLAG_STEALTH | UNIT_FLAG_GARRISONED)) != 0
-            && target.reveal_timer <= 0.0
-        {
-            return None;
-        }
-        let sp = &vars.spotting;
-        let prof = sp.building_spotter_profile();
-        let dist = (target.x - ox).hypot(target.z - oz);
-        let dist_share = sp.near_error_share
-            + (1.0 - sp.near_error_share) * (dist / vision.max(1.0)).clamp(0.0, 1.0);
-        return Some(SpotterCandidate {
-            id: spotter_id,
-            target_cap: prof.target_cap,
-            bracket_cap: prof.bracket_cap,
-            error_sigma: sp.base_target_error * dist_share * prof.error_mult,
-            latency_mult: prof.latency_mult,
-            angle: (oz - target.z).atan2(ox - target.x),
-        });
+    let kind = UnitKind::from_u8(units.kind[ui])?;
+    if !matches!(kind, UnitKind::Infantry | UnitKind::Helicopter) {
+        return None;
     }
-
-    None
+    let (ox, oy, oz) = (units.pos_x[ui], units.pos_y[ui], units.pos_z[ui]);
+    let vision = vars.unit(kind).vision * vars.reach_mult(units, ui, buildings)
+        + vars.fog.vision_bonus(kind, oy);
+    let is_air = units.is_airborne(ui);
+    if !has_target_los(
+        fow,
+        terrain,
+        ox,
+        oy,
+        oz,
+        vision,
+        is_air,
+        target.x,
+        target.z,
+        target.is_building,
+        target.half_extent,
+        smoke_clouds,
+        vars.smoke.vision,
+    ) {
+        return None;
+    }
+    let dx = target.x - ox;
+    let dz = target.z - oz;
+    let dist = dx.hypot(dz);
+    if !target.is_building
+        && (target.flags & (UNIT_FLAG_STEALTH | UNIT_FLAG_GARRISONED)) != 0
+        && target.reveal_timer <= 0.0
+    {
+        let det_r = vars.stealth_detect_radius_for(kind, target.flags);
+        if dist > det_r {
+            return None;
+        }
+    }
+    let sp = &vars.spotting;
+    let is_fort_or_garr = (flags & (UNIT_FLAG_FORTIFIED | UNIT_FLAG_GARRISONED)) != 0;
+    let prof = sp.unit_spotter_profile(kind, is_fort_or_garr);
+    if prof.target_cap == 0 && prof.bracket_cap == 0 {
+        return None;
+    }
+    let dist_share = sp.near_error_share
+        + (1.0 - sp.near_error_share) * (dist / vision.max(1.0)).clamp(0.0, 1.0);
+    let moving = (flags & UNIT_FLAG_MOVING) != 0;
+    let supp = units
+        .suppression
+        .get(ui)
+        .copied()
+        .unwrap_or(0.0)
+        .clamp(0.0, 1.0);
+    let err_state =
+        (if moving { sp.moving_error_mult } else { 1.0 }) * (1.0 + sp.suppressed_error_inc * supp);
+    let lat_state = (if moving { sp.moving_latency_mult } else { 1.0 })
+        * (1.0 + sp.suppressed_latency_inc * supp);
+    Some(SpotterCandidate {
+        id: spotter_id,
+        target_cap: prof.target_cap,
+        bracket_cap: prof.bracket_cap,
+        error_sigma: sp.base_target_error * dist_share * prof.error_mult * err_state,
+        latency_mult: prof.latency_mult * lat_state,
+        angle: (oz - target.z).atan2(ox - target.x),
+    })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1397,11 +1333,10 @@ fn collect_spotter_candidates(
     team: u8,
     target: &TargetInfo,
     max_unit_search: f32,
-    max_bldg_search: f32,
 ) -> Vec<SpotterCandidate> {
     let mut out = Vec::new();
     spatial.for_each_ground_unit(target.x, target.z, max_unit_search, |ui| {
-        if units.team[ui] == team {
+        if units.team[ui] == team && units.kind[ui] == UnitKind::Infantry as u8 {
             if let Some(c) = spotter_candidate(
                 vars,
                 fow,
@@ -1413,14 +1348,12 @@ fn collect_spotter_candidates(
                 units.ids[ui],
                 target,
             ) {
-                if c.target_cap > 0 || c.bracket_cap > 0 {
-                    out.push(c);
-                }
+                out.push(c);
             }
         }
     });
     spatial.for_each_air_unit(target.x, target.z, max_unit_search, |ui| {
-        if units.team[ui] == team {
+        if units.team[ui] == team && units.kind[ui] == UnitKind::Helicopter as u8 {
             if let Some(c) = spotter_candidate(
                 vars,
                 fow,
@@ -1432,40 +1365,16 @@ fn collect_spotter_candidates(
                 units.ids[ui],
                 target,
             ) {
-                if c.target_cap > 0 || c.bracket_cap > 0 {
-                    out.push(c);
-                }
+                out.push(c);
             }
         }
     });
-    let max_bldg_search_sq = max_bldg_search * max_bldg_search;
     spatial.for_each_building(target.x, target.z, max_unit_search, |bi| {
-        if buildings.team[bi] == team {
-            let bdx = buildings.pos_x[bi] - target.x;
-            let bdz = buildings.pos_z[bi] - target.z;
-            if bdx * bdx + bdz * bdz <= max_bldg_search_sq {
-                if let Some(c) = spotter_candidate(
-                    vars,
-                    fow,
-                    terrain,
-                    units,
-                    buildings,
-                    smoke_clouds,
-                    team,
-                    buildings.ids[bi],
-                    target,
-                ) {
-                    if c.target_cap > 0 || c.bracket_cap > 0 {
-                        out.push(c);
-                    }
-                }
-            }
-        }
-        // Garrisoned infantry are excluded from the spatial hash and civilian buildings stay
-        // neutral, so inspect garrisons directly regardless of building team.
+        // Buildings cannot spot, but garrisoned infantry are excluded from the spatial hash
+        // and civilian buildings stay neutral, so inspect garrisons directly regardless of team.
         for &gid in &buildings.garrison_units[bi] {
             if let Some(ui) = units.index_of(gid) {
-                if units.team[ui] == team {
+                if units.team[ui] == team && units.kind[ui] == UnitKind::Infantry as u8 {
                     if let Some(c) = spotter_candidate(
                         vars,
                         fow,
@@ -1477,9 +1386,7 @@ fn collect_spotter_candidates(
                         gid,
                         target,
                     ) {
-                        if c.target_cap > 0 || c.bracket_cap > 0 {
-                            out.push(c);
-                        }
+                        out.push(c);
                     }
                 }
             }
