@@ -1479,3 +1479,72 @@ fn only_infantry_and_helicopters_can_spot() {
         "Helicopter must act as a spotter"
     );
 }
+
+#[test]
+fn tank_uses_spotter_when_only_far_edge_of_garrisoned_building_is_visible() {
+    use crate::types::{UNIT_FLAG_GARRISONED, UNIT_FLAG_REVEALED};
+    for ordered in [false, true] {
+        let mut w = new_open_arena();
+        let (bx, bz) = (140.0_f32, 128.0_f32);
+        let bldg = w.spawn_match_building(
+            BuildingKind::CivilianTower,
+            NEUTRAL_ID,
+            NEUTRAL_ID,
+            bx,
+            bz,
+            1.0,
+        );
+        let bi = w.buildings.index_of(bldg).unwrap();
+        let half = w.buildings.footprint_x[bi].max(w.buildings.footprint_z[bi]) as f32 * 0.5;
+        let enemy = w.spawn_match_unit(UnitKind::Infantry, 1, 1, bx, bz, 0.0);
+        let ei = w.units.index_of(enemy).unwrap();
+        w.units.flags[ei] |= UNIT_FLAG_GARRISONED | UNIT_FLAG_HOLD_FIRE | UNIT_FLAG_REVEALED;
+        w.units.reveal_timer[ei] = 5.0;
+        w.units.garrison_building_id[ei] = bldg;
+        w.buildings.garrison_units[bi].push(enemy);
+        w.buildings.garrison_count[bi] = 1;
+
+        // Place open infantry spotter east of tower so ONLY the far (east) edge is live-visible.
+        let scout = w.spawn_match_unit(UnitKind::Infantry, 0, 0, bx + half + 25.5, bz, 0.0);
+        let si = w.units.index_of(scout).unwrap();
+        w.units.flags[si] |= UNIT_FLAG_HOLD_FIRE;
+        let tank = w.spawn_match_unit(UnitKind::Tank, 0, 0, bx - 45.0, bz, 0.0);
+        w.refresh_spatial_and_fow();
+        assert!(!w.fow.is_live_visible(0, bx, bz));
+        assert!(w.fow.is_live_visible(0, bx + half, bz));
+        assert!(!w.fow.is_live_visible(0, bx - half, bz));
+
+        if ordered {
+            w.apply_player_command(PlayerCommand::AttackEntity {
+                player_id: 0,
+                unit_ids: vec![tank],
+                target_id: bldg,
+                shift_queue: false,
+            });
+        }
+        let mut fired = false;
+        let mut covered = false;
+        let mut min_d = 45.0_f32;
+        for _ in 0..80 {
+            let ei = w.units.index_of(enemy).unwrap();
+            w.units.reveal_timer[ei] = 5.0;
+            w.step();
+            let ti = w.units.index_of(tank).unwrap();
+            min_d = min_d.min((w.units.pos_x[ti] - bx).hypot(w.units.pos_z[ti] - bz));
+            covered |= w.spotting.has_spot_coverage(0, bldg);
+            fired |= w.units.weapon_cd[ti] > 0.0;
+        }
+        assert!(
+            covered,
+            "ordered={ordered}: Tank must gain spot coverage from far-edge-visible building"
+        );
+        assert!(
+            fired,
+            "ordered={ordered}: Tank must fire at far-edge-visible garrisoned building"
+        );
+        assert!(
+            min_d >= 42.0,
+            "ordered={ordered}: Tank must hold standoff using spotter instead of closing to direct range (min_d={min_d:.2})"
+        );
+    }
+}

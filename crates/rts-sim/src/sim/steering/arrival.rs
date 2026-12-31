@@ -67,10 +67,11 @@ pub(super) fn attack_stop_radius(
             let bdx = bx - px;
             let bdz = bz - pz;
             let bdist = bdx.hypot(bdz);
-            let bvis = fow.is_live_visible(my_team, bx, bz) || bdist <= half_ext || {
-                let t = (bdist - half_ext) / bdist;
-                fow.is_live_visible(my_team, px + bdx * t, pz + bdz * t)
-            };
+            let bvis =
+                fow.is_building_live_visible(my_team, bx, bz, half_ext) || bdist <= half_ext || {
+                    let t = (bdist - half_ext) / bdist;
+                    fow.is_live_visible(my_team, px + bdx * t, pz + bdz * t)
+                };
             (bx, bz, 0, 1.0, half_ext, true, true, bvis)
         } else {
             return 10.0;

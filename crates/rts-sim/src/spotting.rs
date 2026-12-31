@@ -1146,12 +1146,7 @@ fn lookup_target(
         let bx = buildings.pos_x[bi];
         let bz = buildings.pos_z[bi];
         let half_extent = buildings.footprint_x[bi].max(buildings.footprint_z[bi]) as f32 * 0.5;
-        let visible = fow.is_live_visible(viewer_team, bx, bz)
-            || (half_extent > 0.0
-                && (fow.is_live_visible(viewer_team, bx - half_extent, bz)
-                    || fow.is_live_visible(viewer_team, bx + half_extent, bz)
-                    || fow.is_live_visible(viewer_team, bx, bz - half_extent)
-                    || fow.is_live_visible(viewer_team, bx, bz + half_extent)));
+        let visible = fow.is_building_live_visible(viewer_team, bx, bz, half_extent);
         if !visible {
             return None;
         }

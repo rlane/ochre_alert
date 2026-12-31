@@ -423,6 +423,23 @@ impl FowSystem {
         )
     }
 
+    /// True if a building's center or any cardinal footprint edge is in `viewer_team`'s live vision.
+    #[inline]
+    pub fn is_building_live_visible(
+        &self,
+        viewer_team: u8,
+        bx: f32,
+        bz: f32,
+        half_extent: f32,
+    ) -> bool {
+        self.is_live_visible(viewer_team, bx, bz)
+            || (half_extent > 0.0
+                && (self.is_live_visible(viewer_team, bx - half_extent, bz)
+                    || self.is_live_visible(viewer_team, bx + half_extent, bz)
+                    || self.is_live_visible(viewer_team, bx, bz - half_extent)
+                    || self.is_live_visible(viewer_team, bx, bz + half_extent)))
+    }
+
     /// Direct line-of-sight check between observer `(ox, oy, oz)` with `vision_radius` and
     /// target `(tx, tz)`, accounting for smoke clouds and ground cliff occlusion.
     #[allow(clippy::too_many_arguments)]

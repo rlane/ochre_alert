@@ -631,10 +631,13 @@ impl<'a> Shooter<'a> {
             let edge_dist = (dx * dx + dz * dz).sqrt() - longest_side(buildings, bi) * 0.5;
             return edge_dist <= self.vars.smoke.vision;
         }
-        if self.fow.is_live_visible(self.team, bx, bz) {
+        let half_ext = longest_side(buildings, bi) * 0.5;
+        if self
+            .fow
+            .is_building_live_visible(self.team, bx, bz, half_ext)
+        {
             return true;
         }
-        let half_ext = longest_side(buildings, bi) * 0.5;
         let dx = bx - self.px;
         let dz = bz - self.pz;
         let dist = dx.hypot(dz);
