@@ -27,6 +27,11 @@ const FIRST_CROWD: usize = 24;
 const NEXT_MARCH: usize = 7;
 /// With fewer soldiers left at the front, the attack has failed.
 const BEATEN: usize = 4;
+/// A dug-in soldier counts as this many, and a crew leaves when the enemy has this many times its strength.
+const TRENCH_WORTH: f32 = 2.2;
+const OVERMATCH: f32 = 1.3;
+/// From this many Tanks on a crew that pulled back no longer marches alone.
+const ESCORT_TANKS: usize = 3;
 /// Trenches are dug this close to an enemy building. Bazookas reach 31 tiles.
 const TRENCH_R: f32 = 28.5;
 /// Enemy Tanks this close make everybody dig in at once.
@@ -55,6 +60,8 @@ pub struct Siege {
     pub storm: bool,
     /// The last march was beaten: no more of them, the Tanks have to do it.
     pub repelled: bool,
+    /// The crew walked home from a stronger crowd, and gathers for the next march.
+    pub regroups: bool,
 }
 
 impl Siege {
@@ -79,19 +86,23 @@ pub fn micro_siege(obs: &BotObservation<'_>, mem: &mut TacticalMemory, out: &mut
         foot.iter().filter(|u| !u.is_garrisoned() && !mem.siege.crew.contains(&u.id)).copied().collect();
     let theirs = mem.enemy_count_est(obs.tick, UnitKind::Infantry);
     let front = mem.siege.crew.len();
-    mem.siege.repelled |= mem.siege.marches > 0 && front < BEATEN;
+    // A crew that got home alive marches again, until there are Tanks it can go with.
+    let gathers = mem.siege.regroups && of_kind(&obs.my_units, UnitKind::Tank).count() < ESCORT_TANKS;
+    mem.siege.repelled |= mem.siege.marches > 0 && front < BEATEN && !gathers;
     if !base_raided(obs) && !mem.siege.repelled {
         let full = match mem.siege.marches {
             0 if mem.playbook == Playbook::Siege => FIRST_CROWD,
             0 => FIRST_MARCH,
+            _ if mem.siege.regroups => CREW,
             _ => NEXT_MARCH,
         };
         // Whoever attacks trenches needs more soldiers than are in them.
         let full = full.max((theirs + theirs / 4).min(CREW).saturating_sub(front));
-        let joins = has_team(obs) && ally_attacks(obs, 200) && waiting.len() * 3 >= full * 2;
+        let joins = has_team(obs) && !mem.siege.regroups && ally_attacks(obs, 200) && waiting.len() * 3 >= full * 2;
         if waiting.len() >= full || joins {
             mem.siege.crew.extend(waiting.iter().map(|u| u.id));
             mem.siege.marches += 1;
+            mem.siege.regroups = false;
             mem.siege.marched = waiting.len();
         } else {
             gather(obs, mem, &waiting, out);
@@ -100,17 +111,51 @@ pub fn micro_siege(obs: &BotObservation<'_>, mem: &mut TacticalMemory, out: &mut
     let crew: Vec<ObservedUnit> =
         foot.iter().filter(|u| !u.is_garrisoned() && mem.siege.crew.contains(&u.id)).copied().collect();
     leave_houses(obs, mem, &foot, out);
-    if !crew.is_empty() {
+    if overmatched(obs, mem, &crew) {
+        pull_back(obs, mem, &crew, out);
+    } else if !crew.is_empty() {
         besiege(obs, mem, &crew, out);
     }
+}
+
+/// Whether a team's crew faces a crowd that would wipe it out. Trenches are worth more than twice their men.
+fn overmatched(obs: &BotObservation<'_>, mem: &TacticalMemory, crew: &[ObservedUnit]) -> bool {
+    let Some(center) = centroid(crew.iter()) else { return false };
+    if !has_team(obs) || mem.playbook != Playbook::Airstrike || mem.siege.storm || within(mem.home(obs), center, 50.0) {
+        return false;
+    }
+    let ours: f32 = friends(obs)
+        .filter(|u| u.kind != UnitKind::Engineer && within(u, center, 40.0))
+        .map(|u| unit_power(u.kind) * if u.is_fortified() || u.is_garrisoned() { TRENCH_WORTH } else { 1.0 })
+        .sum();
+    // Only from soldiers: trenches stand up to Tanks, and whoever walks away from those is shot in the back.
+    let recent = |tick: u32| obs.tick.saturating_sub(tick) <= 200;
+    let theirs = mem.enemy_seen.values().filter(|s| s.kind == UnitKind::Infantry && recent(s.tick) && within(*s, center, 40.0));
+    theirs.map(|s| if s.fortified { 1.6 } else { 1.0 }).sum::<f32>() > ours * OVERMATCH + 2.0
+}
+
+/// Everybody walks home together, and the next march waits until it is larger.
+fn pull_back(obs: &BotObservation<'_>, mem: &mut TacticalMemory, crew: &[ObservedUnit], out: &mut Vec<PlayerCommand>) {
+    let ids: Vec<u32> = crew.iter().map(|u| u.id).collect();
+    mem.siege.crew.clear();
+    mem.siege.regroups = true;
+    let at = gathering_point(obs, mem);
+    mem.issue(obs, out, move_to(obs, ids, at));
+}
+
+/// A short way in front of our base.
+fn gathering_point(obs: &BotObservation<'_>, mem: &TacticalMemory) -> (f32, f32) {
+    let home = mem.home(obs);
+    let foe = mirrored_home(obs, home);
+    let d = dist(home, foe).max(1.0);
+    passable(obs, UnitKind::Infantry, along(home, (foe.0 - home.0, foe.1 - home.1), d, d * 0.2), 10)
 }
 
 /// Waits a short way in front of our base.
 fn gather(obs: &BotObservation<'_>, mem: &mut TacticalMemory, waiting: &[ObservedUnit], out: &mut Vec<PlayerCommand>) {
     let home = mem.home(obs);
     let foe = mirrored_home(obs, home);
-    let d = dist(home, foe).max(1.0);
-    let at = passable(obs, UnitKind::Infantry, along(home, (foe.0 - home.0, foe.1 - home.1), d, d * 0.2), 10);
+    let at = gathering_point(obs, mem);
     let late = waiting.iter().filter(|u| !u.is_moving() && !within(*u, at, 10.0) && mem.since(obs, u.id) >= 60);
     let ids: Vec<u32> = late.map(|u| u.id).collect();
     if !ids.is_empty() {

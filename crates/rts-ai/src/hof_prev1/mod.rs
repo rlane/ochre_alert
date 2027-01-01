@@ -1,7 +1,7 @@
-//! Frozen Hall-of-Fame anchor `hof:prev1` (`hof_r35_opus`): Round 35 #1 `opus_med` @ `1b43549`.
+//! Frozen Hall-of-Fame anchor `hof:prev1` (`hof_r36_opus`): Round 36 #1 `opus_med` @ `5bb1f9e`.
 //!
 //! Most recent winner: arena Elo is anchored on it at `1900.0`.
-//! This is the exact Round 35 tournament version (including its evolved genome, if any).
+//! This is the exact Round 36 tournament version (including its evolved genome, if any).
 //! It is frozen, so `rts-arena evolve` never tunes it. Do not edit.
 //! Gated behind the `hof_anchors` Cargo feature so routine worker builds stay fast.
 
@@ -128,11 +128,11 @@ impl EvolvableBot for Competitor {
 
 impl CompetitorBot for Competitor {
     fn id(&self) -> &'static str {
-        "hof_r35_opus"
+        "hof_r36_opus"
     }
 
     fn display_name(&self) -> &'static str {
-        "HoF Prev1 (R35 #1 opus_med)"
+        "HoF Prev1 (R36 #1 opus_med)"
     }
 
     fn snapshot_state(&self) -> Result<serde_json::Value, String> {

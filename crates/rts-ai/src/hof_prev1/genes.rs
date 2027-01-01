@@ -1,4 +1,4 @@
-//! Frozen gene table of `hof_r35_opus`; `genome.json` holds the values evolved for Round 35.
+//! Frozen gene table of `hof_r36_opus`; `genome.json` holds the values evolved for Round 36.
 //! Do not edit: changing a default would change how the anchor plays.
 
 crate::gene::genes! {
