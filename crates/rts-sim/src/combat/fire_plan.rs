@@ -2,7 +2,7 @@
 //! units can be planned in parallel.
 
 use super::fire::FireAction;
-use super::geometry::longest_side;
+use super::geometry::building_exit_dist;
 use super::random::det_signed;
 use super::targeting::{Candidate, Choice, PlannedSpottedInit, Shooter, Target};
 use super::weapons::{infantry_muzzle_world_pos, Flight, Weapon, WeaponStats, TANK_SHELL_GRAVITY};
@@ -377,7 +377,7 @@ impl Shooter<'_> {
         let Some(bi) = self.buildings.index_of(building_id) else {
             return self.infantry_muzzle(aim_angle);
         };
-        let r = (longest_side(self.buildings, bi) * 0.5).max(1.0);
+        let r = building_exit_dist(self.buildings, bi, aim_angle, 0.15).max(1.0);
         [
             self.buildings.pos_x[bi] + aim_angle.cos() * r,
             self.buildings.pos_y[bi] + 1.4,
@@ -393,14 +393,18 @@ impl Shooter<'_> {
         if building_id == 0 {
             return infantry_muzzle_world_pos(self.px, self.py, self.pz, aim_angle);
         }
-        let forward = self
-            .buildings
-            .index_of(building_id)
-            .map_or(0.6, |bi| longest_side(self.buildings, bi) * 0.5 + 0.45);
+        if let Some(bi) = self.buildings.index_of(building_id) {
+            let forward = building_exit_dist(self.buildings, bi, aim_angle, 0.45);
+            return [
+                self.buildings.pos_x[bi] + aim_angle.cos() * forward,
+                self.buildings.pos_y[bi] + 1.2,
+                self.buildings.pos_z[bi] + aim_angle.sin() * forward,
+            ];
+        }
         [
-            self.px + aim_angle.cos() * forward,
+            self.px + aim_angle.cos() * 0.6,
             self.py + 1.2,
-            self.pz + aim_angle.sin() * forward,
+            self.pz + aim_angle.sin() * 0.6,
         ]
     }
 

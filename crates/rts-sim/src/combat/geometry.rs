@@ -177,3 +177,21 @@ pub(super) fn seg_building_hit_2d(
 pub(super) fn longest_side(buildings: &BuildingStore, bi: usize) -> f32 {
     buildings.footprint_x[bi].max(buildings.footprint_z[bi]) as f32
 }
+
+/// Distance from the center of building `bi` along heading `angle` to exit its footprint
+/// rectangle, grown by `margin` on each side.
+#[inline]
+pub(super) fn building_exit_dist(
+    buildings: &BuildingStore,
+    bi: usize,
+    angle: f32,
+    margin: f32,
+) -> f32 {
+    let hx = (buildings.footprint_x[bi] as f32) * 0.5 + margin;
+    let hz = (buildings.footprint_z[bi] as f32) * 0.5 + margin;
+    let ca = angle.cos().abs();
+    let sa = angle.sin().abs();
+    let tx = if ca > 1e-4 { hx / ca } else { f32::INFINITY };
+    let tz = if sa > 1e-4 { hz / sa } else { f32::INFINITY };
+    tx.min(tz)
+}

@@ -387,12 +387,16 @@ impl Battlefield<'_> {
                 });
         }
         if is_below(3.0) {
+            let source_garrison_id = units
+                .index_of(round.source_id)
+                .map_or(0, |ui| units.garrison_building_id[ui]);
             self.spatial.for_each_building(
                 mid_x,
                 mid_z,
                 query_r + MAX_BUILDING_HALF_EXTENT,
                 |bi| {
-                    if (buildings.flags[bi] & BLDG_FLAG_ALIVE) != 0
+                    if buildings.ids[bi] != source_garrison_id
+                        && (buildings.flags[bi] & BLDG_FLAG_ALIVE) != 0
                         && BuildingKind::from_u8(buildings.kind[bi])
                             .is_some_and(BuildingKind::is_solid)
                     {

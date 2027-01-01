@@ -589,3 +589,54 @@ fn units_cancel_attack_entity_on_civilian_building_once_occupants_die() {
         );
     }
 }
+
+#[test]
+fn garrisoned_infantry_diagonal_bazooka_clears_own_tower_without_self_damage() {
+    let (mut w, tower_id) = big_building_arena(BuildingKind::CivilianTower);
+    let occupants = fill_building(&mut w, tower_id, 4);
+    let tbi = w.buildings.index_of(tower_id).unwrap();
+    let tower_hp0 = w.buildings.hp[tbi];
+    let (tx, tz) = (w.buildings.pos_x[tbi], w.buildings.pos_z[tbi]);
+
+    // Place a passive enemy tank along the exact 45-degree corner diagonal of the 8x8 tower.
+    let tank = w.spawn_match_unit(UnitKind::Tank, 1, 1, tx + 16.0, tz + 16.0, 0.0);
+    let ti = w.units.index_of(tank).unwrap();
+    w.units.weapon_cd[ti] = 999.0;
+    let tank_hp0 = w.units.hp[ti];
+
+    let mut bazookas_fired = 0usize;
+    for _ in 0..180 {
+        w.step();
+        bazookas_fired +=
+            w.fx.ballistics
+                .iter()
+                .filter(|b| b.kind == ProjectileKind::Bazooka)
+                .count();
+    }
+
+    assert!(
+        bazookas_fired >= 4,
+        "garrisoned infantry should fire bazookas diagonally at the tank (fired={bazookas_fired})"
+    );
+    let tower_hp1 = w.buildings.hp[w.buildings.index_of(tower_id).unwrap()];
+    assert_eq!(
+        tower_hp1, tower_hp0,
+        "diagonal bazookas must clear the tower corner without damaging their own building"
+    );
+    for &uid in &occupants {
+        let ui = w.units.index_of(uid).expect("occupant must survive");
+        assert_eq!(
+            w.units.hp[ui],
+            UnitKind::Infantry.max_hp(),
+            "garrisoned infantry must take zero self-damage from their own bazookas"
+        );
+    }
+    let tank_damaged = w
+        .units
+        .index_of(tank)
+        .is_none_or(|ti| w.units.hp[ti] < tank_hp0);
+    assert!(
+        tank_damaged,
+        "diagonal bazookas from the tower should hit the enemy tank"
+    );
+}
