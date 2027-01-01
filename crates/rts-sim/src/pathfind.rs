@@ -375,22 +375,148 @@ impl NavCosts {
     }
 }
 
-/// Slots of the circular bucket queue: more than one step can cost.
-const BUCKETS: usize = 2304;
+/// Slots of the circular bucket queue: power of two larger than any step cost (max ~2108).
+const BUCKETS: usize = 4096;
+const BUCKET_MASK: usize = BUCKETS - 1;
+const BITMASK_WORDS: usize = BUCKETS / 64;
+const MAX_SPARE_DISTS: usize = 32;
+
+/// Standard terrain step costs (`OPEN_COST * {0.6, 0.8, 1.0, 1.2, 2.2}` with optional `+20` wall).
+const STANDARD_COSTS: [usize; 10] = [24, 32, 40, 44, 48, 52, 60, 68, 88, 108];
+
+struct SqrtTable {
+    offsets: [u16; 109],
+    values: Vec<f32>,
+}
+
+impl SqrtTable {
+    fn get() -> &'static Self {
+        static TABLE: OnceLock<SqrtTable> = OnceLock::new();
+        TABLE.get_or_init(|| {
+            let mut offsets = [u16::MAX; 109];
+            let mut values = Vec::new();
+            for &c in &STANDARD_COSTS {
+                offsets[c] = values.len() as u16;
+                let cf = c as f32;
+                let two_c_sq = 2.0 * cf * cf;
+                for gap in 0..c {
+                    let gf = gap as f32;
+                    values.push((two_c_sq - gf * gf).sqrt());
+                }
+            }
+            Self { offsets, values }
+        })
+    }
+
+    #[inline(always)]
+    fn sqrt(&self, c: usize, gap: usize) -> f32 {
+        if c < self.offsets.len() {
+            let off = self.offsets[c];
+            if off != u16::MAX {
+                return self.values[off as usize + gap];
+            }
+        }
+        let (cf, gf) = (c as f32, gap as f32);
+        (2.0 * cf * cf - gf * gf).sqrt()
+    }
+}
+
+/// Reusable circular bucket queue with a 512-byte non-empty bitmask for O(1) level skipping.
+#[derive(Debug)]
+struct BucketQueue {
+    buckets: Vec<Vec<u32>>,
+    non_empty: [u64; BITMASK_WORDS],
+    queued: usize,
+    pop_buf: Vec<u32>,
+}
+
+impl Default for BucketQueue {
+    fn default() -> Self {
+        Self {
+            buckets: Vec::new(),
+            non_empty: [0; BITMASK_WORDS],
+            queued: 0,
+            pop_buf: Vec::new(),
+        }
+    }
+}
+
+impl Clone for BucketQueue {
+    fn clone(&self) -> Self {
+        Self::default()
+    }
+}
+
+impl BucketQueue {
+    fn ensure_init(&mut self) {
+        if self.buckets.is_empty() {
+            self.buckets.resize_with(BUCKETS, Vec::new);
+        }
+    }
+
+    #[inline]
+    fn push(&mut self, d: u32, cell: u32) {
+        let idx = d as usize & BUCKET_MASK;
+        let bucket = &mut self.buckets[idx];
+        if bucket.is_empty() {
+            self.non_empty[idx >> 6] |= 1u64 << (idx & 63);
+        }
+        bucket.push(cell);
+        self.queued += 1;
+    }
+
+    #[inline]
+    fn next_level(&self, from_level: u32) -> Option<u32> {
+        if self.queued == 0 {
+            return None;
+        }
+        let start_idx = from_level as usize & BUCKET_MASK;
+        let start_word = start_idx >> 6;
+        let first_mask = !0u64 << (start_idx & 63);
+        let w0 = self.non_empty[start_word] & first_mask;
+        if w0 != 0 {
+            let idx = (start_word << 6) | w0.trailing_zeros() as usize;
+            return Some(from_level + (idx - start_idx) as u32);
+        }
+        for offset in 1..BITMASK_WORDS {
+            let wi = (start_word + offset) & (BITMASK_WORDS - 1);
+            let word = self.non_empty[wi];
+            if word != 0 {
+                let idx = (wi << 6) | word.trailing_zeros() as usize;
+                let delta = idx.wrapping_sub(start_idx) & BUCKET_MASK;
+                return Some(from_level + delta as u32);
+            }
+        }
+        None
+    }
+
+    #[inline]
+    fn pop_bucket(&mut self, level: u32) -> Vec<u32> {
+        let idx = level as usize & BUCKET_MASK;
+        let bucket = std::mem::replace(&mut self.buckets[idx], std::mem::take(&mut self.pop_buf));
+        self.non_empty[idx >> 6] &= !(1u64 << (idx & 63));
+        self.queued -= bucket.len();
+        bucket
+    }
+
+    #[inline]
+    fn recycle_pop_buf(&mut self, mut buf: Vec<u32>) {
+        buf.clear();
+        self.pop_buf = buf;
+    }
+}
 
 /// Travel times to a goal, from which units derive the way to go.
 ///
-/// The search uses a bucket queue, and pauses once it has reached every cell that a unit has
-/// asked about. It resumes when one asks from farther away.
+/// While paused, only the remaining `(dist, cell)` frontier entries are stored; active expansion
+/// borrows a shared [`BucketQueue`] so cached fields do not each own thousands of bucket `Vec`s.
 #[derive(Debug, Clone, Default)]
 struct FlowField {
     costs: Arc<NavCosts>,
     /// Lowest time found so far per padded cell, `u32::MAX` if none. Final if below `level`.
     dist: Vec<u32>,
-    /// Cells to expand, by their time modulo `BUCKETS`.
-    buckets: Vec<Vec<u32>>,
-    /// Number of entries in `buckets`.
-    queued: usize,
+    /// Remaining `(dist, cell)` entries when the search is paused, empty when finished.
+    frontier: Vec<(u32, u32)>,
     /// All cells closer than this have been expanded.
     level: u32,
     /// Of who was dug in that `costs` are based on, see `TeamCosts`.
@@ -405,12 +531,37 @@ impl FlowField {
         self.dist.clear();
         self.dist.resize(costs.cost.len(), u32::MAX);
         self.costs = costs;
-        self.buckets.resize_with(BUCKETS, Vec::new);
-        self.buckets.iter_mut().for_each(Vec::clear);
+        self.frontier.clear();
         self.dist[goal] = 0;
-        self.buckets[0].push(goal as u32);
-        self.queued = 1;
+        self.frontier.push((0, goal as u32));
         self.level = 0;
+    }
+
+    /// Loads paused frontier entries into `queue`, pruning any stale entries.
+    fn load_frontier(&mut self, queue: &mut BucketQueue) {
+        queue.ensure_init();
+        for (d, cell) in self.frontier.drain(..) {
+            if self.dist[cell as usize] == d {
+                queue.push(d, cell);
+            }
+        }
+    }
+
+    /// Drains `queue` back into `self.frontier` in ascending distance order, pruning stale entries.
+    fn save_frontier(&mut self, queue: &mut BucketQueue) {
+        self.frontier.clear();
+        let mut cursor = self.level;
+        while let Some(d) = queue.next_level(cursor) {
+            cursor = d + 1;
+            let bucket = queue.pop_bucket(d);
+            for &cell in &bucket {
+                if self.dist[cell as usize] == d {
+                    self.frontier.push((d, cell));
+                }
+            }
+            queue.recycle_pop_buf(bucket);
+        }
+        debug_assert_eq!(queue.queued, 0);
     }
 
     /// Goes on with other costs, which may only differ in who is dug in. Returns false if the
@@ -418,64 +569,96 @@ impl FlowField {
     fn adopt_costs(&mut self, costs: &Arc<NavCosts>) -> bool {
         let (old, new) = (&self.costs.solid_cells, &costs.solid_cells);
         // The search has only looked at the costs of cells that it found a way to.
-        let is_unseen = |cell: &u32| self.dist[*cell as usize] == u32::MAX;
-        let differs = |from: &[u32], cell: &u32| from.binary_search(cell).is_err();
-        let is_unaffected = old.iter().all(|c| is_unseen(c) || !differs(new, c))
-            && new.iter().all(|c| is_unseen(c) || !differs(old, c));
+        let (mut i, mut j) = (0, 0);
+        while i < old.len() && j < new.len() {
+            match old[i].cmp(&new[j]) {
+                std::cmp::Ordering::Equal => {
+                    i += 1;
+                    j += 1;
+                }
+                std::cmp::Ordering::Less => {
+                    if self.dist[old[i] as usize] != u32::MAX {
+                        return false;
+                    }
+                    i += 1;
+                }
+                std::cmp::Ordering::Greater => {
+                    if self.dist[new[j] as usize] != u32::MAX {
+                        return false;
+                    }
+                    j += 1;
+                }
+            }
+        }
+        let is_unaffected = old[i..].iter().all(|&c| self.dist[c as usize] == u32::MAX)
+            && new[j..].iter().all(|&c| self.dist[c as usize] == u32::MAX);
         if is_unaffected {
             self.costs = costs.clone();
         }
         is_unaffected
     }
 
-    fn is_final(&self, cell: usize) -> bool {
-        self.queued == 0 || self.dist[cell] < self.level
+    fn is_final(&self, cell: usize, queued: usize) -> bool {
+        queued == 0 || self.dist[cell] < self.level
     }
 
-    fn expand_level(&mut self) {
-        let costs = &*self.costs;
-        let stride = costs.stride;
-        let cost = &costs.cost[..self.dist.len()];
-        let level = self.level;
-        self.level += 1;
-        // Every step costs something, so this adds nothing to the bucket being expanded.
-        let mut bucket = std::mem::take(&mut self.buckets[level as usize % BUCKETS]);
-        self.queued -= bucket.len();
+    fn expand_next(&mut self, queue: &mut BucketQueue) -> bool {
+        let Some(level) = queue.next_level(self.level) else {
+            return false;
+        };
+        self.level = level + 1;
+        let min_d = level + 1;
+        let safe_fast_cast = level < 1_000_000_000;
+        let table = SqrtTable::get();
+        let stride = self.costs.stride;
+        let dist = &mut self.dist[..];
+        let cost = &self.costs.cost[..dist.len()];
+        let c_off = stride + 1;
+        let bucket = queue.pop_bucket(level);
         for &cell in &bucket {
             let cell = cell as usize;
-            if self.dist[cell] != level {
+            if dist[cell] != level {
                 continue;
             }
+            let lo = cell - c_off;
+            let hi = cell + c_off;
+            let dw = &mut dist[lo..=hi];
+            let cw = &cost[lo..=hi];
             // Each neighbor, and the step to the two cells beside it.
-            for (next, side) in [
-                (cell + 1, stride),
-                (cell - 1, stride),
-                (cell + stride, 1),
-                (cell - stride, 1),
+            for (next_off, side) in [
+                (c_off + 1, stride),
+                (c_off - 1, stride),
+                (c_off + stride, 1),
+                (c_off - stride, 1),
             ] {
-                let c = u32::from(cost[next]);
-                if c == 0 || self.dist[next] <= level {
+                let c = u32::from(cw[next_off]);
+                if c == 0 || dw[next_off] <= min_d {
                     continue;
                 }
                 // The wave front reaches `next` from `cell` and from the lower one of the two.
-                let b = self.dist[next + side].min(self.dist[next - side]);
+                let b = dw[next_off + side].min(dw[next_off - side]);
                 let gap = b.abs_diff(level);
                 let d = if gap >= c {
                     level + c
                 } else {
-                    let (sum, gap, c) = ((level + b) as f32, gap as f32, c as f32);
-                    ((sum + (2.0 * c * c - gap * gap).sqrt()) * 0.5) as u32
+                    let s = table.sqrt(c as usize, gap as usize);
+                    let val = ((level + b) as f32 + s) * 0.5;
+                    if safe_fast_cast {
+                        // `level < 1e9` and `b < level + c` (`c <= u16::MAX`), so `0 <= val < 2^31`.
+                        unsafe { val.to_int_unchecked::<u32>() }
+                    } else {
+                        val as u32
+                    }
                 };
-                let d = d.max(level + 1);
-                if d < self.dist[next] {
-                    self.dist[next] = d;
-                    self.buckets[d as usize % BUCKETS].push(next as u32);
-                    self.queued += 1;
+                let d = d.max(min_d);
+                if d < dw[next_off] {
+                    dw[next_off] = d;
+                    queue.push(d, (lo + next_off) as u32);
                 }
             }
         }
-        bucket.clear();
-        self.buckets[level as usize % BUCKETS] = bucket;
+        queue.recycle_pop_buf(bucket);
+        true
     }
 
     /// The four cells whose middles surround `(x, z)`, and how much each one counts.
@@ -524,23 +707,27 @@ impl FlowField {
         ([(refuge, 0.0), (own, 0.0), (own, 0.0), (own, 0.0)], false)
     }
 
-    /// Whether [`Self::direction`] is known at `from`.
+    /// Whether [`Self::direction`] is known at `from` (while the field is paused).
     fn is_known(&self, from: (f32, f32)) -> bool {
-        self.queued == 0 || {
+        self.is_known_with_queued(from, self.frontier.len())
+    }
+
+    /// Whether [`Self::direction`] is known at `from`, given `queued` live queue entries.
+    fn is_known_with_queued(&self, from: (f32, f32), queued: usize) -> bool {
+        queued == 0 || {
             let (cells, are_free) = self.guides(from);
             let mut needed = cells
                 .iter()
                 .filter(|(_, weight)| !are_free || *weight > 0.0);
-            needed.all(|&(cell, _)| !self.costs.is_open(cell) || self.is_final(cell))
+            needed.all(|&(cell, _)| !self.costs.is_open(cell) || self.is_final(cell, queued))
         }
     }
 
     /// Continues the search until the direction at `from` is known.
-    fn search_to(&mut self, from: (f32, f32)) {
-        while !self.is_known(from) {
-            // Checking after every level would take longer than the few levels it can save.
-            for _ in 0..32 {
-                self.expand_level();
+    fn search_to(&mut self, from: (f32, f32), queue: &mut BucketQueue) {
+        while !self.is_known_with_queued(from, queue.queued) {
+            if !self.expand_next(queue) {
+                break;
             }
         }
     }
@@ -617,6 +804,16 @@ struct TeamCosts {
     version: u32,
 }
 
+/// Pool of recycled `FlowField::dist` buffers (never cloned with `World`).
+#[derive(Debug, Default)]
+struct SpareDists(Vec<Vec<u32>>);
+
+impl Clone for SpareDists {
+    fn clone(&self) -> Self {
+        Self::default()
+    }
+}
+
 /// Flow fields that are in use, brought up to date when obstacles change or units dig in.
 ///
 /// Each field learns who is dug in at a tick of its own, which only depends on where it leads.
@@ -636,6 +833,8 @@ pub struct FlowFieldCache {
     /// Where the field for a goal cell leads to, by layer.
     seeds: HashMap<(u8, u32), u32>,
     entries: HashMap<FlowKey, FlowField>,
+    scratch: BucketQueue,
+    spare_dists: SpareDists,
 }
 
 impl FlowFieldCache {
@@ -650,6 +849,14 @@ impl FlowFieldCache {
             plain_costs: Default::default(),
             seeds: HashMap::new(),
             entries: HashMap::new(),
+            scratch: BucketQueue::default(),
+            spare_dists: SpareDists::default(),
+        }
+    }
+
+    fn recycle_field(&mut self, field: FlowField) {
+        if !field.dist.is_empty() && self.spare_dists.0.len() < MAX_SPARE_DISTS {
+            self.spare_dists.0.push(field.dist);
         }
     }
 
@@ -693,7 +900,10 @@ impl FlowFieldCache {
                 team.costs = Default::default();
             }
             self.seeds.clear();
-            self.entries.clear();
+            let old_entries = std::mem::take(&mut self.entries);
+            for (_, field) in old_entries {
+                self.recycle_field(field);
+            }
             return;
         }
         if self.obstacle_version == terrain.obstacle_version {
@@ -826,8 +1036,17 @@ impl FlowFieldCache {
     pub fn ensure_fields(&mut self, terrain: &TerrainGrid, requests: &[FlowRequest], tick: u32) {
         self.sync_obstacles(terrain);
         if tick.is_multiple_of(50) {
-            self.entries
-                .retain(|_, f| tick.wrapping_sub(f.last_used_tick) < FIELD_LIFETIME_TICKS);
+            let expired: Vec<FlowKey> = self
+                .entries
+                .iter()
+                .filter(|(_, f)| tick.wrapping_sub(f.last_used_tick) >= FIELD_LIFETIME_TICKS)
+                .map(|(&k, _)| k)
+                .collect();
+            for key in expired {
+                if let Some(field) = self.entries.remove(&key) {
+                    self.recycle_field(field);
+                }
+            }
         }
 
         let mut sightings: Vec<(FlowKey, (f32, f32))> = Vec::with_capacity(requests.len());
@@ -860,18 +1079,43 @@ impl FlowFieldCache {
         }
         // Keeps the order of units within a field, though it doesn't matter to the result.
         sightings.sort_by_key(|(key, _)| *key);
-        let search = |(key, field): (&FlowKey, &mut FlowField)| {
-            let start = sightings.partition_point(|(k, _)| k < key);
-            for (_, from) in sightings[start..].iter().take_while(|(k, _)| k == key) {
-                field.search_to(*from);
-            }
-        };
         #[cfg(feature = "parallel")]
         if sightings[0].0 != sightings[sightings.len() - 1].0 {
-            self.entries.par_iter_mut().for_each(search);
+            self.entries.par_iter_mut().for_each_init(
+                BucketQueue::default,
+                |scratch, (key, field)| {
+                    let start = sightings.partition_point(|(k, _)| k < key);
+                    let mut loaded = false;
+                    for (_, from) in sightings[start..].iter().take_while(|(k, _)| k == key) {
+                        if !loaded {
+                            if field.is_known(*from) {
+                                continue;
+                            }
+                            field.load_frontier(scratch);
+                            loaded = true;
+                        }
+                        field.search_to(*from, scratch);
+                    }
+                    if loaded {
+                        field.save_frontier(scratch);
+                    }
+                },
+            );
             return;
         }
-        self.entries.iter_mut().for_each(search);
+        let mut i = 0;
+        while i < sightings.len() {
+            let key = sightings[i].0;
+            let end = sightings[i..].partition_point(|(k, _)| *k == key) + i;
+            if let Some(field) = self.entries.get_mut(&key) {
+                field.load_frontier(&mut self.scratch);
+                for &(_, from) in &sightings[i..end] {
+                    field.search_to(from, &mut self.scratch);
+                }
+                field.save_frontier(&mut self.scratch);
+            }
+            i = end;
+        }
     }
 
     /// Starts the fields that are missing, and starts over some of those that are out of date.
@@ -909,8 +1153,11 @@ impl FlowFieldCache {
             } else {
                 NavLayer::Infantry
             };
-            // An outdated entry's allocations are reused.
-            let mut field = self.entries.remove(&key).unwrap_or_default();
+            // An outdated entry's allocations are reused; missing entries draw from the pool.
+            let mut field = self.entries.remove(&key).unwrap_or_else(|| FlowField {
+                dist: self.spare_dists.0.pop().unwrap_or_default(),
+                ..FlowField::default()
+            });
             let is_current =
                 !field.dist.is_empty() && field.obstacle_version == self.obstacle_version;
             let costs = self.ensure_costs(terrain, key.team, age(&key), layer);
@@ -927,7 +1174,9 @@ impl FlowFieldCache {
                     .map(|(k, f)| (f.last_used_tick, *k))
                     .min();
                 if let Some((_, oldest)) = oldest {
-                    self.entries.remove(&oldest);
+                    if let Some(evicted) = self.entries.remove(&oldest) {
+                        self.recycle_field(evicted);
+                    }
                 }
             }
             self.entries.insert(key, field);
@@ -1160,9 +1409,9 @@ mod tests {
         let goal = costs.nearest_open(costs.cell(20.5, 15.5));
         let mut complete = FlowField::default();
         complete.restart(costs.clone(), goal);
-        while complete.queued > 0 {
-            complete.expand_level();
-        }
+        let mut queue = BucketQueue::default();
+        complete.load_frontier(&mut queue);
+        while complete.expand_next(&mut queue) {}
 
         let mut paused_early = 0;
         for z in 0..height {
@@ -1170,12 +1419,49 @@ mod tests {
                 let from = (x as f32 + 0.3, z as f32 + 0.6);
                 let mut field = FlowField::default();
                 field.restart(costs.clone(), goal);
-                field.search_to(from);
-                paused_early += usize::from(field.queued > 0);
+                field.load_frontier(&mut queue);
+                field.search_to(from, &mut queue);
+                field.save_frontier(&mut queue);
+                paused_early += usize::from(!field.frontier.is_empty());
                 assert_eq!(field.direction(from), complete.direction(from), "{x},{z}");
             }
         }
         assert!(paused_early > 0);
+    }
+
+    #[test]
+    fn sqrt_table_and_frontier_save_load_are_bit_exact() {
+        let table = SqrtTable::get();
+        for &c in &STANDARD_COSTS {
+            let cf = c as f32;
+            for gap in 0..c {
+                let gf = gap as f32;
+                let exact = (2.0 * cf * cf - gf * gf).sqrt();
+                assert_eq!(table.sqrt(c, gap).to_bits(), exact.to_bits(), "{c},{gap}");
+            }
+        }
+
+        let costs = costs(48, 48, |x, z| {
+            STANDARD_COSTS[(x * 7 + z * 13) % STANDARD_COSTS.len()] as u16
+        });
+        let goal = costs.cell(24.5, 24.5);
+        let mut queue = BucketQueue::default();
+        let mut unpaused = FlowField::default();
+        unpaused.restart(costs.clone(), goal);
+        unpaused.load_frontier(&mut queue);
+        while unpaused.expand_next(&mut queue) {}
+
+        let mut paused = FlowField::default();
+        paused.restart(costs, goal);
+        for from in [(26.2, 24.7), (32.1, 18.4), (45.3, 44.2), (1.5, 1.5)] {
+            paused.load_frontier(&mut queue);
+            paused.search_to(from, &mut queue);
+            paused.save_frontier(&mut queue);
+            assert_eq!(queue.queued, 0);
+        }
+        paused.load_frontier(&mut queue);
+        while paused.expand_next(&mut queue) {}
+        assert_eq!(paused.dist, unpaused.dist);
     }
 
     #[test]
@@ -1196,9 +1482,12 @@ mod tests {
             })
         };
         let goal = plain.cell(10.5, 10.5);
+        let mut queue = BucketQueue::default();
         let mut field = FlowField::default();
         field.restart(plain.clone(), goal);
-        field.search_to((20.2, 12.7));
+        field.load_frontier(&mut queue);
+        field.search_to((20.2, 12.7), &mut queue);
+        field.save_frontier(&mut queue);
         assert!(!field.adopt_costs(&dug_in(15.5, 11.5)));
         let far = dug_in(40.5, 38.5);
         assert!(field.adopt_costs(&far));
@@ -1206,8 +1495,12 @@ mod tests {
         let mut fresh = FlowField::default();
         fresh.restart(far, goal);
         for from in [(20.2, 12.7), (44.3, 42.1), (55.0, 50.0)] {
-            field.search_to(from);
-            fresh.search_to(from);
+            field.load_frontier(&mut queue);
+            field.search_to(from, &mut queue);
+            field.save_frontier(&mut queue);
+            fresh.load_frontier(&mut queue);
+            fresh.search_to(from, &mut queue);
+            fresh.save_frontier(&mut queue);
             assert_eq!(field.direction(from), fresh.direction(from));
         }
         // Now it has seen that cell, so it matters when it becomes free.
@@ -1218,12 +1511,15 @@ mod tests {
     fn fields_lead_straight_to_the_goal_in_any_direction() {
         let costs = costs(80, 80, |_, _| OPEN_COST);
         let goal = costs.cell(40.5, 40.5);
+        let mut queue = BucketQueue::default();
         let mut field = FlowField::default();
         field.restart(costs, goal);
         for degrees in (0..360).step_by(7) {
             let angle = (degrees as f32).to_radians();
             let from = (40.5 - angle.cos() * 30.0, 40.5 - angle.sin() * 30.0);
-            field.search_to(from);
+            field.load_frontier(&mut queue);
+            field.search_to(from, &mut queue);
+            field.save_frontier(&mut queue);
             let (x, z) = field.direction(from);
             let off = (x * angle.cos() + z * angle.sin())
                 .clamp(-1.0, 1.0)
