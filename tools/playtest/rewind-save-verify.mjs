@@ -526,14 +526,18 @@ async function main() {
         await window.__RTS__.setPaused(false);
       });
       await page.waitForTimeout(400);
-      const tickBeforeLive = await page.evaluate(() => window.__RTS__.getStatus().tick);
-      await page.evaluate(() => {
+      // The rewind to tick 0 above disabled the button until a HUD frame sees the new ticks, which
+      // can take over a second with software rendering. Clicking a disabled button does nothing.
+      await page.waitForSelector('#btn-rewind:enabled');
+      const tickBeforeLive = await page.evaluate(() => {
         const btn = document.querySelector('#btn-rewind');
+        const tick = window.__RTS__.getStatus().tick;
         document.body.dispatchEvent(
           new KeyboardEvent('keydown', { key: 'p', code: 'KeyP', bubbles: true })
         );
         btn?.click();
         btn?.click();
+        return tick;
       });
       await sess.waitFrames(6);
       const liveAfter = await page.evaluate(() => ({
@@ -545,7 +549,10 @@ async function main() {
       const liveTickB = await page.evaluate(() => window.__RTS__.getStatus().tick);
       assert.equal(liveAfter.paused, true, 'live unpaused rewind + P must end paused');
       assert.equal(liveAfter.hud.pausedBannerVisible, true, 'PAUSED banner must show after live rewind');
-      assert.ok(liveAfter.tickA <= tickBeforeLive, 'live rewind must not jump forward');
+      assert.ok(
+        liveAfter.tickA < tickBeforeLive,
+        `live rewind must go back: tick ${tickBeforeLive} -> ${liveAfter.tickA}`
+      );
       assert.equal(liveTickB, liveAfter.tickA, 'live sim must stay paused after rewind');
 
       // 6. Victory overlay rewind button
