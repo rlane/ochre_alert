@@ -43,9 +43,10 @@ pub fn run_vanguard(
     queue: &mut CmdQueue,
 ) {
     let posture = assess_defense(obs, mem, is_2v2);
-    update_mode(obs, mem, posture, is_2v2);
+    update_mode(obs, mem, field, posture, is_2v2);
     let saving_for = plan_economy(obs, mem, posture, is_2v2, queue);
-    super::engineers::micro_engineers(obs, mem, field, queue);
+    let has_pad = obs.my_buildings.iter().any(|b| b.kind == BuildingKind::Helipad);
+    super::engineers::micro_engineers(obs, mem, field, has_pad, queue);
     super::infantry::micro_infantry(obs, mem, field, queue);
     micro_vanguard_helis(obs, mem, queue);
     super::armor::micro_tanks(obs, mem, field, params, queue);
@@ -56,15 +57,16 @@ pub fn run_vanguard(
     }
 }
 
-/// Uses power-gated staging so `vanguard` never suicides `2-3` Tanks into `8+` enemy armor.
+/// Uses power-gated staging against the Bayesian enemy prior so `vanguard` stops throwing small waves into fog.
 fn update_mode(
     obs: &BotObservation<'_>,
     mem: &mut TacticalMemory,
+    field: &InfluenceField,
     posture: DefensePosture,
     is_2v2: bool,
 ) {
     let tick = obs.tick;
-    let (my_pow, team_pow, enemy_pow, my_tanks, my_helis, enemy_tanks) = super::intel::assess_forces(obs);
+    let (my_pow, team_pow, _, my_tanks, my_helis, enemy_tanks) = super::intel::assess_forces(obs);
     let my_inf = count_u(obs, UnitKind::Infantry);
     let (hx, hz) = mem.home(obs);
     let has_pad = obs.my_buildings.iter().any(|b| b.kind == BuildingKind::Helipad && b.is_complete());
@@ -72,7 +74,7 @@ fn update_mode(
     let base_hit = obs.my_buildings.iter().any(|b| b.is_damaged());
     let finishing = super::defense::pick_finish_target(obs, mem).is_some();
     let threat_home = !finishing && (threatened_building_enemy(obs).is_some()
-        || (tick < 200 * 20 && posture.enemy_inf_near >= 3 && my_inf < posture.desired_inf.min(12) && my_tanks == 0)
+        || (tick < 210 * 20 && posture.enemy_inf_near >= 3 && my_inf < posture.desired_inf.min(16) && my_tanks == 0)
         || (base_hit && (posture.enemy_inf_near >= 2 || posture.enemy_tanks_near >= 1 || posture.enemy_heli_near >= 1))
         || obs.enemy_units.iter().any(|e| {
             matches!(e.kind, UnitKind::Tank | UnitKind::Helicopter)
@@ -81,17 +83,17 @@ fn update_mode(
     let held = tick.saturating_sub(mem.mode_since_tick);
     let eval_pow = if is_2v2 { team_pow } else { my_pow };
     let air_armor = my_helis + my_tanks;
-    let eff_enemy = enemy_pow.max(mem.peak_enemy_power * 0.75);
+    let eff_enemy = field.bayesian_enemy_power;
 
     let desired = if finishing {
         StrategicMode::AllIn
     } else if threat_home {
         StrategicMode::Defend
-    } else if !has_pad && tick < 200 * 20 {
+    } else if !has_pad && tick < 210 * 20 {
         StrategicMode::Opening
-    } else if has_fac && (my_tanks >= 6 || (air_armor >= 7 && eval_pow >= eff_enemy * 1.20 && enemy_tanks + 2 <= air_armor) || (tick >= 11 * 60 * 20 && my_tanks >= 4)) {
+    } else if has_fac && ((my_tanks >= 6 && eval_pow >= eff_enemy * 1.10) || (air_armor >= 7 && eval_pow >= eff_enemy * 1.20 && enemy_tanks + 2 <= air_armor) || (tick >= 10 * 60 * 20 && my_tanks >= 4)) {
         StrategicMode::AllIn
-    } else if (has_fac && air_armor >= 4 && eval_pow >= eff_enemy * 0.95) || (has_pad && my_helis >= 2 && my_inf >= 8) {
+    } else if (has_fac && air_armor >= 5 && eval_pow >= eff_enemy * 1.05) || (has_pad && my_helis >= 2 && my_inf >= 12 && enemy_tanks == 0) {
         StrategicMode::Push
     } else {
         StrategicMode::Stage
@@ -144,40 +146,52 @@ fn plan_economy(
     let live_tanks = count_u(obs, UnitKind::Tank);
     let income = obs.economy.passive_income_per_sec;
     // Never treat 1 Helicopter as rush immunity — 20 soldiers vaporize a lone Heli in 1 volley!
-    let under_rush = obs.tick < 220 * 20
+    // Scale enemy Infantry totals for 2v2 (two opposing players combined).
+    let en_inf_cnt = obs.enemy_units.iter().filter(|e| e.kind == UnitKind::Infantry).count();
+    let rush_en_thresh = if is_2v2 { 12 } else { 6 };
+    let rush_peak_thresh = if is_2v2 { 16 } else { 8 };
+    let under_rush = obs.tick < 240 * 20
         && live_tanks < 2
-        && (posture.enemy_inf_near >= 3
-            || (posture.rush_alert && obs.enemy_units.iter().filter(|e| e.kind == UnitKind::Infantry).count() >= 7))
-        && live_inf < posture.desired_inf.min(16);
+        && (posture.enemy_inf_near >= 2
+            || (posture.rush_alert && (en_inf_cnt >= rush_en_thresh || mem.enemy_inf_peak >= rush_peak_thresh)))
+        && live_inf < posture.desired_inf.max(14).min(20);
+    let screen_min: usize = if is_2v2 { 10 } else { 12 };
+    let safe_for_pad = mem.mode != StrategicMode::Defend
+        && !obs.my_buildings.iter().any(|b| b.is_damaged())
+        && posture.enemy_inf_near < 3
+        && !under_rush;
 
     let saving_for = if pending_cost > 0.0 {
         pending_cost
     } else {
-        let siege_at_home = obs.my_buildings.iter().any(|b| b.is_damaged()) || posture.enemy_inf_near >= 6;
-        let need_fac_first = eff_fac == 0 && (mem.seen_enemy_tank || obs.tick >= 210 * 20);
+        let siege_at_home = obs.my_buildings.iter().any(|b| b.is_damaged()) || posture.enemy_inf_near >= 3 || mem.mode == StrategicMode::Defend;
+        let need_fac_first = eff_fac == 0 && (mem.seen_enemy_tank || obs.tick >= 225 * 20);
         let want = if eff_bar == 0 {
             Some((BuildingKind::Barracks, COST_BARRACKS, true, false))
         } else if eff_pad == 0 && !need_fac_first {
-            // Train an Infantry screen FIRST before committing Helipad credits!
-            // Place Helipad in the safe backline and never rebuild into an active siege.
-            if siege_at_home && eff_bar == 1 && obs.tick >= 160 * 20 && live_tanks == 0 && budget >= COST_BARRACKS {
+            // Train an Infantry screen nonstop first; never bypass into Helipad with a rush active!
+            if siege_at_home && eff_bar == 1 && obs.tick >= 120 * 20 && live_tanks == 0 && budget >= COST_BARRACKS {
                 Some((BuildingKind::Barracks, COST_BARRACKS, false, true))
-            } else if siege_at_home || (live_inf < if under_rush { 10 } else { 6 } && budget < 1850.0) {
+            } else if !safe_for_pad || live_inf < screen_min {
                 None
             } else {
-                Some((BuildingKind::Helipad, COST_HELIPAD, !under_rush && live_inf >= 6, true))
+                Some((BuildingKind::Helipad, COST_HELIPAD, live_inf >= screen_min, true))
             }
-        } else if eff_fac == 0 && (live_helis + q_helis >= 1 || obs.tick >= 155 * 20 || mem.seen_enemy_tank || budget >= 2000.0) {
-            Some((BuildingKind::Factory, COST_FACTORY, !under_rush && live_inf >= 7, true))
+        } else if eff_fac == 0 && (pad_done || live_helis + q_helis >= 1 || obs.tick >= 175 * 20 || mem.seen_enemy_tank || budget >= 2000.0) {
+            if siege_at_home && live_inf < 12 && !mem.seen_enemy_tank && budget < 2600.0 {
+                None
+            } else {
+                Some((BuildingKind::Factory, COST_FACTORY, !under_rush && live_inf >= 10, true))
+            }
         } else if eff_pad == 0 {
-            if siege_at_home {
+            if !safe_for_pad || live_inf < screen_min {
                 None
             } else {
                 Some((BuildingKind::Helipad, COST_HELIPAD, false, true))
             }
-        } else if eff_fac == 1 && fac_done && ((income >= 18.0 && budget >= 1950.0) || budget >= 2400.0) {
+        } else if eff_fac == 1 && fac_done && ((income >= 17.5 && budget >= 1900.0) || budget >= 2300.0) {
             Some((BuildingKind::Factory, COST_FACTORY, false, false))
-        } else if eff_pad == 1 && pad_done && fac_done && live_tanks >= 4 && budget >= 2200.0 {
+        } else if eff_pad == 1 && pad_done && fac_done && live_tanks >= 4 && budget >= 2100.0 {
             Some((BuildingKind::Helipad, COST_HELIPAD, false, true))
         } else {
             None
@@ -208,8 +222,12 @@ fn plan_economy(
     };
     let need_helis = target_helis.saturating_sub(live_helis + q_helis);
     if need_helis > 0 && eff_pad > 0 {
-        let heli_early = !fac_done && live_helis + q_helis < 1 && !zero_eng_rescue && !under_rush;
-        let mut hb = if heli_early { (budget - pending_cost - repair_buf).max(0.0) } else { prod_budget };
+        let heli_early = (!fac_done && live_helis + q_helis < 1) || (pad_done && live_tanks >= 2 && live_helis + q_helis < 2);
+        let mut hb = if heli_early && !zero_eng_rescue && !under_rush {
+            (budget - pending_cost - repair_buf).max(0.0)
+        } else {
+            prod_budget
+        };
         queue_units(obs, BuildingKind::Helipad, UnitKind::Helicopter, need_helis.min(2), COST_HELI, 4, 9, &mut hb, &mut budget, &mut rem_sup, queue);
         prod_budget = (budget - reserve - repair_buf).max(0.0);
     }
@@ -228,17 +246,20 @@ fn plan_economy(
     let q_bar: usize = obs.my_buildings.iter().filter(|b| b.kind == BuildingKind::Barracks).map(|b| b.queue_len).sum();
     let need_eng = target_eng.saturating_sub(live_eng + eng_in_flight);
     let base_inf: usize = if posture.heavy_air && live_tanks >= 3 {
-        12
+        14
+    } else if !pad_done {
+        screen_min + 2
     } else if fac_done {
-        9
+        12
     } else {
-        8
+        screen_min
     };
-    let target_inf = if under_rush { base_inf.max(posture.desired_inf.min(16)) } else { base_inf };
+    let target_inf = if under_rush { base_inf.max(posture.desired_inf.max(16).min(22)) } else { base_inf };
     let est_inf_q = q_bar.saturating_sub(eng_in_flight);
+    let keep_bar_busy = under_rush || live_inf < screen_min || (!pad_done && live_inf < screen_min + 2) || live_eng < target_eng.min(2);
     let mut bar_budget = if zero_eng_rescue {
         (budget - repair_buf).max(0.0)
-    } else if under_rush || live_inf < 7 || (!pad_done && live_inf < 8) || live_eng < target_eng.min(2) {
+    } else if keep_bar_busy {
         (budget - pending_cost - repair_buf).max(0.0)
     } else {
         prod_budget

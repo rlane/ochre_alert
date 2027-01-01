@@ -69,8 +69,9 @@ pub fn assess_defense(obs: &BotObservation<'_>, mem: &TacticalMemory, is_2v2: bo
                 && matches!(n.kind, ProjectileKind::RifleTracer | ProjectileKind::Bazooka)
                 && (n.x - hx).hypot(n.z - hz) < 52.0
         });
+    let rush_thresh = if is_2v2 { 10 } else { 5 };
     let raw_rush = !dominated_wave
-        && ((early && (enemy_inf_total >= 5 || enemy_inf_near >= 2 || noise_rush))
+        && ((early && (enemy_inf_total >= rush_thresh || enemy_inf_near >= 2 || noise_rush))
             || (my_tanks < 2 && enemy_inf_near >= 4)
             || damaged_by_inf);
     let rush_alert = raw_rush
@@ -80,9 +81,15 @@ pub fn assess_defense(obs: &BotObservation<'_>, mem: &TacticalMemory, is_2v2: bo
     let heavy_air = mem.enemy_heli_count_seen >= 2 || enemy_heli_near >= 2;
 
     let rush_floor = if rush_alert {
-        let est = enemy_inf_near
-            .max(enemy_inf_total)
-            .max(mem.enemy_inf_peak);
+        let est = if is_2v2 {
+            enemy_inf_near
+                .max(enemy_inf_total / 2)
+                .max(mem.enemy_inf_peak / 2)
+        } else {
+            enemy_inf_near
+                .max(enemy_inf_total)
+                .max(mem.enemy_inf_peak)
+        };
         (est + 6).clamp(10, if is_2v2 { 18 } else { 22 })
     } else {
         0
@@ -147,7 +154,8 @@ pub fn update_defense_memory(obs: &BotObservation<'_>, mem: &mut TacticalMemory)
     });
     let bldg_hit_by_inf = early && en_inf_near >= 1 && obs.my_buildings.iter().any(|b| b.is_damaged());
 
-    if (early && (en_inf_all >= 5 || en_inf_near >= 2 || (inf_near_home && noise_near_home) || bldg_hit_by_inf))
+    let early_thresh = if mem.is_2v2 { 10 } else { 5 };
+    if (early && (en_inf_all >= early_thresh || en_inf_near >= 2 || (inf_near_home && noise_near_home) || bldg_hit_by_inf))
         || en_inf_near >= 4
     {
         // Hold alert for 40s after the last rush sighting so we don't drop our guard between waves.
@@ -435,12 +443,17 @@ pub fn pick_finish_target(
             || (my_tanks >= 3 && eval_pow >= enemy_pow * 2.0 + 10.0)
             || (my_tanks >= 6 && eval_pow >= enemy_pow * 1.6)
     );
+    let overwhelm_last = known_prod <= 1
+        && en_tanks_near <= 1
+        && en_helis == 0
+        && ((my_inf >= 22 && my_inf >= en_inf_near * 2 + 12)
+            || (my_tanks >= 4 && eval_pow >= enemy_pow * 2.4 + 12.0));
     let one_left_close = vis_prod == 1 && bid != 0 && (
         obs.my_units.iter().filter(|u| u.kind != UnitKind::Engineer && !u.is_docked() && (u.x - bx).hypot(u.z - bz) <= 48.0).count() >= 6
-            && en_tanks_near == 0
+            && en_tanks_near <= usize::from(my_tanks >= 4 || my_inf >= 24)
             && (my_inf >= en_inf_near + 3 || my_tanks >= 2)
     );
-    (almost_dead || crushed_near || one_left_close).then_some((bid, bx, bz))
+    (almost_dead || crushed_near || overwhelm_last || one_left_close).then_some((bid, bx, bz))
 }
 
 /// Finds the highest-value **currently `Visible`** cluster for Artillery (8.5t scatter, zero FF!).

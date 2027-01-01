@@ -132,7 +132,8 @@ impl General for StormfrontGeneral {
         );
         ctx.roster.assign_many(&ctx.roster.unassigned_of_kind(obs, UnitKind::Engineer), pioneer_id, obs.tick);
         ctx.roster.assign_many(&ctx.roster.unassigned_of_kind(obs, UnitKind::Tank), line_id, obs.tick);
-        let qrf_want = if crisis.is_some() { 6 } else if n_inf >= 11 { 3 } else { 0 };
+        let finish = intel.finishing_blow && crisis.is_none();
+        let qrf_want = if crisis.is_some() { 6 } else if finish { 0 } else if n_inf >= 11 { 3 } else { 0 };
         if crisis.is_some() {
             ensure_qrf_transferred(obs, ctx.roster, qrf_id, &[siege_main, siege_flank], home, 6);
         }
@@ -179,6 +180,7 @@ impl General for StormfrontGeneral {
         };
         let (flank_obj, flank_posture) = match crisis {
             Some(cpos) => (Objective::DefendBase { anchor: cpos, radius: 56.0 }, Posture::MethodicalHold),
+            None if finish => (Objective::AssaultTarget { pos: target_base, focus_buildings: true }, Posture::AllOutSiege),
             None => (Objective::FlankArc { target: target_base, side: self.side_sign, standoff: 22.0 }, Posture::AllOutSiege),
         };
 
@@ -194,6 +196,8 @@ impl General for StormfrontGeneral {
 
         if crisis.is_some() {
             *ctx.phase_note = Some(("home_defense", "redirecting infantry to defend production".into()));
+        } else if finish && obs.tick.is_multiple_of(300) {
+            *ctx.phase_note = Some(("finishing_blow", format!("power {:.0} vs {:.0} storming last building", intel.my_power, intel.known_enemy_power)));
         } else if launch_wave && obs.tick.is_multiple_of(300) {
             *ctx.phase_note = Some(("stormfront_siege", format!("{n_inf} infantry marching to fortify around enemy base")));
         }

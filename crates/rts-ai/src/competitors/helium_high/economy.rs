@@ -416,11 +416,12 @@ fn plan_production(
     };
     let real_rush = posture.enemy_inf_near >= 3
         || (obs.tick < 220 * 20 && posture.enemy_inf_near >= 1 && obs.my_buildings.iter().any(|b| b.is_damaged()));
-    let early_inf_wave = obs.tick < 220 * 20 && obs.enemy_units.iter().filter(|e| e.kind == UnitKind::Infantry).count() >= 5;
+    let early_inf_thresh = if is_2v2 { 10 } else { 5 };
+    let early_inf_wave = obs.tick < 220 * 20 && obs.enemy_units.iter().filter(|e| e.kind == UnitKind::Infantry).count() >= early_inf_thresh;
     let target_inf = if real_rush || (posture.air_alert && fac_complete) || posture.heavy_air {
         base_target_inf.max(posture.desired_inf)
     } else if early_inf_wave && !fac_complete {
-        base_target_inf.max(6)
+        base_target_inf.max(8)
     } else {
         base_target_inf
     };

@@ -24,6 +24,8 @@ pub struct BattlefieldIntel {
     pub enemy_inf_peak: usize,
     pub my_power: f32,
     pub enemy_seen_power: f32,
+    pub known_enemy_power: f32,
+    pub finishing_blow: bool,
     pub derricks_mine: usize,
     pub derricks_enemy: usize,
     pub derricks_neutral: usize,
@@ -129,6 +131,35 @@ impl BattlefieldIntel {
             .filter(|u| u.kind != rts_sim::types::UnitKind::Engineer)
             .map(|u| u.kind.credit_cost() as f32 * (0.35 + 0.65 * (u.hp / u.max_hp.max(1.0))))
             .sum();
+        let unseen_recent_power: f32 = self
+            .enemy
+            .recent_units
+            .values()
+            .filter(|s| {
+                s.kind != rts_sim::types::UnitKind::Engineer
+                    && obs.tick.saturating_sub(s.last_seen_tick) <= 200
+                    && !obs.enemy_units.iter().any(|e| e.id == s.id)
+            })
+            .map(|s| s.kind.credit_cost() as f32 * (0.35 + 0.65 * s.hp_frac) * 0.85)
+            .sum();
+        self.known_enemy_power = self.enemy_seen_power + unseen_recent_power;
+
+        let live_enemy_prod = obs
+            .enemy_buildings
+            .iter()
+            .filter(|b| b.kind.is_production())
+            .count();
+        let known_enemy_prod = self.enemy.remembered_buildings.len().max(live_enemy_prod);
+        let eh_visible =
+            obs.fow_at(self.map.enemy_home.0, self.map.enemy_home.1) == rts_sim::types::FowState::Visible;
+        let is_2v2 = !obs.ally_units.is_empty() || !obs.ally_buildings.is_empty();
+        self.finishing_blow = !is_2v2
+            && obs.tick >= 150 * 20
+            && self.enemy.destroyed_prod_count >= 1
+            && (live_enemy_prod > 0 || eh_visible)
+            && known_enemy_prod <= 1
+            && self.my_power >= 1200.0
+            && self.my_power >= self.known_enemy_power * 2.3 + 550.0;
 
         let (mut dm, mut de, mut dn) = (0, 0, 0);
         for d in &obs.oil_derricks {
@@ -148,15 +179,18 @@ impl BattlefieldIntel {
     /// Best known attack target position for production buildings, with 2v2 mirror fallback
     /// and a 12x12 fog base-hunt sweep once known spawn anchors are cleared.
     pub fn primary_enemy_target(&self, obs: &BotObservation<'_>) -> (f32, f32) {
-        use rts_sim::types::{FowState, UnitKind, NEUTRAL_ID};
+        use rts_sim::types::{BuildingKind, FowState, UnitKind, NEUTRAL_ID};
 
+        let bonus = |k: BuildingKind| {
+            if self.finishing_blow && k == BuildingKind::Factory { 22.0 } else { 0.0 }
+        };
         if let Some(b) = obs
             .enemy_buildings
             .iter()
             .filter(|b| b.kind.is_production())
             .min_by(|a, b| {
-                let da = (a.x - self.map.home.0).hypot(a.z - self.map.home.1);
-                let db = (b.x - self.map.home.0).hypot(b.z - self.map.home.1);
+                let da = (a.x - self.map.home.0).hypot(a.z - self.map.home.1) - bonus(a.kind);
+                let db = (b.x - self.map.home.0).hypot(b.z - self.map.home.1) - bonus(b.kind);
                 da.total_cmp(&db)
             })
         {
@@ -165,20 +199,40 @@ impl BattlefieldIntel {
         if let Some(pos) = self.enemy.nearest_enemy_base(self.map.home.0, self.map.home.1) {
             return pos;
         }
-        let own_mirror = (
-            (self.map.width - self.map.home.0).clamp(14.0, (self.map.width - 14.0).max(14.0)),
-            (self.map.height - self.map.home.1).clamp(14.0, (self.map.height - 14.0).max(14.0)),
-        );
+        let clamp_pt = |x: f32, z: f32| {
+            (
+                x.clamp(14.0, (self.map.width - 14.0).max(14.0)),
+                z.clamp(14.0, (self.map.height - 14.0).max(14.0)),
+            )
+        };
+        let own_mirror = clamp_pt(self.map.width - self.map.home.0, self.map.height - self.map.home.1);
         let mut anchors = vec![self.map.enemy_home, own_mirror];
         if let Some((ax, az)) = self.map.ally_home {
-            anchors.push((
-                (self.map.width - ax).clamp(14.0, (self.map.width - 14.0).max(14.0)),
-                (self.map.height - az).clamp(14.0, (self.map.height - 14.0).max(14.0)),
-            ));
+            anchors.push(clamp_pt(self.map.width - ax, self.map.height - az));
         }
-        for c in anchors {
+        for c in &anchors {
             if obs.fow_at(c.0, c.1) != FowState::Visible {
-                return c;
+                return *c;
+            }
+        }
+        let is_2v2 = !obs.ally_units.is_empty() || !obs.ally_buildings.is_empty();
+        if !is_2v2 && (self.finishing_blow || self.enemy.destroyed_prod_count >= 1) {
+            for &c in &anchors {
+                let (dx, dz) = (c.0 - self.map.home.0, c.1 - self.map.home.1);
+                let len = dx.hypot(dz).max(1.0);
+                let (ux, uz) = (dx / len, dz / len);
+                let (px, pz) = (-uz, ux);
+                for q in [
+                    clamp_pt(c.0 + ux * 22.0, c.1 + uz * 22.0),
+                    clamp_pt(c.0 + ux * 16.0 + px * 20.0, c.1 + uz * 16.0 + pz * 20.0),
+                    clamp_pt(c.0 + ux * 16.0 - px * 20.0, c.1 + uz * 16.0 - pz * 20.0),
+                ] {
+                    if obs.fow_at(q.0, q.1) != FowState::Visible
+                        && obs.terrain.is_terrain_passable(UnitKind::Infantry, q.0, q.1)
+                    {
+                        return q;
+                    }
+                }
             }
         }
         if let Some(n) = self.enemy.recent_noises.last() {

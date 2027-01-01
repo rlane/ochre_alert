@@ -107,7 +107,19 @@ impl Lieutenant for GunshipWingLieutenant {
                     (a.hp * ap + (a.x - rc.0).hypot(a.z - rc.1) * 4.0).total_cmp(&(b.hp * bp + (b.x - rc.0).hypot(b.z - rc.1) * 4.0))
                 });
 
-            if let Some(tgt) = if defend_mode { armor_or_air.or(soft) } else { soft.or(armor_or_air) } {
+            let finish_prod = (intel.finishing_blow && !defend_mode).then(|| {
+                obs.enemy_buildings.iter()
+                    .filter(|b| b.kind.is_production() && (b.x - rc.0).hypot(b.z - rc.1) < 95.0
+                        && intel.threat.air_danger_at(b.x, b.z) < aa_limit + 0.85)
+                    .min_by(|a, b| {
+                        let ba = if a.kind == BuildingKind::Factory { -550.0 } else { 0.0 };
+                        let bb = if b.kind == BuildingKind::Factory { -550.0 } else { 0.0 };
+                        (a.hp + ba).total_cmp(&(b.hp + bb))
+                    })
+            }).flatten();
+            if let Some(b) = finish_prod {
+                intents.push(lt_attack(ctx.id, OrderPriority::LethalTactical, pid, ids, b.id, "heli_finish_bldg"));
+            } else if let Some(tgt) = if defend_mode { armor_or_air.or(soft) } else { soft.or(armor_or_air) } {
                 intents.push(lt_attack(ctx.id, OrderPriority::LethalTactical, pid, ids, tgt.id, "heli_strike"));
             } else if let Some(b) = obs.enemy_buildings.iter()
                 .filter(|b| b.kind.is_production() && (b.x - rc.0).hypot(b.z - rc.1) < 95.0)
@@ -125,7 +137,7 @@ impl Lieutenant for GunshipWingLieutenant {
                     if sc < best_sc { best_sx = sx; best_sz = sz; best_sc = sc; }
                 }
                 let pocket_d = intel.threat.air_danger_at(best_sx, best_sz);
-                let b_lim = aa_limit + if raiders.len() >= 4 { 0.55 } else { 0.15 };
+                let b_lim = aa_limit + if intel.finishing_blow { 0.85 } else if raiders.len() >= 4 { 0.55 } else { 0.15 };
                 if intel.threat.air_danger_at(b.x, b.z) < b_lim
                     || (pocket_d < b_lim && (rc.0 - best_sx).hypot(rc.1 - best_sz) <= 9.5 && (rc.0 - b.x).hypot(rc.1 - b.z) <= 31.5)
                 {

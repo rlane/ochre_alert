@@ -44,7 +44,7 @@ pub fn run_spearhead(
     let posture = assess_defense(obs, mem, is_2v2);
     update_mode(obs, mem, posture, is_2v2);
     plan_economy(obs, mem, posture, is_2v2, queue);
-    super::engineers::micro_engineers(obs, mem, field, queue);
+    super::engineers::micro_engineers(obs, mem, field, false, queue);
     micro_spearhead_infantry(obs, mem, field, posture, queue);
     micro_plan_tanks(obs, mem, field, params, 8.0, false, queue);
 }

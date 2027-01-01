@@ -48,8 +48,9 @@ impl Lieutenant for TrenchSiegeLieutenant {
             _ => { let t = intel.primary_enemy_target(obs); (t.0, t.1, true) }
         };
         let target_visible = obs.fow_at(target_x, target_z) == FowState::Visible;
-        let vis_bldg_close = obs.enemy_buildings.iter().any(|b| b.kind.is_production() && (b.x - cent.0).hypot(b.z - cent.1) <= 30.0);
         let is_defend = matches!(&ctx.directive.objective, Objective::DefendBase { .. });
+        let finish = intel.finishing_blow && !is_defend;
+        let vis_bldg_close = obs.enemy_buildings.iter().any(|b| b.kind.is_production() && (b.x - cent.0).hypot(b.z - cent.1) <= 30.0);
 
         // 1. Evacuate low-HP garrisons or garrisons left far behind a DefendBase recall / AllOutSiege push.
         let mut evac = Vec::new();
@@ -58,7 +59,9 @@ impl Lieutenant for TrenchSiegeLieutenant {
             if let Some(b) = obs.civilian_buildings.iter().find(|b| {
                 let low = b.hp <= b.max_hp * ctx.params.garrison_evac_hp;
                 let dist_obj = (b.x - target_x).hypot(b.z - target_z);
-                let stale = dist_obj > 38.0 && (is_defend
+                let stale_lim = if finish { 25.0 } else { 38.0 };
+                let stale = dist_obj > stale_lim && (is_defend
+                    || finish
                     || (ctx.directive.posture == Posture::AllOutSiege
                         && intel.threat.local_enemy_danger(obs, b.x, b.z, 34.0) < 80.0));
                 b.team == obs.team_id && (b.x - u.x).hypot(b.z - u.z) < 3.0 && (low || stale)
@@ -118,22 +121,24 @@ impl Lieutenant for TrenchSiegeLieutenant {
             let crush_risk = intel.threat.nearest_enemy_tank_dist(u.x, u.z).is_some_and(|(d, _)| d < 18.0);
             let near_er = obs.enemy_units.iter().filter(|e| (e.x - u.x).hypot(e.z - u.z) < 32.0).count();
             let in_rifle_fight = obs.enemy_units.iter().any(|e| (e.x - u.x).hypot(e.z - u.z) <= 18.5);
+            let u_sees_prod = obs.enemy_buildings.iter().any(|b| b.kind.is_production() && (b.x - u.x).hypot(b.z - u.z) <= 25.0);
             let d_tgt = (u.x - target_x).hypot(u.z - target_z);
             let in_range = d_tgt <= fort_in;
             let recall_home = is_defend && d_tgt > 30.0 && !crush_risk && !in_rifle_fight;
+            let finish_advance = finish && !u_sees_prod && !crush_risk;
             if crush_risk && !u.is_fortified() && !u.is_fortifying() {
                 to_fort.push(u.id);
             } else if u.is_fortified() && !u.is_fortifying()
-                && (recall_home || (!near_tank && near_er == 0 && !holding_sync
+                && (recall_home || finish_advance || (!near_tank && near_er == 0 && !holding_sync
                     && (!vis_bldg_close || d_tgt > fort_out)))
             {
                 to_unfort.push(u.id);
                 mobile.push(*u);
-            } else if (u.is_fortified() || u.is_fortifying()) && !recall_home
+            } else if (u.is_fortified() || u.is_fortifying()) && !recall_home && !finish_advance
                 && (near_tank || near_er >= 1 || d_tgt <= fort_out || holding_sync)
             {
                 dug.push(*u);
-            } else if !recall_home && (near_tank || (in_range && target_visible) || near_er >= 2)
+            } else if !recall_home && !finish_advance && (near_tank || (in_range && target_visible) || near_er >= 2)
                 && !u.is_fortified() && !u.is_fortifying()
             {
                 to_fort.push(u.id);
@@ -176,10 +181,10 @@ impl Lieutenant for TrenchSiegeLieutenant {
                 !e.is_docked() && matches!(e.kind, UnitKind::Tank | UnitKind::Helicopter)
                     && (e.x - cent.0).hypot(e.z - cent.1) <= 33.0
             });
-            let rifle_threat = !armor_air_near && obs.enemy_units.iter().any(|e| {
-                !e.is_docked() && matches!(e.kind, UnitKind::Infantry | UnitKind::Engineer)
-                    && (e.x - cent.0).hypot(e.z - cent.1) <= 17.5
-            });
+            let close_inf = obs.enemy_units.iter().filter(|e| {
+                !e.is_docked() && matches!(e.kind, UnitKind::Infantry | UnitKind::Engineer) && (e.x - cent.0).hypot(e.z - cent.1) <= 17.5
+            }).count();
+            let rifle_threat = !armor_air_near && close_inf >= if finish && focus_bldgs { 4 } else { 1 };
             let prefer_bldg = focus_bldgs && !rifle_threat;
             let rng = if rifle_threat { 19.0 } else { 35.0 };
             if let Some(tid) = pick_focus_target(obs, cent.0, cent.1, rng, prefer_bldg) {
@@ -187,29 +192,44 @@ impl Lieutenant for TrenchSiegeLieutenant {
             }
         }
 
-        // 6. Advance mobile troops (close to <= 14t if target is still in Shroud so infantry gain 22t sight!).
+        // 6. Advance mobile troops (close inside 27t direct sight; in finishing_blow lock Bazookas onto production).
         if !mobile.is_empty() {
             let ids: Vec<u32> = mobile.iter().map(|u| u.id).collect();
             let mob_c = centroid(&mobile).unwrap_or(cent);
-            let dest = if ctx.directive.posture == Posture::RetreatAndPreserve {
-                intel.map.home
-            } else if holding_sync {
-                find_nearest_stealth_cover(obs, target_x, target_z, 36.0).map_or_else(|| intel.map.axis_point(0.55, 0.0), |c| c.pos())
-            } else if ctx.directive.posture == Posture::AllOutSiege {
-                let (dx, dz) = (mob_c.0 - target_x, mob_c.1 - target_z);
-                let d = dx.hypot(dz).max(1.0);
-                let stop_d = if !target_visible { 11.0 } else { 20.0 };
-                if d > stop_d + 4.0 { clamp_map(obs, target_x + (dx / d) * stop_d, target_z + (dz / d) * stop_d, 6.0) } else { (target_x, target_z) }
+            let finish_bldg = (finish && focus_bldgs).then(|| {
+                obs.enemy_buildings.iter()
+                    .filter(|b| b.kind.is_production() && !b.kind.is_indestructible() && (b.x - mob_c.0).hypot(b.z - mob_c.1) <= 35.0)
+                    .min_by(|a, b| {
+                        let wa = if a.kind == rts_sim::types::BuildingKind::Factory { 0.65 } else { 1.0 };
+                        let wb = if b.kind == rts_sim::types::BuildingKind::Factory { 0.65 } else { 1.0 };
+                        (((a.x - mob_c.0).hypot(a.z - mob_c.1) + 6.0) * wa)
+                            .total_cmp(&(((b.x - mob_c.0).hypot(b.z - mob_c.1) + 6.0) * wb))
+                    })
+                    .map(|b| b.id)
+            }).flatten();
+            if let Some(bid) = finish_bldg {
+                intents.push(lt_attack(ctx.id, OrderPriority::LethalTactical, pid, ids, bid, "siege_finish_bldg"));
             } else {
-                (target_x, target_z)
-            };
-            if (mob_c.0 - dest.0).hypot(mob_c.1 - dest.1) > 7.5 {
-                let facing = (dest.1 - mob_c.1).atan2(dest.0 - mob_c.0);
-                intents.push(lt_form(ctx.id, OrderPriority::Maneuver, pid, ids, dest.0, dest.1, facing, 2.65, 2, "siege_advance"));
-            } else if target_visible || !obs.enemy_units.is_empty() {
-                let dig: Vec<u32> = mobile.iter().filter(|u| !u.is_fortified() && !u.is_fortifying()).map(|u| u.id).collect();
-                if !dig.is_empty() {
-                    intents.push(lt_fortify(ctx.id, OrderPriority::CombatPositioning, pid, dig, true, "siege_dig_in"));
+                let dest = if ctx.directive.posture == Posture::RetreatAndPreserve {
+                    intel.map.home
+                } else if holding_sync {
+                    find_nearest_stealth_cover(obs, target_x, target_z, 36.0).map_or_else(|| intel.map.axis_point(0.55, 0.0), |c| c.pos())
+                } else if ctx.directive.posture == Posture::AllOutSiege {
+                    let (dx, dz) = (mob_c.0 - target_x, mob_c.1 - target_z);
+                    let d = dx.hypot(dz).max(1.0);
+                    let stop_d = if !target_visible { 11.0 } else if finish { 12.5 } else { 20.0 };
+                    if d > stop_d + 4.0 { clamp_map(obs, target_x + (dx / d) * stop_d, target_z + (dz / d) * stop_d, 6.0) } else { (target_x, target_z) }
+                } else {
+                    (target_x, target_z)
+                };
+                if (mob_c.0 - dest.0).hypot(mob_c.1 - dest.1) > 7.5 {
+                    let facing = (dest.1 - mob_c.1).atan2(dest.0 - mob_c.0);
+                    intents.push(lt_form(ctx.id, OrderPriority::Maneuver, pid, ids, dest.0, dest.1, facing, 2.65, 2, "siege_advance"));
+                } else if target_visible || !obs.enemy_units.is_empty() {
+                    let dig: Vec<u32> = mobile.iter().filter(|u| !u.is_fortified() && !u.is_fortifying()).map(|u| u.id).collect();
+                    if !dig.is_empty() {
+                        intents.push(lt_fortify(ctx.id, OrderPriority::CombatPositioning, pid, dig, true, "siege_dig_in"));
+                    }
                 }
             }
         }

@@ -93,7 +93,8 @@ impl Lieutenant for ArmoredLineLieutenant {
             });
             let baz_trigger = baz_e.is_some_and(|(e, d)| d < if e.is_garrisoned() { 37.0 } else { 33.5 })
                 && (etanks.is_empty() || hp < 0.55)
-                && !(tanks.len() >= 3 && enemy_inf_near <= 1 && focus_bldgs);
+                && !(tanks.len() >= 3 && enemy_inf_near <= 1 && focus_bldgs)
+                && !(intel.finishing_blow && focus_bldgs && tanks.len() >= 2 && enemy_inf_near <= 3);
             if (hp < 0.40 && has_healthy_buddy && nearest_enemy(obs, t.x, t.z, 48.0, |_| true).is_some()) || baz_trigger {
                 if let Some(&f) = self.last_facing.get(&t.id) {
                     let ref_pt = baz_e.map_or(threat_pt, |(e, _)| (e.x, e.z));
@@ -152,7 +153,8 @@ impl Lieutenant for ArmoredLineLieutenant {
             let facing = (threat_pt.1 - line_c.1).atan2(threat_pt.0 - line_c.0);
             let holding_sync = ctx.directive.sync_commit_tick.is_some_and(|tk| obs.tick < tk);
             let bazooka_present = enemy_inf_near >= 1;
-            let standoff = if !goal_visible && etanks.is_empty() && !bazooka_present {
+            let finish_push = intel.finishing_blow && focus_bldgs && etanks.len() <= 1;
+            let standoff = if (!goal_visible && etanks.is_empty() && !bazooka_present) || finish_push {
                 22.0
             } else if bazooka_present && etanks.is_empty() {
                 40.5
@@ -192,10 +194,21 @@ impl Lieutenant for ArmoredLineLieutenant {
                 .fold(0.0_f32, f32::max);
             let need_spread = line_tanks.len() >= 3 && max_depth > 4.0;
 
-            let focus_tgt = obs.enemy_units.iter()
-                .filter(|e| e.kind == UnitKind::Tank && (e.x - line_c.0).hypot(e.z - line_c.1) <= 49.0)
-                .min_by(|a, b| a.hp.total_cmp(&b.hp))
-                .map(|e| (e.id, e.x, e.z))
+            let finish_bldg = (finish_push && line_tanks.len() >= 2).then(|| {
+                obs.enemy_buildings.iter()
+                    .filter(|b| b.kind.is_production() && !b.kind.is_indestructible() && (b.x - line_c.0).hypot(b.z - line_c.1) <= 48.0)
+                    .min_by(|a, b| {
+                        let sa = a.hp - if a.kind == BuildingKind::Factory { 1200.0 } else { 0.0 };
+                        let sb = b.hp - if b.kind == BuildingKind::Factory { 1200.0 } else { 0.0 };
+                        sa.total_cmp(&sb)
+                    })
+                    .map(|b| (b.id, b.x, b.z))
+            }).flatten();
+            let focus_tgt = finish_bldg
+                .or_else(|| obs.enemy_units.iter()
+                    .filter(|e| e.kind == UnitKind::Tank && (e.x - line_c.0).hypot(e.z - line_c.1) <= 49.0)
+                    .min_by(|a, b| a.hp.total_cmp(&b.hp))
+                    .map(|e| (e.id, e.x, e.z)))
                 .or_else(|| focus_bldgs.then(|| obs.enemy_buildings.iter()
                     .filter(|b| b.kind.is_production() && !b.kind.is_indestructible() && (b.x - line_c.0).hypot(b.z - line_c.1) <= 48.0)
                     .min_by(|a, b| a.hp.total_cmp(&b.hp))

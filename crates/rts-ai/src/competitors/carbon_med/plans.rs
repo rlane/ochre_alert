@@ -24,7 +24,7 @@ pub const PLANS: &[Plan] = &[
     },
     Plan {
         name: "skyfall",
-        summary: "Fast dual-Helipad gunship wings raiding engineers and flanks with perimeter airlift drops",
+        summary: "Fast Helipad gunship raids and airlift drops into a 5-minute armored combined-arms push",
     },
 ];
 

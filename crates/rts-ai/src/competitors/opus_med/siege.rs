@@ -30,6 +30,8 @@ const BEATEN: usize = 4;
 /// A dug-in soldier counts as this many, and a crew leaves when the enemy has this many times its strength.
 const TRENCH_WORTH: f32 = 2.2;
 const OVERMATCH: f32 = 1.3;
+/// Our side wins at the front from this many times the power of the defenders on.
+const WINNING: f32 = 1.5;
 /// From this many Tanks on a crew that pulled back no longer marches alone.
 const ESCORT_TANKS: usize = 3;
 /// Trenches are dug this close to an enemy building. Bazookas reach 31 tiles.
@@ -58,6 +60,8 @@ pub struct Siege {
     pub trench: Option<u32>,
     /// The defenders are few: no more digging.
     pub storm: bool,
+    /// Our side is clearly stronger where the crew stands, at the enemy's buildings.
+    pub winning: bool,
     /// The last march was beaten: no more of them, the Tanks have to do it.
     pub repelled: bool,
     /// The crew walked home from a stronger crowd, and gathers for the next march.
@@ -111,6 +115,9 @@ pub fn micro_siege(obs: &BotObservation<'_>, mem: &mut TacticalMemory, out: &mut
     let crew: Vec<ObservedUnit> =
         foot.iter().filter(|u| !u.is_garrisoned() && mem.siege.crew.contains(&u.id)).copied().collect();
     leave_houses(obs, mem, &foot, out);
+    if crew.is_empty() {
+        (mem.siege.storm, mem.siege.winning) = (false, false);
+    }
     if overmatched(obs, mem, &crew) {
         pull_back(obs, mem, &crew, out);
     } else if !crew.is_empty() {
@@ -183,8 +190,12 @@ fn besiege(obs: &BotObservation<'_>, mem: &mut TacticalMemory, crew: &[ObservedU
     let (at, known) = objective(obs, mem, center);
     let defence = mem.enemy_power_near(obs.tick, center, 48.0).max(mem.enemy_power_near(obs.tick, at, 40.0));
     let there = crew.iter().filter(|u| known && within(*u, at, TRENCH_R)).count();
-    let strong = crew.len() as f32 >= defence * if mem.siege.storm { 1.8 } else { 3.0 } + 4.0;
-    mem.siege.storm = known && there >= 4 && strong;
+    // Both defenders count, so both attackers have to.
+    let ours = power_sum(friends(obs).filter(|u| within(*u, center, 45.0)));
+    let (enough, still) = if mem.playbook == Playbook::Siege { (2.2, 1.5) } else { (3.0, 1.8) };
+    let strong = if mem.playbook == Playbook::Siege { ours } else { crew.len() as f32 };
+    mem.siege.storm = known && there >= 4 && strong >= defence * if mem.siege.storm { still } else { enough } + 4.0;
+    mem.siege.winning = known && there >= 4 && ours >= defence * WINNING + 2.0;
     if known && there >= 4 {
         mem.siege.trench.get_or_insert(obs.tick);
     }

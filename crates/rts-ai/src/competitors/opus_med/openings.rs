@@ -21,6 +21,8 @@ const RAID_GUARD: usize = 16;
 /// Soldiers of the siege plan before it pays for a Factory, and the tick from which on it does so anyway.
 const CROWD: usize = 30;
 const FACTORY_DUE: u32 = 4800;
+/// Soldiers it keeps alive even then: losses are replaced before anything is saved.
+const SIEGE_GUARD: usize = 18;
 /// Set aside for the first Tanks of the airstrike plan while its Factory goes up.
 const TANK_MONEY: f32 = 800.0;
 
@@ -41,7 +43,9 @@ pub fn next_building(obs: &BotObservation<'_>, mem: &TacticalMemory) -> Option<B
         // In teams the partner of a flyer keeps the trenches manned.
         Playbook::Airstrike if flies_first(obs) => VANGUARD,
         Playbook::Airstrike => CREW,
-        _ if obs.tick >= FACTORY_DUE => GUARD,
+        // A siege that is being won needs every soldier now. The Factory can wait.
+        _ if mem.siege.winning && !has_team(obs) => return None,
+        _ if obs.tick >= FACTORY_DUE => if has_team(obs) { GUARD } else { SIEGE_GUARD },
         _ => CROWD,
     };
     (infantry >= crew).then_some(BuildingKind::Factory)

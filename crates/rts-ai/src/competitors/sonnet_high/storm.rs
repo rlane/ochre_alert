@@ -20,7 +20,9 @@ const OPENING_MOB: usize = 16;
 /// Tick from which the Factory is planned whatever the mob's size.
 const FACTORY_BY: u32 = 2600;
 /// `line`: rifles that hold the trenches before the Factory is planned, and the latest tick for it.
-const BASTION: usize = 9;
+const BASTION: usize = 7;
+/// ...and in a team game, where the Factory that early did not pay.
+const TEAM_BASTION: usize = 13;
 const BASTION_BY: u32 = 2600;
 /// `line`: rifles wanted in the trenches, and how many of them come before any savings.
 const GARRISON: usize = 18;
@@ -57,7 +59,9 @@ fn wanted(obs: &BotObservation<'_>, mob: usize, plan: Playbook, gunships: bool) 
     if plan == Playbook::Line {
         // One Barracks fills the trenches, then the money turns to armor at once.
         if factories == 0 {
-            return (mob >= BASTION || obs.tick >= BASTION_BY).then_some(BuildingKind::Factory);
+            let solo = obs.ally_units.is_empty() && obs.ally_buildings.is_empty();
+            let bastion = if solo { BASTION } else { TEAM_BASTION };
+            return (mob >= bastion || obs.tick >= BASTION_BY).then_some(BuildingKind::Factory);
         }
         if gunships && barracks < FLAK_BARRACKS && credits >= 900.0 {
             return Some(BuildingKind::Barracks);
@@ -187,9 +191,7 @@ impl Economy {
         plan: Playbook,
     ) {
         let mob = units(obs, UnitKind::Infantry) + orders.training_count(UnitKind::Infantry);
-        // Two teammates' mobs take longer to pay for: the Factory waits for more of them.
-        let later = if obs.ally_units.is_empty() { 0 } else { 4 };
-        let next = wanted(obs, mob.saturating_sub(later), plan, intel.gunships);
+        let next = wanted(obs, mob, plan, intel.gunships);
         // Engineers only walk to a building that is not yet placed.
         let job = next.filter(|_| obs.my_buildings.iter().all(|b| b.is_complete()));
         self.engineers(obs, intel, orders, job);

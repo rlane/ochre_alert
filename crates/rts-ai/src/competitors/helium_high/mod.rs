@@ -173,7 +173,7 @@ impl CompetitorBot for Competitor {
             Playbook::IronLine => {
                 update_strategic_mode(obs, &mut self.memory, &field, &self.params, is_2v2);
                 let saving_for = plan_economy(obs, &mut self.memory, &field, &self.params, is_2v2, &mut queue);
-                micro_engineers(obs, &mut self.memory, &field, &mut queue);
+                micro_engineers(obs, &mut self.memory, &field, true, &mut queue);
                 micro_infantry(obs, &mut self.memory, &field, &mut queue);
                 micro_tanks(obs, &mut self.memory, &field, &self.params, &mut queue);
                 micro_air_and_support(obs, &mut self.memory, &field, &self.params, saving_for, &mut queue);

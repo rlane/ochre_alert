@@ -196,7 +196,8 @@ impl General for IroncladGeneral {
             self.assault_inf_id.unwrap(), self.line_id.unwrap(), self.flank_id.unwrap(), self.air_id.unwrap(),
         );
         ctx.roster.assign_many(&ctx.roster.unassigned_of_kind(obs, UnitKind::Engineer), pioneer_id, obs.tick);
-        let qrf_want = if crisis.is_some() || rush_hot { 8 } else if intel.enemy_has_air && n_inf >= 12 { 5 } else if n_inf >= 11 { 3 } else { 0 };
+        let finish = intel.finishing_blow && crisis.is_none();
+        let qrf_want = if crisis.is_some() || rush_hot { 8 } else if finish { 0 } else if intel.enemy_has_air && n_inf >= 12 { 5 } else if n_inf >= 11 { 3 } else { 0 };
         if crisis.is_some() || rush_hot {
             ensure_qrf_transferred(obs, ctx.roster, qrf_id, &[assault_inf_id], home, 6);
         }
@@ -275,10 +276,13 @@ impl General for IroncladGeneral {
         let flank_near_home = ctx.roster.report(flank_id).and_then(|r| r.centroid).is_some_and(|(x, z)| (x - home.0).hypot(z - home.1) < 95.0);
         let (flank_obj, flank_posture) = match ground_crisis {
             Some(gc) if flank_near_home => (Objective::AssaultTarget { pos: gc, focus_buildings: false }, Posture::SynchronizedCommit),
+            _ if finish => (Objective::AssaultTarget { pos: target_base, focus_buildings: true }, Posture::SynchronizedCommit),
             _ => (Objective::FlankArc { target: target_base, side: self.side_sign, standoff: 36.0 }, if commit { Posture::SynchronizedCommit } else { Posture::HarassAndKite }),
         };
         let (air_obj, air_posture) = if let Some(cpos) = crisis {
             (Objective::AssaultTarget { pos: cpos, focus_buildings: false }, Posture::SynchronizedCommit)
+        } else if finish {
+            (Objective::AssaultTarget { pos: target_base, focus_buildings: true }, Posture::AllOutSiege)
         } else {
             (Objective::FlankArc { target: target_base, side: -self.side_sign, standoff: 38.0 }, Posture::HarassAndKite)
         };
@@ -308,6 +312,8 @@ impl General for IroncladGeneral {
 
         if crisis.is_some() {
             *ctx.phase_note = Some(("home_defense", "recalling tanks and infantry to clear base attackers".into()));
+        } else if finish && obs.tick.is_multiple_of(300) {
+            *ctx.phase_note = Some(("finishing_blow", format!("power {:.0} vs {:.0} converging on last building", intel.my_power, intel.known_enemy_power)));
         } else if commit && obs.tick.is_multiple_of(300) {
             *ctx.phase_note = Some(("ironclad_push", format!("{n_tank} tanks advancing with infantry screen")));
         }

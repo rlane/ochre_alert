@@ -79,6 +79,10 @@ const SCRIPT: Script = &[
         "Strike wing cleared for flank sortie with {helis}.",
         "Gunships hunting exposed engineers and lone rigs.",
     ]),
+    ("finishing_blow", &[
+        "Enemy army broken. Converging all squads on their last plant.",
+        "Closing the books: every gun on their remaining production.",
+    ]),
     ("home_defense", &[
         "Recalling combat detachments to shield home production.",
         "Defense priority raised until the perimeter holds.",

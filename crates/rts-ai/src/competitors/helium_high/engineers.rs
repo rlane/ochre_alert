@@ -29,7 +29,7 @@ struct EngCtx {
 }
 
 /// Coordinates all live, non-docked Engineers using the per-tick `InfluenceField`.
-pub fn micro_engineers(obs: &BotObservation<'_>, mem: &mut TacticalMemory, field: &InfluenceField, queue: &mut CmdQueue) {
+pub fn micro_engineers(obs: &BotObservation<'_>, mem: &mut TacticalMemory, field: &InfluenceField, recall_for_factory: bool, queue: &mut CmdQueue) {
     let home = mem.home(obs);
     let unfinished = obs
         .my_buildings
@@ -62,7 +62,7 @@ pub fn micro_engineers(obs: &BotObservation<'_>, mem: &mut TacticalMemory, field
         salvage_claimed: Vec::new(),
     };
     for eng in engs {
-        dispatch_engineer(obs, mem, field, eng, &mut ctx, queue);
+        dispatch_engineer(obs, mem, field, eng, recall_for_factory, &mut ctx, queue);
     }
 }
 
@@ -81,15 +81,15 @@ fn find_damaged_building(obs: &BotObservation<'_>, field: &InfluenceField) -> Op
         .copied()
 }
 
-fn dispatch_engineer(obs: &BotObservation<'_>, mem: &mut TacticalMemory, field: &InfluenceField, eng: ObservedUnit, ctx: &mut EngCtx, queue: &mut CmdQueue) {
+fn dispatch_engineer(obs: &BotObservation<'_>, mem: &mut TacticalMemory, field: &InfluenceField, eng: ObservedUnit, recall_for_factory: bool, ctx: &mut EngCtx, queue: &mut CmdQueue) {
     if mem.pending_build.is_some_and(|pb| pb.eng_id == eng.id) {
         return;
     }
     if try_retreat_engineer(obs, mem, field, eng, queue) || !mem.ready(eng.id, obs.tick, 50) {
         return;
     }
-    if try_prefactory_recall(obs, mem, eng, ctx, queue)
-        || try_assist_build(obs, mem, eng, ctx, queue)
+    if (recall_for_factory && try_prefactory_recall(obs, mem, field, eng, ctx, queue))
+        || try_assist_build(obs, mem, field, eng, ctx, queue)
         || try_repair_building(obs, mem, field, eng, ctx, queue)
         || try_combat_medic(obs, mem, field, eng, ctx, queue)
     {
@@ -141,9 +141,10 @@ fn try_retreat_engineer(obs: &BotObservation<'_>, mem: &mut TacticalMemory, fiel
 
 /// Recalls/holds one Engineer near home before Factory so `BuildOrder` starts instantly at `2000 cr`.
 /// Uses `EngRole::AutoMode` so `pick_builder_engineer` picks it immediately without any penalty!
-fn try_prefactory_recall(obs: &BotObservation<'_>, mem: &TacticalMemory, eng: ObservedUnit, ctx: &mut EngCtx, queue: &mut CmdQueue) -> bool {
+fn try_prefactory_recall(obs: &BotObservation<'_>, mem: &TacticalMemory, _field: &InfluenceField, eng: ObservedUnit, ctx: &mut EngCtx, queue: &mut CmdQueue) -> bool {
     let need_tech = !obs.my_buildings.iter().any(|b| b.kind == BuildingKind::Factory);
-    let recall_cr = 1350.0;
+    // Don't pull an Engineer away before the 3rd Derrick is secured unless we're nearly at Factory cost.
+    let recall_cr = if ctx.my_derricks >= 3 { 1350.0 } else { 1720.0 };
     if !need_tech || obs.economy.credits < recall_cr || ctx.unfinished.is_some() || ctx.builders_assigned > 0 {
         return false;
     }
@@ -177,8 +178,11 @@ fn try_prefactory_recall(obs: &BotObservation<'_>, mem: &TacticalMemory, eng: Ob
     true
 }
 
-fn try_assist_build(obs: &BotObservation<'_>, mem: &TacticalMemory, eng: ObservedUnit, ctx: &mut EngCtx, queue: &mut CmdQueue) -> bool {
+fn try_assist_build(obs: &BotObservation<'_>, mem: &TacticalMemory, field: &InfluenceField, eng: ObservedUnit, ctx: &mut EngCtx, queue: &mut CmdQueue) -> bool {
     let Some(ub) = ctx.unfinished else { return false };
+    if field.threat_at(ub.x, ub.z) > 5.0 {
+        return false;
+    }
     let dist = (ub.x - eng.x).hypot(ub.z - eng.z);
     let max_dist = if ub.kind == BuildingKind::Factory { 105.0 } else { 68.0 };
     let capping_far = mem.eng_roles.get(&eng.id) == Some(&EngRole::CaptureDerrick) && eng.is_working() && dist > 48.0;

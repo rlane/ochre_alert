@@ -25,6 +25,19 @@
 - `geom.rs` — distances, filters, `siege_arc_point`, `blast_zone`
 - `thoughts.rs` — what the bot says about its strategy (reads state only, playbook 2c); `Mind::reflect`, `LINES`
 
+## Round 37: `siege` keeps training while it wins
+- **Kept (1v1):** `winning` (siege.rs, 1.5x the defenders at their buildings) suspends saving for the Factory, and after `FACTORY_DUE`
+  losses are replaced up to `SIEGE_GUARD` (18) first. **Kept (both modes):** the storm weighs everybody at the front (partner,
+  Tanks), not only our own crew, and starts at 2.2x instead of 3x.
+- Paired `ab` of `siege`, `screen`, carbon, flanker, ambush: 1v1 43.9 -> 50.0 (+6.1 +/- 5.4), 2v2 29.2 -> 27.1 (-2.1 +/- 3.6), timeouts 22 -> 20.
+- Same build against prev1 and sonnet, both modes: 47.0 -> 48.6 (+1.6 +/- 3.5); sonnet up (+12, +6), **prev1 down (-6, -6)**. All
+  160 games: about +2, inside the noise. Kept as a small gain, not a proven one.
+- **Tried and dropped, all 2v2, same opponents (baseline 29.2):** replacing losses before the Factory also in teams 23.3; `pull_back` for
+  `siege` 18.8; one partner pays for the Factory right after the march, the other replaces losses 16.8; both pay right after
+  the march 16.8 (-25 against flanker each). So in teams **4:00 for both Factories stays**, and the money that waits then is their price.
+- `final-check` passed: gunline 55.4, siege 34.5, airstrike 48.6; whole bot 39.3 -> 39.3 (-0.1 +/- 2.2). Tune with flanker and ambush too.
+- 2v2 problem that is left: in seed 105 (flanker) 43 soldiers leave at 133s and 20 are left at 180s, for ~13 kills. Fix how they arrive.
+
 ## Round 36: `airstrike` crews walk home from soldier crowds (2v2 only)
 - **Kept:** `overmatched` / `pull_back` (siege.rs): a crew facing 1.3x its strength in Infantry goes home and marches again with `CREW`
   (22). 2v2 `screen`, 5 opponents, 80 games: 29.0 -> 31.5 (+2.4, inside the noise), timeouts 16 -> 13. prev1 +12.5, prev2 and
@@ -32,12 +45,8 @@
 - **Kept (waves.rs):** a team's wave is no longer "depleted" while it wins where it stands (gunline 2v2 28.6 -> 31.6 +/- 3.1);
   a follower no longer launches a wave that `break_off` recalls 5s later; `leads_by` ends the wait of `gunline` at 1.3x from 450s on
   (**no measurable effect**: 0.0, `enemy_army_prior` hardly ever admits a lead, so the real brake is the prior).
-- **Tried and dropped:** vanguard of a team dug in halfway (`LINE_AT` 0.4), partner's Factory later: +3.4 against prev1/prev2, but
-  -12.7 +/- 8.2 against flanker, ambush, carbon, timeouts 9 -> 22: too passive. On top of it: attack at even strength from
-  480s (26.0), artillery while holding (26.3); both no better than the baseline of 28.3.
 - `final-check`: whole bot 33.3 -> 40.9 (+7.7 +/- 4.0), all of it in 2v2 against prev1 (7.5 -> 38.1); 1v1 unchanged, timeouts 19 -> 13.
-- Tuning against prev1/prev2 only is misleading: always add flanker and ambush.
-- The compute lock is shared by all bots: run `ab` in the background. A killed `ab` still costs its games.
+- The compute lock is shared by all bots: run `ab` in the background (5 minutes, mostly waiting). A killed `ab` still costs its games.
 
 ## Round 35: `siege` and `airstrike` are different plans again
 - **`siege`** gathers `FIRST_CROWD` (24) soldiers before its first march (~165s, was 13 at ~90s) and pays for the Factory at
@@ -51,7 +60,6 @@
   "depleted" at 1021s with 14 Tanks to ~6, then wait with 22 to 11: `enemy_army_prior` misses kills in the fog and grows all match.
   Checking `depleted` against sightings, and launching on sightings after 2 minutes, did not help: 45.7 -> 44.0 (-1.7 +/- 1.6), 21 -> 21
   timeouts. The waves then really lose at the front: fix how they fight there, not when they leave.
-- `trace` ends at 18 minutes: add `--max-mins 25` to see timeouts.
 
 ## Round 34: `airstrike` is a new plan: vanguard, Factory, Helipad
 - **What it does now:** 13 soldiers march at ~90s, Factory at 14 soldiers (~155-205s), first Tanks at 4:00-5:00, Helipad after 2 Tanks (`STRIKE_PAD_TANKS`).
@@ -63,14 +71,8 @@
   37 -> 16 on seed 114. `gunline` 2v2 still level: 19.3 -> 21.3 (+2.0 +/- 5.5), **28 of 48 games time out: not solved.**
 - `test` alone fails two shared restore tests: name all bots in its arguments (`test --with bot:neon_high,...,hof:prev1,exp:ambush`).
 
-## Round 33 (60-tile cannons, new spotting rules)
-- **`RAID_GUARD`:** with 16 soldiers a raid no longer stops us from saving for the Factory (once it held it up for 20 minutes).
-- **`siege`:** `draw_rifles` stays: without it 40.9 -> 37.8 (-3.1 +/- 3.1).
-
-## Round 32: rifles in the trenches; Tanks for the flyer's partner
-- **`siege`:** near a building soldiers take out Bazookas and cannot hit Infantry. `draw_rifles` (siege.rs) orders 2+ of them
-  to shoot a soldier in rifle range: rifles are back in 0.45s and nobody leaves the trench.
-  1v1, `screen`, prev1, neon, sonnet: 51.2 -> 59.5 (+8.3 +/- 5.0).
+## Rounds 32 and 33
+- **`RAID_GUARD`:** with 16 soldiers a raid no longer stops us from saving for the Factory (once held up for 20 minutes).
 
 ## Round 31 (new scoring): artillery on dug-in Infantry
 - **Why waves failed:** 14 Tanks and 8 Helicopters could not enter a base with 48 dug-in soldiers (`sonnet_high#line`), and
@@ -83,8 +85,6 @@
 
 ## Round 26: Factory first in 1v1, Tanks before Infantry
 - **1v1 opening:** Barracks, Factory (~135s start since Round 29), Helipad only at 7 Tanks (`SOLO_PAD_TANKS`).
-- **No even charges (1v1, `CHARGE_EDGE`):** a waiting army storms unseen guns only with 1.2x the Tanks that the prior
-  gives the rival. On seed 109 a 7 vs 7 army charged "2 guns" at t=291s and lost 5 Tanks for none.
 
 ## Carried over from Rounds 16-23
 - **Identity:** three Engineers (1v1) that find Derricks themselves, Factory ~140s, small Infantry

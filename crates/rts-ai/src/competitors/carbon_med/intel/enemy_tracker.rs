@@ -43,6 +43,7 @@ pub struct EnemyTracker {
     pub remembered_buildings: BTreeMap<u32, RememberedBuilding>,
     pub recent_units: BTreeMap<u32, UnitSighting>,
     pub recent_noises: Vec<NoiseContact>,
+    pub destroyed_prod_count: usize,
 }
 
 impl EnemyTracker {
@@ -69,9 +70,15 @@ impl EnemyTracker {
         }
 
         // Purge remembered buildings only when their location is actively Visible and absent.
+        let mut newly_destroyed = 0usize;
         self.remembered_buildings.retain(|id, rb| {
-            live_bldg_ids.contains(id) || obs.fow_at(rb.x, rb.z) != FowState::Visible
+            let keep = live_bldg_ids.contains(id) || obs.fow_at(rb.x, rb.z) != FowState::Visible;
+            if !keep {
+                newly_destroyed += 1;
+            }
+            keep
         });
+        self.destroyed_prod_count = self.destroyed_prod_count.saturating_add(newly_destroyed);
 
         // Update visible enemy unit sightings.
         for u in &obs.enemy_units {

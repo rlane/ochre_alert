@@ -19,6 +19,20 @@
 - `siting.rs` — build placement; `engineers.rs` — Engineer jobs (all plans)
 - `thoughts.rs` — spoken lines; `Mind::follow` gives the plan away
 
+## Round 37 (paired screens, 32g each; 512 games used)
+Kept:
+- 1v1 `line` plans its Factory at 7 rifles (was 9): 37.5 -> 46.9 (flanker/prev2), 43.8 -> 46.9
+  (ambush/neon). 5 rifles gives the same games as 7.
+- 2v2 `storm` plans its Factory at 16 rifles per player (was 20): 21.9 -> 28.1 (flanker/prev2),
+  15.7 -> 12.6 (ambush/prev1). About neutral overall; not a proven gain.
+Rejected (2v2):
+- `storm` Factory at 13 rifles (21.9 -> 6.2); smoke for a rifle-only column (-> 9.4).
+- `line`: creep from 8000 (-> 6.3) or 2400 (-> 6.2), trenches snapped to forest/crops (-> 9.4,
+  0 of 16 vs prev2), no flank swing (-> 12.5), charge rifles dig in under Tank fire (no gain),
+  Factory at 7 + charge at 11 Tanks + 2nd Factory first (+3.1, then -8.8).
+Open: 2v2 `line` is still ~15%. It saves 2000 cr from ~100 s to ~190 s (theirs stands at ~150 s),
+and by 180 s a player's rifles only shrink.
+
 ## Round 36 (paired screen vs prev1/prev2, 32g each)
 - 1v1 `line` 21.9 -> 34.4: lean garrison (9 rifles before savings, 6 once a Factory stands). A
   traced loss spent ~7900 cr on 99 rifles, mostly shelled, and starved the Tanks. exp: 25 -> 31.
@@ -34,27 +48,12 @@
 - Open: `line` vs `hof:prev1` (opus) still 6-19%; its Factory stands at ~180 s (theirs 130-240 s)
   and it holds 0 Derricks at 90 s when they hold 2. Untried: earlier Derrick crews.
 
-## Round 35: `line` is now a creeping line
-From tick 4000 the trenches (and the Tank post behind them) move up 8 tiles every 10 s, to 20 tiles
-short of the enemy; Tanks fire at 60 once it moves. A lost Barracks was never rebuilt because an
-idle Factory took every 400 cr: the Factory now holds the 1200 back.
-Paired screen vs neon/opus/prev2: 1v1 `line` 8.7 -> 33.3 (timeouts 6 -> 0), 2v2 (neon/prev2)
-6.2 -> 46.9. Opus stays ~12. Rejected: march at a fixed time with 4 Tanks (17), 3 Barracks and 32
-rifles (2), 2nd Barracks with creep (23), creep from 2800 (31) or 6000 (29).
-Open: `line` still loses to `opus_med`; its charge fires blind (enemy Tanks never scouted).
-**`final-check` FAILED** (whole bot 34.4 -> 28.1, z=-2.05): 1v1 vs carbon/prev1 (the same bot, so
-16 distinct games) 56 -> 44, 2v2 unchanged at 12.5. Budget was spent, so not investigated. Next
-round first: `ab --plan line --opponents hof:prev1`; untried: no creep while gunships are seen.
-
-## Round 34: `line` charges (bounds deleted), 2v2 `storm` digs in under Tank fire
-Charge: 6+ Tanks, at least 2x and 3 more than enemy Tanks seen in 3 min (`Intel::enemy_tanks`), or
-14. Rifles escort, Tanks 8 ahead of them. Ends only at <2 Tanks or 1.7x enemy in view.
-Screen 1v1 paired vs neon/opus/helium (48g): 23 -> 29-31 (within noise), timeouts 18 -> 9. Neon and
-opus up ~+6..19, helium -7..-13. Threshold 5 Tanks: 27; 9 Tanks: 17 (earlier is better).
-Smaller garrison + early 2nd Factory: 25 (not kept). 2v2 `storm` vs opus/helium (32g):
-patient rifles 16 -> 25 (kept); +7 team mob: no change.
-`final-check` (vs prev1/carbon): plans `line` 28, `storm` 29, `thicket` 38; bot 34.4 -> 34.4.
-Open then: Tank production stalls after a lost charge, and gunships kill 30 Engineers a game.
+## Rounds 34-35: creep and charge (still the core of `line`)
+- From tick 4000 the trenches move up 8 tiles every 10 s, to 20 short of the enemy (8.7 -> 33.3).
+  The Factory holds back 1200 so a lost Barracks is rebuilt.
+- Charge: 6+ Tanks, 2x and 3 more than seen of theirs, or 14. Threshold 5: worse than 6; 9: much
+  worse. Rejected: march at a fixed time, 3 Barracks, 2nd Barracks with creep.
+- 2v2 `storm`: rifles dig in under Tank fire (16 -> 25).
 
 ## Rounds 29-31, what still holds (`line`'s old great strike is gone)
 | Learned / rejected | |
@@ -86,7 +85,6 @@ base (3/23/44%: squads of 6 die piecemeal). Tank push at 240 s behind smoke: 0 o
 
 ## Plan ideas not built
 - Oil war: rifle squads on every Derrick, no front line, Tanks late.
-- Air drop again, only as a second stage of a rifle plan that has already drawn their army out.
 
 ## Older findings (R6-R16)
 - Flank sweepers replaced without limit cost ~50 Infantry a game; now 3 losses with growing delay.

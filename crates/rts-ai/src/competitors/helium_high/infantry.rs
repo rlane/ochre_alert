@@ -18,7 +18,7 @@ use super::memory::{StrategicMode, TacticalMemory};
 
 /// Coordinates all live Infantry and burning garrison ejections.
 pub fn micro_infantry(obs: &BotObservation<'_>, mem: &mut TacticalMemory, field: &InfluenceField, queue: &mut CmdQueue) {
-    eject_burning_garrisons(obs, queue);
+    eject_burning_garrisons(obs, mem, queue);
     let infs: Vec<_> = obs.my_units.iter().filter(|u| u.kind == UnitKind::Infantry && !u.is_docked()).copied().collect();
     if infs.is_empty() {
         return;
@@ -177,12 +177,15 @@ fn step_spotter(
     let u = dir_norm(anchor.0, anchor.1, enemy.0, enemy.1);
     let threat_here = field.threat_at(inf.x, inf.z);
     let very_close = nearest_enemy_combat(obs, inf.x, inf.z, 10.5).is_some();
+    let has_tank_support = obs.my_units.iter().any(|m| m.kind == UnitKind::Tank && (m.x - inf.x).hypot(m.z - inf.z) < 65.0);
+    let posture = assess_defense(obs, mem, mem.is_2v2);
+    let inf_rush_near = posture.rush_alert && posture.enemy_inf_near >= 2;
     let heli_in_aa = heli_threat <= 34.0;
     let has_support = obs.my_units.iter().any(|m| matches!(m.kind, UnitKind::Tank | UnitKind::Helicopter) && (m.x - inf.x).hypot(m.z - inf.z) < 62.0);
 
-    // Keep HoldFire ON for stealth spotters against Tanks, NEVER against Helicopters!
-    let want_hf = !heli_in_aa && (spotter_idx <= 2 || !has_support) && !very_close && (threat_here > 0.4 || tank_threat <= 65.0) && !inf.is_hold_fire();
-    let want_open = (very_close || heli_in_aa || (!has_support && threat_here < 0.08 && tank_threat > 72.0)) && inf.is_hold_fire();
+    // Keep HoldFire ON for stealth spotters against Tanks, NEVER against Helicopters or Infantry rushes!
+    let want_hf = !heli_in_aa && !inf_rush_near && has_tank_support && (spotter_idx <= 2 || !has_support) && !very_close && (threat_here > 0.4 || tank_threat <= 65.0) && !inf.is_hold_fire();
+    let want_open = (very_close || heli_in_aa || inf_rush_near || !has_tank_support || (!has_support && threat_here < 0.08 && tank_threat > 72.0)) && inf.is_hold_fire();
     if mem.ready(inf.id, obs.tick, if heli_in_aa { 18 } else { 36 }) && (want_hf || want_open) {
         queue.push_sub(
             CommandPriority::TacticalMicro, 64, CmdEffect::UnitOrders(vec![inf.id]),
@@ -253,9 +256,18 @@ fn flush_fortify_and_screen(obs: &BotObservation<'_>, mem: &TacticalMemory, home
     }
 }
 
-fn eject_burning_garrisons(obs: &BotObservation<'_>, queue: &mut CmdQueue) {
+fn eject_burning_garrisons(obs: &BotObservation<'_>, mem: &TacticalMemory, queue: &mut CmdQueue) {
+    let base_threat = super::defense::threatened_building_enemy(obs);
     for b in &obs.civilian_buildings {
-        if b.team == obs.team_id && b.garrison_count > 0 && b.hp < b.max_hp * 0.34 {
+        if b.team != obs.team_id || b.garrison_count == 0 {
+            continue;
+        }
+        let burning = b.hp < b.max_hp * 0.34;
+        // Release remote garrisoned squads when our base is under attack elsewhere (fixes `g8` base-loss bug!).
+        let needed_home = mem.mode == StrategicMode::Defend
+            && base_threat.is_some_and(|(ex, ez)| (b.x - ex).hypot(b.z - ez) > 34.0)
+            && obs.enemy_units.iter().all(|e| e.kind == UnitKind::Engineer || (e.x - b.x).hypot(e.z - b.z) > 30.0);
+        if burning || needed_home {
             queue.push_sub(CommandPriority::CriticalSurvival, 15, CmdEffect::None, PlayerCommand::Ungarrison { player_id: obs.player_id, building_id: b.id });
         }
     }
@@ -280,13 +292,15 @@ fn manage_garrisoned_hold_fire(obs: &BotObservation<'_>, mem: &TacticalMemory, i
 }
 
 #[inline]
-fn is_garrisonable_civ(b: &ObservedBuilding, team_id: u8) -> bool {
-    b.kind.is_civilian() && (b.team == NEUTRAL_ID || b.team == team_id) && b.hp > b.max_hp * 0.45 && b.garrison_count < 6
+fn is_garrisonable_civ(obs: &BotObservation<'_>, b: &ObservedBuilding, team_id: u8) -> bool {
+    let has_tanks = obs.my_units.iter().any(|u| u.kind == UnitKind::Tank);
+    let cap = if has_tanks { 6 } else { 3 };
+    b.kind.is_civilian() && (b.team == NEUTRAL_ID || b.team == team_id) && b.hp > b.max_hp * 0.45 && b.garrison_count < cap
 }
 
 fn try_garrison_forward(obs: &BotObservation<'_>, inf: ObservedUnit, anchor: (f32, f32), dir: (f32, f32), queue: &mut CmdQueue) -> bool {
     let Some(bldg) = obs.civilian_buildings.iter()
-        .filter(|b| is_garrisonable_civ(b, obs.team_id))
+        .filter(|b| is_garrisonable_civ(obs, b, obs.team_id))
         .filter(|b| {
             let fwd = (b.x - anchor.0) * dir.0 + (b.z - anchor.1) * dir.1;
             (b.x - inf.x).hypot(b.z - inf.z) < 46.0 && (-2.0..=46.0).contains(&fwd)
@@ -314,7 +328,7 @@ fn send_to_stealth_cover(obs: &BotObservation<'_>, mem: &TacticalMemory, inf: Ob
     match cover {
         StealthCover::CivilianBuilding { id, .. } => {
             // Walk ALL the way into the Civilian Building instead of fortifying in the open!
-            if obs.civilian_buildings.iter().any(|b| b.id == id && is_garrisonable_civ(b, obs.team_id)) {
+            if obs.civilian_buildings.iter().any(|b| b.id == id && is_garrisonable_civ(obs, b, obs.team_id)) {
                 queue.push_sub(CommandPriority::TacticalMicro, 72, CmdEffect::UnitOrders(vec![inf.id]), PlayerCommand::Garrison { player_id: obs.player_id, unit_ids: vec![inf.id], building_id: id, shift_queue: false });
             }
         }
