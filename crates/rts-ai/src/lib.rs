@@ -70,7 +70,7 @@ impl BotDifficulty {
 /// The round of `ai_arena/tournaments` that the order of [`BotProfile::ALL`], the ratings and the
 /// taglines are based on. A test fails when there is a newer round: read its report, then update all
 /// of them (`docs/WORKER_PLAYBOOK.md`, section 4).
-pub const TOURNAMENT_ROUND: u32 = 35;
+pub const TOURNAMENT_ROUND: u32 = 36;
 
 /// An AI that players can choose, offline (`rts-wasm`) and on a server (`rts-server`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, serde::Serialize, serde::Deserialize)]
@@ -79,8 +79,8 @@ pub enum BotProfile {
     OpusMed,
     CarbonMed,
     SonnetHigh,
-    NeonHigh,
     HeliumHigh,
+    NeonHigh,
 }
 
 #[derive(serde::Serialize)]
@@ -106,8 +106,8 @@ impl BotProfile {
         Self::OpusMed,
         Self::CarbonMed,
         Self::SonnetHigh,
-        Self::NeonHigh,
         Self::HeliumHigh,
+        Self::NeonHigh,
     ];
 
     /// The profiles that are compiled into this build.
@@ -148,11 +148,11 @@ impl BotProfile {
     /// Where it is strong and how it plays, from the report of [`TOURNAMENT_ROUND`].
     fn style(self) -> &'static str {
         match self {
-            Self::OpusMed => "Best in 1v1, Second in 2v2 · Rich 1v1 Oil",
-            Self::CarbonMed => "Best in 2v2, Second in 1v1 · Late Factory",
-            Self::SonnetHigh => "Third in 1v1 · Many Derricks, Heavy Losses",
-            Self::NeonHigh => "Third in 2v2 · Fastest Factory, Few Losses",
+            Self::OpusMed => "Best in 1v1, Second in 2v2 · Most 1v1 Oil",
+            Self::CarbonMed => "Best in 2v2, Third in 1v1 · Late Factory",
+            Self::SonnetHigh => "Second in 1v1 · Fast Factory, Heavy Losses",
             Self::HeliumHigh => "Fourth in 2v2, Fifth in 1v1 · Few Derricks",
+            Self::NeonHigh => "Fourth in 1v1, Fifth in 2v2 · Fastest Factory",
         }
     }
 
@@ -165,11 +165,11 @@ impl BotProfile {
     /// Mean of the 1v1 and 2v2 ratings of [`TOURNAMENT_ROUND`].
     pub fn elo(self) -> u32 {
         match self {
-            Self::OpusMed => 1770,
-            Self::CarbonMed => 1762,
-            Self::SonnetHigh => 1628,
-            Self::NeonHigh => 1659,
-            Self::HeliumHigh => 1577,
+            Self::OpusMed => 1926,
+            Self::CarbonMed => 1873,
+            Self::SonnetHigh => 1745,
+            Self::HeliumHigh => 1657,
+            Self::NeonHigh => 1625,
         }
     }
 
