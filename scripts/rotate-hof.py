@@ -41,6 +41,15 @@ def subfn(src, fn, value):
     assert n == 1, f"fn {fn} not found"
     return new
 
+def rewrite_rs_tree(root_dir, old_prefix, new_prefix):
+    for dirpath, _, filenames in os.walk(root_dir):
+        for fn in filenames:
+            if fn.endswith(".rs"):
+                fp = os.path.join(dirpath, fn)
+                src = open(fp).read()
+                if old_prefix in src:
+                    open(fp, "w").write(src.replace(old_prefix, new_prefix))
+
 def main():
     n, bot, commit = int(sys.argv[1]), sys.argv[2], sys.argv[3]
     root = sh("git", "rev-parse", "--show-toplevel").strip()
@@ -60,6 +69,9 @@ def main():
     else:
         shutil.rmtree(p2)
         shutil.move(p1, p2)
+        rewrite_rs_tree(p2, "crate::hof_prev1", "crate::hof_prev2")
+        for f in os.popen(f"grep -rln 'crate::hof_prev1' {p2}").read().split():
+            sys.exit(f"ERROR: {f} still references crate::hof_prev1")
         set_header(f"{p2}/mod.rs",
             f"//! Frozen Hall-of-Fame anchor `hof:prev2` (`{old1['id']}`): Round {old1['k']} #1 `{old1['bot']}` @ `{old1['commit']}`.\n//!\n"
             "//! Winner of the round before `hof:prev1`; its Elo floats.\n"
@@ -98,6 +110,7 @@ def main():
         set_header(f"{p1}/genes.rs",
             f"//! Frozen gene table of `{new_id}`; `genome.json` {gtxt}.\n"
             "//! Do not edit: changing a default would change how the anchor plays.")
+    rewrite_rs_tree(p1, f"crate::competitors::{bot}", "crate::hof_prev1")
     for f in os.popen(f"grep -rln 'competitors::{bot}' {p1}").read().split():
         sys.exit(f"ERROR: {f} still references crate::competitors::{bot}")
 
