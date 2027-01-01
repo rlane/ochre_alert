@@ -316,24 +316,23 @@ async fn live_ws_match_fow_isolation_reconnect_spectator_and_zstd_replay() {
     assert!(has_t0 && has_t1, "omniscient spectator must see both teams");
 
     // Switch spectator to Team 0 FoW view -> hidden Team 1 units must immediately disappear!
+    // Drain any pre-switch DeltaSnapshots queued while we were reading from p0/p1.
     send_msg(&mut spec, &ClientMessage::SetSpectatorView { team_id: 0 }).await;
-    let mut switched = false;
-    for _ in 0..16 {
-        if let ServerMessage::FullBaselineSnapshot(base) = recv_msg(&mut spec).await {
-            let mut tv = ClientViewState::default();
-            tv.apply_baseline(&base).unwrap();
-            assert_eq!(tv.viewer_team, 0);
-            assert!(
-                tv.units.values().all(|u| u.team == 0),
-                "spectator switched to team 0 must not see hidden team 1 units"
-            );
-            switched = true;
-            break;
+    let base = timeout(Duration::from_secs(5), async {
+        loop {
+            if let ServerMessage::FullBaselineSnapshot(base) = recv_msg(&mut spec).await {
+                return base;
+            }
         }
-    }
+    })
+    .await
+    .expect("spectator should receive fresh baseline on view switch");
+    let mut tv = ClientViewState::default();
+    tv.apply_baseline(&base).unwrap();
+    assert_eq!(tv.viewer_team, 0);
     assert!(
-        switched,
-        "spectator should receive fresh baseline on view switch"
+        tv.units.values().all(|u| u.team == 0),
+        "spectator switched to team 0 must not see hidden team 1 units"
     );
 
     // Mid-match DISCONNECT and RECONNECT Player 0 using reconnect_token!
