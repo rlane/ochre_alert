@@ -2,10 +2,10 @@
 //! units can be planned in parallel.
 
 use super::fire::FireAction;
-use super::geometry::building_exit_dist;
+use super::geometry::{building_exit_dist, infantry_muzzle_pos};
 use super::random::det_signed;
 use super::targeting::{Candidate, Choice, PlannedSpottedInit, Shooter, Target};
-use super::weapons::{infantry_muzzle_world_pos, Flight, Weapon, WeaponStats, TANK_SHELL_GRAVITY};
+use super::weapons::{Flight, Weapon, WeaponStats, TANK_SHELL_GRAVITY};
 use crate::fow::FowSystem;
 use crate::soa::{BuildingStore, ProjectileSpawn, UnitStore};
 use crate::spatial::SpatialHash;
@@ -389,23 +389,7 @@ impl Shooter<'_> {
     /// rest fire from the exact rendered muzzle, turned towards `aim_angle`, which becomes their
     /// `hull_heading` this tick.
     fn infantry_muzzle(&self, aim_angle: f32) -> [f32; 3] {
-        let building_id = self.units.garrison_building_id[self.i];
-        if building_id == 0 {
-            return infantry_muzzle_world_pos(self.px, self.py, self.pz, aim_angle);
-        }
-        if let Some(bi) = self.buildings.index_of(building_id) {
-            let forward = building_exit_dist(self.buildings, bi, aim_angle, 0.45);
-            return [
-                self.buildings.pos_x[bi] + aim_angle.cos() * forward,
-                self.buildings.pos_y[bi] + 1.2,
-                self.buildings.pos_z[bi] + aim_angle.sin() * forward,
-            ];
-        }
-        [
-            self.px + aim_angle.cos() * 0.6,
-            self.py + 1.2,
-            self.pz + aim_angle.sin() * 0.6,
-        ]
+        infantry_muzzle_pos(self.units, self.buildings, self.i, aim_angle)
     }
 
     fn plan_tank(&self, candidate: &Candidate) -> PlannedCombat {

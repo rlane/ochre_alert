@@ -5,7 +5,7 @@
 //! does: the distance, weighed by how well the weapon suits the target.
 
 use super::friendly_fire::is_shot_safe_from_friendly_fire;
-use super::geometry::longest_side;
+use super::geometry::{has_clear_bazooka_line, infantry_muzzle_pos, longest_side};
 use super::weapons::{Weapon, WeaponSlot, WeaponStats};
 use crate::fow::FowSystem;
 use crate::soa::{BuildingStore, UnitStore, BAZOOKA_STATE_BAZOOKA, BAZOOKA_STATE_PACKING};
@@ -177,7 +177,9 @@ pub(crate) fn bazooka_target_demand(
 
     let check_baz_target = |target: &Target| -> bool {
         let d_sq = (target.x - px).powi(2) + (target.z - pz).powi(2);
-        shooter.has_direct_sight_to(target) && d_sq <= baz_range_sq
+        shooter.has_direct_sight_to(target)
+            && d_sq <= baz_range_sq
+            && shooter.has_clear_bazooka_line(target)
     };
 
     if ordered_target_id != 0 {
@@ -512,6 +514,21 @@ impl<'a> Shooter<'a> {
         self.kind == UnitKind::Tank
     }
 
+    /// True if a straight-line bazooka rocket from this infantry clears intervening terrain.
+    fn has_clear_bazooka_line(&self, target: &Target) -> bool {
+        let Some(terrain) = self.terrain else {
+            return true;
+        };
+        let aim_angle = (target.z - self.pz).atan2(target.x - self.px);
+        let muzzle = infantry_muzzle_pos(self.units, self.buildings, self.i, aim_angle);
+        let stop_margin = if target.is_building {
+            target.half_extent + 0.75
+        } else {
+            1.25
+        };
+        has_clear_bazooka_line(terrain, muzzle, [target.x, target.y, target.z], stop_margin)
+    }
+
     /// True if this shooter has direct, unassisted line of sight to `target`.
     fn has_direct_sight_to(&self, target: &Target) -> bool {
         let vision = self.vars.unit(self.kind).vision
@@ -813,6 +830,9 @@ impl<'a> Search<'_, 'a> {
         let direct = s.has_direct_sight_to(&target);
         if direct {
             if d_sq > range * range || d_sq < 0.01 {
+                return;
+            }
+            if weapon.projectile == ProjectileKind::Bazooka && !s.has_clear_bazooka_line(&target) {
                 return;
             }
             if let Some(flight_dir) = s.heli_flight_dir {

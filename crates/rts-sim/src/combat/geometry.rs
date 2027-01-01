@@ -1,6 +1,8 @@
 //! 2D (ground plane) intersection tests.
 
-use crate::soa::BuildingStore;
+use super::weapons::infantry_muzzle_world_pos;
+use crate::soa::{BuildingStore, UnitStore};
+use crate::terrain::TerrainGrid;
 
 /// Exact 2D slab intersection of segment `(ox, oz) + t*(dx, dz)` (`t in [0, 1]`) with AABB `[min_x, max_x] x [min_z, max_z]`.
 /// Returns `Some(0.0)` when the segment origin is already inside the AABB, or the earliest entry `t in [0, 1]`.
@@ -194,4 +196,70 @@ pub(super) fn building_exit_dist(
     let tx = if ca > 1e-4 { hx / ca } else { f32::INFINITY };
     let tz = if sa > 1e-4 { hz / sa } else { f32::INFINITY };
     tx.min(tz)
+}
+
+/// World-space muzzle position for infantry unit `i` aiming along `aim_angle`.
+/// Garrisoned infantry fire from just outside their building wall along `aim_angle`.
+#[inline]
+pub(crate) fn infantry_muzzle_pos(
+    units: &UnitStore,
+    buildings: &BuildingStore,
+    i: usize,
+    aim_angle: f32,
+) -> [f32; 3] {
+    let building_id = units.garrison_building_id[i];
+    if building_id == 0 {
+        return infantry_muzzle_world_pos(
+            units.pos_x[i],
+            units.pos_y[i],
+            units.pos_z[i],
+            aim_angle,
+        );
+    }
+    if let Some(bi) = buildings.index_of(building_id) {
+        let forward = building_exit_dist(buildings, bi, aim_angle, 0.45);
+        return [
+            buildings.pos_x[bi] + aim_angle.cos() * forward,
+            buildings.pos_y[bi] + 1.2,
+            buildings.pos_z[bi] + aim_angle.sin() * forward,
+        ];
+    }
+    [
+        units.pos_x[i] + aim_angle.cos() * 0.6,
+        units.pos_y[i] + 1.2,
+        units.pos_z[i] + aim_angle.sin() * 0.6,
+    ]
+}
+
+/// Returns `true` if a straight-line bazooka rocket from `muzzle` to `target` clears
+/// intervening terrain (stopping `stop_margin` tiles short of the target center so the
+/// target's own footprint or bridge deck never false-triggers).
+pub(crate) fn has_clear_bazooka_line(
+    terrain: &TerrainGrid,
+    muzzle: [f32; 3],
+    target: [f32; 3],
+    stop_margin: f32,
+) -> bool {
+    let dx = target[0] - muzzle[0];
+    let dy = target[1] - muzzle[1];
+    let dz = target[2] - muzzle[2];
+    let horiz = dx.hypot(dz);
+    let check_len = horiz - stop_margin;
+    if check_len <= 0.5 {
+        return true;
+    }
+    let max_x = (terrain.width as f32 - 1.0).max(0.0);
+    let max_z = (terrain.height as f32 - 1.0).max(0.0);
+    let max_t = (check_len / horiz).min(0.96);
+    let steps = (check_len / 0.75).ceil().clamp(2.0, 48.0) as u32;
+    for s in 1..=steps {
+        let t = max_t * (s as f32) / (steps as f32);
+        let x = (muzzle[0] + dx * t).clamp(0.0, max_x);
+        let z = (muzzle[2] + dz * t).clamp(0.0, max_z);
+        let y = muzzle[1] + dy * t;
+        if terrain.sample_height(x, z) >= y - 0.02 {
+            return false;
+        }
+    }
+    true
 }

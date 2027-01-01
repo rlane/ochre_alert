@@ -1861,3 +1861,89 @@ fn hold_fire_suppresses_bazooka_switch_and_laser() {
         crate::soa::BAZOOKA_STATE_RIFLE
     );
 }
+
+#[test]
+fn elevated_infantry_does_not_fire_bazookas_through_plateau_ground() {
+    let build_mesa = || {
+        let mut w = new_open_arena();
+        w.vars.infantry.bazooka_react_min = 0.0;
+        w.vars.infantry.bazooka_react_max = 0.0;
+        // Flat elevated plateau for x <= 104 (y = 6.0), cliff band at x = 105..106, lowlands at x >= 107 (y = 1.0)
+        for z in 112..144 {
+            for x in 80..105 {
+                w.terrain.set_cell(x, z, TerrainCell::Open, 6.0);
+            }
+            w.terrain.set_cell(105, z, TerrainCell::Cliff, 3.5);
+            w.terrain.set_cell(106, z, TerrainCell::Cliff, 1.5);
+        }
+        w
+    };
+
+    // Case 1: Infantry standing 5 tiles back from the mesa rim cannot clear the plateau lip
+    // with a straight-line bazooka shot -> must not shine a laser or fire into the dirt.
+    {
+        let mut w = build_mesa();
+        let inf = w.spawn_match_unit(UnitKind::Infantry, 0, 0, 99.5, 128.5, 0.0);
+        let ii = w.units.index_of(inf).unwrap();
+        w.units.flags[ii] |= UNIT_FLAG_FORTIFIED;
+        let tank = w.spawn_match_unit(UnitKind::Tank, 1, 1, 122.0, 128.5, std::f32::consts::PI);
+        let ti = w.units.index_of(tank).unwrap();
+        w.units.weapon_cd[ti] = 999.0;
+        w.refresh_spatial_and_fow();
+
+        let mut bazookas = 0usize;
+        let mut lasers = 0usize;
+        for _ in 0..80 {
+            w.step();
+            bazookas +=
+                w.fx.ballistics
+                    .iter()
+                    .filter(|b| b.kind == ProjectileKind::Bazooka)
+                    .count();
+            lasers += w.fx.bazooka_lasers.len();
+        }
+        assert_eq!(
+            lasers, 0,
+            "infantry set back on plateau must not aim bazooka laser through the ground"
+        );
+        assert_eq!(
+            bazookas, 0,
+            "infantry set back on plateau must not fire bazookas into the plateau ground"
+        );
+    }
+
+    // Case 2: Infantry right at the mesa rim has a clear straight-line shot downhill -> hits tank.
+    {
+        let mut w = build_mesa();
+        let inf = w.spawn_match_unit(UnitKind::Infantry, 0, 0, 104.2, 128.5, 0.0);
+        let ii = w.units.index_of(inf).unwrap();
+        w.units.flags[ii] |= UNIT_FLAG_FORTIFIED;
+        let tank = w.spawn_match_unit(UnitKind::Tank, 1, 1, 122.0, 128.5, std::f32::consts::PI);
+        let ti = w.units.index_of(tank).unwrap();
+        w.units.weapon_cd[ti] = 999.0;
+        let tank_hp0 = w.units.hp[ti];
+        w.refresh_spatial_and_fow();
+
+        let mut bazookas = 0usize;
+        for _ in 0..120 {
+            w.step();
+            bazookas +=
+                w.fx.ballistics
+                    .iter()
+                    .filter(|b| b.kind == ProjectileKind::Bazooka)
+                    .count();
+        }
+        assert!(
+            bazookas >= 2,
+            "infantry at mesa rim should fire bazookas cleanly downhill (fired={bazookas})"
+        );
+        let tank_damaged = w
+            .units
+            .index_of(tank)
+            .is_none_or(|ti| w.units.hp[ti] < tank_hp0);
+        assert!(
+            tank_damaged,
+            "bazookas fired from the mesa rim must clear the cliff and damage the tank below"
+        );
+    }
+}

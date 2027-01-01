@@ -40,6 +40,7 @@ pub use fire::{execute_fire_actions, FireAction};
 pub use fire_plan::{
     acquire_and_plan_fire_detailed, helicopter_strafe_speed_mult, PlannedCombat, PlannedLaser,
 };
+pub(crate) use geometry::{has_clear_bazooka_line, infantry_muzzle_pos};
 pub use ordnance::step_ordnance_and_splash;
 pub(crate) use random::{det_signed, det_unit};
 pub use suppression::apply_suppression_pulse;

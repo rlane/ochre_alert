@@ -2,6 +2,7 @@
 
 use super::contact::kind_of;
 use super::{is_dug_in, is_on_field, Ctx, Steering};
+use crate::combat::{has_clear_bazooka_line, infantry_muzzle_pos};
 use crate::fow::FowSystem;
 use crate::pathfind::{FlowRequest, NavLayer};
 use crate::soa::{BuildingStore, UnitStore};
@@ -38,18 +39,18 @@ pub(super) fn attack_stop_radius(
     let in_smoke =
         !is_airborne && !smoke_clouds.is_empty() && is_pos_in_smoke(smoke_clouds, px, pz);
 
-    let (tx, tz, target_flags, reveal_timer, half_extent, is_building, is_baz_target, fow_vis) =
+    let (tx, ty, tz, target_flags, reveal_timer, half_extent, is_building, is_baz_target, fow_vis) =
         if let Some(ti) = units.index_of(target_id) {
             if (units.flags[ti] & UNIT_FLAG_ALIVE) == 0 || (units.flags[ti] & UNIT_FLAG_DOCKED) != 0
             {
                 return 10.0;
             }
-            let is_baz = matches!(
-                UnitKind::from_u8(units.kind[ti]),
-                Some(UnitKind::Tank | UnitKind::Helicopter)
-            );
+            let target_kind = UnitKind::from_u8(units.kind[ti]);
+            let is_baz = matches!(target_kind, Some(UnitKind::Tank | UnitKind::Helicopter));
+            let is_air = target_kind == Some(UnitKind::Helicopter);
             (
                 units.pos_x[ti],
+                units.pos_y[ti] + if is_air { 0.0 } else { 0.5 },
                 units.pos_z[ti],
                 units.flags[ti],
                 units.reveal_timer[ti],
@@ -72,7 +73,20 @@ pub(super) fn attack_stop_radius(
                     let t = (bdist - half_ext) / bdist;
                     fow.is_live_visible(my_team, px + bdx * t, pz + bdz * t)
                 };
-            (bx, bz, 0, 1.0, half_ext, true, true, bvis)
+            let is_bridge =
+                BuildingKind::from_u8(buildings.kind[bi]).is_some_and(BuildingKind::is_bridge);
+            let aim_h = if is_bridge { 0.0 } else { 1.2 };
+            (
+                bx,
+                buildings.pos_y[bi] + aim_h,
+                bz,
+                0,
+                1.0,
+                half_ext,
+                true,
+                true,
+                bvis,
+            )
         } else {
             return 10.0;
         };
@@ -122,6 +136,19 @@ pub(super) fn attack_stop_radius(
             smoke_clouds,
             vars.smoke.vision,
         );
+    }
+
+    if has_direct && kind == UnitKind::Infantry && is_baz_target {
+        let aim_angle = (tz - pz).atan2(tx - px);
+        let muzzle = infantry_muzzle_pos(units, buildings, i, aim_angle);
+        let stop_margin = if is_building {
+            half_extent + 0.75
+        } else {
+            1.25
+        };
+        if !has_clear_bazooka_line(terrain, muzzle, [tx, ty, tz], stop_margin) {
+            has_direct = false;
+        }
     }
 
     let can_use_spotting = kind == UnitKind::Tank;
