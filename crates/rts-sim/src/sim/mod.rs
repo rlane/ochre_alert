@@ -80,6 +80,7 @@ pub struct World {
     pub cheats_allowed: bool,
     pub tick: u32,
     pub paused: bool,
+    headless: bool,
     pub match_status: MatchStatus,
     pub team_count: u8,
     pub local_player_id: u8,
@@ -191,6 +192,7 @@ impl World {
             cheats_allowed: false,
             tick: 0,
             paused: false,
+            headless: false,
             match_status: MatchStatus::InProgress,
             team_count: 2,
             local_player_id: 0,
@@ -527,6 +529,7 @@ impl World {
             cheats_allowed: cp.cheats_allowed,
             tick: cp.tick,
             paused: cp.paused,
+            headless: false,
             match_status: cp.match_status,
             team_count: cp.team_count,
             local_player_id: cp.local_player_id,
@@ -599,6 +602,16 @@ impl World {
     }
 
     #[inline]
+    pub fn set_headless(&mut self, headless: bool) {
+        self.headless = headless;
+    }
+
+    #[inline]
+    pub fn is_headless(&self) -> bool {
+        self.headless
+    }
+
+    #[inline]
     pub fn player_state(&self, player_id: u8) -> Option<&PlayerState> {
         self.players.get(player_id as usize)
     }
@@ -660,7 +673,9 @@ impl World {
         self.resolve_footprint_clearance();
         self.measure_velocities(dt);
         self.update_stationary_timers(dt);
-        self.record_motion_telemetry();
+        if !self.headless {
+            self.record_motion_telemetry();
+        }
         if self.tick.is_multiple_of(5) {
             self.detect_stuck_units();
         }

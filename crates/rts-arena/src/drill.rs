@@ -181,6 +181,7 @@ fn run_opening_drill(spec_a: &BotSpec, spec_b: &BotSpec) -> Vec<OpeningResult> {
             let mut cfg = MatchConfig::symmetric_sized(101, 2, 2, 256, 256);
             cfg.map = map;
             let mut world = World::new_match(cfg);
+            world.set_headless(true);
             let (rejs, trained, avg_cr, first_bldg, peak_apm) =
                 run_loop(&mut world, spec_a, spec_b, 0, 180 * SIM_TICK_HZ);
             let derricks = (0..world.buildings.len())
@@ -260,6 +261,7 @@ fn build_tank_concave_world(seed: u64) -> World {
         -3.0 * FRAC_PI_4,
     );
     world.refresh_spatial_and_fow();
+    world.set_headless(true);
     world
 }
 
@@ -310,6 +312,7 @@ fn build_urban_skirmish_world(seed: u64) -> World {
     spawn_side(&mut world, 0, 38.0, 68.0, FRAC_PI_4);
     spawn_side(&mut world, 1, 154.0, 124.0, -3.0 * FRAC_PI_4);
     world.refresh_spatial_and_fow();
+    world.set_headless(true);
     world
 }
 

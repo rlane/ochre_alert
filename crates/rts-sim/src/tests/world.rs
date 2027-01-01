@@ -286,6 +286,55 @@ fn checkpoint_after_obstacle_change_with_many_active_flow_fields_is_exact() {
 }
 
 #[test]
+fn headless_matches_normal_simulation() {
+    let mut normal = World::new_battle(77, 512);
+    let mut headless = normal.clone();
+    headless.set_headless(true);
+    assert!(headless.is_headless());
+    assert!(!normal.is_headless());
+
+    for _ in 0..500 {
+        normal.step();
+        headless.step();
+    }
+
+    assert_eq!(normal.match_status, headless.match_status);
+    assert_eq!(
+        digest::digest_of(&normal.buildings),
+        digest::digest_of(&headless.buildings)
+    );
+    assert_eq!(
+        digest::digest_of(&normal.projectiles),
+        digest::digest_of(&headless.projectiles)
+    );
+    assert_eq!(
+        digest::digest_of(&normal.scrap),
+        digest::digest_of(&headless.scrap)
+    );
+    assert_eq!(
+        digest::digest_of(&normal.players),
+        digest::digest_of(&headless.players)
+    );
+    assert_eq!(normal.fow.team_grid(0), headless.fow.team_grid(0));
+    assert_eq!(normal.fow.team_grid(1), headless.fow.team_grid(1));
+    assert_eq!(
+        digest::digest_of(&normal.spotting),
+        digest::digest_of(&headless.spotting)
+    );
+    assert_eq!(
+        digest::digest_of(&normal.counters),
+        digest::digest_of(&headless.counters)
+    );
+    assert_eq!(normal.units.ids, headless.units.ids);
+    assert_eq!(normal.units.pos_x, headless.units.pos_x);
+    assert_eq!(normal.units.pos_y, headless.units.pos_y);
+    assert_eq!(normal.units.pos_z, headless.units.pos_z);
+    assert_eq!(normal.units.hp, headless.units.hp);
+    assert_eq!(normal.units.flags, headless.units.flags);
+    assert_eq!(normal.units.order_queue, headless.units.order_queue);
+}
+
+#[test]
 fn checkpoint_restore_keeps_bridge_tiles_unoccupied() {
     let mut cfg = MatchConfig::skirmish_1v1(0);
     cfg.map = MapId::Timberline;

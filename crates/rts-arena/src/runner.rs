@@ -326,6 +326,7 @@ pub fn run_single_match(
     let team_b_id: u8 = if swapped { 0 } else { 1 };
 
     let mut world = World::new_match(cfg.clone());
+    world.set_headless(true);
     apply_spec_income_multipliers(&mut world, &cfg, team_a_id, spec_a, spec_b);
     let (mut bots, plans) = create_bots(
         &cfg,
@@ -1007,6 +1008,7 @@ pub fn run_trace_match(
     };
 
     let mut world = World::new_match(cfg.clone());
+    world.set_headless(true);
     apply_spec_income_multipliers(&mut world, &cfg, team_a_id, spec_a, spec_b);
     let (mut bots, plans) = create_bots(
         &cfg,

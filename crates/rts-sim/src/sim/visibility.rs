@@ -334,9 +334,13 @@ impl World {
             &self.buildings,
             &self.smoke_clouds,
         );
-        self.update_last_seen_civilian_buildings();
+        if !self.headless {
+            self.update_last_seen_civilian_buildings();
+        }
         self.discover_flattened_crops();
-        self.fow
-            .sync_tile_grid(self.local_team_id, &mut self.terrain);
+        if !self.headless {
+            self.fow
+                .sync_tile_grid(self.local_team_id, &mut self.terrain);
+        }
     }
 }

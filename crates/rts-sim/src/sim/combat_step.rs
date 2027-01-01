@@ -74,8 +74,10 @@ impl World {
                 &self.buildings,
                 &self.smoke_clouds,
             );
-            self.fow
-                .sync_tile_grid(self.local_team_id, &mut self.terrain);
+            if !self.headless {
+                self.fow
+                    .sync_tile_grid(self.local_team_id, &mut self.terrain);
+            }
         }
         self.spotting.step(
             &self.vars,
