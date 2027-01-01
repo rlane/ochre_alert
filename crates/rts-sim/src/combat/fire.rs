@@ -11,8 +11,7 @@ use crate::terrain::TerrainGrid;
 use crate::types::{
     BuildingKind, FireBallisticEvent, KillCause, MechanicsCounters, ProjectileKind, ShotFxEvent,
     TerrainCell, UnitKind, WorldFxQueue, BLDG_FLAG_ALIVE, MAX_BUILDING_HALF_EXTENT, SIM_TICK_DT,
-    UNIT_FLAG_ALIVE, UNIT_FLAG_LOW_AMMO, UNIT_FLAG_REVEALED,
-    UNIT_FLAG_SHOOTING, UNIT_FLAG_STEALTH,
+    UNIT_FLAG_ALIVE, UNIT_FLAG_LOW_AMMO, UNIT_FLAG_REVEALED, UNIT_FLAG_SHOOTING, UNIT_FLAG_STEALTH,
 };
 use crate::vars::GameVars;
 

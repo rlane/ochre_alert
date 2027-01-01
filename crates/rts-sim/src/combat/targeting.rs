@@ -18,8 +18,8 @@ use crate::terrain::TerrainGrid;
 use crate::types::{
     is_pos_in_smoke, wrap_angle, BuildingKind, ProjectileKind, SmokeCloud, UnitKind, UnitOrder,
     BLDG_FLAG_ALIVE, BLDG_FLAG_RUINED, NEUTRAL_ID, UNIT_FLAG_ALIVE, UNIT_FLAG_DOCKED,
-    UNIT_FLAG_FORTIFIED, UNIT_FLAG_FORTIFYING, UNIT_FLAG_HOLD_FIRE,
-    UNIT_FLAG_MOVING, UNIT_FLAG_REVEALED, UNIT_FLAG_STEALTH,
+    UNIT_FLAG_FORTIFIED, UNIT_FLAG_FORTIFYING, UNIT_FLAG_HOLD_FIRE, UNIT_FLAG_MOVING,
+    UNIT_FLAG_REVEALED, UNIT_FLAG_STEALTH,
 };
 use crate::vars::GameVars;
 

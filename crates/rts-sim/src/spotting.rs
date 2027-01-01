@@ -535,7 +535,7 @@ impl SpottingSystem {
                 // Collect candidate observing spotters for each demanded target.
                 let mut candidates_by_target: BTreeMap<u32, Vec<SpotterCandidate>> =
                     BTreeMap::new();
-                for (&target_id, _demand) in demands {
+                for &target_id in demands.keys() {
                     let Some(tinfo) = lookup_target(target_id, team, fow, units, buildings) else {
                         continue;
                     };
@@ -727,9 +727,18 @@ impl SpottingSystem {
 
                 // Clear bracket_spotter_id on all alive team units that aren't paired below.
                 // Collect active requesters whose demanded target actually has a spotter.
-                // (shooter_idx, shooter_id, target_id, in_range, is_ordered, matches_active_target, is_tank, already_paired)
-                let mut shooter_reqs: Vec<(usize, u32, u32, bool, bool, bool, bool, bool)> =
-                    Vec::new();
+                #[derive(Clone, Copy)]
+                struct ShooterReq {
+                    si: usize,
+                    sid: u32,
+                    target_id: u32,
+                    in_range: bool,
+                    is_ordered: bool,
+                    matches_active_target: bool,
+                    is_tank: bool,
+                    already_paired: bool,
+                }
+                let mut shooter_reqs: Vec<ShooterReq> = Vec::new();
                 for (&target_id, demand) in demands {
                     let has_spotter = self.teams[team_idx]
                         .binary_search_by_key(&target_id, |t| t.target_id)
@@ -746,7 +755,7 @@ impl SpottingSystem {
                         let matches_active_target = active_tid == target_id;
                         let already_paired =
                             matches_active_target && units.bracket_spotter_id[si] != 0;
-                        shooter_reqs.push((
+                        shooter_reqs.push(ShooterReq {
                             si,
                             sid,
                             target_id,
@@ -755,22 +764,26 @@ impl SpottingSystem {
                             matches_active_target,
                             is_tank,
                             already_paired,
-                        ));
+                        });
                     }
                 }
                 shooter_reqs.sort_by(|a, b| {
-                    b.3.cmp(&a.3)
-                        .then_with(|| b.4.cmp(&a.4))
-                        .then_with(|| b.5.cmp(&a.5))
-                        .then_with(|| b.6.cmp(&a.6))
-                        .then_with(|| b.7.cmp(&a.7))
-                        .then_with(|| a.1.cmp(&b.1))
+                    b.in_range
+                        .cmp(&a.in_range)
+                        .then_with(|| b.is_ordered.cmp(&a.is_ordered))
+                        .then_with(|| b.matches_active_target.cmp(&a.matches_active_target))
+                        .then_with(|| b.is_tank.cmp(&a.is_tank))
+                        .then_with(|| b.already_paired.cmp(&a.already_paired))
+                        .then_with(|| a.sid.cmp(&b.sid))
                 });
 
                 // Pass 3: Assign finite fire-direction (bracketing) links `spotter <-> shooter`.
                 let mut paired_shooters: Vec<(usize, u32)> = Vec::new();
                 let mut seen_shooters: BTreeMap<u32, ()> = BTreeMap::new();
-                for &(si, sid, target_id, _, _, _, _, _) in &shooter_reqs {
+                for &ShooterReq {
+                    si, sid, target_id, ..
+                } in &shooter_reqs
+                {
                     if seen_shooters.contains_key(&sid) {
                         continue;
                     }
@@ -843,16 +856,11 @@ impl SpottingSystem {
             }
 
             // Sample new pending reports for tracks that have spotters and are ready.
-            let num_tracks = self.teams[team_idx].len();
-            for ti in 0..num_tracks {
-                let (target_id, needs_sample, spotter_ids) = {
-                    let t = &self.teams[team_idx][ti];
-                    (
-                        t.target_id,
-                        !t.spotters.is_empty() && t.pending.is_none() && t.next_sample_tick <= tick,
-                        t.spotters.clone(),
-                    )
-                };
+            for track in &mut self.teams[team_idx] {
+                let target_id = track.target_id;
+                let needs_sample = !track.spotters.is_empty()
+                    && track.pending.is_none()
+                    && track.next_sample_tick <= tick;
                 if !needs_sample {
                     continue;
                 }
@@ -860,7 +868,7 @@ impl SpottingSystem {
                     continue;
                 };
                 let mut valid_cands: Vec<SpotterCandidate> = Vec::new();
-                for sid in spotter_ids {
+                for &sid in &track.spotters {
                     if let Some(c) = spotter_candidate(
                         vars,
                         fow,
@@ -876,7 +884,7 @@ impl SpottingSystem {
                     }
                 }
                 if valid_cands.is_empty() {
-                    self.teams[team_idx][ti].spotters.clear();
+                    track.spotters.clear();
                     continue;
                 }
 
@@ -912,7 +920,6 @@ impl SpottingSystem {
 
                 let warm_handoff = demands.get(&target_id).is_some_and(|d| d.warm_handoff);
 
-                let track = &mut self.teams[team_idx][ti];
                 track.report_seq = track.report_seq.wrapping_add(1);
                 let seed_b = (u32::from(team) << 24) ^ track.report_seq;
                 let (nx, nz) = det_disk_offset(

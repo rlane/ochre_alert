@@ -688,7 +688,7 @@ pub(crate) fn limits(path: &str) -> (f64, f64) {
             | "vel_trust"
             | "vel_speed_noise"
             | "bracket_decay" => (0.0, 1.0),
-            "vel_angle_noise" => (0.0, 3.141593),
+            "vel_angle_noise" => (0.0, std::f64::consts::PI),
             "base_target_error"
             | "base_lay_error"
             | "bracket_observe_radius"
