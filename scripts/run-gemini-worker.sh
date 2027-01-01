@@ -4,7 +4,7 @@
 #
 # Usage:
 #   scripts/run-gemini-worker.sh <fresh|start|resume> <bot_id> <prompt_file_or_string> [extra agy args...]
-# Env overrides: CARBON_WORKTREE, NEON_WORKTREE, HELIUM_WORKTREE, GEMINI_MODEL, GEMINI_EFFORT, GEMINI_TIMEOUT (e.g. 45m)
+# Env overrides: CARBON_WORKTREE, NEON_WORKTREE, HELIUM_WORKTREE, GEMINI_MODEL, GEMINI_EFFORT, GEMINI_TIMEOUT (default 35m)
 # Launch detached from an agent shell:  setsid nohup scripts/run-gemini-worker.sh fresh neon_high p.md > log 2>&1 < /dev/null &
 set -euo pipefail
 [ "$#" -ge 3 ] || { echo "Usage: $0 <fresh|start|resume> <bot_id> <prompt_file_or_string> [extra agy args...]" >&2; exit 1; }
@@ -35,7 +35,7 @@ if [ -f "$PROMPT_INPUT" ]; then PROMPT_TEXT="$(cat "$PROMPT_INPUT")"; else PROMP
 TS="$(date -u +%Y%m%dT%H%M%SZ)"; OUT_JSON="$SESSION_DIR/${BOT_ID}_${MODE}_${TS}.json"
 ARGS=(-p "$PROMPT_TEXT" --model "$MODEL" --effort "$EFFORT" --output-format json
       --dangerously-skip-permissions --add-dir "$MAIN_REPO" --no-server
-      --print-timeout "${GEMINI_TIMEOUT:-45m}" --log-file "$AGY_LOG")
+      --print-timeout "${GEMINI_TIMEOUT:-35m}" --log-file "$AGY_LOG")
 case "$MODE" in
   resume)
     # A worker killed before it finished never saved its id; recover it from the log

@@ -124,6 +124,8 @@ def main():
     if not keep_prev2:
         s = swap(s, old2, (old1["k"], old1["short"]))
     open(pol, "w").write(s)
+    # Names of another length wrap differently, and the pre-commit hook checks that
+    subprocess.run(["rustfmt", pol], check=True)
 
     # 4. WORKER_PLAYBOOK.md wording
     pb = "docs/WORKER_PLAYBOOK.md"

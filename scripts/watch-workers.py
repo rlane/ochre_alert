@@ -1,9 +1,12 @@
 #!/usr/bin/env python3
-"""Wait for arena workers to exit, printing their progress (used by scripts/run-round.sh).
+"""Wait for arena workers to finish, printing their progress (used by scripts/run-round.sh).
 
-  scripts/watch-workers.py <round> <bot_id>=<pid_file> ...
+  scripts/watch-workers.py <round> <bot_id>=<path_prefix> ...
 
-Every poll prints new model thoughts; every ROUND_STATUS_INTERVAL seconds (default 60), and whenever a worker exits,
+run-round.sh writes these files: <path_prefix>.pid is the worker's first run, <path_prefix>.nudge.pid its second one,
+which not every worker gets, and <path_prefix>.finish.pid the process that waits for both.
+
+Every poll prints new model thoughts; every ROUND_STATUS_INTERVAL seconds (default 60), and whenever a run starts or ends,
 prints one status line per worker. "steps" are model responses; "evals" is the arena-worker.sh budget counter.
 Transcripts are located through the ids the launchers save in ai_arena/{claude,gemini}_sessions/.
 """
@@ -61,10 +64,13 @@ def describe_tool(name, args):
 
 
 class Worker:
-    def __init__(self, spec):
-        self.bot, pid_file = spec.split("=", 1)
-        self.pid = int(read(pid_file))
-        self.started = os.path.getmtime(pid_file)
+    """One run of a bot."""
+
+    def __init__(self, bot, pid_file, is_nudge=False):
+        self.bot = bot
+        self.is_nudge = is_nudge
+        self.pid = int(read(pid_file) or 0)  # there is none if the worker was never launched
+        self.started = os.path.getmtime(pid_file) if self.pid else time.time()
         self.alive = True
         self.file = None
         self.partial = b""
@@ -140,7 +146,7 @@ class Worker:
         else:
             budget_str = f"evals {evals_used}/{limit}"
         if self.alive:
-            state, detail = "running", f"{self.activity[:70]} ({max(0, int(time.time() - self.last_event))}s ago)"
+            state, detail = "nudged" if self.is_nudge else "running", f"{self.activity[:70]} ({max(0, int(time.time() - self.last_event))}s ago)"
         else:
             state, detail = "exited", ""
         counts = (f"{len(self.steps):>4} steps {sum(self.tokens.values()):>8,} output tokens" if self.file
@@ -159,27 +165,35 @@ def clean(text):
 
 def main():
     args = sys.argv[1:]
-    round_n, workers = args[0], [Worker(a) for a in args[1:]]
+    round_n, prefixes = args[0], dict(a.split("=", 1) for a in args[1:])
+    workers = [Worker(bot, f"{prefix}.pid") for bot, prefix in prefixes.items()]
+    finishers = [int(read(f"{prefix}.finish.pid")) for prefix in prefixes.values()]
     limit = max_budget()
     launch = min(w.started for w in workers)
     next_status = 0.0
     while True:
-        exited = False
-        for w in workers:
+        changed = False
+        # Look before reading the workers, so that the last pass sees everything they left.
+        finished = not any(pid_alive(pid) for pid in finishers)
+        for i, w in enumerate(workers):
             # Check liveness before reading, so an exiting worker's last lines are not missed.
             alive = w.alive and pid_alive(w.pid)
             for t in w.new_thoughts():
                 print(f"[{time.strftime('%H:%M:%S')}] {w.bot} thought:\n    " + clean(t).replace("\n", "\n    "))
-            exited |= w.alive and not alive
+            changed |= w.alive != alive
             w.alive = alive
-        if exited or time.time() >= next_status:
+            nudge_file = f"{prefixes[w.bot]}.nudge.pid"
+            if not alive and not w.is_nudge and read(nudge_file).strip():
+                workers[i] = Worker(w.bot, nudge_file, is_nudge=True)
+                changed = True
+        if changed or finished or time.time() >= next_status:
             mins, secs = divmod(int(time.time() - launch), 60)
             print(f"--- [{time.strftime('%H:%M:%S')}] workers, {mins}m{secs:02d}s since launch ---")
             for w in workers:
                 print(w.status(round_n, limit))
             next_status = time.time() + STATUS_SECS
         sys.stdout.flush()
-        if not any(w.alive for w in workers):
+        if finished:
             return
         time.sleep(POLL_SECS)
 

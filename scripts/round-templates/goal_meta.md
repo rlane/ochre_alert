@@ -58,4 +58,4 @@ Score by the **new** rule, with the share of timeouts in brackets (both in %). "
 
 ### Time
 
-All five bots share the computer, so arena runs may have to wait for each other. You have **up to 60 minutes**. In Rounds 29 and 30, two bots ran out of time with untested edits. **Commit a tested version after about 30 minutes**, then improve it, and commit again only what tests better. Start nothing new after 45 minutes.
+All five bots share the computer, so arena runs may have to wait for each other. You have **up to 35 minutes**. In Rounds 29 and 30, two bots ran out of time with untested edits. **Commit a tested version after about 20 minutes**, then improve it, and commit again only what tests better. Start nothing new after 28 minutes.

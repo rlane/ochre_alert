@@ -13,10 +13,13 @@
 #   4. Provides `trace` (1-game chronological event/snapshot debugger; FREE),
 #      `ab` (paired same-seed A/B comparison vs a git ref with paired SE & z-score; caches baseline
 #      snapshots across iterations), `final-check` (1 free reserved paired regression gate per round
-#      comparing working tree vs `ARENA_PREP_HEAD`/`HEAD` across 1v1+2v2), `check` (1v1 smoke gate),
+#      comparing working tree vs `ARENA_PREP_HEAD`/`HEAD` across 1v1+2v2 against `hof:prev1`, `hof:prev2`
+#      and `exp:ambush`), `check` (1v1 smoke gate),
 #      and `check2v2` (2v2 smoke gate). The 80 APM hard cap applies to every bot.
 #   5. Optional per-round game-based eval budget when `ARENA_ROUND=<N>` is exported
 #      (defaults to `ARENA_MAX_GAMES=512` = e.g. 32x 16g `screen`, 16x 32g `check`, or 8x 64g `mini`).
+#   6. Prints the time left when `ARENA_DEADLINE_EPOCH=<unix seconds>` is exported (scripts/run-round.sh does),
+#      and starts no new `plans`/`ab`/`check`/`check2v2`/`eval` in the last 3 minutes.
 #
 # Usage:
 #   scripts/arena-worker.sh <bot_id> test
@@ -97,6 +100,8 @@ NEED_HOF=0
 NEED_EXPLOITERS=0
 
 CHECK_SUITE="check"
+# Three different bots. The league leader would not be one: it is hof:prev1 at the start of a round.
+FINAL_OPPONENTS="hof:prev1,hof:prev2,exp:ambush"
 CHECK_RIVAL="$TOP1"
 if [ "$CHECK_RIVAL" = "bot:${BOT_ID}" ]; then
   CHECK_RIVAL="$TOP2"
@@ -121,9 +126,13 @@ if [ "$ACTION" = "test" ]; then
   scan_token_for_features "$TOP1"
 fi
 
-if [ "$ACTION" = "check" ] || [ "$ACTION" = "check2v2" ] || [ "$ACTION" = "plans" ] || [ "$ACTION" = "ab" ] || [ "$ACTION" = "final-check" ]; then
+if [ "$ACTION" = "check" ] || [ "$ACTION" = "check2v2" ] || [ "$ACTION" = "plans" ] || [ "$ACTION" = "ab" ]; then
   scan_token_for_features "$CHECK_RIVAL"
   NEED_HOF=1
+fi
+if [ "$ACTION" = "final-check" ]; then
+  NEED_HOF=1
+  NEED_EXPLOITERS=1
 fi
 
 AB_REF=""
@@ -224,7 +233,7 @@ suite_game_count() {
     fast) echo 128 ;;
     full) echo 256 ;;
     val|validation) echo 192 ;;
-    round:*) echo 8 ;;
+    round:*) echo 32 ;;
     round_fast:*) echo 16 ;;
     *) echo 64 ;;
   esac
@@ -269,6 +278,27 @@ check_and_increment_budget() {
   echo "$used_evals" > "$count_file"
   echo "$used_games" > "$games_file"
   echo "[Budget] Round ${ARENA_ROUND} for ${BOT_ID}: games=${used_games}/${ARENA_MAX_GAMES:-$DEFAULT_MAX_GAMES} (+${est_games}), evals=${used_evals} (action=${ACTION})" >&2
+}
+
+# Prints the time left before the worker is stopped, and refuses long runs that could not finish.
+MIN_SECS_LEFT=180
+check_time_left() {
+  [ -n "${ARENA_DEADLINE_EPOCH:-}" ] || return 0
+  local left=$(( ARENA_DEADLINE_EPOCH - $(date +%s) ))
+  [ "$left" -gt 0 ] || left=0
+  echo "[Time] $((left / 60))m$((left % 60))s remaining" >&2
+  case "$ACTION" in
+    plans|ab|check|check2v2|eval)
+      if [ "$left" -lt "$MIN_SECS_LEFT" ]; then
+        echo "ERROR: [Time] Too late to start \`${ACTION}\`. Run \`test\` now, then \`git commit\` your work." >&2
+        exit 4
+      fi ;;
+  esac
+}
+
+# Waits for the compute lock on fd 9. Others may hold it for minutes, so the time is checked again.
+lock_compute() {
+  flock -n 9 || { flock -x 9; check_time_left; }
 }
 
 # The version to compare with: $1 if given, else the start of the round
@@ -348,10 +378,12 @@ build_private_bin_locked() {
   chmod +x "$PRIVATE_BIN"
 }
 
+check_time_left
+
 case "$ACTION" in
   test)
     (
-      flock -x 9
+      lock_compute
       touch_active_sources
       cargo test -p rts-ai --profile arena --no-default-features --features "$FEATURES_LIST" \
         competitor
@@ -359,21 +391,21 @@ case "$ACTION" in
     ;;
   build)
     (
-      flock -x 9
+      lock_compute
       build_private_bin_locked
     ) 9>"$COMPUTE_LOCK"
     echo "Built private binary: $PRIVATE_BIN (features: $FEATURES_LIST, cores: $NPROC)"
     ;;
   trace)
     (
-      flock -x 9
+      lock_compute
       build_private_bin_locked
       "$PRIVATE_BIN" trace "${EXTRA_ARGS[@]}"
     ) 9>"$COMPUTE_LOCK"
     ;;
   drill)
     (
-      flock -x 9
+      lock_compute
       build_private_bin_locked
       "$PRIVATE_BIN" drill --a "bot:${BOT_ID}" "${EXTRA_ARGS[@]}"
     ) 9>"$COMPUTE_LOCK"
@@ -386,7 +418,7 @@ case "$ACTION" in
     [ "$AB_MODE" = "both" ] && _plans=$(( _plans * 2 ))
     check_and_increment_budget $(( _plans * ${#_opps[@]} * $(suite_game_count "$AB_SUITE") ))
     (
-      flock -x 9
+      lock_compute
       build_private_bin_locked
       "$PRIVATE_BIN" plans --a "bot:${BOT_ID}" --opponents "$AB_OPPONENTS" --mode "$AB_MODE" --suite "$AB_SUITE" "${EXTRA_ARGS[@]}"
     ) 9>"$COMPUTE_LOCK"
@@ -398,7 +430,7 @@ case "$ACTION" in
     _games=$(( _modes * ${#_opps[@]} * $(suite_game_count "$AB_SUITE") ))
     check_and_increment_budget "$_games"
     (
-      flock -x 9
+      lock_compute
       run_paired_ab_locked "$AB_MODE" "$AB_SUITE" "$AB_OPPONENTS" "$AB_REF" "$AB_PLAN" "$AB_PLAN" "${EXTRA_ARGS[@]}"
     ) 9>"$COMPUTE_LOCK"
     ;;
@@ -426,18 +458,18 @@ case "$ACTION" in
       _base_plan="${_before%%$'\n'*}"
     fi
     (
-      flock -x 9
+      lock_compute
       build_private_bin_locked
       echo "=== [FINAL CHECK 1/2] Are the plans of bot:${BOT_ID} different, and strong enough? ==="
-      "$PRIVATE_BIN" plans --a "bot:${BOT_ID}" --opponents "hof:prev1,${CHECK_RIVAL}" --mode both --suite screen --gate
+      "$PRIVATE_BIN" plans --a "bot:${BOT_ID}" --opponents "$FINAL_OPPONENTS" --mode both --suite screen --gate
       echo "=== [FINAL CHECK 2/2] Is ${_plan:-the whole bot} as strong as before? ==="
-      run_paired_ab_locked "both" "screen" "hof:prev1,${CHECK_RIVAL}" "$AB_REF" "$_plan" "$_base_plan" --fail-on-regression "${EXTRA_ARGS[@]}"
+      run_paired_ab_locked "both" "screen" "$FINAL_OPPONENTS" "$AB_REF" "$_plan" "$_base_plan" --fail-on-regression "${EXTRA_ARGS[@]}"
     ) 9>"$COMPUTE_LOCK"
     ;;
   check)
     check_and_increment_budget $(( 2 * $(suite_game_count "$CHECK_SUITE") ))
     (
-      flock -x 9
+      lock_compute
       build_private_bin_locked
       echo "=== [CHECK 1/2] bot:${BOT_ID} vs hof:prev1 (suite=${CHECK_SUITE}) ==="
       "$PRIVATE_BIN" eval --a "bot:${BOT_ID}" --b hof:prev1 --mode 1v1 --suite "$CHECK_SUITE" "${EXTRA_ARGS[@]}"
@@ -449,7 +481,7 @@ case "$ACTION" in
   check2v2)
     check_and_increment_budget $(( 2 * $(suite_game_count "$CHECK_SUITE") ))
     (
-      flock -x 9
+      lock_compute
       build_private_bin_locked
       echo "=== [CHECK2V2 1/2] bot:${BOT_ID} vs hof:prev1 (2v2, suite=${CHECK_SUITE}) ==="
       "$PRIVATE_BIN" eval --a "bot:${BOT_ID}" --b hof:prev1 --mode 2v2 --suite "$CHECK_SUITE" "${EXTRA_ARGS[@]}"
@@ -461,7 +493,7 @@ case "$ACTION" in
   eval|league)
     check_and_increment_budget "$(suite_game_count "$EVAL_SUITE_DETECTED")"
     (
-      flock -x 9
+      lock_compute
       build_private_bin_locked
       "$PRIVATE_BIN" "$ACTION" "${EXTRA_ARGS[@]}"
     ) 9>"$COMPUTE_LOCK"

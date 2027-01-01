@@ -15,7 +15,8 @@
 #   launch      start the 5 competitors detached (Gemini via agy -p, Claude via claude -p), one per worktree.
 #   collect     wait for all 5 (timeouts), printing each worker's status/steps/output tokens/evals every
 #               ROUND_STATUS_INTERVAL seconds (default 60) and its thoughts as they appear;
-#               nudge a worker that left no commit once (resume), auto-commit stray edits inside its own folder,
+#               as soon as a worker exits without a commit, or with uncommitted edits, nudge it once (resume) while
+#               the others go on; then auto-commit stray edits inside its own folder,
 #               record each bot's submission rev (bot with nothing keeps its old code).
 #   audit       ownership + genome.json audit, check out the 5 folders, fair-play/APM/gene tests (0 warnings), commit.
 #   evolve      scripts/evolve-round.sh <N> (genetic constant tuning).
@@ -61,6 +62,12 @@ CLI_GOAL="$GOAL"; CLI_PREP="$PREP_HEAD"; CLI_C="$C_REV"; CLI_N="$N_REV"; CLI_H="
 [ -f "$STATE" ] && source "$STATE"
 GOAL="${CLI_GOAL:-$GOAL}"; PREP_HEAD="${CLI_PREP:-$PREP_HEAD}"; C_REV="${CLI_C:-$C_REV}"; N_REV="${CLI_N:-$N_REV}"; H_REV="${CLI_H:-$H_REV}"; O_REV="${CLI_O:-$O_REV}"; S_REV="${CLI_S:-$S_REV}"
 save_state() { printf 'GOAL=%s\nPREP_HEAD=%s\nC_REV=%s\nN_REV=%s\nH_REV=%s\nO_REV=%s\nS_REV=%s\n' "$GOAL" "$PREP_HEAD" "$C_REV" "$N_REV" "$H_REV" "$O_REV" "$S_REV" > "$STATE"; }
+deadline_after() { # deadline_after <timeout>: when a run that starts now will be stopped, in Unix seconds
+  local n="${1%[smhd]}" unit=1
+  [[ "$n" =~ ^[0-9]+$ ]] || { echo "ERROR: unsupported timeout '$1' (expected e.g. 35m)" >&2; return 1; }
+  case "$1" in *m) unit=60 ;; *h) unit=3600 ;; *d) unit=86400 ;; esac
+  echo $(( $(date +%s) + 10#$n * unit ))
+}
 log() { echo "=== [$(date +%H:%M:%S)] $* ==="; }
 
 # bot -> worktree / launcher / prompt
@@ -82,7 +89,8 @@ if [ "$GOAL" = plans ]; then   # building two plans takes longer than a usual ro
   export ARENA_MAX_GAMES="${ARENA_MAX_GAMES:-1024}" ARENA_FINAL_CHECKS="${ARENA_FINAL_CHECKS:-3}"
   export GEMINI_TIMEOUT="${GEMINI_TIMEOUT:-90m}" WORKER_TIMEOUT="${WORKER_TIMEOUT:-100m}"
 fi
-WORKER_TIMEOUT="${WORKER_TIMEOUT:-55m}"
+WORKER_TIMEOUT="${WORKER_TIMEOUT:-35m}"   # of the first run; scripts/arena-worker.sh tells the workers how much is left
+NUDGE_TIMEOUT="${NUDGE_TIMEOUT:-20m}"
 
 render() { # render <template> <out>: fill {{PLACEHOLDERS}}
   sed -e "s|{{N}}|$ROUND|g" -e "s|{{NM2}}|$((ROUND-2))|g" -e "s|{{NM1}}|$((ROUND-1))|g" -e "s|{{NP1}}|$((ROUND+1))|g" \
@@ -141,10 +149,11 @@ PYEOF
 
 phase_launch() {
   [ -n "$PREP_HEAD" ] || { echo "ERROR: no PREP_HEAD (run prep first)" >&2; exit 1; }
-  log "[launch] starting ${#BOTS[@]} competitors"
+  log "[launch] starting ${#BOTS[@]} competitors (limit: $WORKER_TIMEOUT)"
+  local deadline; deadline="$(deadline_after "$WORKER_TIMEOUT")"
   for bot in "${BOTS[@]}"; do
     short="${bot%%_*}"
-    STUB_WORKTREE="${WT[$bot]}" ARENA_ROUND="$ROUND" ARENA_PREP_HEAD="$PREP_HEAD" setsid nohup timeout "$WORKER_TIMEOUT" scripts/${LAUNCHER[$bot]} fresh "$bot" "$RDIR/${short}_prompt.md" \
+    STUB_WORKTREE="${WT[$bot]}" ARENA_ROUND="$ROUND" ARENA_PREP_HEAD="$PREP_HEAD" ARENA_DEADLINE_EPOCH="$deadline" setsid nohup timeout "$WORKER_TIMEOUT" scripts/${LAUNCHER[$bot]} fresh "$bot" "$RDIR/${short}_prompt.md" \
       > "$RDIR/${bot}.log" 2>&1 < /dev/null &
     echo $! > "$RDIR/${bot}.pid"
     # worktrees created by the launcher on first use start at HEAD (== PREP_HEAD)
@@ -152,30 +161,37 @@ phase_launch() {
 }
 
 wait_pid() { local pid="$1"; while kill -0 "$pid" 2>/dev/null; do sleep 5; done; }
-watch_workers() { # watch_workers <bot>=<pid_file>...: show progress until all have exited
-  scripts/watch-workers.py "$ROUND" "$@" || echo "WARN: worker progress display failed; waiting without it"
-  local arg; for arg in "$@"; do wait_pid "$(cat "${arg#*=}")"; done
+finish_worker() { # finish_worker <bot>: wait for its first run, then nudge it once if it left work undone
+  local bot="$1" wt="${WT[$1]}" folder="crates/rts-ai/src/competitors/$1" deadline nudge_pid
+  [ ! -f "$RDIR/${bot}.pid" ] || wait_pid "$(cat "$RDIR/${bot}.pid")"
+  [ -d "$wt" ] || return 0
+  kill -0 $$ 2>/dev/null || return 0   # the driver was stopped in the meantime
+  # First let the worker finish by itself: edits that were cut off may be untested
+  if [ "$(git -C "$wt" rev-parse HEAD)" = "$PREP_HEAD" ] || [ -n "$(git -C "$wt" status --porcelain -- "$folder")" ]; then
+    echo "NUDGE: $bot has no commit or uncommitted edits; resuming once"
+    deadline="$(deadline_after "$NUDGE_TIMEOUT")"
+    STUB_WORKTREE="$wt" ARENA_ROUND="$ROUND" ARENA_PREP_HEAD="$PREP_HEAD" ARENA_DEADLINE_EPOCH="$deadline" timeout "$NUDGE_TIMEOUT" scripts/${LAUNCHER[$bot]} resume "$bot" \
+      "You have uncommitted work or no commit yet, and your time is up. Do not start new experiments. Within 15 minutes: run test (0 warnings) and your free final-check if you still have it, revert whatever made the bot worse, update NOTES.md, then git commit your work inside your worktree and reply with the commit hash." \
+      > "$RDIR/${bot}.nudge.log" 2>&1 < /dev/null &
+    nudge_pid=$!; echo "$nudge_pid" > "$RDIR/${bot}.nudge.pid"
+    wait "$nudge_pid" || echo "WARN: nudge for $bot failed"
+  fi
 }
 
 phase_collect() {
   [ -n "$PREP_HEAD" ] || { echo "ERROR: no PREP_HEAD" >&2; exit 1; }
   log "[collect] waiting for workers"
   local watch=()
-  for bot in "${BOTS[@]}"; do [ ! -f "$RDIR/${bot}.pid" ] || watch+=("$bot=$RDIR/${bot}.pid"); done
-  [ "${#watch[@]}" -eq 0 ] || watch_workers "${watch[@]}"
+  for bot in "${BOTS[@]}"; do
+    rm -f "$RDIR/${bot}.nudge.pid"   # from an earlier attempt to collect
+    finish_worker "$bot" &
+    echo $! > "$RDIR/${bot}.finish.pid"; watch+=("$bot=$RDIR/${bot}")
+  done
+  scripts/watch-workers.py "$ROUND" "${watch[@]}" || echo "WARN: worker progress display failed; waiting without it"
+  for bot in "${BOTS[@]}"; do wait "$(cat "$RDIR/${bot}.finish.pid")" || echo "WARN: could not finish $bot properly"; done
   for bot in "${BOTS[@]}"; do
     wt="${WT[$bot]}"; folder="crates/rts-ai/src/competitors/$bot"
     [ -d "$wt" ] || { echo "WARN: no worktree for $bot; keeping old code"; continue; }
-    # First let the worker finish by itself: edits that were cut off may be untested
-    if [ "$(git -C "$wt" rev-parse HEAD)" = "$PREP_HEAD" ] || [ -n "$(git -C "$wt" status --porcelain -- "$folder")" ]; then
-      echo "NUDGE: $bot has no commit or uncommitted edits; resuming once"
-      STUB_WORKTREE="$wt" ARENA_ROUND="$ROUND" ARENA_PREP_HEAD="$PREP_HEAD" timeout 20m scripts/${LAUNCHER[$bot]} resume "$bot" \
-        "You have uncommitted work or no commit yet, and your time is up. Do not start new experiments. Within 15 minutes: run test (0 warnings) and your free final-check if you still have it, revert whatever made the bot worse, update NOTES.md, then git commit your work inside your worktree and reply with the commit hash." \
-        > "$RDIR/${bot}.nudge.log" 2>&1 < /dev/null &
-      nudge_pid=$!; echo "$nudge_pid" > "$RDIR/${bot}.nudge.pid"
-      watch_workers "$bot=$RDIR/${bot}.nudge.pid"
-      wait "$nudge_pid" || echo "WARN: nudge for $bot failed"
-    fi
     if [ -n "$(git -C "$wt" status --porcelain -- "$folder")" ]; then
       echo "AUTOCOMMIT: stray edits for $bot inside $folder"
       git -C "$wt" add "$folder" && git -C "$wt" commit -qm "rts-ai(${bot}): round ${ROUND} submission (coordinator auto-commit)"
@@ -411,7 +427,8 @@ for idx, (ms, me, name, rk1, d1, rk2, d2, papm, drops) in enumerate(rows, 1):
     if name == hof_prev1:
         disp = f"`{name}` *(R{round_n - 1} #1 anchor)*"
     elif name == hof_prev2:
-        disp = f"`{name}` *(R{round_n - 2} #1 HoF)*"
+        prev2_round = re.match(r"hof_r(\d+)_", hof_prev2).group(1)   # not always N-2: repeat winners keep hof:prev2
+        disp = f"`{name}` *(R{prev2_round} #1 HoF)*"
     elif name == "hof_boss":
         disp = f"`{name}` *(R{round_n - 1} #1 +20% income boss)*"
     elif name in ("exp_flanker", "exp_ambush"):

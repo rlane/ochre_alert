@@ -33,6 +33,7 @@ WRAPPER="$(git rev-parse --show-toplevel)/scripts/arena-worker.sh"  # or <repo>/
 "$WRAPPER" <bot_id> ab --suite screen --mode both --opponents hof:prev1,bot:carbon_med
 
 # 1c. Reserved FREE final regression gate (1 per round; exits non-zero on >1.25 SE regression):
+#     Plays hof:prev1, hof:prev2 and exp:ambush.
 #     Always run after your final edit before committing so last-minute reverts are verified.
 "$WRAPPER" <bot_id> final-check
 
@@ -110,7 +111,7 @@ Your bot narrates its strategy. Players see the lines live, **enemies included**
   - Batch independent reads in parallel and combine multiple edits to the same file into a single `edit_file` (`Edits`) call.
   - Keep `trace` outputs compact (`--interval 120`, or pipe through `grep`/`tail`) rather than dumping huge timelines into context.
 - **Diagnose before editing:** Check `eval`'s automatic top-3 worst-loss seed list (`fac1`, `peak_cr`, `eng_lost`, `rear%`, `lof%`, `rej`) and run 1-2 free `trace` commands on those seeds before changing code.
-- **Game-based eval budget:** Respect the per-round cap of **`512` total eval games** (mechanically enforced when `ARENA_ROUND=<N>` is set; `trace`, `test`, and `build` are FREE, plus **1 reserved free `final-check` paired gate** per round). Prefer `--suite screen` (16g) and paired `ab` for hypothesis screening, and finish with `final-check` before committing. Aim for **<= 25 minutes** wall time.
+- **Game-based eval budget:** Respect the per-round cap of **`512` total eval games** (mechanically enforced when `ARENA_ROUND=<N>` is set; `trace`, `test`, and `build` are FREE, plus **1 reserved free `final-check` paired gate** per round). Prefer `--suite screen` (16g) and paired `ab` for hypothesis screening, and finish with `final-check` before committing. You are stopped after **35 minutes** of wall time, unless the round's goal says otherwise; the wrapper prints the time left.
 - **Clean-slate refactor rounds:** When an active bot trails the league leader by **`> 150` Elo** or accumulates multi-round architectural debt, the coordinator may designate a clean-slate rewrite round for that bot, temporarily lifting the small-hunk / 8 KB edit limit and allowing a fresh module rewrite + gene epoch reset.
 - **Boss & exploiter sparring opponents:** `hof:boss` is always `hof:prev1` with a `+20%` base passive income multiplier (`12.0 cr/s` vs `10.0 cr/s`, matching AI difficulty scaling) — you will need to be clever (flanking, Derrick steals, stealth spotters, raids, artillery/smoke) rather than marching a frontal Tank blob to beat it. Specialist sparring exploiters (`+10%` income): `exp:flanker`, `exp:ambush`, `exp:rush` (early Infantry/Derrick harass), `exp:urban` (Civilian-garrison/Forest stealth spotters + Artillery/Smoke), `exp:greed` (4-Engineer Derrick boom + 2-Factory + Helipad economy), and `exp:gunship` (air-first massed Helicopter fleet: rear-arc rocket strikes on Tanks, Engineer sniping — bring Bazooka anti-air), runnable via `scripts/arena-worker.sh <bot> eval|trace|ab --b <spec>`.
 - **No polling:** Never poll background commands in a loop or call `sleep`.

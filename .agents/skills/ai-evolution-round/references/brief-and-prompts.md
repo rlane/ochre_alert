@@ -44,7 +44,7 @@ Update `ai_arena/current_leaders.env` (`CURRENT_ROUND=<N>`, `TOP1=bot:<r(N-1)_#1
 ### Task 4: Write Claude Competitor Launch Prompts (<= 28 lines each)
 Write `$SCRATCH/r<N>_opus_prompt.md` and `$SCRATCH/r<N>_sonnet_prompt.md`:
 - Point to `ai_arena/reports/round_<N>_brief.md`, `docs/SIM_MECHANICS.md`, `docs/WORKER_PLAYBOOK.md`, `crates/rts-ai/src/competitors/<bot>/NOTES.md`, and `ai_arena/evolution/round_<N-1>/<bot>.txt` (if present).
-- Specify `ARENA_ROUND=<N>`, the absolute path to `scripts/arena-worker.sh`, `<MAX_APM>` APM, `drill`/`ab`/`check`/`check2v2`/`trace`/`test`/`final-check`, `512`-game eval budget + 1 free `final-check`, `<= 25` min, `genes.rs` / `genome_epoch()` guidance, and **explicitly instruct them to run `final-check` + `test` (0 warnings) and `git commit` inside their worktree before replying with their commit hash**.
+- Specify `ARENA_ROUND=<N>`, the absolute path to `scripts/arena-worker.sh`, `<MAX_APM>` APM, `drill`/`ab`/`check`/`check2v2`/`trace`/`test`/`final-check`, `512`-game eval budget + 1 free `final-check`, `<= 35` min, `genes.rs` / `genome_epoch()` guidance, and **explicitly instruct them to run `final-check` + `test` (0 warnings) and `git commit` inside their worktree before replying with their commit hash**.
 ```
 
 ---
@@ -63,7 +63,7 @@ Read first:
 
 Rules: Edit **ONLY** inside `crates/rts-ai/src/competitors/<bot_id>/` (update `NOTES.md` <= 100 lines; never hand-edit `genome.json`). Original work only; strict FoW + **<MAX_APM> APM**. Official Round <N> runs genetic evolution (`scripts/evolve-round.sh <N>`) followed by BOTH **1v1** and **2v2** (`--suite round:<N+1>`, anchored at `hof:prev1 = 1900.0`).
 
-Use `ARENA_ROUND=<N>` with `<MAIN_REPO>/scripts/arena-worker.sh` (`drill`, `trace` & `test` FREE; 1 reserved FREE `final-check`; `ab`, `check`, `check2v2`, `eval` share a 512-game budget; target <= 25 min, no polling/`sleep`).
+Use `ARENA_ROUND=<N>` with `<MAIN_REPO>/scripts/arena-worker.sh` (`drill`, `trace` & `test` FREE; 1 reserved FREE `final-check`; `ab`, `check`, `check2v2`, `eval` share a 512-game budget; limit 35 min, no polling/`sleep`).
 
 **Context & Turn Efficiency (target <= 25–30 turns):** Use `rg -n` to locate symbols and read only ~100-line slices (never page through multi-thousand-line files). Batch independent reads in parallel and multi-hunk edits into one `edit_file` (`Edits`) call. Use `--interval 120` (or filtered slices) for `trace`. Follow the **Code Structure Rules** at the end of `docs/WORKER_PLAYBOOK.md` (`< 4,500` lines, `< 750`/file, no function over ~120 lines, standard `## Module Map` in `NOTES.md`). **Edit & context discipline:** make SMALL edits — patch only changed lines with `Edits` hunks, never re-emit whole functions/files, keep each `edit_file` call under ~8 KB (unless authorized for a clean-slate refactor round); when your context nears ~200k tokens, compact (Claude: `/compact`) or write progress into `NOTES.md` and continue from a short summary.
 
@@ -78,8 +78,8 @@ Run `final-check` + `test` (0 warnings), `git commit` inside your worktree, and 
 # Competitive Model League — Round <N> Combined Summary (`<MAX_APM> APM`, `suite=round:<N+1>`)
 
 Official Round <N> evaluated all 5 active competitors + dual Hall-of-Fame anchors (`<hof_prev1_id>` frozen at **`1900.0` Elo**, plus `<hof_prev2_id>`) after genetic constant evolution across unseen-seed games:
-- **1v1 (`120` games):** [round_<N>_1v1.md](round_<N>_1v1.md) (`--mode 1v1 --suite round:<N+1>`)
-- **2v2 (`120` games, single bot type per team):** [round_<N>_2v2.md](round_<N>_2v2.md) (`--mode 2v2 --suite round:<N+1>`)
+- **1v1 (`1440` games):** [round_<N>_1v1.md](round_<N>_1v1.md) (`--mode 1v1 --suite round:<N+1>`)
+- **2v2 (`1440` games, single bot type per team):** [round_<N>_2v2.md](round_<N>_2v2.md) (`--mode 2v2 --suite round:<N+1>`)
 - **Genetic Evolution:** `ai_arena/evolution/round_<N>/`
 
 ## Combined 1v1 + 2v2 Standings (Sorted by Mean Score%)
