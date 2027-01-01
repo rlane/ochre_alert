@@ -32,6 +32,35 @@ pub fn micro_infantry(obs: &BotObservation<'_>, mem: &mut TacticalMemory, field:
 
     let home = mem.home(obs);
     let enemy = mem.enemy_anchor(obs);
+    let finish_tgt = super::defense::pick_finish_target(obs, mem);
+    if let Some((bid, bx, bz)) = finish_tgt {
+        let mut finishers = Vec::new();
+        for inf in &field_infs {
+            if inf.is_hold_fire() && mem.ready(inf.id, obs.tick, 18) {
+                queue.push_sub(
+                    CommandPriority::TacticalMicro, 45, CmdEffect::UnitOrders(vec![inf.id]),
+                    PlayerCommand::HoldFire { player_id: obs.player_id, unit_ids: vec![inf.id], enable: Some(false) },
+                );
+            } else {
+                finishers.push(inf.id);
+            }
+        }
+        if !finishers.is_empty() && obs.tick.saturating_sub(mem.last_inf_group_tick) >= 48 {
+            if bid != 0 && field_infs.iter().any(|u| (u.x - bx).hypot(u.z - bz) <= 44.0) {
+                queue.push_sub(
+                    CommandPriority::ArmyMovement, 96, CmdEffect::InfGroupMove(finishers.clone()),
+                    PlayerCommand::AttackEntity { player_id: obs.player_id, unit_ids: finishers, target_id: bid, shift_queue: false },
+                );
+            } else {
+                let (gx, gz) = obs.find_nearest_fair_passable(UnitKind::Infantry, bx, bz, 10);
+                queue.push_sub(
+                    CommandPriority::ArmyMovement, 96, CmdEffect::InfGroupMove(finishers.clone()),
+                    PlayerCommand::AttackMove { player_id: obs.player_id, unit_ids: finishers, x: gx, z: gz, shift_queue: false },
+                );
+            }
+        }
+        return;
+    }
     let posture = assess_defense(obs, mem, mem.is_2v2);
     let real_rush = posture.enemy_inf_near >= 3
         || (obs.tick < 220 * 20 && obs.my_buildings.iter().any(|b| b.is_damaged()));

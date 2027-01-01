@@ -23,7 +23,7 @@ const HELI_COST: f32 = 550.0;
 const HELI_SUPPLY: usize = 4;
 
 fn air_open_inf_target(mem: &Memory) -> u8 {
-    if mem.is_team_mode { 8 } else { 7 }
+    if mem.is_team_mode { 9 } else { 9 }
 }
 
 /// Computes the next production building for `air`:
@@ -295,7 +295,7 @@ fn plan_air_opening_barracks(
         }));
         return;
     }
-    if mem.opening_inf_queued < want_open_inf && credits >= 80.0 && rem_supply >= 1 {
+    if (mem.opening_inf_queued < want_open_inf || (inf_total < 7 && credits < 1920.0)) && credits >= 80.0 && rem_supply >= 1 {
         cmds.push((CommandPriority::MacroProduction, PlayerCommand::QueueUnit {
             player_id: pid, building_id: brk.id, kind: UnitKind::Infantry,
         }));

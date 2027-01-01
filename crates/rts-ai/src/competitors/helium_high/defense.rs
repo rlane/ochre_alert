@@ -88,9 +88,9 @@ pub fn assess_defense(obs: &BotObservation<'_>, mem: &TacticalMemory, is_2v2: bo
         0
     };
     let air_floor = if heavy_air {
-        (my_tanks / 2 + 12).clamp(12, if is_2v2 { 16 } else { 20 })
+        (my_tanks / 2 + 8).clamp(8, if is_2v2 { 12 } else { 14 })
     } else if air_alert {
-        (my_tanks / 2 + 8).clamp(8, if is_2v2 { 12 } else { 15 })
+        (my_tanks / 2 + 6).clamp(6, if is_2v2 { 10 } else { 12 })
     } else {
         0
     };
@@ -408,6 +408,39 @@ pub fn pick_production_target(
             sa.total_cmp(&sb)
         })
         .map(|b| (0, b.x, b.z))
+}
+
+/// Returns `(building_id, x, z)` when our army should rush to destroy the enemy's last
+/// undefended production building(s) instead of staging, retreating, or chasing stray units.
+pub fn pick_finish_target(
+    obs: &BotObservation<'_>,
+    mem: &TacticalMemory,
+) -> Option<(u32, f32, f32)> {
+    let home = mem.home(obs);
+    let (bid, bx, bz) = pick_production_target(obs, mem, home, false)?;
+    let my_inf = obs.my_units.iter().filter(|u| u.kind == UnitKind::Infantry && !u.is_docked()).count();
+    let my_tanks = obs.my_units.iter().filter(|u| u.kind == UnitKind::Tank && !u.is_docked()).count();
+    let my_helis = obs.my_units.iter().filter(|u| u.kind == UnitKind::Helicopter && !u.is_docked()).count();
+    let (my_pow, team_pow, enemy_pow, _, _, enemy_tanks) = super::intel::assess_forces(obs);
+    let eval_pow = if mem.is_2v2 { team_pow } else { my_pow };
+    let vis_prod = obs.enemy_buildings.iter().filter(|b| b.kind.is_production()).count();
+    let known_prod = vis_prod.max(mem.remembered_enemy_buildings.iter().filter(|b| b.kind.is_production()).count());
+    let en_inf_near = obs.enemy_units.iter().filter(|e| e.kind == UnitKind::Infantry && (e.x - bx).hypot(e.z - bz) <= 42.0).count();
+    let en_tanks_near = obs.enemy_units.iter().filter(|e| e.kind == UnitKind::Tank && (e.x - bx).hypot(e.z - bz) <= 64.0).count();
+    let en_helis = obs.enemy_units.iter().filter(|e| e.kind == UnitKind::Helicopter).count();
+
+    let almost_dead = known_prod <= 2 && enemy_tanks == 0 && en_helis == 0 && (my_inf >= 10 || my_tanks >= 3 || my_helis >= 2);
+    let crushed_near = en_tanks_near == 0 && (
+        (my_inf >= 10 && en_inf_near * 2 <= my_inf)
+            || (my_tanks >= 3 && eval_pow >= enemy_pow * 2.0 + 10.0)
+            || (my_tanks >= 6 && eval_pow >= enemy_pow * 1.6)
+    );
+    let one_left_close = vis_prod == 1 && bid != 0 && (
+        obs.my_units.iter().filter(|u| u.kind != UnitKind::Engineer && !u.is_docked() && (u.x - bx).hypot(u.z - bz) <= 48.0).count() >= 6
+            && en_tanks_near == 0
+            && (my_inf >= en_inf_near + 3 || my_tanks >= 2)
+    );
+    (almost_dead || crushed_near || one_left_close).then_some((bid, bx, bz))
 }
 
 /// Finds the highest-value **currently `Visible`** cluster for Artillery (8.5t scatter, zero FF!).

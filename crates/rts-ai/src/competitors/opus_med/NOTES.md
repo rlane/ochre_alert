@@ -6,7 +6,7 @@
 - `plans.rs` — the three plans; `Playbook` (`mem.playbook`), `PLANS`
 - `openings.rs` — buildings and queues of `siege` and `airstrike` until their Factory stands; `next_building`, `queue_opening`, `RAID_GUARD`, `VANGUARD`
 - `rush.rs` — defence of `gunline` against early Infantry; `watch_rush`, `guards_wanted`, `guard_post`
-- `siege.rs` — marches, trenches, storm and houses of both new plans; `micro_siege`, `besiege`, `draw_rifles`, `side_road` (airstrike)
+- `siege.rs` — marches, trenches, storm and houses of both new plans; `micro_siege`, `besiege`, `draw_rifles`, `side_road`, `overmatched`, `pull_back` (airstrike)
 - `targets.rs` — group objectives; `pick_ground_combat_target`, `pick_exploration_target`, `drop_settled`
 - `planner.rs` — buildings and queues; `desired_next_building`, `find_build_site`, `plan_production`, `flies_first`, `queue_helicopters`, `queue_heavy`, `queue_barracks`
 - `engineers.rs` — Engineer jobs; `micro_engineers`, `construct`, `flee`, `flee_air`, `capture_derrick`, `salvage`
@@ -25,6 +25,20 @@
 - `geom.rs` — distances, filters, `siege_arc_point`, `blast_zone`
 - `thoughts.rs` — what the bot says about its strategy (reads state only, playbook 2c); `Mind::reflect`, `LINES`
 
+## Round 36: `airstrike` crews walk home from soldier crowds (2v2 only)
+- **Kept:** `overmatched` / `pull_back` (siege.rs): a crew facing 1.3x its strength in Infantry goes home and marches again with `CREW`
+  (22). 2v2 `screen`, 5 opponents, 80 games: 29.0 -> 31.5 (+2.4, inside the noise), timeouts 16 -> 13. prev1 +12.5, prev2 and
+  carbon +6.2, flanker -0.6, **ambush -12.3 (watch it)**. Counting Tanks too: flanker -7, ambush -19. Trenches stand up to Tanks.
+- **Kept (waves.rs):** a team's wave is no longer "depleted" while it wins where it stands (gunline 2v2 28.6 -> 31.6 +/- 3.1);
+  a follower no longer launches a wave that `break_off` recalls 5s later; `leads_by` ends the wait of `gunline` at 1.3x from 450s on
+  (**no measurable effect**: 0.0, `enemy_army_prior` hardly ever admits a lead, so the real brake is the prior).
+- **Tried and dropped:** vanguard of a team dug in halfway (`LINE_AT` 0.4), partner's Factory later: +3.4 against prev1/prev2, but
+  -12.7 +/- 8.2 against flanker, ambush, carbon, timeouts 9 -> 22: too passive. On top of it: attack at even strength from
+  480s (26.0), artillery while holding (26.3); both no better than the baseline of 28.3.
+- `final-check`: whole bot 33.3 -> 40.9 (+7.7 +/- 4.0), all of it in 2v2 against prev1 (7.5 -> 38.1); 1v1 unchanged, timeouts 19 -> 13.
+- Tuning against prev1/prev2 only is misleading: always add flanker and ambush.
+- The compute lock is shared by all bots: run `ab` in the background. A killed `ab` still costs its games.
+
 ## Round 35: `siege` and `airstrike` are different plans again
 - **`siege`** gathers `FIRST_CROWD` (24) soldiers before its first march (~165s, was 13 at ~90s) and pays for the Factory at
   `CROWD` (30) soldiers or from `FACTORY_DUE` (4:00) on. **`airstrike`** keeps its early march of 13.
@@ -33,7 +47,6 @@
 - **Lookalike numbers, both modes, carbon** (1.0 = noticeable, two needed): buildings 3.4, army 1.2, first attack 1.9 (before: 2.1, 0.5, 0.9).
 - **Strength:** siege 1v1 (prev1, flanker) 44.0 -> 47.1 (+3.1 +/- 8.3), airstrike 40.6 -> 40.6. `final-check` passed: gunline 65.8,
   siege 37.8, airstrike 46.9; whole bot 34.7 -> 37.8 (+3.1 +/- 3.8; 1v1 -5.8 +/- 4.0, 2v2 +11.9 +/- 6.0). prev1 and carbon were the same bot.
-- **Tried and dropped:** second Barracks for `siege` after 12 soldiers (no Tank before 9:00, lost 3 of 3 traces).
 - **Timeouts NOT solved** (18 -> 18 of 64). `gunline` 2v2 against flanker: 5 of 6 traces time out. In seed 104 both waves turn back as
   "depleted" at 1021s with 14 Tanks to ~6, then wait with 22 to 11: `enemy_army_prior` misses kills in the fog and grows all match.
   Checking `depleted` against sightings, and launching on sightings after 2 minutes, did not help: 45.7 -> 44.0 (-1.7 +/- 1.6), 21 -> 21
@@ -48,15 +61,11 @@
 - `side_road`: the vanguard comes from the flank. `STRIKE_SCREEN` 8: Tanks before more Infantry.
 - **Parked Tanks die to artillery:** in 2v2 traces against ambush 39 of 61 and 37 of 82 lost Tanks. `CAMP_SPACING` 8 (gunline, teams):
   37 -> 16 on seed 114. `gunline` 2v2 still level: 19.3 -> 21.3 (+2.0 +/- 5.5), **28 of 48 games time out: not solved.**
-- **Tried and dropped:** Factory first without a march (12.5 against ambush, looks like gunline); all-in waves every 2 minutes from
-  960s (gunline 21.1, no fewer timeouts); Helipad after 1 Tank with reserved money for both players (43.8 -> 31.2).
 - `test` alone fails two shared restore tests: name all bots in its arguments (`test --with bot:neon_high,...,hof:prev1,exp:ambush`).
 
 ## Round 33 (60-tile cannons, new spotting rules)
 - **`RAID_GUARD`:** with 16 soldiers a raid no longer stops us from saving for the Factory (once it held it up for 20 minutes).
 - **`siege`:** `draw_rifles` stays: without it 40.9 -> 37.8 (-3.1 +/- 3.1).
-
-## Numbers from Round 32 and earlier were measured with 48-tile cannons and the old spotting rules
 
 ## Round 32: rifles in the trenches; Tanks for the flyer's partner
 - **`siege`:** near a building soldiers take out Bazookas and cannot hit Infantry. `draw_rifles` (siege.rs) orders 2+ of them
@@ -71,17 +80,9 @@
 - **`LAST_CALL` (1050s):** from then on a wave leaves at even strength and is not recalled as "depleted".
 - Paired `ab`, 1v1 `screen`, prev1 and sonnet_high: airstrike 24 -> 45 (+21.4 +/- 7.1), gunline 37 -> 45 (+8.4 +/- 7.7).
   2v2: gunline 34 -> 53 (+18.1 +/- 7.6; also `team_hold_sec` 720 instead of 1150), airstrike 23 -> 25 (+2.3 +/- 5.2, level).
-- **Tried and reverted:** `hold_sec` 660 with `strike_edge` 14; airstrike on foot after a broken rush;
-  no recall of a "depleted" wave; saving for nests of 8 already (prev1 -6 +/- 10).
-
-## Round 29: a shared defence against rushes (`rush.rs`); `siege` never uses it
-- 8 soldiers before saving, a lookout halfway from 5 soldiers on, 12-16 guards dug in 14 tiles in front of the threatened
-  building, artillery on 5+ dug-in soldiers. `gunline` strikes back with 2+ Tanks once `rush.broken`.
 
 ## Round 26: Factory first in 1v1, Tanks before Infantry
 - **1v1 opening:** Barracks, Factory (~135s start since Round 29), Helipad only at 7 Tanks (`SOLO_PAD_TANKS`).
-- **`queue_heavy` reserves the next Tank's price even while one is in training** (both modes). Before, Infantry took
-  that money: 9 Infantry and 1 Tank at t=180s against neon's 4 and 2.
 - **No even charges (1v1, `CHARGE_EDGE`):** a waiting army storms unseen guns only with 1.2x the Tanks that the prior
   gives the rival. On seed 109 a 7 vs 7 army charged "2 guns" at t=291s and lost 5 Tanks for none.
 
@@ -93,6 +94,7 @@
   pickets stand at ~25% of the way, which scores nothing. Outposts hide in forest or crops on HoldFire.
 
 ## Ideas for Next Round
+- Correct `enemy_army_prior` when a wave sees their whole base: it grows all match (175 against a real 70 at 1400s).
 - `gunline` in 2v2: both armies are even from 900s on. Try artillery on THEIR parked Tanks right before a wave.
 - Hidden pickets for `airstrike` and `siege` once they have Tanks: only `gunline` has spotters for the 60-tile cannons.
 - Distances that still assume 48-tile cannons: `tanks.rs` (47, 48), `infantry.rs` (`screen_armor`), `TANK_STANDOFF` 38.

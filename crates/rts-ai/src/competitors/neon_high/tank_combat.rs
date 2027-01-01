@@ -76,7 +76,7 @@ pub fn micro_pincer_assault(
     }).count();
     let target_spotted = is_spotted_by_spotter(obs, target.0, target.1);
     let close_dist = if enemy_bazookas_at_target >= 2 {
-        if target_spotted { params.standoff_dist.clamp(38.0, 44.0) } else { 32.0 }
+        if target_spotted { params.standoff_dist.clamp(38.0, 44.0) } else { 34.0 }
     } else if target_spotted {
         (params.standoff_dist - 8.0).clamp(32.0, 38.0)
     } else {

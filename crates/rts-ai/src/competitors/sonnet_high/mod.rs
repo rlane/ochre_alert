@@ -8,6 +8,7 @@
 //! - `genes`   : tunable constants; `genome.json` holds their evolved values.
 //! - `army`    : gather / strike / retreat controller; with `micro` and `support`.
 //! - `trench`  : the dug-in rifle line of `line`; `advance`: its charge.
+//! - `guards`  : team games: dug-in pairs at our Derricks.
 //! - `thoughts`: what the bot says about its decisions; reads state only.
 //! - `plans`   : the three game plans; `line` uses `army` and `trench`, `storm` and `thicket`
 //!   use `assault`.
@@ -23,6 +24,7 @@ mod assault;
 mod economy;
 mod engineers;
 mod genes;
+mod guards;
 mod intel;
 mod micro;
 mod orders;

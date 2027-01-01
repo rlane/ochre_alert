@@ -40,6 +40,8 @@ pub struct Mind {
     /// Marches of the siege plan announced so far, its first trenches, and the last tick of a storm.
     marches: u32,
     dug_in: bool,
+    /// The crew is back home and gathers.
+    regroups: bool,
     stormed: u32,
     /// The airstrike plan has its first Helicopter.
     airborne: bool,
@@ -70,6 +72,7 @@ impl Mind {
             raiding: false,
             marches: 0,
             dug_in: false,
+            regroups: false,
             stormed: 0,
             airborne: false,
             repelled: false,
@@ -140,6 +143,10 @@ impl Mind {
             self.dug_in = true;
             shifts.push(Draft::new("trenches", format!("{} soldiers at the front", mem.siege.crew.len())));
         }
+        if mem.siege.regroups && !self.regroups {
+            shifts.push(Draft::new("pull_back", format!("march {} over, waiting for more soldiers", mem.siege.marches)));
+        }
+        self.regroups = mem.siege.regroups;
         if mem.siege.storm && obs.tick > self.stormed + 1800 {
             shifts.push(Draft::new("storm", format!("{} soldiers, few defenders", mem.siege.crew.len())));
         }
@@ -238,6 +245,10 @@ const LINES: Script = &[
             "The infantry is leaving. They took the shovels, so they mean it.",
             "We march on their base. On foot, which leaves time for doubts.",
             "Everyone out! I had one more footnote, but they are already walking.",
+    ]),
+    ("pull_back", &[
+            "Too many of them. We gather at home and bring more friends.",
+            "Back, everyone. A larger crowd is a better argument.",
     ]),
     ("trenches", &[
             "We are digging in beside their base. A home, of sorts.",

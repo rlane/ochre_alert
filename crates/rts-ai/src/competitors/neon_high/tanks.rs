@@ -556,10 +556,10 @@ fn micro_creep_staging(
     let (dx, dz) = (anchor_enemy.0 - anchor_home.0, anchor_enemy.1 - anchor_home.1);
     let len = dx.hypot(dz).max(1.0);
     let (fwd, perp) = ((dx / len, dz / len), (-dz / len, dx / len));
-    // Periodic 10t anti-Artillery lateral shift so stationary Tank lines never sit under enemy spotters!
-    let arty_shift = if obs.tick >= 5400 && combat_tanks.len() >= 4 {
-        let phase = (obs.tick / 640) % 3;
-        if phase == 1 { 10.0_f32 } else if phase == 2 { -10.0_f32 } else { 0.0_f32 }
+    // Periodic 16t anti-Artillery lateral shift every 17s so enemy spotters never bracket our Tanks!
+    let arty_shift = if obs.tick >= 4400 && combat_tanks.len() >= 4 {
+        let phase = (obs.tick / 340) % 3;
+        if phase == 1 { 16.0_f32 } else if phase == 2 { -16.0_f32 } else { 0.0_f32 }
     } else {
         0.0
     };
@@ -609,10 +609,11 @@ fn micro_creep_staging(
         issue_focus_fire(obs, mem, combat_tanks, true, cmds);
     } else {
         let facing = angle_between(shared_ground, enemy);
+        let sp = if combat_tanks.len() >= 6 { 6.0 } else { 5.4 };
         if should_reverse_staging(obs, mem, combat_tanks, home, shared_ground) {
             issue_short_reverse(obs, mem, combat_tanks, shared_ground, enemy, cmds);
         } else {
-            issue_tank_formation(obs, mem, combat_tanks, shared_ground, facing, 5.4, false, false, cmds);
+            issue_tank_formation(obs, mem, combat_tanks, shared_ground, facing, sp, false, false, cmds);
         }
         issue_focus_fire(obs, mem, combat_tanks, true, cmds);
     }

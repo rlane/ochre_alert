@@ -24,7 +24,9 @@ const BASTION: usize = 9;
 const BASTION_BY: u32 = 2600;
 /// `line`: rifles wanted in the trenches, and how many of them come before any savings.
 const GARRISON: usize = 18;
-const GARRISON_FIRST: usize = 12;
+const GARRISON_FIRST: usize = 9;
+/// ...and once a Factory stands: shelled rifles replaced without end starve the Tanks.
+const GARRISON_ARMORED: usize = 6;
 /// `line` under gunships: rifles (Bazookas against them) and the Barracks that train them.
 const FLAK_FOOT: usize = 44;
 const FLAK_BARRACKS: usize = 3;
@@ -163,6 +165,7 @@ impl Economy {
             let cost = f32::from(UnitKind::Infantry.credit_cost());
             let keep = match (thicket, obs.ally_units.is_empty()) {
                 _ if flak => FLAK_FOOT / 2,
+                _ if line && armored => GARRISON_ARMORED,
                 _ if line => GARRISON_FIRST,
                 (true, _) => 20,
                 (false, true) => 12,

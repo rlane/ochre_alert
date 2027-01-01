@@ -9,7 +9,7 @@ pub enum Playbook {
     /// Barracks -> Factory -> combined-arms Tank line with spotters and flank wings.
     #[default]
     IronLine,
-    /// Fast Helipad Gunship wing raiding flanks and Engineers, backed by follow-up Factory Tanks.
+    /// Infantry screen into early Helipad gunships raiding flanks, backed by follow-up Factory tanks.
     Vanguard,
     /// Early dual-Barracks flanking Infantry blitz onto enemy production, followed by siege Tanks.
     Spearhead,
@@ -22,7 +22,7 @@ pub const PLANS: &[Plan] = &[
     },
     Plan {
         name: "vanguard",
-        summary: "Fast Helipad gunship wing raiding flanks and engineers into follow-up Factory tanks",
+        summary: "Infantry screen into early Helipad gunships raiding flanks, backed by follow-up tanks",
     },
     Plan {
         name: "spearhead",
@@ -117,12 +117,25 @@ pub fn try_reverse_tank(
     true
 }
 
-/// Places `kind` near home with a distance guard so `find_build_site` never walks across the map.
+/// Places `kind` near home (never into visible enemies) with a distance guard.
 pub fn try_place_building(
     obs: &BotObservation<'_>,
     mem: &TacticalMemory,
     kind: BuildingKind,
     cost: f32,
+    budget: &mut f32,
+    queue: &mut CmdQueue,
+) -> Option<f32> {
+    try_place_building_dir(obs, mem, kind, cost, false, budget, queue)
+}
+
+/// Places `kind` near home; when `backline` is true, anchors behind home away from enemy push routes.
+pub fn try_place_building_dir(
+    obs: &BotObservation<'_>,
+    mem: &TacticalMemory,
+    kind: BuildingKind,
+    cost: f32,
+    backline: bool,
     budget: &mut f32,
     queue: &mut CmdQueue,
 ) -> Option<f32> {
@@ -132,11 +145,19 @@ pub fn try_place_building(
     let eng = pick_builder(obs, mem)?;
     let (hx, hz) = mem.home(obs);
     let (ex, ez) = mem.enemy_anchor(obs);
-    let site = crate::geo::find_build_site(obs, kind, hx, hz, ex, ez, 48.0, 2.55)
-        .filter(|&(bx, bz)| (bx - hx).hypot(bz - hz) <= 56.0)
+    let (ax, az) = if backline { (hx * 2.0 - ex, hz * 2.0 - ez) } else { (ex, ez) };
+    let safe_from_foes = |&(bx, bz): &(f32, f32)| {
+        (bx - hx).hypot(bz - hz) <= 56.0
+            && obs.enemy_units.iter().all(|e| e.kind == UnitKind::Engineer || (e.x - bx).hypot(e.z - bz) >= 26.0)
+    };
+    let site = crate::geo::find_build_site(obs, kind, hx, hz, ax, az, 48.0, 2.55)
+        .filter(safe_from_foes)
         .or_else(|| {
-            crate::geo::find_build_site(obs, kind, hx, hz, ex, ez, 72.0, 2.0)
-                .filter(|&(bx, bz)| (bx - hx).hypot(bz - hz) <= 80.0)
+            let safe_wide = |&(bx, bz): &(f32, f32)| {
+                (bx - hx).hypot(bz - hz) <= 80.0
+                    && obs.enemy_units.iter().all(|e| e.kind == UnitKind::Engineer || (e.x - bx).hypot(e.z - bz) >= 22.0)
+            };
+            crate::geo::find_build_site(obs, kind, hx, hz, ax, az, 72.0, 2.0).filter(safe_wide)
         })?;
     let pb = PendingBuild { kind, x: site.0, z: site.1, eng_id: eng.id, issued_tick: obs.tick };
     queue.push_sub(
@@ -408,18 +429,22 @@ pub fn micro_plan_tanks(
         }
     }
 
-    // Finish exposed production buildings so Tanks never spawn-camp lone Infantry/Engineers until timeout.
-    let push_bldg = matches!(mem.mode, StrategicMode::Push | StrategicMode::AllIn)
-        .then(|| pick_production_target(obs, mem, home, mem.seen_enemy_heli))
-        .flatten();
+    // Finish exposed/last production buildings decisively so armies never idle until timeout.
+    let finish_bldg = super::defense::pick_finish_target(obs, mem);
+    let push_bldg = finish_bldg.or_else(|| {
+        matches!(mem.mode, StrategicMode::Push | StrategicMode::AllIn)
+            .then(|| pick_production_target(obs, mem, home, mem.seen_enemy_heli))
+            .flatten()
+    });
     if let Some((bid, bx, bz)) = push_bldg {
         let en_tanks_near = obs.enemy_units.iter().filter(|e| e.kind == UnitKind::Tank && (e.x - bx).hypot(e.z - bz) <= 68.0).count();
         let en_inf_near = obs.enemy_units.iter().filter(|e| e.kind == UnitKind::Infantry && (e.x - bx).hypot(e.z - bz) <= 40.0).count();
         let near_tanks: Vec<u32> = engaged.iter().chain(obs.my_units.iter().filter(|u| u.kind == UnitKind::Tank && !u.is_docked() && line.contains(&u.id)))
-            .filter(|t| (t.x - bx).hypot(t.z - bz) <= 62.0)
+            .filter(|t| (t.x - bx).hypot(t.z - bz) <= 64.0)
             .map(|t| t.id)
             .collect();
-        if bid != 0 && en_tanks_near == 0 && en_inf_near <= 6 && near_tanks.len() >= 3 && obs.tick.saturating_sub(mem.last_focus_tick) >= 36 {
+        let force_finish = finish_bldg.is_some() && !near_tanks.is_empty();
+        if bid != 0 && en_tanks_near == 0 && (force_finish || (en_inf_near <= 6 && near_tanks.len() >= 3)) && obs.tick.saturating_sub(mem.last_focus_tick) >= 32 {
             queue.push_sub(
                 CommandPriority::TacticalMicro,
                 48,

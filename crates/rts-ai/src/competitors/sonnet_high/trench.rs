@@ -1,5 +1,6 @@
 //! The trench line of `line`: rifles that are not on a strike dig in ahead of home and stay there.
-//! Dug in, shells barely scratch them, so the Tanks behind can fight from safety.
+//! Dug in, shells barely scratch them, so the Tanks behind can fight from safety. Once it
+//! creeps, it swings out to one side and comes at their base from the flank.
 
 use rts_sim::types::UnitKind;
 
@@ -20,6 +21,8 @@ const CREEP_STEP: f32 = 8.0;
 const CREEP_STOP: f32 = 20.0;
 /// A dug-in rifle leaves its hole once its place has moved this far ahead.
 const LEFT_BEHIND: f32 = 10.0;
+/// Tiles the creeping line swings out to one side, so that it comes at their base from there.
+const SWING: f32 = 30.0;
 /// Places side by side, and the tiles between two of them.
 const FILES: u32 = 9;
 const FILE_GAP: f32 = 5.0;
@@ -45,6 +48,31 @@ pub(super) fn creep(obs: &BotObservation<'_>, intel: &Intel) -> f32 {
 }
 
 impl Army {
+    /// Which side the line swings out to: where more Derricks lie, and in a team game the two
+    /// teammates take opposite sides. Chosen once, when the line first moves.
+    pub(super) fn swing(&mut self, obs: &BotObservation<'_>, intel: &Intel) -> (f32, f32) {
+        let creep = creep(obs, intel);
+        if creep <= 0.0 {
+            return (0.0, 0.0);
+        }
+        let (hx, hz) = intel.home();
+        let (ex, ez) = intel.enemy_anchor(obs);
+        let len = dist(hx, hz, ex, ez).max(1.0);
+        let (dx, dz) = ((ex - hx) / len, (ez - hz) / len);
+        if self.side == 0.0 {
+            let lean: f32 = obs
+                .oil_derricks
+                .iter()
+                .map(|d| (-(d.x - hx) * dz + (d.z - hz) * dx).signum())
+                .sum();
+            let parity = if (obs.player_id / 2) % 2 == 0 { 1.0 } else { -1.0 };
+            self.side = if !self.solo || lean.abs() < 1.0 { parity } else { lean.signum() };
+        }
+        let room = (len - DEPTH - CREEP_STOP).max(1.0);
+        let out = SWING * (creep / room * 1.5).min(1.0) * self.side;
+        (-dz * out, dx * out)
+    }
+
     /// Puts the reserve's rifles into the trenches and returns everyone else.
     pub(super) fn trenches<'a>(
         &mut self,
@@ -79,12 +107,15 @@ impl Army {
         // Late on, or under gunships, shells and rockets come: wider files in three ranks.
         let spread = obs.tick >= SPREAD_FROM || intel.gunships;
         let gap = if spread { FILE_GAP } else { MASSED_GAP };
+        let (sx, sz) = self.swing(obs, intel);
         let creep = creep(obs, intel);
         let mut dig = Vec::new();
         for file in 0..FILES {
             let side = (file as f32 - (FILES / 2) as f32) * gap;
             let depth = DEPTH + creep - aside;
-            let (x, z) = (hx + dx * depth - dz * side, hz + dz * depth + dx * side);
+            let (x, z) = (hx + sx + dx * depth - dz * side, hz + sz + dz * depth + dx * side);
+            let x = x.clamp(6.0, obs.map_width as f32 - 6.0);
+            let z = z.clamp(6.0, obs.map_height as f32 - 6.0);
             let (x, z) = obs.find_nearest_fair_passable(UnitKind::Infantry, x, z, 8);
             let mut march = Vec::new();
             for &u in foot.iter().filter(|u| u.id % FILES == file && !u.is_garrisoned()) {

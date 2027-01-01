@@ -136,7 +136,7 @@ pub fn micro_opening_base_defense(
             let dest = obs.find_nearest_fair_passable(UnitKind::Infantry, arc_pt.0, arc_pt.1, 6);
             let facing = (threat.1 - dest.1).atan2(threat.0 - dest.0);
             cmds.push((CommandPriority::CriticalSurvival, PlayerCommand::FormationMove {
-                player_id: pid, unit_ids: movers, center_x: dest.0, center_z: dest.1, facing_rad: facing, spacing: 3.4, shift_queue: false,
+                player_id: pid, unit_ids: movers, center_x: dest.0, center_z: dest.1, facing_rad: facing, spacing: 4.4, shift_queue: false,
             }));
         } else {
             let dest = target.map_or(arc_pt, |t| step_toward((t.x, t.z), home, 10.0));

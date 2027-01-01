@@ -71,6 +71,20 @@ fn micro_single_helicopter(
     {
         return;
     }
+    if let Some((bid, bx, bz)) = super::defense::pick_finish_target(obs, mem) {
+        if bid != 0 && (heli.x - bx).hypot(heli.z - bz) <= 32.0 {
+            queue.push_sub(
+                CommandPriority::TacticalMicro, 50, CmdEffect::UnitOrders(vec![heli.id]),
+                PlayerCommand::AttackEntity { player_id: obs.player_id, unit_ids: vec![heli.id], target_id: bid, shift_queue: false },
+            );
+        } else {
+            queue.push_sub(
+                CommandPriority::ArmyMovement, 96, CmdEffect::UnitOrders(vec![heli.id]),
+                PlayerCommand::AttackMove { player_id: obs.player_id, unit_ids: vec![heli.id], x: bx, z: bz, shift_queue: false },
+            );
+        }
+        return;
+    }
     if let Some(tid) = pick_focus_target(obs, heli.x, heli.z, 30.0, true) {
         let (tx, tz) = obs.enemy_units.iter().find(|e| e.id == tid).map(|e| (e.x, e.z))
             .or_else(|| obs.enemy_buildings.iter().find(|b| b.id == tid).map(|b| (b.x, b.z)))

@@ -23,6 +23,7 @@ pub struct Mind {
     rushed: bool,
     rush_hot: bool,
     held: bool,
+    swung: bool,
     raided: bool,
 }
 
@@ -46,6 +47,7 @@ impl Mind {
             rushed: false,
             rush_hot: false,
             held: false,
+            swung: false,
             raided: false,
         }
     }
@@ -96,6 +98,10 @@ impl Mind {
         }
         if edge(&mut self.rush_hot, intel.hot) && self.rush_hot {
             shifts.push(Draft::new("rush_hot", why()));
+        }
+        if edge(&mut self.swung, army.side != 0.0) && self.swung {
+            let why = format!("line moves up on flank {}, own {}", army.side, report.mine);
+            shifts.push(Draft::new("flank_swing", why));
         }
         if edge(&mut self.held, army.entrenched) && self.held {
             let why = format!("own {}", report.mine);
@@ -179,6 +185,11 @@ const LINES: Script = &[
             "A long dark furrow, and iron waiting behind it.",
             "We are planted now. Come and pull us out.",
             "The trench is cold and the tanks hum at our backs.",
+    ]),
+    ("flank_swing", &[
+            "The line stirs. We go the long way, and arrive from the side.",
+            "Straight roads are for the hurried. Our trench bends toward your flank.",
+            "Lift the spades. We swing wide, and come in where you are not looking.",
     ]),
     ("ambush_set", &[
             "A few of us lie down by your oil. Do come and collect it.",

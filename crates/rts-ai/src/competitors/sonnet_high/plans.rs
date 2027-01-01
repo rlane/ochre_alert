@@ -4,7 +4,7 @@ use crate::plan::Plan;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub enum Playbook {
-    /// A dug-in rifle line that creeps up to their base, and charges if it clearly leads in Tanks.
+    /// A dug-in rifle line that creeps in on their flank, and charges if it clearly leads in Tanks.
     #[default]
     Line,
     /// A mob of rifles goes for their base at once; Tanks and smoke follow.
@@ -14,7 +14,7 @@ pub enum Playbook {
 }
 
 pub const PLANS: &[Plan] = &[
-    Plan { name: "line", summary: "A trench line that creeps up to your base bound by bound, tanks firing over it from behind" },
+    Plan { name: "line", summary: "A trench line that swings wide and creeps in on your flank, tanks firing over it from behind" },
     Plan { name: "storm", summary: "A mob of rifles at your door within minutes; tanks and smoke if it drags on" },
     Plan { name: "thicket", summary: "Barracks upon barracks: ambushes at your derricks, then a flood of bazookas" },
 ];

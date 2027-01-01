@@ -52,6 +52,10 @@ pub struct Army {
     /// Their rifles stop and dig in under Tank fire (`thicket`); a `storm` never stops.
     pub(super) patient: bool,
     pub(super) raiders: BTreeSet<u32>,
+    /// `line`: the flank it swings out to (+1 or -1; 0 until the line moves).
+    pub(super) side: f32,
+    /// Team games: rifles left at Derricks, unit id to Derrick id.
+    pub(super) guards: BTreeMap<u32, u32>,
 }
 
 pub(super) fn centroid(units: &[&ObservedUnit]) -> (f32, f32) {
@@ -110,6 +114,8 @@ impl Army {
             mob: 13,
             patient: false,
             raiders: BTreeSet::new(),
+            side: 0.0,
+            guards: BTreeMap::new(),
         }
     }
 
@@ -174,7 +180,10 @@ impl Army {
         // Reserve: the rifles man the trenches, the Tanks wait just behind them and meet
         // whoever gets in. Against a rush they never chase.
         let creep = creep(obs, intel);
-        let rally = intel.along_axis(obs, TANK_POST + creep);
+        let (sx, sz) = self.swing(obs, intel);
+        let (rx, rz) = intel.along_axis(obs, TANK_POST + creep);
+        let rally = obs.find_nearest_fair_passable(UnitKind::Tank, rx + sx, rz + sz, 12);
+        let reserve = self.guard_derricks(obs, intel, orders, reserve);
         let reserve = self.trenches(obs, intel, orders, reserve);
         let reserve_goal = match intruder {
             Some(i) if !intel.rush => (i.x, i.z),

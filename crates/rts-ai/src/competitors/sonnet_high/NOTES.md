@@ -7,6 +7,7 @@
 - `assault.rs` — attack of `storm`/`thicket`: wave launch, Bazooka micro, smoke, Derrick ambush
 - `trench.rs` — `line`'s creeping rifle line; `trenches`, `creep` (how far it has moved up)
 - `advance.rs` — `line`'s charge: when it sets out, the escorted column, when it ends
+- `guards.rs` — team games, `line`: dug-in pairs at our Derricks
 - `army.rs` — `line` reserve; `Army` state for every plan; `run`, `decide`, `objective`
 - `micro.rs` — per-unit combat; waiting Tanks form a line; `control`, `tank`, `sidestep`
 - `support.rs` — Tank dock repair and artillery (all plans)
@@ -17,6 +18,21 @@
 - `economy.rs` — construction job state, `count`, `units`, `base_pressure`
 - `siting.rs` — build placement; `engineers.rs` — Engineer jobs (all plans)
 - `thoughts.rs` — spoken lines; `Mind::follow` gives the plan away
+
+## Round 36 (paired screen vs prev1/prev2, 32g each)
+- 1v1 `line` 21.9 -> 34.4: lean garrison (9 rifles before savings, 6 once a Factory stands). A
+  traced loss spent ~7900 cr on 99 rifles, mostly shelled, and starved the Tanks. exp: 25 -> 31.
+- `line` swings 30 tiles to one flank as it creeps (`Army::swing`, side by Derricks; in team games
+  teammates take opposite sides). Alone +3 (noise); SWING 55 no better. Smoke on own Tanks: no.
+- 2v2 9.4 -> 15.6 as shipped (swing, lean garrison, `line`-only Derrick pairs from 16 rifles).
+- NOT shipped: 2nd Barracks before the Factory in team games (the Factory costs 2000 and rifles
+  stop at 12-18 while saving, ~1700 cr idle each at 3:00). It scored 2v2 18.8-21.9, but on
+  `line`+`storm` it makes `storm` a lookalike of `thicket` (army 0.8 of 1.0), and on `line` alone
+  it makes `line` a lookalike of `storm` (buildings 0.6). Next: retry with a second difference.
+- `final-check` FAILED on the `line`+`storm` Barracks version (2 of 3 different) and was not
+  rerunnable; the shipped version's distinctness is unmeasured (budget used up).
+- Open: `line` vs `hof:prev1` (opus) still 6-19%; its Factory stands at ~180 s (theirs 130-240 s)
+  and it holds 0 Derricks at 90 s when they hold 2. Untried: earlier Derrick crews.
 
 ## Round 35: `line` is now a creeping line
 From tick 4000 the trenches (and the Tank post behind them) move up 8 tiles every 10 s, to 20 tiles

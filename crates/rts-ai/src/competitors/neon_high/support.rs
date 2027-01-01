@@ -37,14 +37,15 @@ pub fn micro_support(
     let my_tanks_n = obs.my_units.iter().filter(|u| u.kind == UnitKind::Tank).count();
     let rush_def = mem.rush_defense_active(obs);
     // Never steal pre-Factory cash for Artillery (only fire pre-Factory if floating >= 2850 cr).
-    let trench_arty_ok = obs.economy.artillery_cooldown_sec <= 0.05
-        && obs.economy.credits >= 900.0
-        && (has_factory || obs.economy.credits >= 2850.0);
-    if trench_arty_ok {
+    if obs.economy.artillery_cooldown_sec <= 3.0 && (has_factory || obs.economy.credits >= 2850.0) {
         if let Some((x, z)) = find_trench_artillery_target(obs, mem, rush_def) {
-            mem.saving_for_arty_until = 0;
-            cmds.push((CommandPriority::TacticalMicro, PlayerCommand::ArtilleryCall { player_id: pid, x, z }));
-            return;
+            if obs.economy.artillery_cooldown_sec <= 0.05 && obs.economy.credits >= 850.0 {
+                mem.saving_for_arty_until = 0;
+                cmds.push((CommandPriority::TacticalMicro, PlayerCommand::ArtilleryCall { player_id: pid, x, z }));
+                return;
+            } else if has_factory && my_tanks_n >= 2 && obs.economy.credits >= 220.0 {
+                mem.saving_for_arty_until = tick + 260;
+            }
         }
     }
     if !has_factory || my_tanks_n < 5 {
@@ -60,15 +61,15 @@ pub fn micro_support(
     };
     let saving_pad = want_pad && mem.enemy_air_active(tick)
         && !obs.my_buildings.iter().any(|b| b.kind == BuildingKind::Helipad);
-    let arty_min_tanks = if mem.is_team_mode { 7 } else { 8 };
+    let arty_min_tanks = 6;
     if !saving_pad && obs.economy.artillery_cooldown_sec <= 3.0 {
         if let Some((x, z)) = find_artillery_target(obs, mem, params.arty_min_value) {
             if obs.economy.artillery_cooldown_sec <= 0.05 && obs.economy.credits >= 850.0 {
                 mem.saving_for_arty_until = 0;
                 cmds.push((CommandPriority::TacticalMicro, PlayerCommand::ArtilleryCall { player_id: pid, x, z }));
                 return;
-            } else if my_tanks_n >= arty_min_tanks && obs.economy.credits >= 420.0 {
-                mem.saving_for_arty_until = tick + 240;
+            } else if my_tanks_n >= arty_min_tanks && obs.economy.credits >= 240.0 {
+                mem.saving_for_arty_until = tick + 260;
             }
         }
     }
@@ -93,7 +94,8 @@ fn find_trench_artillery_target(obs: &BotObservation<'_>, mem: &Memory, rush_def
             && (e.is_fortified() || e.is_fortifying()
                 || mem.enemy_units.get(&e.id).is_some_and(|tr| tr.stationary_ticks >= 24))
     }).collect();
-    if dug.len() < 7 { return None; }
+    let min_dug = if rush_def { 5 } else { 6 };
+    if dug.len() < min_dug { return None; }
     let bldg_clr = if rush_def { 11.5 } else { 15.5 };
     let mut best: Option<(usize, Pt)> = None;
     for c in &dug {
@@ -107,7 +109,7 @@ fn find_trench_artillery_target(obs: &BotObservation<'_>, mem: &Memory, rush_def
         for e in &dug {
             if dist_sq(e.x, e.z, c.x, c.z) <= 13.0 * 13.0 { cnt += 1; sx += e.x; sz += e.z; }
         }
-        if cnt >= 7 && best.is_none_or(|(b, _)| cnt > b) {
+        if cnt >= min_dug && best.is_none_or(|(b, _)| cnt > b) {
             best = Some((cnt, (sx / cnt as f32, sz / cnt as f32)));
         }
     }

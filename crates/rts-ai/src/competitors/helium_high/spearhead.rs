@@ -71,8 +71,11 @@ fn update_mode(
     let wave_min = if is_2v2 { 11 } else { 10 };
     let held = tick.saturating_sub(mem.mode_since_tick);
 
-    let enemy_base_falling = obs.enemy_buildings.iter().any(|b| b.kind.is_production() && b.hp < b.max_hp * 0.45);
-    let desired = if threat_home && (my_inf < 16 || (base_hit && !enemy_base_falling)) {
+    let finishing = super::defense::pick_finish_target(obs, mem).is_some();
+    let enemy_base_falling = finishing || obs.enemy_buildings.iter().any(|b| b.kind.is_production() && b.hp < b.max_hp * 0.45);
+    let desired = if finishing {
+        StrategicMode::AllIn
+    } else if threat_home && (my_inf < 16 || (base_hit && !enemy_base_falling)) {
         StrategicMode::Defend
     } else if tick < 70 * 20 && my_inf < wave_min {
         StrategicMode::Opening
@@ -129,8 +132,8 @@ fn plan_economy(
         } else if eff_bar == 1 && (obs.tick >= 75 * 20 || budget >= COST_BARRACKS) {
             // Early 2nd Barracks doubles rifle/bazooka pressure before the opponent gets Tanks!
             Some((BuildingKind::Barracks, COST_BARRACKS, live_inf >= 10 && budget >= 750.0))
-        } else if eff_fac == 0 && (mem.seen_enemy_tank || (obs.tick >= 190 * 20 && eff_bar >= 2) || budget >= 2100.0) {
-            Some((BuildingKind::Factory, COST_FACTORY, mem.seen_enemy_tank || budget >= 1700.0))
+        } else if eff_fac == 0 && (mem.seen_enemy_tank || (obs.tick >= 185 * 20 && (eff_bar >= 2 || live_inf >= 12)) || budget >= 2000.0) {
+            Some((BuildingKind::Factory, COST_FACTORY, mem.seen_enemy_tank || obs.tick >= 195 * 20 || budget >= 1700.0))
         } else if eff_bar == 2 && eff_fac == 0 && !posture.heavy_air && income >= 18.0 && budget >= 1400.0 && obs.tick < 200 * 20 {
             Some((BuildingKind::Barracks, COST_BARRACKS, false))
         } else if eff_fac == 1 && fac_done && budget >= 2100.0 {
@@ -297,14 +300,26 @@ fn micro_spearhead_infantry(
     if mobile.is_empty() || obs.tick.saturating_sub(mem.last_inf_group_tick) < if mem.mode == StrategicMode::Defend { 30 } else { 52 } {
         return;
     }
-    let (dx, dz) = if matches!(mem.mode, StrategicMode::Push | StrategicMode::AllIn) {
+    let (dx, dz) = if let Some((bid, bx, bz)) = super::defense::pick_finish_target(obs, mem) {
+        if bid != 0 && mobile.iter().any(|id| obs.my_units.iter().any(|u| u.id == *id && (u.x - bx).hypot(u.z - bz) <= 44.0)) {
+            queue.push_sub(
+                CommandPriority::ArmyMovement,
+                96,
+                CmdEffect::InfGroupMove(mobile.clone()),
+                PlayerCommand::AttackEntity { player_id: obs.player_id, unit_ids: mobile, target_id: bid, shift_queue: false },
+            );
+            return;
+        }
+        (bx, bz)
+    } else if matches!(mem.mode, StrategicMode::Push | StrategicMode::AllIn) {
         if let Some((bid, bx, bz)) = pick_production_target(obs, mem, home, posture.air_alert) {
-            let inf_defending = obs.enemy_units.iter().any(|e| {
+            let en_defenders = obs.enemy_units.iter().filter(|e| {
                 e.kind == UnitKind::Infantry && (e.x - bx).hypot(e.z - bz) <= 22.0
-            });
+            }).count();
+            let overwhelmed = mobile.len() >= en_defenders * 2 + 2;
             if bid != 0
-                && !inf_defending
-                && mobile.iter().any(|id| obs.my_units.iter().any(|u| u.id == *id && (u.x - bx).hypot(u.z - bz) <= 30.0))
+                && (en_defenders == 0 || overwhelmed)
+                && mobile.iter().any(|id| obs.my_units.iter().any(|u| u.id == *id && (u.x - bx).hypot(u.z - bz) <= 32.0))
             {
                 queue.push_sub(
                     CommandPriority::ArmyMovement,

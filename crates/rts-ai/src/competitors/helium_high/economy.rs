@@ -65,7 +65,10 @@ pub fn update_strategic_mode(
         && enemy_tanks + 2 <= armor_air_mass;
     let late_all_in = tick > 12 * 60 * 20 && armor_air_mass >= 6;
 
-    let desired = if enemy_near_base {
+    let finishing = super::defense::pick_finish_target(obs, mem).is_some();
+    let desired = if finishing {
+        StrategicMode::AllIn
+    } else if enemy_near_base {
         StrategicMode::Defend
     } else if !has_any_fac && tick < 200 * 20 {
         StrategicMode::Opening
@@ -82,13 +85,14 @@ pub fn update_strategic_mode(
     };
 
     let held_ticks = tick.saturating_sub(mem.mode_since_tick);
+    let sticky_defend = mem.mode == StrategicMode::Defend && held_ticks < 140 && !finishing;
     let retreat_floor = ((params.min_attack_tanks as f32) * 0.70).ceil() as usize;
     let sticky_push = matches!(mem.mode, StrategicMode::Push | StrategicMode::AllIn)
         && desired == StrategicMode::Stage
         && armor_air_mass >= retreat_floor
         && (held_ticks < 360 || eval_pow >= enemy_pow.max(mem.peak_enemy_power * 0.85) * 0.90);
 
-    if desired != mem.mode && !sticky_push {
+    if desired != mem.mode && !sticky_push && !sticky_defend {
         mem.mode = desired;
         mem.mode_since_tick = tick;
     }
@@ -200,6 +204,7 @@ fn plan_buildings(
     let want_fac2 = eff_fac == 1
         && fac1_done
         && ((safe_to_tech && ((is_2v2 && income >= 14.5) || (my_derricks >= 3 && income >= 18.0)) && *budget >= 1550.0)
+            || (live_tanks >= 6 && *budget >= 1850.0)
             || *budget >= 2100.0);
 
     let real_rush = posture.enemy_inf_near >= 3

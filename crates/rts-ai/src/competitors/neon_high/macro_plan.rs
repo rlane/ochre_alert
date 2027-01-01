@@ -77,7 +77,7 @@ pub fn building_credit_reserve(obs: &BotObservation<'_>, mem: &Memory) -> f32 {
         let want_extra_eng: u8 = if mem.is_team_mode { 1 } else { 2 };
         let want_open_inf: u8 = if mem.playbook.opens_with_rush() {
             if mem.is_team_mode { 20 } else { 22 }
-        } else if mem.is_team_mode { 9 } else { 8 };
+        } else if mem.is_team_mode { 11 } else { 10 };
         let live_inf = obs.my_units.iter().filter(|u| u.kind == UnitKind::Infantry).count();
         if mem.opening_eng_queued >= want_extra_eng && mem.opening_inf_queued >= want_open_inf {
             let want_def = rush_inf_target(obs, mem);
@@ -233,8 +233,8 @@ fn plan_opening_barracks(
     }
     let want_inf: u8 = if mem.playbook.opens_with_rush() {
         if mem.is_team_mode { 20 } else { 22 }
-    } else if mem.is_team_mode { 9 } else { 8 };
-    if (mem.opening_inf_queued < want_inf || (inf_total < 6 && credits < 1920.0)) && credits >= 80.0 && tank_budget_rem >= 1 {
+    } else if mem.is_team_mode { 11 } else { 10 };
+    if (mem.opening_inf_queued < want_inf || (inf_total < 8 && credits < 1920.0)) && credits >= 80.0 && tank_budget_rem >= 1 {
         cmds.push((CommandPriority::MacroProduction, PlayerCommand::QueueUnit { player_id: pid, building_id: brk.id, kind: UnitKind::Infantry }));
     }
 }
@@ -340,8 +340,8 @@ pub fn choose_home_build_site(
         0.0
     };
     let anchor = if kind == BuildingKind::Factory {
-        // Opening Factory leans slightly forward; threatened/rushed Factory tucks safely behind home!
-        let fwd_frac = if mem.base_threat.is_some() || mem.rush_defense_active(obs) { -0.12 } else if obs.tick > 5000 { -0.06 } else { 0.05 };
+        // Tuck opening Factory slightly behind home so early Infantry sieges cannot snipe it!
+        let fwd_frac = if mem.base_threat.is_some() || mem.rush_defense_active(obs) { -0.12 } else { -0.06 };
         let fwd = lerp_pt(home, enemy, fwd_frac);
         (fwd.0 + perp.0 * rank_sign * 4.0, fwd.1 + perp.1 * rank_sign * 4.0)
     } else if kind == BuildingKind::Helipad {

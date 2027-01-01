@@ -26,8 +26,8 @@ const SCRIPT: Script = &[
     (
         "plan_vanguard",
         &[
-            "Flight plan Vanguard: fast helipad gunships raiding wide, tanks follow.",
-            "Launching Vanguard—rotors own the flanks before heavy armor closes.",
+            "Flight plan Vanguard: rifles first, rotors wide, steel behind to close.",
+            "Launching Vanguard—foot screen secures oil, gunships hit flanks next.",
         ],
     ),
     (
@@ -340,7 +340,7 @@ impl Mind {
         for ev in events {
             shifts.push(ev.draft(&report));
         }
-        if self.started && mem.rush_alert_until > obs.tick && obs.tick.saturating_sub(mem.rush_alert_until.saturating_sub(800)) < 12 {
+        if self.started && obs.tick < 260 * 20 && mem.rush_alert_until > obs.tick && obs.tick.saturating_sub(mem.rush_alert_until.saturating_sub(800)) < 12 {
             shifts.push(Draft::new(
                 "rush_alert",
                 format!("rush alert triggered, peak inf {}, {}", mem.enemy_inf_peak, report.summary()),

@@ -107,7 +107,10 @@ fn rebalance_flank_wing(
     let total_mobile = main_line.len() + flank_wing.len();
     let undefended_oil = obs.oil_derricks.iter().any(|d| d.team != obs.team_id && d.team < obs.team_count && field.threat_at(d.x, d.z) < 1.5);
     let min_for_flank = if mem.mode == StrategicMode::AllIn { 8 } else { 11 };
-    let want_flank = if matches!(mem.mode, StrategicMode::Push | StrategicMode::AllIn) && total_mobile >= min_for_flank && obs.map_width >= 256 && params.flank_share > 0.05 {
+    let finishing = super::defense::pick_finish_target(obs, mem).is_some();
+    let want_flank = if finishing {
+        0
+    } else if matches!(mem.mode, StrategicMode::Push | StrategicMode::AllIn) && total_mobile >= min_for_flank && obs.map_width >= 256 && params.flank_share > 0.05 {
         ((total_mobile as f32) * params.flank_share).round().clamp(2.0, (total_mobile / 2) as f32) as usize
     } else if undefended_oil && matches!(mem.mode, StrategicMode::Stage | StrategicMode::Push) && total_mobile >= 8 && engaged.len() < 3 {
         2
@@ -133,15 +136,15 @@ fn micro_engaged_tanks(obs: &BotObservation<'_>, mem: &TacticalMemory, engaged: 
     }
     let blocked: Vec<ObservedUnit> = engaged.iter().filter(|t| t.is_lof_blocked()).copied().collect();
     let mut sidestepped = Vec::new();
-    if !blocked.is_empty() && obs.tick.saturating_sub(mem.last_tank_group_tick) >= 32 {
+    if !blocked.is_empty() && obs.tick.saturating_sub(mem.last_tank_group_tick) >= 20 {
         let cx = engaged.iter().map(|t| t.x).sum::<f32>() / engaged.len() as f32;
         let cz = engaged.iter().map(|t| t.z).sum::<f32>() / engaged.len() as f32;
         let aim = nearest_enemy_combat(obs, cx, cz, 56.0).map_or(enemy, |(e, _)| (e.x, e.z));
         let (dx, dz) = dir_norm(cx, cz, aim.0, aim.1);
         let (px, pz) = (-dz, dx);
-        for (i, bt) in blocked.iter().take(2).enumerate() {
+        for (i, bt) in blocked.iter().take(4).enumerate() {
             let sign = if i % 2 == 0 { 1.0 } else { -1.0 };
-            let (sx, sz) = obs.find_nearest_fair_passable(UnitKind::Tank, bt.x + px * sign * 6.0, bt.z + pz * sign * 6.0, 6);
+            let (sx, sz) = obs.find_nearest_fair_passable(UnitKind::Tank, bt.x + px * sign * 7.5, bt.z + pz * sign * 7.5, 7);
             queue.push_sub(
                 CommandPriority::TacticalMicro, 46, CmdEffect::TankOrders(vec![bt.id], None),
                 PlayerCommand::Move { player_id: obs.player_id, unit_ids: vec![bt.id], x: sx, z: sz, shift_queue: false },
@@ -183,6 +186,23 @@ fn move_tank_groups(
         return;
     }
     if !unengaged_main.is_empty() {
+        let finish_tgt = super::defense::pick_finish_target(obs, mem);
+        if let Some((bid, bx, bz)) = finish_tgt {
+            let role = TankRole::MainLine;
+            if bid != 0 {
+                queue.push_sub(
+                    CommandPriority::ArmyMovement, 92, CmdEffect::TankGroupMove(unengaged_main.clone(), Some(role)),
+                    PlayerCommand::AttackEntity { player_id: obs.player_id, unit_ids: unengaged_main, target_id: bid, shift_queue: false },
+                );
+            } else {
+                let p = obs.find_nearest_fair_passable(UnitKind::Tank, bx, bz, 10);
+                queue.push_sub(
+                    CommandPriority::ArmyMovement, 92, CmdEffect::TankGroupMove(unengaged_main.clone(), Some(role)),
+                    PlayerCommand::AttackMove { player_id: obs.player_id, unit_ids: unengaged_main, x: p.0, z: p.1, shift_queue: false },
+                );
+            }
+            return;
+        }
         let mcx = average_pos(obs, &unengaged_main).unwrap_or(home);
         let (mut tx, mut tz, is_bridge) = pick_main_line_target(obs, mem, home, mcx, enemy);
         // Anti-flanker reflex: if an off-axis Tank flanker threatens home/side, intercept with reinforcements!
@@ -222,7 +242,7 @@ fn move_tank_groups(
                 let facing = fz.atan2(fx);
                 queue.push_sub(
                     CommandPriority::ArmyMovement, 95, CmdEffect::TankGroupMove(unengaged_main.clone(), Some(role)),
-                    PlayerCommand::FormationMove { player_id: obs.player_id, unit_ids: unengaged_main, center_x: tx, center_z: tz, facing_rad: facing, spacing: 5.0, shift_queue: false },
+                    PlayerCommand::FormationMove { player_id: obs.player_id, unit_ids: unengaged_main, center_x: tx, center_z: tz, facing_rad: facing, spacing: 6.0, shift_queue: false },
                 );
             }
         }
@@ -237,7 +257,7 @@ fn move_tank_groups(
         let role = if mem.flank_sign >= 0.0 { TankRole::FlankLeft } else { TankRole::FlankRight };
         queue.push_sub(
             CommandPriority::ArmyMovement, 98, CmdEffect::TankGroupMove(flank_wing.clone(), Some(role)),
-            PlayerCommand::FormationMove { player_id: obs.player_id, unit_ids: flank_wing, center_x: dx, center_z: dz, facing_rad: fz.atan2(fx), spacing: 4.5, shift_queue: false },
+            PlayerCommand::FormationMove { player_id: obs.player_id, unit_ids: flank_wing, center_x: dx, center_z: dz, facing_rad: fz.atan2(fx), spacing: 5.5, shift_queue: false },
         );
     }
 }
@@ -271,9 +291,8 @@ fn pick_main_line_target(obs: &BotObservation<'_>, mem: &TacticalMemory, home: (
             }
         }
         StrategicMode::Push | StrategicMode::AllIn => {
-            let raw = obs.enemy_buildings.iter().filter(|b| b.kind.is_production())
-                .min_by(|a, b| (a.x - army.0).hypot(a.z - army.1).total_cmp(&(b.x - army.0).hypot(b.z - army.1)))
-                .map(|b| (b.x, b.z))
+            let raw = super::defense::pick_production_target(obs, mem, army, false)
+                .map(|(_, x, z)| (x, z))
                 .or_else(|| obs.oil_derricks.iter().filter(|d| d.team != obs.team_id)
                     .min_by(|a, b| (a.x - army.0).hypot(a.z - army.1).total_cmp(&(b.x - army.0).hypot(b.z - army.1)))
                     .map(|d| (d.x, d.z)))

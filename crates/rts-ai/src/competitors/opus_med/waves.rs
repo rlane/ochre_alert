@@ -18,6 +18,10 @@ const STRIKE_BACK: u32 = 9600;
 /// From this tick on a lost battle costs no more than running out of time: attack at even odds, and stay.
 const LAST_CALL: u32 = 21000;
 
+/// From this tick on `gunline` stops waiting once its side is this many times as strong as the rival.
+const PRESS_FROM: u32 = 9000;
+const PRESS_LEAD: f32 = 1.3;
+
 /// Share of the enemy power in sight that both armies need for one to follow the other.
 const FOLLOW_ODDS: f32 = 0.85;
 
@@ -167,7 +171,9 @@ impl TacticalMemory {
         let outgunned = local_enemy > local_mine * tolerance + 1.0;
         let remaining = f.wave_power + f.reserve_power * 0.5 + f.ally_power;
         // `need` carries launch margins: trading evenly with the enemy army is no reason to leave.
-        let depleted = !last_call && remaining < need * self.params.give_up && remaining < self.enemy_army_prior(obs) * 0.9;
+        // Nor is it one while the wave is winning where it stands.
+        let pressed = !has_team(obs) || local_enemy > local_mine * 0.6;
+        let depleted = !last_call && pressed && remaining < need * self.params.give_up && remaining < self.enemy_army_prior(obs) * 0.9;
         if !outgunned && !depleted {
             return false;
         }
@@ -187,6 +193,12 @@ impl TacticalMemory {
         true
     }
 
+    /// Whether our side's army is `times` as strong as the rival's should be, and as what we have seen of it.
+    fn leads_by(&self, obs: &BotObservation<'_>, times: f32) -> bool {
+        let ours = power_sum(friends(obs).filter(|u| u.kind != UnitKind::Engineer));
+        ours >= self.enemy_army_prior(obs).max(self.enemy_power_est(obs.tick)) * times
+    }
+
     /// Whether the army still waits for the rival's wave to break on our spotted gun line. A teammate
     /// who has left is not left alone.
     pub fn lies_in_wait(&self, obs: &BotObservation<'_>) -> bool {
@@ -196,8 +208,11 @@ impl TacticalMemory {
         }
         let hold = if has_team(obs) { self.params.team_hold_sec } else { self.params.hold_sec };
         let lead = self.enemy_killed_value - self.my_lost_value - self.ally_lost_value;
+        // Once both sides have an army, a lead counts by its share of ours: waiting lets a beaten rival rebuild.
+        let ahead = obs.tick >= PRESS_FROM && lead > 0.0 && self.leads_by(obs, PRESS_LEAD);
         // A broken rush leaves the rival with little: that is the moment to strike.
-        !self.rush.broken && (obs.tick as f32) < hold * 20.0 && lead < self.params.strike_edge && !ally_attacks(obs, 240)
+        !self.rush.broken && (obs.tick as f32) < hold * 20.0 && lead < self.params.strike_edge && !ahead
+            && obs.tick < LAST_CALL && !ally_attacks(obs, 240)
     }
 
     /// Whether the reserve leaves now, as a new wave or to reinforce the active one.
@@ -237,7 +252,11 @@ impl TacticalMemory {
                 && total >= self.enemy_power_est(obs.tick).max(self.enemy_army_prior(obs) * 0.85))
             // Half an army loses alone: follow a teammate who has left, unless what we have seen is far stronger.
             // The teammate weighed both armies already, and a second opinion split them by minutes.
-            || (ally_attacks(obs, 240) && tanks >= 2 && total >= self.enemy_power_est(obs.tick) * FOLLOW_ODDS)
+            || (ally_attacks(obs, 240)
+                && tanks >= 2
+                // Otherwise `break_off` would call the wave back at once.
+                && (total >= need * self.params.give_up || total >= self.enemy_army_prior(obs) * 0.9)
+                && total >= self.enemy_power_est(obs.tick) * FOLLOW_ODDS)
             || (near_cap && total >= (self.enemy_power_est(obs.tick) * 1.1 + 3.0).max(need * 0.8))
             || (waited >= 2400
                 && obs.tick > 14400
