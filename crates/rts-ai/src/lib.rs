@@ -537,7 +537,7 @@ impl BotManager {
 mod tests {
     use super::*;
     use rts_sim::types::{
-        BuildingKind, MatchConfig, UnitKind, MAP_SIZE_HUGE,
+        BuildingKind, MatchConfig, UnitKind, MAP_SIZE_HUGE, NEUTRAL_ID,
     };
 
     /// Says something new at every tick, and does nothing.
@@ -618,12 +618,71 @@ mod tests {
             !obs0.enemy_units.iter().any(|u| u.id == stealth_inf),
             "BotObservation must NEVER leak stealthed garrisoned enemy Infantry"
         );
-        // Any visible enemy civilian building must have garrison_count masked to 0
+        // Nobody on team 0 has seen the building since the soldier went in
         for civ in &obs0.civilian_buildings {
             if civ.id == civ_id {
-                assert_eq!(civ.garrison_count, 0);
+                assert_eq!((civ.team, civ.garrison_count), (NEUTRAL_ID, 0));
             }
         }
+    }
+
+    #[test]
+    fn bots_know_garrisons_as_well_as_humans_do() {
+        fn order(world: &mut World, cmd: PlayerCommand) {
+            world.apply_player_command(cmd);
+            for _ in 0..20 {
+                world.step();
+            }
+        }
+        fn enter(world: &mut World, player_id: u8, unit_ids: &[u32], building_id: u32) {
+            let unit_ids = unit_ids.to_vec();
+            order(world, PlayerCommand::Garrison { player_id, unit_ids, building_id, shift_queue: false });
+        }
+        // Team, owner and size of the garrison as `player` sees it
+        fn garrison(world: &World, player: u8, id: u32) -> (u8, u8, u8) {
+            let obs = BotObservation::from_world(world, player, player);
+            let b = obs.civilian_buildings.iter().find(|b| b.id == id).expect("explored");
+            (b.team, b.owner, b.garrison_count)
+        }
+        fn put(world: &mut World, unit: u32, x: f32, z: f32) {
+            let i = world.units.index_of(unit).unwrap();
+            (world.units.pos_x[i], world.units.pos_z[i]) = (x, z);
+            (world.units.target_x[i], world.units.target_z[i]) = (x, z);
+            world.refresh_spatial_and_fow();
+        }
+        const EMPTY: (u8, u8, u8) = (NEUTRAL_ID, NEUTRAL_ID, 0);
+
+        let mut world = World::new_match(MatchConfig::skirmish_1v1(42));
+        let civ = (0..world.buildings.len())
+            .find(|&i| BuildingKind::from_u8(world.buildings.kind[i]).unwrap().is_civilian())
+            .unwrap();
+        let id = world.buildings.ids[civ];
+        let (x, z) = (world.buildings.pos_x[civ], world.buildings.pos_z[civ]);
+        let far = (world.units.pos_x[0], world.units.pos_z[0]);
+        let scout = world.spawn_match_unit(UnitKind::Helicopter, 0, 0, x, z + 12.0, 0.0);
+        world.refresh_spatial_and_fow();
+        assert_eq!(garrison(&world, 0, id), EMPTY);
+
+        // Out of sight, enemies move in
+        put(&mut world, scout, far.0, far.1);
+        let soldiers = [2.0, -2.0].map(|dx| world.spawn_match_unit(UnitKind::Infantry, 1, 1, x + dx, z, 0.0));
+        enter(&mut world, 1, &soldiers, id);
+        assert_eq!(garrison(&world, 1, id), (1, 1, 2), "the own garrison");
+        assert_eq!(garrison(&world, 0, id), EMPTY, "not seen yet");
+
+        put(&mut world, scout, x, z + 12.0);
+        assert_eq!(garrison(&world, 0, id), (1, 1, 2), "in sight");
+        let obs = BotObservation::from_world(&world, 0, 0);
+        assert!(!obs.enemy_units.iter().any(|u| soldiers.contains(&u.id)), "only the building tells");
+
+        // Out of sight again, they leave
+        put(&mut world, scout, far.0, far.1);
+        order(&mut world, PlayerCommand::Ungarrison { player_id: 1, building_id: id });
+        assert_eq!(garrison(&world, 1, id), EMPTY);
+        assert_eq!(garrison(&world, 0, id), (1, 1, 2), "as last seen");
+
+        put(&mut world, scout, x, z + 12.0);
+        assert_eq!(garrison(&world, 0, id), EMPTY, "seen again");
     }
 
     #[test]

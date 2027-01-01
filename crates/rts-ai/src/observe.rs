@@ -1,9 +1,9 @@
 //! Strict Fog-of-War-filtered world observation for `rts-ai` bots.
 //!
 //! Bots NEVER read hidden enemy units, unrevealed stealthed Infantry, hidden scrap,
-//! or enemy civilian garrison occupancy. The exact same `BotObservation` can be built
-//! from an in-process `&rts_sim::World` (server AI backfill / WASM offline skirmish)
-//! or from a remote client's `ClientViewState` + `TerrainGrid` (`rts-soak`).
+//! or changes to civilian garrisons that their team has not seen. The exact same
+//! `BotObservation` can be built from an in-process `&rts_sim::World` (server AI backfill /
+//! WASM offline skirmish) or from a remote client's `ClientViewState` + `TerrainGrid` (`rts-soak`).
 
 use rts_sim::vars::{DefaultStats};
 use rts_sim::types::{
@@ -111,7 +111,8 @@ pub struct ObservedBuilding {
     pub hp: f32,
     pub max_hp: f32,
     pub build_progress: f32,
-    /// Only populated for friendly/neutral civilian buildings; masked to 0 for enemies.
+    /// Civilian buildings: size of the garrison, whose side is `team`, as last seen by the own team.
+    /// Oil Derricks: the team that is capturing it, or `NEUTRAL_ID`. Always 0 for enemy production.
     pub garrison_count: u8,
     pub flags: u16,
     pub footprint_x: u8,
@@ -436,8 +437,8 @@ impl<'a> BotObservation<'a> {
             let is_civ = kind.is_civilian();
             let is_derrick = kind == BuildingKind::OilDerrick;
 
-            // Mask enemy garrison count & enemy civilian ownership unless friendly;
-            // for OilDerrick, match the WASM/wire ABI (capture_progress in build_progress,
+            // Civilian buildings show what a human would see: who is inside now, or was when last seen.
+            // For OilDerrick, match the WASM/wire ABI (capture_progress in build_progress,
             // capture_team in garrison_count, BLDG_FLAG_CAPTURING when visible/owned).
             let (masked_team, masked_owner, masked_garrison, obs_progress, obs_flags) = if is_derrick
             {
@@ -462,8 +463,9 @@ impl<'a> BotObservation<'a> {
                         b.flags[i] & !BLDG_FLAG_CAPTURING,
                     )
                 }
-            } else if is_civ && !is_friendly {
-                (NEUTRAL_ID, NEUTRAL_ID, 0, b.build_progress[i], b.flags[i])
+            } else if is_civ {
+                let view = world.building_view_for(i, team_id);
+                (view.team, view.owner, view.detail, view.progress, view.flags)
             } else if !is_friendly {
                 (b_team, b_owner, 0, b.build_progress[i], b.flags[i] & !ENEMY_HIDDEN_BLDG_FLAGS)
             } else {
