@@ -16,7 +16,7 @@ use rts_sim::vars::DefaultStats;
 use rts_sim::World;
 
 use crate::policy::BotSpec;
-use crate::runner::audit_and_apply_command;
+use crate::runner::{audit_and_apply_command, cached_initial_world};
 use crate::telemetry::CommandRejections;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -177,10 +177,11 @@ fn run_loop(
 fn run_opening_drill(spec_a: &BotSpec, spec_b: &BotSpec) -> Vec<OpeningResult> {
     let maps = [MapId::AlpineVillage, MapId::UrbanDesert, MapId::Farmland];
     maps.par_iter()
+        .with_max_len(1)
         .map(|&map| {
             let mut cfg = MatchConfig::symmetric_sized(101, 2, 2, 256, 256);
             cfg.map = map;
-            let mut world = World::new_match(cfg);
+            let mut world = cached_initial_world(cfg);
             world.set_headless(true);
             let (rejs, trained, avg_cr, first_bldg, peak_apm) =
                 run_loop(&mut world, spec_a, spec_b, 0, 180 * SIM_TICK_HZ);
@@ -209,7 +210,7 @@ fn build_tank_concave_world(seed: u64) -> World {
     let mut cfg = MatchConfig::symmetric_sized(seed, 2, 2, 256, 256);
     cfg.map = MapId::AlpineVillage;
     cfg.passive_income_per_sec = 0.0;
-    let mut world = World::new_match(cfg);
+    let mut world = cached_initial_world(cfg);
     // Remove starting engineers so bots focus purely on the 10v10 + 2-spotter engagement.
     world.units.flags.fill(0);
     world.players[0].credits = 1000.0;
@@ -269,7 +270,7 @@ fn build_urban_skirmish_world(seed: u64) -> World {
     let mut cfg = MatchConfig::symmetric_sized(seed, 2, 2, 192, 192);
     cfg.map = MapId::UrbanDesert;
     cfg.passive_income_per_sec = 5.0;
-    let mut world = World::new_match(cfg);
+    let mut world = cached_initial_world(cfg);
     world.units.flags.fill(0);
     world.players[0].credits = 1200.0;
     world.players[1].credits = 1200.0;
@@ -418,6 +419,7 @@ fn run_combat_drills(
     }
 
     jobs.par_iter()
+        .with_max_len(1)
         .map(|(label, seed, swapped, is_tank)| {
             let mut world = if *is_tank {
                 build_tank_concave_world(*seed)

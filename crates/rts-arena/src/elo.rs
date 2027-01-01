@@ -1,16 +1,18 @@
 //! Round-robin league & competitive tournament runner with Bradley-Terry Elo,
 //! head-to-head cross-table, per-competitor telemetry, and markdown post-mortem export.
 
+use std::cmp::Reverse;
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::fs;
 use std::path::Path;
 
+use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
 use crate::policy::BotSpec;
-use crate::runner::{evaluate_head_to_head, RunOptions};
-use crate::telemetry::MatchReport;
+use crate::runner::{run_single_match, RunOptions};
+use crate::telemetry::{EvalSummary, MatchReport};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PairwiseRecord {
@@ -147,13 +149,65 @@ pub fn run_league(
     // (edge_of_this_entrant, opponent_name, report, this_was_side_a)
     let mut ent_losses_log: Vec<Vec<(f32, String, MatchReport, bool)>> = vec![Vec::new(); n];
 
+    let matchups = opts.suite.matchups();
+    let mut pairs: Vec<(usize, usize)> = Vec::with_capacity(n * n.saturating_sub(1) / 2);
     for i in 0..n {
         for j in (i + 1)..n {
-            let opts = RunOptions {
+            pairs.push((i, j));
+        }
+    }
+    let mut jobs = Vec::with_capacity(pairs.len() * matchups.len());
+    for (pair_idx, &(i, j)) in pairs.iter().enumerate() {
+        for (matchup_idx, &(seed, map, map_size, swapped)) in matchups.iter().enumerate() {
+            jobs.push((pair_idx, i, j, matchup_idx, seed, map, map_size, swapped));
+        }
+    }
+    let mut exec_order: Vec<usize> = (0..jobs.len()).collect();
+    exec_order.sort_by_key(|&idx| Reverse(jobs[idx].6));
+    let completed: Vec<(usize, MatchReport)> = exec_order
+        .into_par_iter()
+        .with_max_len(1)
+        .map(|idx| {
+            let (_, i, j, _, seed, map, map_size, swapped) = jobs[idx];
+            let pair_opts = RunOptions {
                 plan_salt: (i * n + j) as u64,
                 ..opts.clone()
             };
-            let summary = evaluate_head_to_head(&entrants[i], &entrants[j], &opts);
+            (
+                idx,
+                run_single_match(
+                    &entrants[i],
+                    &entrants[j],
+                    seed,
+                    map,
+                    map_size,
+                    swapped,
+                    &pair_opts,
+                ),
+            )
+        })
+        .collect();
+    let mut reports_by_pair: Vec<Vec<Option<MatchReport>>> = (0..pairs.len())
+        .map(|_| (0..matchups.len()).map(|_| None).collect())
+        .collect();
+    for (idx, rep) in completed {
+        let (pair_idx, _, _, matchup_idx, ..) = jobs[idx];
+        reports_by_pair[pair_idx][matchup_idx] = Some(rep);
+    }
+
+    for (pair_idx, &(i, j)) in pairs.iter().enumerate() {
+        let reports: Vec<MatchReport> = reports_by_pair[pair_idx]
+            .iter_mut()
+            .map(|slot| slot.take().unwrap())
+            .collect();
+        let summary = EvalSummary::from_reports(
+            names[i].clone(),
+            names[j].clone(),
+            opts.mode.label().to_string(),
+            opts.suite.label(),
+            reports,
+        );
+        {
             println!(
                 "  [League] {:16} vs {:16} => A={:5.1}% B={:5.1}% (W={} L={} TO={} | Elo {:+.1})",
                 names[i],

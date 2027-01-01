@@ -3,6 +3,7 @@
 //! Runs candidate vs baseline on identical `(mode, opponent, seed, map, size, swapped)` cases,
 //! either in-process (`--a` vs `--b`) or across git revisions via saved `--baseline` JSON snapshots.
 
+use std::cmp::Reverse;
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
@@ -161,29 +162,41 @@ pub fn run_snapshot(
         }
     }
 
-    let results: Vec<AbCaseScore> = jobs
-        .par_iter()
-        .map(|&(mode, opp_idx, seed, map, map_size, swapped)| {
+    let mut exec_order: Vec<usize> = (0..jobs.len()).collect();
+    exec_order.sort_by_key(|&idx| (Reverse(jobs[idx].0.player_count()), Reverse(jobs[idx].4)));
+    let completed: Vec<(usize, AbCaseScore)> = exec_order
+        .into_par_iter()
+        .with_max_len(1)
+        .map(|idx| {
+            let (mode, opp_idx, seed, map, map_size, swapped) = jobs[idx];
             let mut opts = base_opts.clone();
             opts.mode = mode;
             opts.suite = suite;
             let opp = &opponents[opp_idx];
             let rep = run_single_match(spec, opp, seed, map, map_size, swapped, &opts);
-            AbCaseScore {
-                key: AbCaseKey {
-                    mode: mode.label().to_string(),
-                    opponent: opp.label(),
-                    seed,
-                    map: map.id().to_string(),
-                    map_size,
-                    swapped,
+            (
+                idx,
+                AbCaseScore {
+                    key: AbCaseKey {
+                        mode: mode.label().to_string(),
+                        opponent: opp.label(),
+                        seed,
+                        map: map.id().to_string(),
+                        map_size,
+                        swapped,
+                    },
+                    edge: rep.edge_a,
+                    won: rep.side_a_won,
+                    duration_sec: rep.duration_sec,
                 },
-                edge: rep.edge_a,
-                won: rep.side_a_won,
-                duration_sec: rep.duration_sec,
-            }
+            )
         })
         .collect();
+    let mut slots: Vec<Option<AbCaseScore>> = (0..jobs.len()).map(|_| None).collect();
+    for (idx, score) in completed {
+        slots[idx] = Some(score);
+    }
+    let results: Vec<AbCaseScore> = slots.into_iter().map(Option::unwrap).collect();
 
     AbSnapshot {
         label: spec.label(),

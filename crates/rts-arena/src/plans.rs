@@ -277,20 +277,39 @@ pub fn run(bot: &BotSpec, opponents: &[BotSpec], mode: AbMode, opts: &RunOptions
         .flat_map(|opponent| mode.modes().iter().map(move |&m| (opponent, m)))
         .flat_map(|(opponent, m)| matchups.iter().map(move |&game| (opponent, m, game)))
         .collect();
-    let mut games: Vec<Vec<MatchReport>> = specs
+    let jobs: Vec<_> = specs
         .iter()
         .flat_map(|spec| cases.iter().map(move |&case| (spec, case)))
-        .collect::<Vec<_>>()
+        .collect();
+    let mut exec_order: Vec<usize> = (0..jobs.len()).collect();
+    exec_order.sort_by_key(|&idx| {
+        let (_, (_, mode, (_, _, size, _))) = jobs[idx];
+        (
+            std::cmp::Reverse(mode.player_count()),
+            std::cmp::Reverse(size),
+        )
+    });
+    let completed: Vec<(usize, MatchReport)> = exec_order
         .into_par_iter()
         .with_max_len(1)
-        .map(|(spec, (opponent, mode, (seed, map, size, swapped)))| {
+        .map(|idx| {
+            let (spec, (opponent, mode, (seed, map, size, swapped))) = jobs[idx];
             let opts = RunOptions {
                 mode,
                 ..opts.clone()
             };
-            run_single_match(spec, opponent, seed, map, size, swapped, &opts)
+            (
+                idx,
+                run_single_match(spec, opponent, seed, map, size, swapped, &opts),
+            )
         })
-        .collect::<Vec<_>>()
+        .collect();
+    let mut slots: Vec<Option<MatchReport>> = (0..jobs.len()).map(|_| None).collect();
+    for (idx, rep) in completed {
+        slots[idx] = Some(rep);
+    }
+    let flat_reports: Vec<MatchReport> = slots.into_iter().map(Option::unwrap).collect();
+    let mut games: Vec<Vec<MatchReport>> = flat_reports
         .chunks(cases.len().max(1))
         .map(<[MatchReport]>::to_vec)
         .collect();

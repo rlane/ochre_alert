@@ -1,13 +1,18 @@
 //! Parallel mirrored self-play match runner with independent 80 APM enforcement.
 
+use std::cmp::Reverse;
+use std::collections::{HashMap, VecDeque};
+use std::sync::{Arc, Mutex, OnceLock};
+
 use rayon::prelude::*;
 use rts_ai::{
     ApmLimiter, BotDifficulty, BotObservation, CompetitorBot, ObservedNoise, ThoughtFilter,
 };
+use rts_sim::map_layout::{layout_for_seed, MapLayout};
 use rts_sim::types::{
-    BuildingKind, MapId, MatchConfig, UnitKind, BLDG_FLAG_ALIVE, BLDG_FLAG_UNDER_CONSTRUCTION,
-    NEUTRAL_ID, SCRAP_FLAG_ACTIVE, SIM_TICK_DT, SIM_TICK_HZ, UNIT_FLAG_ALIVE, UNIT_FLAG_FORTIFIED,
-    UNIT_FLAG_FORTIFYING, UNIT_FLAG_HOLD_FIRE,
+    clamp_team_count, BuildingKind, MapId, MatchConfig, UnitKind, BLDG_FLAG_ALIVE,
+    BLDG_FLAG_UNDER_CONSTRUCTION, NEUTRAL_ID, SCRAP_FLAG_ACTIVE, SIM_TICK_DT, SIM_TICK_HZ,
+    UNIT_FLAG_ALIVE, UNIT_FLAG_FORTIFIED, UNIT_FLAG_FORTIFYING, UNIT_FLAG_HOLD_FIRE,
 };
 use rts_sim::vars::{defaults, DefaultStats};
 use rts_sim::{PlayerCommand, World};
@@ -307,6 +312,112 @@ pub fn parse_map(s: &str) -> Result<MapId, String> {
     })
 }
 
+const MAX_CACHED_MAPS: usize = 64;
+
+type LayoutCacheKey = (&'static str, u64, u8, u32);
+type WorldCacheKey = (u64, &'static str, u32, u32, u8, u8, u32, u32, u16, u32);
+
+/// Small FIFO-evicting cache storing per-key `OnceLock` cells so concurrent threads never hold
+/// the outer mutex while generating a map or building an initial `World`.
+struct BoundedCache<K, V> {
+    order: VecDeque<K>,
+    map: HashMap<K, Arc<OnceLock<Arc<V>>>>,
+}
+
+impl<K: Eq + std::hash::Hash + Clone, V> BoundedCache<K, V> {
+    fn new() -> Self {
+        Self {
+            order: VecDeque::with_capacity(MAX_CACHED_MAPS),
+            map: HashMap::with_capacity(MAX_CACHED_MAPS),
+        }
+    }
+
+    fn slot(&mut self, key: K) -> Arc<OnceLock<Arc<V>>> {
+        if let Some(cell) = self.map.get(&key) {
+            return cell.clone();
+        }
+        if self.map.len() >= MAX_CACHED_MAPS {
+            if let Some(oldest) = self.order.pop_front() {
+                self.map.remove(&oldest);
+            }
+        }
+        let cell = Arc::new(OnceLock::new());
+        self.order.push_back(key.clone());
+        self.map.insert(key, cell.clone());
+        cell
+    }
+}
+
+fn cached_layout(map: MapId, seed: u64, teams: u8, size: u32) -> Arc<MapLayout> {
+    static CACHE: OnceLock<Mutex<BoundedCache<LayoutCacheKey, MapLayout>>> = OnceLock::new();
+    let key = (map.id(), seed, teams, size);
+    let cell = CACHE
+        .get_or_init(|| Mutex::new(BoundedCache::new()))
+        .lock()
+        .unwrap()
+        .slot(key);
+    cell.get_or_init(|| {
+        let layout =
+            layout_for_seed(map, seed, teams, size).expect("maps come in this size and team count");
+        Arc::new(layout)
+    })
+    .clone()
+}
+
+fn is_default_symmetric_players(cfg: &MatchConfig) -> bool {
+    let teams = clamp_team_count(cfg.team_count);
+    let expected = MatchConfig::symmetric_sized(
+        cfg.seed,
+        cfg.players.len() as u8,
+        teams,
+        cfg.map_width,
+        cfg.map_height,
+    );
+    cfg.layout.is_none()
+        && cfg.map_width == expected.map_width
+        && cfg.map_height == expected.map_height
+        && cfg.team_count == expected.team_count
+        && cfg.players.len() == expected.players.len()
+        && cfg.players.iter().zip(&expected.players).all(|(a, b)| {
+            a.player_id == b.player_id
+                && a.team_id == b.team_id
+                && a.is_ai == b.is_ai
+                && a.name == b.name
+        })
+}
+
+/// Returns a clone of a cached initial [`World`] for standard symmetric match configurations,
+/// avoiding redundant procedural map generation and layout construction across repeated seeds.
+pub(crate) fn cached_initial_world(mut cfg: MatchConfig) -> World {
+    if !is_default_symmetric_players(&cfg) {
+        return World::new_match(cfg);
+    }
+    static CACHE: OnceLock<Mutex<BoundedCache<WorldCacheKey, World>>> = OnceLock::new();
+    let key: WorldCacheKey = (
+        cfg.seed,
+        cfg.map.id(),
+        cfg.map_width,
+        cfg.map_height,
+        cfg.players.len() as u8,
+        cfg.team_count,
+        cfg.passive_income_per_sec.to_bits(),
+        cfg.starting_credits.to_bits(),
+        cfg.unit_cap_per_player,
+        cfg.ai_income_multiplier.to_bits(),
+    );
+    let cell = CACHE
+        .get_or_init(|| Mutex::new(BoundedCache::new()))
+        .lock()
+        .unwrap()
+        .slot(key);
+    let template = cell.get_or_init(|| {
+        let layout = cached_layout(cfg.map, cfg.seed, cfg.team_count, cfg.map_width);
+        cfg.layout = Some(layout);
+        Arc::new(World::new_match(cfg))
+    });
+    (**template).clone()
+}
+
 /// Runs a single self-play match between `spec_a` and `spec_b` with independent 80 APM enforcement.
 pub fn run_single_match(
     spec_a: &BotSpec,
@@ -325,7 +436,7 @@ pub fn run_single_match(
     let team_a_id: u8 = if swapped { 1 } else { 0 };
     let team_b_id: u8 = if swapped { 0 } else { 1 };
 
-    let mut world = World::new_match(cfg.clone());
+    let mut world = cached_initial_world(cfg.clone());
     world.set_headless(true);
     apply_spec_income_multipliers(&mut world, &cfg, team_a_id, spec_a, spec_b);
     let (mut bots, plans) = create_bots(
@@ -952,12 +1063,24 @@ fn capture_timeline(world: &World, team_id: u8, sec: u32) -> TimelinePoint {
 /// Evaluates `spec_a` vs `spec_b` across all mirrored matchups in `opts.suite` in parallel.
 pub fn evaluate_head_to_head(spec_a: &BotSpec, spec_b: &BotSpec, opts: &RunOptions) -> EvalSummary {
     let matchups = opts.suite.matchups();
-    let reports: Vec<MatchReport> = matchups
-        .par_iter()
-        .map(|&(seed, map, map_size, swapped)| {
-            run_single_match(spec_a, spec_b, seed, map, map_size, swapped, opts)
+    let mut exec_order: Vec<usize> = (0..matchups.len()).collect();
+    exec_order.sort_by_key(|&idx| Reverse(matchups[idx].2));
+    let completed: Vec<(usize, MatchReport)> = exec_order
+        .into_par_iter()
+        .with_max_len(1)
+        .map(|idx| {
+            let (seed, map, map_size, swapped) = matchups[idx];
+            (
+                idx,
+                run_single_match(spec_a, spec_b, seed, map, map_size, swapped, opts),
+            )
         })
         .collect();
+    let mut slots: Vec<Option<MatchReport>> = (0..matchups.len()).map(|_| None).collect();
+    for (idx, rep) in completed {
+        slots[idx] = Some(rep);
+    }
+    let reports: Vec<MatchReport> = slots.into_iter().map(Option::unwrap).collect();
 
     EvalSummary::from_reports(
         spec_a.label(),
@@ -1007,7 +1130,7 @@ pub fn run_trace_match(
         }
     };
 
-    let mut world = World::new_match(cfg.clone());
+    let mut world = cached_initial_world(cfg.clone());
     world.set_headless(true);
     apply_spec_income_multipliers(&mut world, &cfg, team_a_id, spec_a, spec_b);
     let (mut bots, plans) = create_bots(
