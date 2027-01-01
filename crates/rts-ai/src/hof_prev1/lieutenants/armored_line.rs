@@ -193,26 +193,26 @@ impl Lieutenant for ArmoredLineLieutenant {
             let need_spread = line_tanks.len() >= 3 && max_depth > 4.0;
 
             let focus_tgt = obs.enemy_units.iter()
-                .filter(|e| e.kind == UnitKind::Tank && (e.x - line_c.0).hypot(e.z - line_c.1) <= 59.5)
+                .filter(|e| e.kind == UnitKind::Tank && (e.x - line_c.0).hypot(e.z - line_c.1) <= 49.0)
                 .min_by(|a, b| a.hp.total_cmp(&b.hp))
                 .map(|e| (e.id, e.x, e.z))
                 .or_else(|| focus_bldgs.then(|| obs.enemy_buildings.iter()
-                    .filter(|b| b.kind.is_production() && !b.kind.is_indestructible() && (b.x - line_c.0).hypot(b.z - line_c.1) <= 59.0)
+                    .filter(|b| b.kind.is_production() && !b.kind.is_indestructible() && (b.x - line_c.0).hypot(b.z - line_c.1) <= 48.0)
                     .min_by(|a, b| a.hp.total_cmp(&b.hp))
                     .map(|b| (b.id, b.x, b.z))).flatten())
                 .or_else(|| obs.enemy_units.iter()
                     .filter(|e| matches!(e.kind, UnitKind::Infantry | UnitKind::Engineer)
-                        && !e.is_fortified() && !e.is_garrisoned() && (e.x - line_c.0).hypot(e.z - line_c.1) <= 58.5)
+                        && !e.is_fortified() && !e.is_garrisoned() && (e.x - line_c.0).hypot(e.z - line_c.1) <= 47.5)
                     .min_by(|a, b| a.hp.total_cmp(&b.hp))
                     .map(|e| (e.id, e.x, e.z)))
                 .or_else(|| obs.civilian_buildings.iter()
                     .filter(|b| b.team != obs.team_id && b.team != rts_sim::types::NEUTRAL_ID
-                        && (b.x - line_c.0).hypot(b.z - line_c.1) <= 58.5)
+                        && (b.x - line_c.0).hypot(b.z - line_c.1) <= 47.5)
                     .min_by(|a, b| a.hp.total_cmp(&b.hp))
                     .map(|b| (b.id, b.x, b.z)))
                 .or_else(|| obs.enemy_units.iter()
-                    .filter(|e| e.kind == UnitKind::Infantry && (e.is_fortified() || e.is_garrisoned())
-                        && (e.x - line_c.0).hypot(e.z - line_c.1) <= 58.0)
+                    .filter(|e| e.kind == UnitKind::Infantry && e.is_fortified()
+                        && (e.x - line_c.0).hypot(e.z - line_c.1) <= 47.0)
                     .min_by(|a, b| a.hp.total_cmp(&b.hp))
                     .map(|e| (e.id, e.x, e.z)));
 
@@ -220,7 +220,7 @@ impl Lieutenant for ArmoredLineLieutenant {
             for t in &line_tanks {
                 let on_line = ((t.x - anchor.0) * fx + (t.z - anchor.1) * fz).abs() <= 6.5;
                 let can_focus = move_d <= 6.0 && !need_spread && on_line
-                    && focus_tgt.is_some_and(|(_, tx, tz)| (t.x - tx).hypot(t.z - tz) <= 58.5);
+                    && focus_tgt.is_some_and(|(_, tx, tz)| (t.x - tx).hypot(t.z - tz) <= 47.0);
                 if can_focus { fire_ids.push(t.id); } else { form_ids.push(t.id); }
             }
             let mut fired = false;
