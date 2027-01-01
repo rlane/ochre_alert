@@ -37,11 +37,10 @@ pub fn desired_building(obs: &BotObservation<'_>, mem: &Memory) -> Option<Buildi
     let ally_helipads = obs.ally_buildings.iter().filter(|b| b.kind == BuildingKind::Helipad).count();
     let team_pad_owner = !mem.is_team_mode
         || (ally_helipads == 0 && (mem.teammate_rank == 0 || obs.economy.credits >= 2000.0));
-    let want_air_counter = mem.enemy_air_active(obs.tick)
-        && team_pad_owner
-        && my_tanks >= if mem.is_team_mode { 6 } else { 5 }
-        && obs.economy.credits >= 1400.0;
-    if helipads_n == 0 && want_air_counter && obs.remaining_supply() >= 10 {
+    let air_2v2_wing = mem.playbook == Playbook::Air && mem.is_team_mode && mem.teammate_rank % 2 == 1;
+    let want_air_counter = (mem.enemy_air_active(obs.tick) && team_pad_owner && my_tanks >= if mem.is_team_mode { 6 } else { 5 })
+        || (air_2v2_wing && my_tanks >= 2 && mem.base_threat.is_none());
+    if helipads_n == 0 && want_air_counter && obs.economy.credits >= 1400.0 && obs.remaining_supply() >= 10 {
         return Some(BuildingKind::Helipad);
     }
     // Second Factory ONLY when genuinely floating cash with solid army & supply headroom!
@@ -123,18 +122,23 @@ pub fn plan_production(
     let air_active = mem.enemy_air_active(obs.tick);
     let ally_helipads = obs.ally_buildings.iter().filter(|b| b.kind == BuildingKind::Helipad).count();
     let live_enemy_helis = obs.enemy_units.iter().filter(|e| e.kind == UnitKind::Helicopter).count();
-    let want_pad_save = if mem.is_team_mode {
+    let air_2v2_wing = mem.playbook == Playbook::Air && mem.is_team_mode && mem.teammate_rank % 2 == 1;
+    let want_pad_save = if air_2v2_wing {
+        my_tanks_n >= 2
+    } else if mem.is_team_mode {
         mem.teammate_rank == 0 && ally_helipads == 0 && my_tanks_n >= 6
     } else {
         my_tanks_n >= 8 || (live_enemy_helis >= 2 && my_tanks_n >= 6)
     };
     let saving_for_helipad = want_pad_save && complete_factories >= 1 && helipads.is_empty()
-        && air_active && mem.base_threat.is_none() && rem_supply >= 12;
+        && (air_active || air_2v2_wing) && mem.base_threat.is_none() && rem_supply >= 12;
 
     let mut tank_budget_rem = rem_supply;
     let live_helis = obs.my_units.iter().filter(|u| u.kind == UnitKind::Helicopter).count();
     let mut total_helis = live_helis + helipads.iter().map(|h| h.queue_len).sum::<usize>();
-    let want_helis = if helipads.is_empty() || my_tanks_n < 3 { 0 } else if air_active { 3 } else { 1 };
+    let want_helis = if helipads.is_empty() || (!air_2v2_wing && my_tanks_n < 3) { 0 }
+        else if air_2v2_wing { (4 + my_tanks_n / 3).min(6) }
+        else if air_active { 3 } else { 1 };
     let mut saving_for_heli = false;
     if air_active && total_helis < 2.min(want_helis) {
         if let Some(pad) = helipads.iter().min_by_key(|h| h.queue_len) {

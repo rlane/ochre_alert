@@ -172,15 +172,7 @@ pub fn find_stealth_cover(obs: &BotObservation<'_>, tx: f32, tz: f32, search_r: 
     obs.find_nearest_fair_passable(UnitKind::Infantry, base.0, base.1, 10)
 }
 
-/// Returns true if any Forest tile exists within `radius` tiles of `(tx, tz)`.
-pub fn has_forest_near(obs: &BotObservation<'_>, tx: f32, tz: f32, radius: i32) -> bool {
-    matches!(
-        geo::find_nearest_stealth_cover(obs, tx, tz, radius as f32),
-        Some(geo::StealthCover::Forest(_, _))
-    )
-}
-
-/// Finds a healthy, unoccupied civilian building near `(tx, tz)` for stealth spotting on urban maps.
+/// Finds a healthy, unoccupied civilian building near `(tx, tz)` for urban combat garrisons.
 pub fn find_urban_spotter_garrison<'a>(obs: &'a BotObservation<'_>, tx: f32, tz: f32, max_dist: f32) -> Option<&'a ObservedBuilding> {
     let max_sq = max_dist * max_dist;
     obs.civilian_buildings.iter()

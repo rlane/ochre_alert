@@ -1,9 +1,10 @@
-//! `bastion` game plan: Artillery & Fortified Bazooka Bastion.
+//! `bastion` game plan: Long-Range Spotter Trench & Standoff Tank Fortress.
 //!
-//! Opening: Barracks #1 (`t=1s`) -> fortified Infantry + Civilian garrisons -> Factory #1
-//! well before `5:00` (`~2:45-3:30`) -> Artillery + Smoke + Barracks #2 -> decisive Tank-backed
-//! counter-attack down the center after a broken wave.
-//! Distinct from `iron_line` (Factory-first, 3-4 Inf, Helipad, stealth spotters) and `spearhead`
+//! Opening: Barracks #1 (`t=1s`) -> dug-in stealth spotters (Forest/Crops `HoldFire`) +
+//! Civilian garrisons -> Factory #1 (`~2:45-3:15`) -> Artillery + Smoke + Barracks #2/Factory #2.
+//! Tanks stand 40-58 tiles behind the fortified spotter line to bracket targets at full 60t
+//! cannon reach, then counter-attack decisively once an enemy wave breaks.
+//! Distinct from `iron_line` (Factory-first, Helipad, flank wings) and `spearhead`
 //! (dual-Barracks flanking infantry blitz with no Artillery or garrisons).
 
 use rts_sim::types::{BuildingKind, PlayerCommand, UnitKind, NEUTRAL_ID};
@@ -46,7 +47,12 @@ pub fn run_bastion(
     let saving_for = plan_economy(obs, mem, posture, is_2v2, queue);
     micro_plan_engineers(obs, mem, field, false, true, queue);
     micro_bastion_infantry(obs, mem, field, posture, queue);
-    micro_plan_tanks(obs, mem, field, params, 10.0, true, queue);
+    let standoff = match mem.mode {
+        StrategicMode::Push | StrategicMode::AllIn => 14.0,
+        _ if mem.seen_enemy_tank => 42.0,
+        _ => 18.0,
+    };
+    micro_plan_tanks(obs, mem, field, params, standoff, true, queue);
     plan_basic_support(obs, mem, saving_for, true, 460.0, None, queue);
 }
 
@@ -70,16 +76,16 @@ fn update_mode(
         || obs
             .enemy_units
             .iter()
-            .any(|e| e.kind != UnitKind::Engineer && (e.x - hx).hypot(e.z - hz) < 44.0);
+            .any(|e| e.kind != UnitKind::Engineer && (e.x - hx).hypot(e.z - hz) < 48.0);
     let mass_ready = (my_tanks >= 2 && my_inf >= 8 && !posture.rush_alert)
         || my_tanks >= 4
         || (my_inf >= if is_2v2 { 18 } else { 16 } && !mem.seen_enemy_tank && !posture.rush_alert);
     let strong_lead = my_tanks >= 3 && eval_pow >= field.bayesian_enemy_power * 1.10;
-    let late_push = tick >= 6 * 60 * 20 && (my_tanks >= 2 || my_inf >= 14);
-    let late_all_in = tick >= 9 * 60 * 20 && (my_tanks >= 4 || my_inf >= 18);
+    let late_push = tick >= 270 * 20 && (my_tanks >= 2 || my_inf >= 14);
+    let late_all_in = tick >= 450 * 20 && (my_tanks >= 4 || my_inf >= 18);
     let broken_wave_push = mem.mode == StrategicMode::Defend
         && !threat_home
-        && tick.saturating_sub(mem.mode_since_tick) >= 100
+        && tick.saturating_sub(mem.mode_since_tick) >= 80
         && ((my_tanks >= 2 && my_inf >= 8)
             || my_tanks >= 4
             || (my_inf >= 14 && !mem.seen_enemy_tank));
@@ -192,11 +198,11 @@ fn plan_economy(
     } else if eff_fac == 0 {
         if posture.rush_alert { 12usize } else { 10usize }
     } else if posture.rush_alert {
-        posture.desired_inf.max(18)
+        posture.desired_inf.max(22)
     } else if fac_done {
-        16usize
+        22usize
     } else {
-        14usize
+        16usize
     };
     let mut inf_rem = target_inf.saturating_sub(live_inf + q_bar);
     let mut eng_rem = need_eng;
@@ -263,16 +269,16 @@ fn plan_buildings(
     } else if eff_fac == 0 && !posture.heavy_air && (live_inf >= 8 || obs.tick >= 90 * 20 || mem.seen_enemy_tank || *budget >= 1950.0) {
         // Factory #1 well before 5:00 so Tanks back up bastion trenches and drive counter-attacks.
         Some((BuildingKind::Factory, COST_FACTORY, live_inf >= 10 || obs.tick >= 105 * 20 || mem.seen_enemy_tank || *budget >= 1950.0))
-    } else if eff_bar == 1 && (eff_fac >= 1 || posture.heavy_air) && (live_inf >= 10 || *budget >= 1250.0) {
-        // Barracks #2 follows Factory #1 (or comes first against heavy air) to sustain Bazooka mass.
-        Some((BuildingKind::Barracks, COST_BARRACKS, posture.heavy_air || (fac1_done && *budget >= 1100.0)))
+    } else if eff_bar == 1 && (eff_fac >= 1 || posture.heavy_air) && (live_inf >= 8 || *budget >= 1150.0) {
+        // Barracks #2 follows Factory #1 immediately to sustain fortified spotters/Bazooka waves.
+        Some((BuildingKind::Barracks, COST_BARRACKS, posture.heavy_air || (fac1_done && *budget >= 950.0)))
     } else if eff_fac == 0 && *budget >= 2000.0 {
         Some((BuildingKind::Factory, COST_FACTORY, true))
-    } else if eff_fac == 1 && fac1_done && ((income >= if is_2v2 { 15.0 } else { 16.0 } && *budget >= 1550.0) || *budget >= 1950.0) {
-        Some((BuildingKind::Factory, COST_FACTORY, *budget >= 1950.0))
-    } else if eff_bar == 2 && !posture.rush_alert && ((posture.heavy_air && *budget >= 1250.0) || *budget >= 2200.0) {
+    } else if eff_fac == 1 && fac1_done && ((income >= if is_2v2 { 19.0 } else { 20.0 } && *budget >= 1950.0) || *budget >= 2600.0) {
+        Some((BuildingKind::Factory, COST_FACTORY, false))
+    } else if eff_bar == 2 && !posture.rush_alert && ((posture.heavy_air && *budget >= 1250.0) || *budget >= 1750.0) {
         Some((BuildingKind::Barracks, COST_BARRACKS, false))
-    } else if eff_fac == 2 && fac1_done && *budget >= 2500.0 {
+    } else if eff_fac == 2 && fac1_done && *budget >= 2800.0 {
         Some((BuildingKind::Factory, COST_FACTORY, false))
     } else {
         None
@@ -340,11 +346,12 @@ fn micro_bastion_infantry(
     let base_under_attack = mem.mode == StrategicMode::Defend && threatened_building_enemy(obs).is_some();
 
     let mut scouts_sent = 0usize;
+    let mut stealth_spotters = 0usize;
     let my_tanks = count_u(obs, UnitKind::Tank);
     for inf in infs {
         if inf.is_garrisoned() {
             garrison_used += 1;
-            // Garrisoned Bazookas should fire openly at air/rushes, never hide on HoldFire!
+            // Garrisoned soldiers are no longer hidden, so let them fire freely while spotting.
             if inf.is_hold_fire() && mem.ready(inf.id, obs.tick, 20) {
                 queue.push_sub(
                     CommandPriority::TacticalMicro,
@@ -359,7 +366,13 @@ fn micro_bastion_infantry(
         // Only walk through during AllIn when NO enemy Tank/Heli is threatening this unit.
         let armor_threat = obs.enemy_units.iter().any(|e| {
             matches!(e.kind, UnitKind::Tank | UnitKind::Helicopter)
-                && (e.x - inf.x).hypot(e.z - inf.z) <= 44.0
+                && (e.x - inf.x).hypot(e.z - inf.z) <= 62.0
+        });
+        let heli_close = obs.enemy_units.iter().any(|e| {
+            e.kind == UnitKind::Helicopter && (e.x - inf.x).hypot(e.z - inf.z) <= 38.0
+        });
+        let inf_close = obs.enemy_units.iter().any(|e| {
+            e.kind != UnitKind::Engineer && (e.x - inf.x).hypot(e.z - inf.z) <= 13.0
         });
         if (armor_threat || mem.mode != StrategicMode::AllIn)
             && micro_defense_unit(obs, mem, inf, home, posture, queue)
@@ -375,6 +388,44 @@ fn micro_bastion_infantry(
                 fortify.push(inf.id);
             }
             continue;
+        }
+        // Dug-in spotters: hold fire when Tanks back the trench so spotters feed 60t cannons safely.
+        let in_stealth = matches!(
+            obs.terrain.cell_at_world(inf.x, inf.z),
+            rts_sim::types::TerrainCell::Forest | rts_sim::types::TerrainCell::Crops
+        );
+        // Hold fire strictly in stealth cover against enemy Tanks (keep every rifle blazing vs Infantry rushes).
+        let want_spotter = my_tanks >= 1
+            && mem.seen_enemy_tank
+            && !posture.rush_alert
+            && stealth_spotters < 2
+            && in_stealth
+            && !heli_close
+            && !inf_close
+            && !base_under_attack
+            && matches!(mem.mode, StrategicMode::Stage | StrategicMode::Push);
+        if want_spotter {
+            stealth_spotters += 1;
+            if !inf.is_hold_fire() && mem.ready(inf.id, obs.tick, 32) {
+                queue.push_sub(
+                    CommandPriority::TacticalMicro,
+                    58,
+                    CmdEffect::UnitOrders(vec![inf.id]),
+                    PlayerCommand::HoldFire { player_id: obs.player_id, unit_ids: vec![inf.id], enable: Some(true) },
+                );
+            }
+            if !inf.is_fortified() && !inf.is_fortifying() {
+                fortify.push(inf.id);
+            }
+            continue;
+        }
+        if inf.is_hold_fire() && (heli_close || inf_close || !in_stealth || !mem.seen_enemy_tank || posture.rush_alert || my_tanks == 0 || !matches!(mem.mode, StrategicMode::Stage | StrategicMode::Push)) && mem.ready(inf.id, obs.tick, 20) {
+            queue.push_sub(
+                CommandPriority::TacticalMicro,
+                48,
+                CmdEffect::UnitOrders(vec![inf.id]),
+                PlayerCommand::HoldFire { player_id: obs.player_id, unit_ids: vec![inf.id], enable: Some(false) },
+            );
         }
         // Early scouts: send up to 2 Infantry laterally to reveal Derricks & enemy rushes!
         if obs.tick < 85 * 20 && mem.mode != StrategicMode::Defend && scouts_sent < 2 && !inf.is_fortified() && obs.oil_derricks.len() < 4 {
@@ -392,7 +443,7 @@ fn micro_bastion_infantry(
             continue;
         }
         // Occupy fewer Civilian slots during an active rush; zero during a base raid!
-        let max_gar = if base_under_attack { 0 } else if posture.rush_alert { 2 } else { 5 };
+        let max_gar = if base_under_attack { 0 } else if posture.rush_alert { 2 } else { 4 };
         if garrison_used < max_gar && !inf.is_fortified() && !inf.is_fortifying() && mem.mode != StrategicMode::AllIn && mem.ready(inf.id, obs.tick, 65) {
             if let Some(bldg) = pick_bastion_garrison(obs, inf, home, enemy, line_pt) {
                 garrison_used += 1;
@@ -457,12 +508,13 @@ fn micro_bastion_infantry(
     let prod_tgt = pick_production_target(obs, mem, home, posture.air_alert);
     if matches!(mem.mode, StrategicMode::Push | StrategicMode::AllIn) && !wait_for_tanks {
         if let Some((bid, bx, bz)) = prod_tgt {
-            let inf_defending = obs.enemy_units.iter().any(|e| {
+            let inf_defending = obs.enemy_units.iter().filter(|e| {
                 e.kind == UnitKind::Infantry && (e.x - bx).hypot(e.z - bz) <= 22.0
-            });
+            }).count();
+            let finish_now = bid != 0 && (inf_defending <= 1 || count_u(obs, UnitKind::Tank) >= 4);
             if bid != 0
-                && !inf_defending
-                && mobile.iter().any(|id| obs.my_units.iter().any(|u| u.id == *id && (u.x - bx).hypot(u.z - bz) <= 32.0))
+                && (finish_now || inf_defending == 0)
+                && mobile.iter().any(|id| obs.my_units.iter().any(|u| u.id == *id && (u.x - bx).hypot(u.z - bz) <= 34.0))
             {
                 queue.push_sub(
                     CommandPriority::ArmyMovement,

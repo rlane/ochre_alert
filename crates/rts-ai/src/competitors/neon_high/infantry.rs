@@ -15,8 +15,8 @@ use crate::observe::{BotObservation, ObservedUnit};
 
 use super::genes::Params;
 use super::geom::{
-    cell_at, clamp_map, dist_sq, find_stealth_cover, find_urban_spotter_garrison, has_forest_near,
-    lerp_pt, next_unexplored_in_sector, step_toward, tank_centroid,
+    cell_at, clamp_map, dist_sq, find_stealth_cover, find_urban_spotter_garrison, lerp_pt,
+    next_unexplored_in_sector, step_toward, tank_centroid,
 };
 use super::infantry_aa::{
     assign_base_aa_guards, micro_aa_bazookas, micro_opening_base_defense, opening_base_threat,
@@ -59,12 +59,14 @@ pub fn micro_infantry(
     }
 
     // 1. Maintain sticky role pools:
-    //    - Up to 3 Front Stealth Spotters (HoldFire = true, always ahead of our Tank line in cover!)
+    //    - Up to 4 Front Stealth Spotters (HoldFire = true, Forest/Crops cover; 3 targets/spotter!)
     //    - Up to 2 Flank / Derrick Watchers (reduced to 1 under air threat so more Bazookas guard Tanks/base!)
     let air_active = mem.enemy_air_active(tick);
     let rush_def = mem.rush_defense_active(obs);
     let want_spotters = if rush_def {
         if all_inf.len() >= 10 { 1 } else { 0 }
+    } else if all_inf.len() >= 8 {
+        if air_active { 3 } else { 4 }
     } else if all_inf.len() >= 5 {
         if air_active { 2 } else { 3 }
     } else {
@@ -198,13 +200,13 @@ fn micro_opening_recon(
     let anchor = obs.my_buildings.iter().filter(|b| b.kind.is_production())
         .min_by(|a, b| dist_sq(a.x, a.z, enemy.0, enemy.1).total_cmp(&dist_sq(b.x, b.z, enemy.0, enemy.1)))
         .map_or(home, |b| (b.x, b.z));
-    let guard_pt = obs.find_nearest_fair_passable(UnitKind::Infantry, step_toward(anchor, enemy, 12.0).0, step_toward(anchor, enemy, 12.0).1, 6);
+    let guard_pt = obs.find_nearest_fair_passable(UnitKind::Infantry, step_toward(anchor, enemy, 15.0).0, step_toward(anchor, enemy, 15.0).1, 6);
     for (idx, inf) in all_inf.iter().enumerate() {
         if idx >= 2 {
             if inf.is_hold_fire() && mem.can_order(inf.id, tick, 30) { hf_off.push(inf.id); }
             if inf.is_garrisoned() { continue; }
             let is_dug = inf.is_fortified() || inf.is_fortifying();
-            if dist_sq(inf.x, inf.z, guard_pt.0, guard_pt.1) > 12.0 * 12.0 {
+            if dist_sq(inf.x, inf.z, guard_pt.0, guard_pt.1) > 19.0 * 19.0 {
                 if !inf.is_moving() && mem.can_order(inf.id, tick, 36) { guard_move.push(inf.id); }
             } else if !is_dug && !inf.is_moving() && mem.can_order(inf.id, tick, 30) {
                 guard_fort.push(inf.id);
@@ -263,7 +265,7 @@ fn micro_opening_recon(
         mem.mark_ordered(&guard_move, tick);
         let facing = (enemy.1 - guard_pt.1).atan2(enemy.0 - guard_pt.0);
         cmds.push((CommandPriority::ArmyMovement, PlayerCommand::FormationMove {
-            player_id: pid, unit_ids: guard_move, center_x: guard_pt.0, center_z: guard_pt.1, facing_rad: facing, spacing: 3.2, shift_queue: false,
+            player_id: pid, unit_ids: guard_move, center_x: guard_pt.0, center_z: guard_pt.1, facing_rad: facing, spacing: 7.5, shift_queue: false,
         }));
     }
     if !guard_fort.is_empty() {
@@ -274,7 +276,8 @@ fn micro_opening_recon(
     }
 }
 
-/// Positions dedicated HoldFire stealth spotters in Forest, urban garrisons, or Crops ahead of Tanks.
+/// Positions dedicated HoldFire stealth spotters in Forest or Crops cover ahead of Tanks
+/// (never Civilian Buildings, which no longer grant stealth).
 #[allow(clippy::too_many_arguments)]
 fn micro_front_spotters(
     obs: &BotObservation<'_>,
@@ -290,13 +293,12 @@ fn micro_front_spotters(
 ) {
     let tick = obs.tick;
     let pid = obs.player_id;
-    let mut claimed_garrisons: BTreeSet<u32> = BTreeSet::new();
     let spotter_list: Vec<&ObservedUnit> = all_inf
         .iter()
         .copied()
         .filter(|u| mem.spotter_ids.contains(&u.id))
         .collect();
-    let lateral_offsets = [0.0_f32, -26.0, 26.0];
+    let lateral_offsets = [-30.0_f32, -10.0, 10.0, 30.0];
 
     for (idx, inf) in spotter_list.iter().enumerate() {
         let hurt = mem.prev_inf_hp.get(&inf.id).is_some_and(|&prev| inf.hp + 0.5 < prev);
@@ -307,7 +309,7 @@ fn micro_front_spotters(
 
         let lat = lateral_offsets[idx % lateral_offsets.len()];
         let eff_lead = if mem.mode == StrategyMode::PincerAssault {
-            (params.spotter_lead + 12.0).min(42.0)
+            (params.spotter_lead + 12.0).min(46.0)
         } else {
             params.spotter_lead
         };
@@ -319,12 +321,10 @@ fn micro_front_spotters(
         );
 
         if inf.is_garrisoned() {
-            if dist_sq(inf.x, inf.z, desired_raw.0, desired_raw.1) > 72.0 * 72.0 {
-                if let Some(b) = obs.civilian_buildings.iter().find(|b| b.team == obs.team_id && dist_sq(b.x, b.z, inf.x, inf.z) < 9.0 * 9.0) {
-                    if mem.can_order(b.id, tick, 60) {
-                        mem.mark_ordered(&[b.id], tick);
-                        cmds.push((CommandPriority::TacticalMicro, PlayerCommand::Ungarrison { player_id: pid, building_id: b.id }));
-                    }
+            if let Some(b) = obs.civilian_buildings.iter().find(|b| b.team == obs.team_id && dist_sq(b.x, b.z, inf.x, inf.z) < 9.0 * 9.0) {
+                if mem.can_order(b.id, tick, 60) {
+                    mem.mark_ordered(&[b.id], tick);
+                    cmds.push((CommandPriority::TacticalMicro, PlayerCommand::Ungarrison { player_id: pid, building_id: b.id }));
                 }
             }
             continue;
@@ -340,22 +340,6 @@ fn micro_front_spotters(
                 }));
             }
             continue;
-        }
-        if !has_forest_near(obs, desired_raw.0, desired_raw.1, 16) {
-            if let Some(civ) = find_urban_spotter_garrison(obs, desired_raw.0, desired_raw.1, 20.0) {
-                if !claimed_garrisons.contains(&civ.id)
-                    && !obs.enemy_units.iter().any(|e| dist_sq(e.x, e.z, civ.x, civ.z) < 22.0 * 22.0)
-                {
-                    claimed_garrisons.insert(civ.id);
-                    if !inf.is_moving() && mem.can_order(inf.id, tick, 80) {
-                        mem.mark_ordered(&[inf.id], tick);
-                        cmds.push((CommandPriority::TacticalMicro, PlayerCommand::Garrison {
-                            player_id: pid, unit_ids: vec![inf.id], building_id: civ.id, shift_queue: false,
-                        }));
-                    }
-                    continue;
-                }
-            }
         }
         let cover_pt = find_stealth_cover(obs, desired_raw.0, desired_raw.1, 14);
         let in_good_cover = matches!(cur_cell, TerrainCell::Forest | TerrainCell::Crops)
@@ -527,7 +511,7 @@ fn micro_combat_screen(
         // (Artillery / spy-guided fire!), push combat Infantry ahead to sweep enemy Forest/Crops
         // spotters at 6.5t detect radius!
         let enemy_tank_near = obs.enemy_units.iter().any(|e| {
-            e.kind == UnitKind::Tank && dist_sq(e.x, e.z, tank_anchor.0, tank_anchor.1) < 52.0 * 52.0
+            e.kind == UnitKind::Tank && dist_sq(e.x, e.z, tank_anchor.0, tank_anchor.1) < 62.0 * 62.0
         });
         let unseen_shells = !enemy_tank_near
             && (mem.my_tanks_lost_recent >= 1.2
@@ -630,14 +614,14 @@ fn micro_combat_screen(
             mem.mark_ordered(&rear_move, tick);
             let facing = (front_target.1 - rear_aa_safe.1).atan2(front_target.0 - rear_aa_safe.0);
             cmds.push((CommandPriority::ArmyMovement, PlayerCommand::FormationMove {
-                player_id: pid, unit_ids: rear_move, center_x: rear_aa_safe.0, center_z: rear_aa_safe.1, facing_rad: facing, spacing: 3.6, shift_queue: false,
+                player_id: pid, unit_ids: rear_move, center_x: rear_aa_safe.0, center_z: rear_aa_safe.1, facing_rad: facing, spacing: 6.5, shift_queue: false,
             }));
         }
         if !need_move.is_empty() {
             mem.mark_ordered(&need_move, tick);
             let facing = (front_target.1 - screen_pos.1).atan2(front_target.0 - screen_pos.0);
             cmds.push((CommandPriority::ArmyMovement, PlayerCommand::FormationMove {
-                player_id: pid, unit_ids: need_move, center_x: screen_pos.0, center_z: screen_pos.1, facing_rad: facing, spacing: 3.4, shift_queue: false,
+                player_id: pid, unit_ids: need_move, center_x: screen_pos.0, center_z: screen_pos.1, facing_rad: facing, spacing: 6.5, shift_queue: false,
             }));
         }
     }

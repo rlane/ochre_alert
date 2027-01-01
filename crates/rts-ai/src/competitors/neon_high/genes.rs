@@ -17,12 +17,12 @@ crate::gene::genes! {
         flank_share: f32 = 0.36, 0.0..=0.55;
         /// Flanking arc offset (radians) for the Hammer wing around the target.
         flank_angle: f32 = 0.62, 0.20..=1.05;
-        /// Desired Tank engagement standoff (tiles) when stealth spotters provide vision (cannon=48t).
-        standoff_dist: f32 = 39.5, 30.0..=45.0;
+        /// Desired Tank engagement standoff (tiles) when spotters provide vision (cannon=60t).
+        standoff_dist: f32 = 42.5, 34.0..=52.0;
         /// Distance (tiles) ahead of our Tank line where HoldFire stealth spotters position.
-        spotter_lead: f32 = 25.0, 14.0..=34.0;
+        spotter_lead: f32 = 28.0, 18.0..=38.0;
         /// Target post-Factory Infantry count (stealth spotters + flank watchers + bazookas).
-        inf_screen_target: usize = 8, 5..=13;
+        inf_screen_target: usize = 8, 5..=14;
         /// Tank HP fraction below which damaged Tanks dock at Factory for 50 HP/s repair.
         dock_hp_frac: f32 = 0.44, 0.25..=0.65;
         /// Minimum healthy Tanks before detaching a 2-3 Tank + 1 Eng Derrick raid squad.

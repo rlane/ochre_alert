@@ -26,25 +26,25 @@
 - `lieutenants/gunship_wing.rs` — AA-aware gunship pack strikes, rear-arc building hits, Derrick sweeps & RTB reloads; `GunshipWingLieutenant::step`
 - `lieutenants/airlift_drop.rs` — perimeter Helicopter transport drop behind enemy lines / far Derricks; `AirliftDropLieutenant::step`
 
-## Historical Baseline (Before Round 32 — Measured Under Old Infantry Rules)
-- Pre-rewrite old bot in R31 official tournament (old infantry rules, 2200 cr Factory): 39.9% tournament score (#3 league at 25.8 due to `ledger`/`skybaron` lookalike penalty).
-- Post-R31 clean-sheet v2 rewrite screen (measured under old infantry rules): 3 of 3 distinct plans; `stormfront` 77.1%, `ironclad` 34.5%, `skyfall` 34.0% (30 timeouts, 58.2% ahead).
+## Historical Baseline (Before Round 33 — Measured Under Old 48t Range & Spotting Rules)
+- Pre-rewrite old bot in R31 official tournament (old infantry, range & spotting rules, 2200 cr Factory): 39.9% tournament score (#3 league at 25.8).
+- R32 official tournament (old 48t cannon range, all-unit spotting & stealthed garrisons): **League #1 (41.9)**, 46.5% tournament score (66W-51L-27TO; 1v1 48.9%, 2v2 44.1%), 3 of 3 distinct plans (`stormfront` 70.8%, `skyfall` 37.5% with 31% timeouts, `ironclad` 37.4%).
 
-## Round 32 (New Rifle/Bazooka Laser-Lock Rules & 2000 cr Factory)
-- **Baseline `plans` (`--suite screen --mode both --opponents bot:opus_med,bot:neon_high`, 64g/plan, R32 live rules):**
-  - **3 of 3 distinct plans** (`ironclad` vs `skyfall`: buildings `7.1`, army `2.3`; `stormfront` vs `skyfall`: buildings `5.0`, army `2.3`, where `1.8`).
-  - `ironclad`: **39.2 ± 7.7%** (4 timeouts, ahead 42.2%; 47.1% vs `opus_med`, 31.2% vs `neon_high`).
-  - `stormfront`: **65.0 ± 7.1%** (8 timeouts, ahead 71.7%; 51.8% vs `opus_med`, 78.1% vs `neon_high`).
-  - `skyfall`: **38.7 ± 6.6%** (21 timeouts, ahead 54.6%; 36.3% vs `opus_med`, 41.2% vs `neon_high`).
+## Round 33 (60t Tank Cannons, Inf/Heli-Only Spotting, Direct-Sight Bazookas & Visible Garrisons)
+- **Initial trace findings under R33 rules:**
+  - `stormfront` still crushes `hof:prev2#gunline` (`won=True` in 530s on seed 101, 5 Derricks, Factory at 351s).
+  - `skyfall` stalled between `t=281s` and `t=519s` (`Factory #1` delayed 238s!) because `credit_ledger::adjudicate_with_ledger`'s `midgame_override` repeatedly spent `$850` Artillery out of reserved `factory_pincer` savings while unit queues were paused for `reserved_credits = 2000`.
+  - `ironclad` delayed `Factory #1` when distant Engineers weren't pre-staged until `1500` cr and rarely triggered `Factory #2` (`derricks_mine >= 5` or `2300` cr), while `armored_line` clamped focus-fire target selection at `47..49t` (missing `49..60t` spotted shots) and `trench_siege` dropped Smoke onto enemy Tanks (which under R33 protects targets inside smoke while enemy spotters let Tanks fire out).
 - **What we tested & reverted:**
-  - An aggressive macro rework of `skyfall` (putting `Factory #1` before `Helipad #2`, lowering early infantry floor from 11–13 to 9–11, loosening `gunship_wing` AA dive limits by `+1.65`, and pulling `mobile` siege troops out of `FormationMove` for rifle skirmishes) regressed `skyfall` in paired `ab` (`38.7% -> 15.9%`, `z = -3.06`, 64g) because early infantry cuts exposed base/derricks to `opus_med#siege` and gunships dove dense Bazooka nests. Reverted immediately.
-- **Kept Round 32 fixes:**
-  - `ironclad.rs`: updated `saving_for_fac` threshold from `2200.0` to the new `2000.0` Factory cost.
-  - `trench_siege.rs`: prevented dug-in/garrisoned troops with `focus_bldgs = true` from issuing `AttackEntity` on enemy buildings (which forces 100% Bazookas that cannot shoot Infantry under R32 rules) while enemy Infantry/Engineers are inside `17.5t` Rifle range and no enemy Armor/Air is within `33t`; also allowed fortified troops with zero nearby enemies (`near_er == 0 && !near_tank`) and no enemy production building within `30t` (`!vis_bldg_close`) to unfortify and advance even when distant enemies are visible elsewhere on the map.
-  - `gunship_wing.rs`: added a safe (`air_danger_at < aa_limit`) enemy Oil Derrick raid fallback when all visible production buildings within `95t` exceed `b_lim`, preventing gunship wings from idling motionless outside AA-heavy bases.
-- **Final-check (`1v1 + 2v2`, `screen`, vs `hof_r31_opus` & `opus_med`):** **PASSED** — 3 of 3 distinct plans (`ironclad` 50.2%, `stormfront` 57.3%, `skyfall` 36.0%); paired overall `54.0% -> 54.3%` (`+0.2% ± 4.5%`, 1v1 `62.5%`, 2v2 `46.1%`).
+  - Cutting `ironclad` early Infantry below 12, raising `armored_line` standoff to `50.5t` (outside `<40t` high-accuracy direct sight) with self-centered Tank Smoke (clamping own Tank sight to `3.5t`), lowering Infantry `Fortify` vs Tanks from `32t` to `26.5t` (eating full unfortified Tank shells before `3.5s` dig-in), and widening Engineer Tank evacuation to `62.5t` regressed `ironclad` in paired `ab` (`39.3% -> 7.8%`, and `25.5% -> 3.2%` in 2v2 after partial 1v1 restore).
+  - Blanket-blocking `midgame_override` Artillery whenever `reserved_credits >= 1200.0` improved `skyfall` 1v1 vs `hof:prev2` & `opus_med` (`41.5% -> 50.0%`, timeouts `25 -> 11`), but crippled `skyfall` vs `hof:prev1#stormfront` (`6.2%` in `final-check` plans gate) by disabling defensive anti-infantry Artillery across `helipad_2 -> factory_pincer`. Reverted `skyfall.rs`, `gunship_wing.rs`, and the Artillery block immediately.
+- **Kept Round 33 fixes:**
+  - `credit_ledger.rs` & `ironclad.rs`: pre-staged urgent builders at `0.52 * cost` (`1050` cr for `Factory #1`), prevented `t > 150s` Engineer #3 queues from dipping into `>= 1200` cr building reserves, and lowered `ironclad`'s `Factory #2` trigger to `1900` cr (or `3` Derricks + `4` Tanks + `1500` cr) — scoring `39.8%` overall and `47.8%` vs `hof_r32_carbon` on `ironclad` in the `final-check` plans screen.
+  - `armored_line.rs`: extended `focus_tgt` and `can_focus` checks from `47..49t` to `58.5..59.5t` (plus garrisoned Infantry) so single-rank Tanks focus-fire spotted targets across the new `60t` cannon envelope while keeping `<40t` direct-sight assault standoff.
+  - `trench_siege.rs`: shifted Smoke requests from enemy Tank centroids (which under R33 hides enemy Tanks while their spotters let them keep firing out) onto our own advancing infantry (`0.72 * cent + 0.28 * tank_c`) across `25..62t`.
+- **Final verification (`1v1 + 2v2`, `screen`, vs `hof_r32_carbon` & `opus_med`, R33 rules):** **PASSED** — 3 of 3 distinct plans (`ironclad` 39.8%, `stormfront` 51.2%, `skyfall` 36.0%); paired overall **`46.6% -> 58.4%` (`+11.8% ± 5.5%`, `z = +2.16`, `wins +8`, timeouts `14 -> 9`, 1v1 `46.9% -> 50.0%`, 2v2 `46.2% -> 66.8%`)**.
 
-## Round 33 Hypotheses
-1. **`skyfall` late-game `Factory #2` overflow (after keeping `Helipad #1 -> Helipad #2 -> Factory #1` intact):** Adding `Factory #2` only at `n_fac == 1 && n_pad >= 2 && credits >= 2000` plus blocking `$850` `midgame_override` Artillery during `factory_pincer` (`trace` showed an `$850` call at `t=366s` delaying Factory #1 to `t=537s`) should preserve early siege defense while cutting 2v2 timeouts.
-2. **`ironclad` multi-tank wave regroup vs `neon_high#ambush`:** `trace` showed `wave_active` latching at `n_tank >= 2` and trickling single Tanks into 5–11 enemy Tanks; test resetting `wave_active` only when outnumbered by `>= 3` visible enemy Tanks while keeping early Derrick timing unchanged.
-3. **Opening lateral Derrick discovery (`t=83s` vs `t=128s`):** Top opponents capture Derricks #2/#3 ~40s earlier; test dedicating 2 opening `ScoutFog` infantry with `36t` minimum sector radius without delaying Engineers.
+## Round 34 Hypotheses
+1. **True-stealth spotter priority (`Forest` > `Crops` > `CivilianBuilding`):** Under R33 visible-garrison rules, test preferring `Crops` (`12t` stealth) over Civilian Buildings for `HoldFire` spotters in isolation via `ab --plan ironclad`.
+2. **Rear-of-line scrap salvage:** Test relaxing `pioneer.rs` `deep` scrap escort check (`local_enemy_danger == 0` -> friendly local combat value advantage) without widening `62.5t` Derrick evacuation lockouts in 2v2.
+3. **Late-game `ironclad` multi-tank wave regroup:** Test requiring `>= 4` Tanks only on re-commits after `t > 360s` while preserving the opening `12`-Infantry vanguard sweep.

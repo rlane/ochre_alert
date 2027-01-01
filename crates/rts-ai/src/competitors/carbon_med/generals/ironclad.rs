@@ -102,11 +102,11 @@ impl General for IroncladGeneral {
         {
             push_mandate(obs, home, enemy_home, BuildingKind::Barracks, 3, true, true, &mut mandates, ctx.reserved_credits, ctx.reserve_reason, "barracks_1");
         } else if n_fac == 0 && self.started_fac1_save {
-            push_mandate(obs, home, enemy_home, BuildingKind::Factory, 3, obs.economy.credits >= 1500.0, true, &mut mandates, ctx.reserved_credits, ctx.reserve_reason, "factory_1");
+            push_mandate(obs, home, enemy_home, BuildingKind::Factory, 3, obs.economy.credits >= 1050.0, true, &mut mandates, ctx.reserved_credits, ctx.reserve_reason, "factory_1");
         } else if n_fac == 1 && crisis.is_none() && obs.remaining_supply() >= 18
-            && (obs.economy.credits >= 2300.0 || (intel.derricks_mine >= 5 && n_tank >= 4 && obs.economy.credits >= 1600.0))
+            && (obs.economy.credits >= 1900.0 || (intel.derricks_mine >= 3 && n_tank >= 4 && obs.economy.credits >= 1500.0))
         {
-            push_mandate(obs, home, enemy_home, BuildingKind::Factory, 2, obs.economy.credits >= 1650.0, true, &mut mandates, ctx.reserved_credits, ctx.reserve_reason, "factory_2");
+            push_mandate(obs, home, enemy_home, BuildingKind::Factory, 2, obs.economy.credits >= 1350.0, true, &mut mandates, ctx.reserved_credits, ctx.reserve_reason, "factory_2");
         } else if n_fac >= 1 && n_pad == 0 && crisis.is_none() && sec > 360.0
             && ((intel.enemy_has_armor && n_tank >= 6 && obs.economy.credits >= 1550.0)
                 || (intel.enemy_has_air && n_tank >= 4 && obs.economy.credits >= 1500.0)

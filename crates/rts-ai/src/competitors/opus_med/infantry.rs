@@ -14,7 +14,7 @@ use crate::observe::{BotObservation, ObservedUnit};
 
 /// Infantry dig in once armor or air comes within Bazooka reach.
 const DIG_IN_R: f32 = 29.0;
-/// Infantry lead: they see 27 tiles, so this spots targets for the 48-tile cannons.
+/// Infantry lead: they see 27 tiles, so this spots targets for the 60-tile cannons.
 const SCREEN_LEAD: f32 = 14.0;
 const GARRISON_R: f32 = 18.0;
 const SPACING: f32 = 2.8;

@@ -23,7 +23,7 @@ const FACTORY_BY: u32 = 2600;
 const BASTION: usize = 9;
 const BASTION_BY: u32 = 2600;
 /// `line`: rifles wanted in the trenches, and how many of them come before any savings.
-const GARRISON: usize = 16;
+const GARRISON: usize = 18;
 const GARRISON_FIRST: usize = 12;
 /// `line` under gunships: rifles (Bazookas against them) and the Barracks that train them.
 const FLAK_FOOT: usize = 44;

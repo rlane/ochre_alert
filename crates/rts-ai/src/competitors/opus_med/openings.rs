@@ -13,23 +13,20 @@ use super::plans::Playbook;
 use super::siege::CREW;
 use crate::observe::BotObservation;
 
-/// Helicopters that take off before the Barracks is paid for.
-const FIRST_FLIGHT: usize = 1;
-/// Soldiers of the airstrike plan that follow the Helicopters before anything else is built.
+/// Soldiers of a flyer's partner before it saves for the Factory: the landing force.
 const LANDING: usize = 14;
-/// Soldiers of a lone player before it saves for the Helipad.
+/// Soldiers of a flyer before it saves for the Helipad.
 const PAD_GUARD: usize = 6;
 /// Infantry that guard the base once the first attack has failed: the Factory cannot wait then.
 const GUARD: usize = 6;
 /// Helicopters are ordered up to this many, and one more for every five soldiers.
 const FLIGHT: usize = 2;
-/// Helicopters of a lone player that take off before it saves for the Factory, against a crowd on foot.
-const SOLO_FLIGHT: usize = 3;
-/// The same against anybody else, who has Tanks soon.
-const FAST_FLIGHT: usize = 1;
+/// Soldiers from which on raiders no longer stop us from saving for the Factory. One Tank that kept coming back
+/// once held it up for 20 minutes, with 118 soldiers at home.
+const RAID_GUARD: usize = 16;
 /// From this tick on enemies in our half are an ordinary attack, and saving for the Factory goes on.
 const RUSH_OVER: u32 = 6000;
-/// Soldiers of a lone player that are enough to save for the Factory.
+/// Soldiers of a flyer that are enough to save for the Factory.
 const SOLO_GUARD: usize = 8;
 
 /// Whether this player opens with the Helipad. In teams every other one does; the rest march.
@@ -56,23 +53,21 @@ pub fn next_building(obs: &BotObservation<'_>, mem: &TacticalMemory) -> Option<B
             let crowd = mem.rush.active(obs.tick) && obs.tick < RUSH_OVER;
             // In teams the partner of a flyer brings the Tanks.
             let grounds = has_team(obs) && !flies(obs);
-            if pads == 0 && flies(obs) && has_team(obs) {
-                Some(Helipad)
-            } else if barracks == 0 {
-                (!flies(obs) || !has_team(obs) || mem.siege.guarded || mem.helis_built.len() >= FIRST_FLIGHT).then_some(Barracks)
+            if barracks == 0 {
+                Some(Barracks)
             } else if mem.siege.flood {
                 (infantry >= if mem.siege.repelled { GUARD } else { CREW }).then_some(Factory)
             } else if crowd && infantry < mem.guards_wanted(obs) {
                 None
-            } else if pads == 0 && !has_team(obs) {
-                // A lone flyer needs somebody to guard the pad first.
+            } else if pads == 0 && !grounds {
+                // A flyer needs somebody to guard the pad first.
                 (infantry >= PAD_GUARD).then_some(Helipad)
-            } else if !has_team(obs) && !mem.siege.repelled && mem.helis_built.len() < if crowd { SOLO_FLIGHT } else { FAST_FLIGHT } {
-                None
-            } else if infantry < if mem.siege.repelled { GUARD } else if grounds || (crowd && !mem.siege.guarded) { LANDING } else if crowd { GUARD } else { SOLO_GUARD } {
-                None
+            } else if !grounds {
+                // The Factory is next once the first Helicopter is paid, whoever is on the way to us.
+                let flown = !mem.helis_built.is_empty() || obs.my_buildings.iter().any(|b| b.kind == Helipad && b.queue_len > 0);
+                ((flown || grounded(obs, mem)) && infantry >= SOLO_GUARD).then_some(Factory)
             } else {
-                Some(if pads == 0 && !mem.siege.repelled && !grounds { Helipad } else { Factory })
+                (infantry >= if mem.siege.repelled { GUARD } else { LANDING }).then_some(Factory)
             }
         }
     }
@@ -97,7 +92,7 @@ pub fn queue_opening(
         }
     }
     // What is left after the next building may go into units. An attack on the base comes first.
-    let raided = super::waves::base_raided(obs);
+    let raided = super::waves::base_raided(obs) && infantry < RAID_GUARD;
     let saving = next_building(obs, mem).map_or(0.0, |k| k.credit_cost() as f32);
     let mut spare = if raided { credits } else { credits - saving };
     let helis = of_kind(&obs.my_units, UnitKind::Helicopter).count();
@@ -105,7 +100,7 @@ pub fn queue_opening(
     let idle_pad = obs.my_buildings.iter().any(|b| b.kind == BuildingKind::Helipad && b.is_complete() && b.queue_len == 0);
     let guarded = !raided && infantry >= PAD_GUARD.max(if mem.rush.active(obs.tick) { mem.guards_wanted(obs) } else { 0 });
     let grounded = grounded(obs, mem);
-    let flight = if idle_pad && !grounded && guarded && !has_team(obs) && helis < FLIGHT + infantry / 5 {
+    let flight = if idle_pad && !grounded && guarded && helis < FLIGHT + infantry / 5 {
         UnitKind::Helicopter.credit_cost() as f32
     } else {
         0.0

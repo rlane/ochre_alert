@@ -58,8 +58,8 @@ fn triage_tanks(
             continue;
         }
         let hp_frac = tank.hp / tank.max_hp.max(1.0);
-        let close_threat = nearest_enemy_combat(obs, tank.x, tank.z, 48.0).is_some();
-        let vis_engaged = nearest_enemy_combat(obs, tank.x, tank.z, 50.0).is_some();
+        let close_threat = nearest_enemy_combat(obs, tank.x, tank.z, 60.0).is_some();
+        let vis_engaged = nearest_enemy_combat(obs, tank.x, tank.z, 62.0).is_some();
         let under_threat = vis_engaged || field.threat_at(tank.x, tank.z) > 4.2;
 
         if has_fac && hp_frac < params.tank_dock_hp && (!close_threat || hp_frac < 0.25) && mem.ready(tank.id, tick, 36) {
@@ -71,7 +71,7 @@ fn triage_tanks(
         }
         let rev_cd = if mem.tank_roles.get(&tank.id) == Some(&TankRole::Reverse) && tank.is_moving() { 68 } else { 40 };
         if hp_frac < params.tank_reverse_hp && mem.ready(tank.id, tick, rev_cd) {
-            if let Some((fx, fz)) = field.threat_facing_from(tank.x, tank.z, 54.0) {
+            if let Some((fx, fz)) = field.threat_facing_from(tank.x, tank.z, 66.0) {
                 if let Some((rx, rz)) = compute_reverse_waypoint(obs, mem, &tank, tank.x + fx * 30.0, tank.z + fz * 30.0) {
                     queue.push_sub(
                         CommandPriority::CriticalSurvival, 25, CmdEffect::TankOrders(vec![tank.id], Some(TankRole::Reverse)),
@@ -156,7 +156,7 @@ fn micro_engaged_tanks(obs: &BotObservation<'_>, mem: &TacticalMemory, engaged: 
     if shooters.is_empty() {
         return false;
     }
-    let groups = assign_no_overkill_targets(obs, &shooters, true, 48.0);
+    let groups = assign_no_overkill_targets(obs, &shooters, true, 60.0);
     for (tid, ids) in groups.into_iter().take(3) {
         queue.push_sub(
             CommandPriority::TacticalMicro, 50, CmdEffect::TankFocus(ids.clone()),
@@ -201,7 +201,7 @@ fn move_tank_groups(
             tz = rp.1;
         }
         // Combined-arms leash: pause briefly on unengaged advances (INCLUDING bridges!) so spotters reveal first!
-        let spotter_wait = engaged.is_empty() && matches!(mem.mode, StrategicMode::Push) && nearest_enemy_combat(obs, mcx.0, mcx.1, 48.0).is_none() && {
+        let spotter_wait = engaged.is_empty() && matches!(mem.mode, StrategicMode::Push) && nearest_enemy_combat(obs, mcx.0, mcx.1, 60.0).is_none() && {
             let u = dir_norm(mcx.0, mcx.1, enemy.0, enemy.1);
             let mut ahead: Vec<f32> = obs.my_units.iter()
                 .filter(|x| x.kind == UnitKind::Infantry && !x.is_garrisoned() && !x.is_docked() && (x.x - mcx.0).hypot(x.z - mcx.1) < 36.0)

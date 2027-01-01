@@ -658,7 +658,7 @@ impl Memory {
             && ratio >= 1.14 && enemy_local <= friendly_local * 0.72;
         let ally_called = self.is_team_mode && team_tanks >= 15 && my_healthy_tanks >= 6
             && self.ally_attack_ping.is_some_and(|(_, t)| tick.saturating_sub(t) <= 240);
-        let late_decisive = tick >= 14_400 && team_tanks >= if self.is_team_mode { 24 } else { 14 } && ratio >= 1.12;
+        let late_decisive = tick >= 13_800 && team_tanks >= if self.is_team_mode { 24 } else { 14 } && ratio >= 1.12;
         let seen_et = self.enemy_units.values().filter(|e| e.kind == UnitKind::Tank).count();
         let broken_wave_push = self.rush_occurred && !self.rush_defense_active(obs) && tick < 10_800
             && seen_et == 0 && team_tanks >= if self.is_team_mode { 14 } else { 8 }

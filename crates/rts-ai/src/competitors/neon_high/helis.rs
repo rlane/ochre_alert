@@ -61,11 +61,11 @@ pub fn micro_helis(obs: &BotObservation<'_>, mem: &mut Memory, cmds: &mut CmdLis
             continue;
         }
         let outnumbered_air = mem.enemy_air_peak >= 2 && helis.len() < mem.enemy_air_peak.min(3);
-        let lat = if outnumbered_air { 0.0 } else { match ((tick / 140) as usize + active_idx) % 4 { 0 => 0.0, 1 => 24.0, 2 => -24.0, _ => 14.0 } };
-        let lead = if outnumbered_air || mem.mode == StrategyMode::Regroup { 0.0 } else if ((tick / 140) as usize + active_idx) % 4 == 3 { 24.0 } else { 15.0 };
-        let raw_patrol = clamp_map(obs, anchor.0 + fwd.0 * lead + right.0 * lat, anchor.1 + fwd.1 * lead + right.1 * lat, 12.0);
-        let patrol = super::geom::find_stealth_cover(obs, raw_patrol.0, raw_patrol.1, 12);
-        if dist_sq(h.x, h.z, patrol.0, patrol.1) > 14.0 * 14.0 && !h.is_moving() && mem.can_order(h.id, tick, 48) {
+        // Hover stationary 20t ahead of Tanks (44t vision!) when safe so reactive Helis double as spotters!
+        let lead = if outnumbered_air || mem.mode == StrategyMode::Regroup { 0.0 } else { 20.0 };
+        let lat = if outnumbered_air || active_idx == 0 { 0.0 } else if active_idx % 2 == 1 { 20.0 } else { -20.0 };
+        let patrol = clamp_map(obs, anchor.0 + fwd.0 * lead + right.0 * lat, anchor.1 + fwd.1 * lead + right.1 * lat, 12.0);
+        if dist_sq(h.x, h.z, patrol.0, patrol.1) > 14.0 * 14.0 && !h.is_moving() && mem.can_order(h.id, tick, 60) {
             mem.mark_ordered(&[h.id], tick);
             cmds.push((CommandPriority::ArmyMovement, PlayerCommand::Move {
                 player_id: pid, unit_ids: vec![h.id], x: patrol.0, z: patrol.1, shift_queue: false,

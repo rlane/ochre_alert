@@ -32,10 +32,10 @@ pub fn micro_pincer_assault(
     } else {
         mem.flank_sign
     };
-    let sign = best_flank_sign(obs, (cx, cz), target, params.flank_angle, 64.0, prefer);
+    let sign = best_flank_sign(obs, (cx, cz), target, params.flank_angle, 70.0, prefer);
     mem.flank_sign = sign;
 
-    let flank_stage = flank_point(obs, home, target, sign * params.flank_angle, 64.0);
+    let flank_stage = flank_point(obs, home, target, sign * params.flank_angle, 70.0);
     let flank_wet = route_water_tiles(obs, (cx, cz), flank_stage) >= 2
         || route_water_tiles(obs, flank_stage, target) >= 2;
     let eff_flank_share = if mem.is_team_mode {
@@ -74,25 +74,32 @@ pub fn micro_pincer_assault(
             && (dist_sq(e.x, e.z, target.0, target.1) <= 38.0 * 38.0
                 || dist_sq(e.x, e.z, cx, cz) <= 36.0 * 36.0)
     }).count();
-    let close_dist = if enemy_bazookas_at_target >= 2 { params.standoff_dist.clamp(37.0, 42.0) } else { (params.standoff_dist - 4.0).clamp(28.0, 38.0) };
+    let target_spotted = is_spotted_by_spotter(obs, target.0, target.1);
+    let close_dist = if enemy_bazookas_at_target >= 2 {
+        if target_spotted { params.standoff_dist.clamp(38.0, 44.0) } else { 32.0 }
+    } else if target_spotted {
+        (params.standoff_dist - 8.0).clamp(32.0, 38.0)
+    } else {
+        26.0
+    };
     let has_visible_target = obs.enemy_units.iter().any(|e| dist_sq(e.x, e.z, target.0, target.1) < 35.0 * 35.0)
         || obs.enemy_buildings.iter().any(|b| dist_sq(b.x, b.z, target.0, target.1) < 35.0 * 35.0);
 
     let can_focus = obs.tick.saturating_sub(mem.last_focus_tick) >= 20;
     let mut focused_any = false;
     if !anvil.is_empty() {
-        let anvil_dest = if !mem.pincer_committed { step_toward(target, home, 54.0) }
+        let anvil_dest = if !mem.pincer_committed { step_toward(target, home, 64.0) }
             else if has_visible_target { step_toward(target, home, close_dist) }
-            else { step_toward(target, home, 16.0) };
+            else { step_toward(target, home, 18.0) };
         let anvil_ground = best_tank_ground(obs, anvil_dest.0, anvil_dest.1, 8);
-        issue_tank_formation(obs, mem, &anvil, anvil_ground, angle_between(anvil_ground, target), 4.8, false, false, cmds);
+        issue_tank_formation(obs, mem, &anvil, anvil_ground, angle_between(anvil_ground, target), 5.4, false, false, cmds);
         if can_focus && issue_focus_fire(obs, mem, &anvil, false, cmds) { focused_any = true; }
     }
     if !hammer.is_empty() {
         let hammer_dest = if !mem.pincer_committed { flank_stage }
-            else { flank_point(obs, home, target, sign * params.flank_angle, if has_visible_target { close_dist } else { 18.0 }) };
+            else { flank_point(obs, home, target, sign * params.flank_angle, if has_visible_target { close_dist } else { 20.0 }) };
         let hammer_ground = best_tank_ground(obs, hammer_dest.0, hammer_dest.1, 8);
-        issue_tank_formation(obs, mem, &hammer, hammer_ground, angle_between(hammer_ground, target), 4.6, true, false, cmds);
+        issue_tank_formation(obs, mem, &hammer, hammer_ground, angle_between(hammer_ground, target), 5.0, true, false, cmds);
         if can_focus && issue_focus_fire(obs, mem, &hammer, false, cmds) { focused_any = true; }
     }
     if focused_any { mem.last_focus_tick = obs.tick; }
@@ -302,9 +309,25 @@ pub fn has_forward_spotter(
     })
 }
 
+/// Returns true if any live friendly/ally Infantry or Helicopter has `(tx, tz)` within its own sight.
+pub fn is_spotted_by_spotter(obs: &BotObservation<'_>, tx: f32, tz: f32) -> bool {
+    obs.my_units.iter().chain(obs.ally_units.iter()).any(|u| {
+        if u.is_docked() { return false; }
+        let vis = match u.kind {
+            UnitKind::Helicopter => 43.0,
+            UnitKind::Infantry => {
+                let hg = (height_at(obs, u.x, u.z) - 1.0).max(0.0) * 2.0;
+                (if u.is_garrisoned() { 29.0 } else { 26.5 }) + hg
+            }
+            _ => return false,
+        };
+        dist_sq(u.x, u.z, tx, tz) <= vis * vis
+    })
+}
+
 /// Facing-aware stationary Focus Fire with strict Tank-first tiering.
-/// Never shoots fortified Infantry (`0.095x` dmg) while any enemy Tank is in cannon range,
-/// and only assigns Tanks within effective cannon range (46.5t + high ground) with clear LOF.
+/// Only orders `AttackEntity` beyond 29t when an Infantry/Helicopter spotter sees the target,
+/// preventing blind Tanks from driving forward out of formation while using full 60t cannon range!
 pub fn issue_focus_fire(
     obs: &BotObservation<'_>,
     mem: &mut Memory,
@@ -327,7 +350,7 @@ pub fn issue_focus_fire(
             continue;
         }
         let d = dist(cx, cz, eu.x, eu.z);
-        if d > 50.0 {
+        if d > 62.0 {
             continue;
         }
         let hp_frac = (eu.hp / eu.max_hp.max(1.0)).clamp(0.05, 1.0);
@@ -348,8 +371,8 @@ pub fn issue_focus_fire(
                 });
             let score = 140.0 * armor_mult
                 + (1.0 - hp_frac) * 115.0
-                + if d <= 40.0 { 25.0 } else { 0.0 }
-                - d * 0.90;
+                + if d <= 44.0 { 25.0 } else { 0.0 }
+                - d * 0.80;
             if best_tank.is_none_or(|b| score > b.0) {
                 best_tank = Some((score, eu.id, (eu.x, eu.z)));
             }
@@ -361,19 +384,18 @@ pub fn issue_focus_fire(
             } else {
                 62.0
             };
-            let score = base + (1.0 - hp_frac) * 35.0 - d * 0.85;
+            let score = base + (1.0 - hp_frac) * 35.0 - d * 0.75;
             if best_soft.is_none_or(|b| score > b.0) {
                 best_soft = Some((score, eu.id, (eu.x, eu.z)));
             }
         }
     }
 
-    // Production buildings get top non-Tank kill priority (Factory > Helipad > Barracks) so winning
-    // armies destroy enemy production instead of wasting shells on Civilian Buildings or stray Infantry!
-    let best_prod = obs
+    // Production buildings get top non-Tank kill priority (Factory > Helipad > Barracks).
+    let best_bldg = obs
         .enemy_buildings
         .iter()
-        .filter(|b| b.kind.is_production() && dist_sq(b.x, b.z, cx, cz) <= 48.0 * 48.0)
+        .filter(|b| b.kind.is_production() && dist_sq(b.x, b.z, cx, cz) <= 61.0 * 61.0)
         .map(|b| {
             let base = match b.kind {
                 BuildingKind::Factory => 128.0,
@@ -385,42 +407,27 @@ pub fn issue_focus_fire(
         })
         .max_by(|a, b| a.0.total_cmp(&b.0));
 
-    // Also shell enemy-garrisoned Civilian Buildings (1.45x siege damage ejects urban ambushers!).
-    let best_gar = obs
-        .civilian_buildings
-        .iter()
-        .filter(|b| {
-            b.team != obs.team_id
-                && b.team != NEUTRAL_ID
-                && b.garrison_count > 0
-                && dist_sq(b.x, b.z, cx, cz) <= 48.5 * 48.5
-        })
-        .max_by(|a, b| {
-            let sa = 92.0 + (a.garrison_count as f32) * 10.0 - a.hp * 0.012;
-            let sb = 92.0 + (b.garrison_count as f32) * 10.0 - b.hp * 0.012;
-            sa.total_cmp(&sb)
-        })
-        .map(|b| (92.0 + (b.garrison_count as f32) * 10.0, b.id, (b.x, b.z)));
-
-    let best_bldg = match (best_prod, best_gar) {
-        (Some(p), Some(g)) => Some(if p.0 >= g.0 { p } else { g }),
-        (Some(p), None) => Some(p),
-        (None, Some(g)) => Some(g),
-        (None, None) => None,
+    let (chosen, is_bldg) = match best_tank {
+        Some((_, id, pt)) => (Some((id, pt)), false),
+        None => match (best_soft, best_bldg) {
+            (Some(s), Some(b)) if s.0 >= b.0 => (Some((s.1, s.2)), false),
+            (_, Some(b)) => (Some((b.1, b.2)), true),
+            (Some(s), None) => (Some((s.1, s.2)), false),
+            (None, None) => (None, false),
+        },
     };
-
-    let chosen = best_tank
-        .or_else(|| match (best_soft, best_bldg) {
-            (Some(s), Some(b)) => Some(if s.0 >= b.0 { s } else { b }),
-            (Some(s), None) => Some(s),
-            (None, Some(b)) => Some(b),
-            (None, None) => None,
-        })
-        .map(|(_, id, pt)| (id, pt));
     if let Some((target_id, tpt)) = chosen {
+        let spotted = is_spotted_by_spotter(obs, tpt.0, tpt.1);
+        let siege_close = is_bldg && mem.mode == StrategyMode::PincerAssault && best_tank.is_none();
         let shooters: Vec<u32> = tanks.iter().filter(|t| {
-            let eff_r = 46.5 + (height_at(obs, t.x, t.z) - 1.0).max(0.0) * 2.2;
-            !t.is_lof_blocked() && dist_sq(t.x, t.z, tpt.0, tpt.1) <= eff_r * eff_r
+            if t.is_lof_blocked() { return false; }
+            let d2 = dist_sq(t.x, t.z, tpt.0, tpt.1);
+            let hg_v = (height_at(obs, t.x, t.z) - 1.0).max(0.0) * 2.0;
+            let self_vis = (if is_bldg { 33.5 } else { 29.0 }) + hg_v;
+            if d2 <= self_vis * self_vis { return true; }
+            if !spotted && !siege_close { return false; }
+            let eff_r = 58.5 + (height_at(obs, t.x, t.z) - 1.0).max(0.0) * 3.0;
+            d2 <= eff_r * eff_r
         }).map(|t| t.id).collect();
         if !shooters.is_empty() {
             if check_timer { mem.last_focus_tick = tick; }

@@ -114,8 +114,8 @@ fn dispatch_engineer(obs: &BotObservation<'_>, mem: &mut TacticalMemory, field: 
 fn try_retreat_engineer(obs: &BotObservation<'_>, mem: &mut TacticalMemory, field: &InfluenceField, eng: ObservedUnit, queue: &mut CmdQueue) -> bool {
     let threat = field.threat_at(eng.x, eng.z);
     let safety = field.safety_at(eng.x, eng.z);
-    let near_combat = nearest_enemy_combat(obs, eng.x, eng.z, 50.0);
-    let exposed = (near_combat.is_some_and(|(_, d)| d < 30.0)) || (threat > 2.0 && safety < 2.0);
+    let near_combat = nearest_enemy_combat(obs, eng.x, eng.z, 62.0);
+    let exposed = near_combat.is_some_and(|(e, d)| d < if e.kind == UnitKind::Tank { 42.0 } else { 30.0 }) || (threat > 2.0 && safety < 2.0);
     if !exposed || !mem.ready(eng.id, obs.tick, 22) {
         return false;
     }

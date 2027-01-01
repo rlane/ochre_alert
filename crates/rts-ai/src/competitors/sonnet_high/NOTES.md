@@ -6,7 +6,8 @@
 - `storm.rs` — building plan and training of ALL plans, and `storm`'s army; `wanted`, `attack_spend`
 - `assault.rs` — attack of `storm`/`thicket`: wave launch, Bazooka micro, smoke, Derrick ambush
 - `trench.rs` — `line`'s dug-in rifle line; `trenches`
-- `army.rs` — `line` reserve, strike, retreat; `Army` state for every plan; `run`, `decide`, `objective`
+- `advance.rs` — `line`'s attack: when it sets out, spotter posts and Tank places, bounds
+- `army.rs` — `line` reserve; `Army` state for every plan; `run`, `decide`, `objective`
 - `micro.rs` — per-unit combat; waiting Tanks form a line; `control`, `tank`, `sidestep`
 - `support.rs` — Tank dock repair and artillery (all plans)
 - `genes.rs` — tuned genes plus fixed constants; `Params::solo` is the 1v1 set
@@ -17,6 +18,16 @@
 - `siting.rs` — build placement; `engineers.rs` — Engineer jobs (all plans)
 - `thoughts.rs` — spoken lines; `Mind::follow` gives the plan away
 
+## Round 33: `line` attacks in bounds (`advance.rs`)
+Sets out with 10+ Tanks leading the Tanks seen lately by 3 (or 14 Tanks, or 7 after 800 s), 8+
+rifles. Spotters dig in at a post, Tanks (reach 60) wait 15 behind, the post moves 16 tiles after
+3 s dug in, back if theirs nearby are stronger. Trench: three wide ranks from 360 s (artillery).
+Screen 1v1 paired (R33 rules): 9.4 -> 9.4 vs prev2/opus/neon/ambush (64g); a later tweak 18.8 ->
+15.6 vs opus/neon (32g). opus 0 -> 12, neon 37 -> 19. **Not a proven gain; `line` is still worst.**
+2v2 NOT measured and `final-check` never finished (both killed by command timeouts).
+Open: rifles walking between posts die to Tank shells; "losing too many" retreats happen with
+nothing in view; `exp:ambush` 0%. Idea: advance only while posts are in forest, or add smoke.
+
 ## Round 32 (new bazooka rules): no code change
 1v1 screen vs opus/neon/carbon (16 games each): `line` 35.4, `storm` 39.6, `thicket` 47.9; line
 timeouts 12% (was 55%). `line` is 12.5 vs opus and neon, 81 vs carbon.
@@ -26,45 +37,14 @@ on `assault()` with mob 28 / 5 Tanks (37.7) or mob 36 / 3 Tanks (31.2). The colu
 Untried: Tank-lead strike with scouting; early Tanks raiding Engineers and Derricks.
 Runs queue on a shared compute lock: budget wall time for it.
 
-## Round 31: `line` finishes the match
-Timeouts now score at most 0.25. A strike from `GREAT_STRIKE_TICK` (900 s), on a spent wave or
-against gunships takes ALL rifles but `HOME_GUARD`, lays smoke, fights on until 70% of its Tanks
-are gone, is re-launched at 12 Tanks, and is reinforced in packets (3x `reinforce_power`).
-Gunships: 30+ rifles (plus the guard) march with no Tanks. A/B `line` 1v1, 16 games per opponent: siege/rush/gunship
-16.8 -> 21.1 (timeouts 22 -> 17); carbon/helium/neon/prev1 36.0 -> 40.7 (timeouts 32 -> 20).
-
-| Tried and rejected in R31 | |
+## Rounds 29-31, what still holds (`line`'s old great strike is gone)
+| Learned / rejected | |
 | :--- | :--- |
-| Strike when "our army is bigger" (from 14 Tanks) or after a broken attack | rush 50 -> 12%: hidden armor, the estimate reads 0 |
-| Great strike at 650 s | league set 36 -> 30%, neon 38 -> 12% (timeouts 32 -> 15) |
-
-Open: `line` still 0% vs `siege` (artillery on its parked Tanks) and ~6% vs `exp:gunship`.
-
-## Round 30: `line` against gunships and unseen guns; `storm` is now the worst
-`line`: early Helicopter pair (`intel.gunships`) -> 3 Barracks, 44 rifles in three ranks, Bazookas
-march with the strike; line steps back when shelled; strike keeps going on losses to unseen guns
-until half are gone. A/B 1v1 `line` (16 games each): siege 33 -> 30, rush 52 -> 51, gunship 8 -> 10,
-all within noise. **No real gain.** Strike still starts at 900 s (or 14 watched Tank kills).
-
-R30 `final-check` failed on `storm` (the new champion beat it); idea: mob 13 -> 20 (`Army::new`).
-
-| Tried and rejected this round | |
-| :--- | :--- |
-| Early strike (14 Tanks at 420 s, or 24 at 600 s, or when their rifles die off) | rush 51 -> 33% every time |
-| `line` turns into `thicket` once gunships show (160 s) | gunship 8 -> 8%, airstrike 42 -> 28% |
-| Idle-money Factory at 2300 cr, `storm` 2v2 | 11.9 -> 12.7%, no effect |
-
-The R29 retreat rule (`abort_loss` alone) cost ~14 points vs rush when tried beside the new march.
-
-## Round 29: `line` became a fortress
-16 rifles dig in 22 tiles ahead of home and STAY; Tanks wait behind them and shoot over them;
-Factory once 9 rifles stand (or 130 s). A late strike (18 Tanks, tick 18000) ends long games.
-
-| Learned in R29 | |
-| :--- | :--- |
-| Rifles died to shells because they kept packing up to follow the Tank post | fixed post |
-| Tanks forward of the screen lose 3:1; behind dug-in rifles about 1:1 | rush 30 -> 49% |
-| A Factory delayed by a 2nd Barracks or a 24-rifle screen loses to the rusher's Tanks | |
+| Rifles that keep packing up to follow the Tank post die to shells | fixed trench posts |
+| Tanks forward of their screen lose 3:1; behind dug-in rifles about 1:1 | |
+| A Factory delayed by a 2nd Barracks or a 24-rifle screen loses to early Tanks | |
+| Early all-in strikes (14 Tanks at 420 s) or "our army is bigger" | rush 50 -> 12-33% |
+| `line` into `thicket` against gunships; idle-money Factory for `storm` | no gain |
 
 ## Round 28: three plans (`final-check`, 64 games each vs prev1 + neon_high, 1v1 + 2v2)
 `line` 33% (identical orders to before) · `storm` 81% · `thicket` 46%.

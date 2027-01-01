@@ -4,7 +4,7 @@
 - `memory.rs` — sightings, kill/loss booking; `refresh`, `track_enemies`, `enemy_army_prior`, `falls_back`, `issue`
 - `waves.rs` — attack timing; `update_wave`, `launch_need`, `break_off`, `lies_in_wait`, `should_launch`, `ping_wave`
 - `plans.rs` — the three plans; `Playbook` (`mem.playbook`), `PLANS`
-- `openings.rs` — buildings and queues of `siege` and `airstrike` until their Factory stands; `next_building`, `queue_opening`, `flies`
+- `openings.rs` — buildings and queues of `siege` and `airstrike` until their Factory stands; `next_building`, `queue_opening`, `flies`, `RAID_GUARD`
 - `rush.rs` — shared defence of `gunline` and `airstrike` against early Infantry; `watch_rush`, `guards_wanted`, `guard_post`
 - `siege.rs` — marches, trenches, storm and houses of both new plans; `micro_siege`, `besiege`, `draw_rifles`, `lands_again`
 - `targets.rs` — group objectives; `pick_ground_combat_target`, `pick_exploration_target`, `drop_settled`
@@ -15,7 +15,7 @@
 - `tanks.rs` — per-Tank rules; `micro_tanks`, `evade`, `duel`, `shell_buildings`, `advance`, `form_up`
 - `flank.rs` — side road for one of two team waves, two-wing pincer of a lone player; `wing_point`, `ally_lags`, `update_pincer`, `pincer_post`
 - `guns.rs` — charge at cannons heard in the fog; `hear_guns`, `storm_guns`
-- `barrage.rs` — artillery on dug-in Infantry and parked armies; `shell_trenches`, `call_barrage`, `shell_camp` (idle credits), `war_chest`
+- `barrage.rs` — artillery on dug-in Infantry and parked armies; `shell_trenches`, `call_barrage`, `shell_camp` (idle credits), `war_chest`, `affordable`
 - `helicopters.rs` — air strikes from spots few Bazookas reach, reloads; `micro_helicopters`, `pick_strike`, `outflown`, `grounded`, `flak`, `patrol_spot` (airstrike)
 - `spy.rs` — hidden lookout beside the enemy camp, covered route by Dijkstra; `micro_spy`, `covert_route`, `their_camp`
 - `pickets.rs` — two hidden spotters ahead of the gun line, outposts at the midline (8 in teams, 4 in duels nobody contests); `micro_pickets`, `hiding_place`, `release_outposts`
@@ -24,6 +24,24 @@
 - `orders.rs` — command constructors, `OrderDedupe`, `command_priority`
 - `geom.rs` — distances, filters, `siege_arc_point`, `blast_zone`
 - `thoughts.rs` — what the bot says about its strategy (reads state only, playbook 2c); `Mind::reflect`, `LINES`
+
+## Round 33: what holds up the Factory (60-tile cannons, new spotting rules)
+- **`RAID_GUARD` (all openings):** a raid used to cancel every saving. In 2v2 one Tank that kept coming back held the Factory up
+  for 20 minutes (118 soldiers, 0 Tanks). With 16 soldiers we now save on. `airstrike` buys no shells before its Factory
+  (`affordable`), and a flyer saves for it as soon as its first Helicopter is ordered.
+- **Team flyer opens with a Barracks** and 6 guards, then the Helipad; alone with a pad it lost to a rush at 226s.
+- Paired `ab`, `screen`: `airstrike` 2v2 (prev1, prev2, neon) 16.9 -> 22.9 (+6.1 +/- 8.1; neon 12 -> 50, prev2 32 -> 13);
+  1v1, before the team changes (also exp:ambush), 45.7 -> 44.0 (-1.7 +/- 7.5: level). `siege` both modes 30.1 -> 31.6 (+1.4 +/- 1.6).
+- **`final-check` FAILED its plans gate:** `airstrike` 12.8 against `carbon_med` (needs 30), gunline 66, siege 34.7. Its
+  average Factory there is still at 7:01 (1v1 and 2v2): **the goal of 5:00 is missed.** Part 2 never ran;
+  the same `ab` by hand (all plans, both modes, prev1 and prev2): 37.7 -> 33.0 (-4.7 +/- 4.6, z=-1.02), no gain overall.
+- **`siege` and Round 32:** the only edit that touches it is `draw_rifles`. Without it 40.9 -> 37.8 (-3.1 +/- 3.1), so it stays.
+  The fall from 63.5 comes from elsewhere (rules, opponents), not from our code.
+- **Tried and reverted:** no landing of a lone flyer, no `flood`, guards at two posts: 45.7 -> 29.8 (-15.9 +/- 7.4).
+  Two posts alone on gunline 1v1: 71.9 -> 71.9. Without landings in 2v2: 19 -> 7.
+- **Seen in traces:** shells cannot be observed. On seed 105 `stormfront` killed 83 of 86 idle soldiers with artillery.
+
+## Numbers from Round 32 and earlier were measured with 48-tile cannons and the old spotting rules
 
 ## Round 32: rifles in the trenches; Tanks for the flyer's partner
 - **`siege`:** near a building soldiers take out Bazookas and cannot hit Infantry. `draw_rifles` (siege.rs) orders 2+ of them
@@ -49,33 +67,9 @@
 - **Tried and reverted:** `hold_sec` 660 with `strike_edge` 14; airstrike on foot after a broken rush;
   no recall of a "depleted" wave; saving for nests of 8 already (prev1 -6 +/- 10).
 
-## Round 30: `airstrike` answers fleets and gets Tanks (1v1); two attempts to finish matches failed
-- **Bazooka march (`siege.flood`):** a lone flyer that sees 2+ enemy Helicopters, more than its own, before its Factory
-  stands stops flying. 18 soldiers march and dig in at the enemy base; Factory at 22 Infantry, or 6 once `repelled`.
-- **Factory after one Helicopter** and 8 soldiers, unless the rush alarm went off: then three Helicopters first, as before.
-  One Helicopter first against everybody cost 21 points against `rush` (81 -> 60, +/- 14).
-- Paired `ab`, `screen`, 1v1, 16 games per cell: gunship 12 -> 35 (+22.8 +/- 11.5), rush 81 -> 90, siege 47 -> 45, all three
-  +9.5 +/- 5.8; ambush 33 -> 41, carbon 58 -> 56 (+2.6 +/- 7.7 together: level).
-- **What starts the last attack:** gunline: `hold_sec`, `strike_edge` or `rush.broken`; siege: few defenders (`storm`), later
-  Tank waves; airstrike: landing or Bazooka march, later Tank waves. What beats them: gunline: siege; siege: early
-  Tanks; airstrike: fleets with Tanks behind them.
-- **Timeouts are NOT solved.** Tried on gunline 2v2 (carbon, prev1; 32 games), both reverted:
-  - attack at 800s instead of 1150s: -7.4 +/- 4.4; judge a wave by its power at launch, not by `need`: **-13.3 +/- 4.8**.
-    The recall saves armies that should not have left. Better: do not launch them.
-
-## Round 29: a shared defence against rushes (`rush.rs`); `siege` never uses it and is unchanged
-- **Now:** 8 soldiers before saving, a lookout halfway from 5 soldiers on (alarm at ~105s), 12-16 guards dug in 14 tiles
-  in front of the threatened building, artillery on 5+ dug-in soldiers, no escorts meanwhile. `gunline` strikes back
-  with 2+ Tanks once `rush.broken`. A counterattack on foot (17 soldiers) was thrown back: seed 105.
-- **`airstrike` in 1v1:** Barracks and 6 soldiers first, Helipad ~100-120s, three Helicopters before the Factory, landing
-  only behind a Helicopter. In 2v2 the flyer still opens with the Helipad.
-- Paired `ab`, `screen`, 16 games per cell (+/- 7 to 17 each), old -> new:
-  | plan, mode | all | siege | rush | gunship | ambush | ledger |
-  | :-- | :-- | :-- | :-- | :-- | :-- | :-- |
-  | gunline 1v1 | 41 -> 54 (+13.5 +/- 5.8) | 15 -> 36 | 33 -> 80 | 37 -> 48 | 58 -> 36 | 60 -> 70 |
-  | gunline 2v2 | 38 -> 53 (+15.0 +/- 6.7) | 20 -> 64 | 50 -> 47 | - | 43 -> 47 | - |
-  | airstrike 1v1 | 33 -> 43 (+9.7 +/- 7.0) | 0 -> 47 | 0 -> 67 | 14 -> 12 | **100 -> 42** | 53 -> 48 |
-  | airstrike 2v2 | 66 -> 66 (+0.4 +/- 4.8) | 22 -> 29 | 80 -> 70 | - | 96 -> 100 | - |
+## Round 29: a shared defence against rushes (`rush.rs`); `siege` never uses it
+- 8 soldiers before saving, a lookout halfway from 5 soldiers on, 12-16 guards dug in 14 tiles in front of the threatened
+  building, artillery on 5+ dug-in soldiers. `gunline` strikes back with 2+ Tanks once `rush.broken`.
 
 ## Round 26: Factory first in 1v1, Tanks before Infantry
 - **1v1 opening:** Barracks, Factory (~135s start since Round 29), Helipad only at 7 Tanks (`SOLO_PAD_TANKS`).
@@ -92,9 +86,8 @@
   pickets stand at ~25% of the way, which scores nothing. Outposts hide in forest or crops on HoldFire.
 
 ## Ideas for Next Round
-- **First: `airstrike` as a siege with Helicopters. Written in Round 32, never measured (time ran out), not in the code.**
-  Barracks first, 13 march at once as in `siege`, Helipad at 15 soldiers, Factory at 22 or once `repelled`; no rush alarm
-  until then. Its Helicopters should beat the early Tanks that beat `siege`. Check that the plans stay different.
-- `airstrike` against massed Helicopters: Engineers still die to chin guns (17 on seed 101), then the Derricks go.
-- 28 soldiers of `airstrike` idle at home from 300s to 780s (seed 105 vs `siege`) while the enemy has 2: find a use for them.
-- Not tried: hunt the forward spotters (Helicopter chin guns, a Tank pair).
+- **`airstrike` against `carbon_med`:** the guards gate (`crowd`, until 300s) delays Helipad and Factory. Try the Factory with 10
+  soldiers although a crowd is near, and a 2v2 partner that builds it before the landing.
+- `airstrike` as a siege with Helicopters (march first, Helipad at 15 soldiers, Factory at 22): never measured.
+- Hidden pickets for `airstrike` and `siege` once they have Tanks: only `gunline` has spotters for the 60-tile cannons.
+- Distances that still assume 48-tile cannons: `tanks.rs` (47, 48), `infantry.rs` (`screen_armor`), `TANK_STANDOFF` 38.

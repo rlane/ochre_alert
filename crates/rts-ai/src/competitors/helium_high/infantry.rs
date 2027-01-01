@@ -98,7 +98,7 @@ pub fn micro_infantry(obs: &BotObservation<'_>, mem: &mut TacticalMemory, field:
 }
 
 fn try_low_hp_retreat(obs: &BotObservation<'_>, mem: &TacticalMemory, inf: ObservedUnit, queue: &mut CmdQueue) -> bool {
-    let tank_threatening = nearest_enemy_combat(obs, inf.x, inf.z, 50.0).is_some_and(|(e, _)| e.kind == UnitKind::Tank);
+    let tank_threatening = nearest_enemy_combat(obs, inf.x, inf.z, 62.0).is_some_and(|(e, _)| e.kind == UnitKind::Tank);
     if inf.hp >= inf.max_hp * 0.52 || inf.is_fortified() || inf.is_fortifying() || tank_threatening || !mem.ready(inf.id, obs.tick, 40) {
         return false;
     }
@@ -149,11 +149,11 @@ fn step_spotter(
     let threat_here = field.threat_at(inf.x, inf.z);
     let very_close = nearest_enemy_combat(obs, inf.x, inf.z, 10.5).is_some();
     let heli_in_aa = heli_threat <= 34.0;
-    let has_support = obs.my_units.iter().any(|m| matches!(m.kind, UnitKind::Tank | UnitKind::Helicopter) && (m.x - inf.x).hypot(m.z - inf.z) < 46.0);
+    let has_support = obs.my_units.iter().any(|m| matches!(m.kind, UnitKind::Tank | UnitKind::Helicopter) && (m.x - inf.x).hypot(m.z - inf.z) < 62.0);
 
     // Keep HoldFire ON for stealth spotters against Tanks, NEVER against Helicopters!
-    let want_hf = !heli_in_aa && (spotter_idx <= 2 || !has_support) && !very_close && (threat_here > 0.4 || tank_threat <= 55.0) && !inf.is_hold_fire();
-    let want_open = (very_close || heli_in_aa || (!has_support && threat_here < 0.08 && tank_threat > 62.0)) && inf.is_hold_fire();
+    let want_hf = !heli_in_aa && (spotter_idx <= 2 || !has_support) && !very_close && (threat_here > 0.4 || tank_threat <= 65.0) && !inf.is_hold_fire();
+    let want_open = (very_close || heli_in_aa || (!has_support && threat_here < 0.08 && tank_threat > 72.0)) && inf.is_hold_fire();
     if mem.ready(inf.id, obs.tick, if heli_in_aa { 18 } else { 36 }) && (want_hf || want_open) {
         queue.push_sub(
             CommandPriority::TacticalMicro, 64, CmdEffect::UnitOrders(vec![inf.id]),
@@ -232,7 +232,7 @@ fn eject_burning_garrisons(obs: &BotObservation<'_>, queue: &mut CmdQueue) {
     }
 }
 
-/// Keeps garrisoned spotters in `HoldFire` (`3.2t` detect, `+5–20%` range/vision!) unless rushed `< 12t`.
+/// Buildings no longer hide garrisons, so keep garrisoned soldiers firing freely while spotting.
 fn manage_garrisoned_hold_fire(obs: &BotObservation<'_>, mem: &TacticalMemory, infs: &[ObservedUnit], queue: &mut CmdQueue) -> usize {
     let mut count = 0usize;
     for inf in infs {
@@ -240,13 +240,10 @@ fn manage_garrisoned_hold_fire(obs: &BotObservation<'_>, mem: &TacticalMemory, i
             continue;
         }
         count += 1;
-        let heli_near = obs.enemy_units.iter().any(|e| e.kind == UnitKind::Helicopter && (e.x - inf.x).hypot(e.z - inf.z) <= 35.0);
-        let rushed = heli_near || nearest_enemy_combat(obs, inf.x, inf.z, 12.0).is_some();
-        let want_hf = !rushed;
-        if inf.is_hold_fire() != want_hf && mem.ready(inf.id, obs.tick, if heli_near { 18 } else { 42 }) {
+        if inf.is_hold_fire() && mem.ready(inf.id, obs.tick, 24) {
             queue.push_sub(
                 CommandPriority::TacticalMicro, 62, CmdEffect::UnitOrders(vec![inf.id]),
-                PlayerCommand::HoldFire { player_id: obs.player_id, unit_ids: vec![inf.id], enable: Some(want_hf) },
+                PlayerCommand::HoldFire { player_id: obs.player_id, unit_ids: vec![inf.id], enable: Some(false) },
             );
         }
     }

@@ -177,8 +177,10 @@ impl CompetitorBot for Competitor {
         let mut cmds = Vec::new();
         let full_tech = self.difficulty != BotDifficulty::Easy;
         let mut credits = obs.economy.credits.max(0.0);
-        let shelled = barrage::shell_trenches(obs, mem, &mut cmds);
-        credits -= if shelled > 0.0 { shelled } else { barrage::call_barrage(obs, mem, &mut cmds) };
+        if barrage::affordable(obs, mem) {
+            let shelled = barrage::shell_trenches(obs, mem, &mut cmds);
+            credits -= if shelled > 0.0 { shelled } else { barrage::call_barrage(obs, mem, &mut cmds) };
+        }
         planner::plan_production(obs, mem, credits, full_tech, &mut cmds);
         engineers::micro_engineers(obs, mem, credits, full_tech, &mut cmds);
         scout::scout_home_half(obs, mem, &mut cmds);

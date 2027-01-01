@@ -187,8 +187,8 @@ fn plan_support_calls(obs: &BotObservation<'_>, _mem: &TacticalMemory, params: &
 
     // Tactical Smoke (`$250`, `3.5s` delay): shield retreating Tanks facing >= 2 threats.
     if obs.economy.smoke_cooldown_sec <= 0.01 && free_credits >= COST_SMOKE + 180.0 {
-        if let Some(hurt) = obs.my_units.iter().find(|u| u.kind == UnitKind::Tank && !u.is_docked() && u.hp < u.max_hp * 0.46 && obs.enemy_units.iter().filter(|e| e.kind != UnitKind::Engineer && (e.x - u.x).hypot(e.z - u.z) <= 48.0).count() >= 2) {
-            if let Some((threat, dist)) = nearest_enemy_combat(obs, hurt.x, hurt.z, 48.0) {
+        if let Some(hurt) = obs.my_units.iter().find(|u| u.kind == UnitKind::Tank && !u.is_docked() && u.hp < u.max_hp * 0.46 && obs.enemy_units.iter().filter(|e| e.kind != UnitKind::Engineer && (e.x - u.x).hypot(e.z - u.z) <= 60.0).count() >= 2) {
+            if let Some((threat, dist)) = nearest_enemy_combat(obs, hurt.x, hurt.z, 60.0) {
                 if dist > 12.0 {
                     let sx = hurt.x + (threat.x - hurt.x) * 0.35;
                     let sz = hurt.z + (threat.z - hurt.z) * 0.35;
@@ -216,7 +216,7 @@ fn plan_team_pings(obs: &BotObservation<'_>, mem: &TacticalMemory, queue: &mut C
     }
     let home = mem.home(obs);
     if mem.mode == StrategicMode::Defend {
-        if let Some((e, _)) = nearest_enemy_combat(obs, home.0, home.1, 48.0) {
+        if let Some((e, _)) = nearest_enemy_combat(obs, home.0, home.1, 60.0) {
             queue.push_sub(CommandPriority::Housekeeping, 220, CmdEffect::PingSent(0), PlayerCommand::MapPing { player_id: obs.player_id, kind: MapPingKind::Defend, x: e.x, z: e.z });
             return;
         }

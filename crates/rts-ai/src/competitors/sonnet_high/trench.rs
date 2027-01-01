@@ -14,7 +14,10 @@ use super::orders::{dist, Orders};
 const DEPTH: f32 = 22.0;
 /// Places side by side, and the tiles between two of them.
 const FILES: u32 = 9;
-const FILE_GAP: f32 = 3.5;
+const FILE_GAP: f32 = 5.0;
+/// The tighter files that stop an early rush, and when the line opens out.
+const MASSED_GAP: f32 = 3.5;
+const SPREAD_FROM: u32 = 7200;
 /// Tiles the line falls back when shelled, and for how long.
 const DODGE: f32 = 11.0;
 const DODGE_TICKS: u32 = 400;
@@ -54,22 +57,21 @@ impl Army {
             self.shelled_until = obs.tick + DODGE_TICKS;
         }
         let aside = if obs.tick < self.shelled_until { DODGE } else { 0.0 };
+        // Late on, or under gunships, shells and rockets come: wider files in three ranks.
+        let spread = obs.tick >= SPREAD_FROM || intel.gunships;
+        let gap = if spread { FILE_GAP } else { MASSED_GAP };
         let mut dig = Vec::new();
         for file in 0..FILES {
-            let side = (file as f32 - (FILES / 2) as f32) * FILE_GAP;
+            let side = (file as f32 - (FILES / 2) as f32) * gap;
             let depth = DEPTH - aside;
             let (x, z) = (hx + dx * depth - dz * side, hz + dz * depth + dx * side);
             let (x, z) = obs.find_nearest_fair_passable(UnitKind::Infantry, x, z, 8);
             let mut march = Vec::new();
             for &u in foot.iter().filter(|u| u.id % FILES == file && !u.is_garrisoned()) {
                 let dug = u.is_fortified() || u.is_fortifying();
-                // Under gunships they bring guns too: ranks, so one shell catches fewer rifles.
-                let (x, z) = if intel.gunships {
-                    let back = (u.id / FILES % 3) as f32 * RANK_GAP;
-                    obs.find_nearest_fair_passable(UnitKind::Infantry, x - dx * back, z - dz * back, 8)
-                } else {
-                    (x, z)
-                };
+                let back = if spread { (u.id / FILES % 3) as f32 * RANK_GAP } else { 0.0 };
+                let (x, z) =
+                    obs.find_nearest_fair_passable(UnitKind::Infantry, x - dx * back, z - dz * back, 8);
                 if let Some(r) = raider {
                     let idle = nearest(obs, u.x, u.z, OUT_OF_REACH, |_| true).is_none();
                     if idle {

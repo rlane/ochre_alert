@@ -10,7 +10,7 @@ pub enum Playbook {
     Gunline,
     /// A crowd of Infantry digs in around the enemy base before many Tanks are out.
     Siege,
-    /// Helipad long before a Factory (in teams before anything else); Helicopters hunt Engineers and the
+    /// Barracks, a few guards, and a Helipad before the Factory; Helicopters hunt Engineers and the
     /// first Barracks, and a landing force on foot follows them.
     Airstrike,
 }

@@ -169,8 +169,8 @@ fn find_smoke_target(obs: &BotObservation<'_>, mem: &Memory) -> Option<Pt> {
     if my_tanks.len() >= 3 {
         if let Some(mc) = tank_centroid(&my_tanks) {
             let outnumbered_duel = {
-                let fl = local_power(obs, mc.0, mc.1, 48.0, true);
-                let el = local_power(obs, mc.0, mc.1, 52.0, false);
+                let fl = local_power(obs, mc.0, mc.1, 58.0, true);
+                let el = local_power(obs, mc.0, mc.1, 62.0, false);
                 (el > 10.0 && el > fl * 1.12)
                     || (el > 6.0 && mem.my_tanks_lost_recent >= mem.enemy_tanks_killed_recent + 1.5)
             };
@@ -178,12 +178,14 @@ fn find_smoke_target(obs: &BotObservation<'_>, mem: &Memory) -> Option<Pt> {
                 if let Some(et) = obs
                     .enemy_units
                     .iter()
-                    .filter(|e| e.kind == UnitKind::Tank && dist_sq(e.x, e.z, mc.0, mc.1) < 52.0 * 52.0)
+                    .filter(|e| e.kind == UnitKind::Tank && dist_sq(e.x, e.z, mc.0, mc.1) < 62.0 * 62.0)
                     .min_by(|a, b| dist_sq(a.x, a.z, mc.0, mc.1).total_cmp(&dist_sq(b.x, b.z, mc.0, mc.1)))
                 {
-                    let mid = step_toward(mc, (et.x, et.z), 16.0);
+                    // Drop smoke directly over our Tanks: enemies cannot shoot into smoke (>3.5t),
+                    // while our Tanks can still shoot OUT via Infantry/Helicopter spotters!
+                    let mid = step_toward(mc, (et.x, et.z), 4.0);
                     if is_explored(obs, mid.0, mid.1)
-                        && !obs.smoke_clouds.iter().any(|c| dist_sq(c.x, c.z, mid.0, mid.1) < 16.0 * 16.0)
+                        && !obs.smoke_clouds.iter().any(|c| dist_sq(c.x, c.z, mid.0, mid.1) < 12.0 * 12.0)
                     {
                         return Some(mid);
                     }
@@ -197,7 +199,7 @@ fn find_smoke_target(obs: &BotObservation<'_>, mem: &Memory) -> Option<Pt> {
             let enemy_sieging = obs
                 .enemy_units
                 .iter()
-                .any(|e| e.kind == UnitKind::Tank && dist_sq(e.x, e.z, b.x, b.z) < 52.0 * 52.0);
+                .any(|e| e.kind == UnitKind::Tank && dist_sq(e.x, e.z, b.x, b.z) < 62.0 * 62.0);
             if enemy_sieging
                 && !obs.smoke_clouds.iter().any(|c| dist_sq(c.x, c.z, b.x, b.z) < 16.0 * 16.0)
             {

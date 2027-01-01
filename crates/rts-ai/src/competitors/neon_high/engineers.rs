@@ -391,7 +391,7 @@ fn stage_frontline_engineers(
     if let Some(front) = tank_centroid(&my_tanks) {
         let hot_front = matches!(mem.mode, super::state::StrategyMode::Regroup | super::state::StrategyMode::BaseDefense)
             || my_tanks.len() < 4
-            || obs.enemy_units.iter().any(|e| e.kind == UnitKind::Tank && dist_sq(e.x, e.z, front.0, front.1) < 50.0 * 50.0);
+            || obs.enemy_units.iter().any(|e| e.kind == UnitKind::Tank && dist_sq(e.x, e.z, front.0, front.1) < 60.0 * 60.0);
         let trail = step_toward(front, home, if hot_front { 46.0 } else { 30.0 });
         let safe_trail = obs.find_nearest_fair_passable(UnitKind::Engineer, trail.0, trail.1, 10);
         let max_frontline = if mem.is_team_mode { 1 } else if engineers.len() >= 3 { 2 } else { 1 };
@@ -444,7 +444,7 @@ fn closest_engineer_threat<'a>(obs: &'a BotObservation<'_>, eng: &ObservedUnit) 
     let inf_escorted = shielded || obs.my_units.iter().chain(obs.ally_units.iter())
         .filter(|u| u.kind == UnitKind::Infantry && !u.is_docked() && !u.is_hold_fire() && dist_sq(u.x, u.z, eng.x, eng.z) < 24.0 * 24.0)
         .count() >= 2;
-    let tank_r = if shielded { 38.0 } else { 49.0 };
+    let tank_r = if shielded { 42.0 } else { 58.0 };
     // Infantry (speed 4.0, range 16) outrun Engineers (3.6), so unshielded Engineers evade at 23.5t!
     let inf_r = if inf_escorted { 17.5 } else { 21.5 };
     obs.enemy_units
@@ -476,8 +476,8 @@ fn is_point_safe_for_eng(obs: &BotObservation<'_>, mem: &Memory, x: f32, z: f32)
         .chain(obs.ally_units.iter())
         .filter(|u| u.kind == UnitKind::Tank && !u.is_docked())
         .any(|t| dist_sq(t.x, t.z, x, z) < 32.0 * 32.0);
-    // Strict hysteresis above closest_engineer_threat so Engineers never oscillate or walk into 48t shells!
-    let tank_clr = if shielded { 44.0 } else { 52.0 };
+    // Strict hysteresis above closest_engineer_threat so Engineers never walk into 60t shells!
+    let tank_clr = if shielded { 46.0 } else { 61.0 };
     let inf_clr = if shielded { 21.0 } else { 25.0 };
     if !shielded
         && mem.heard_noises.iter().any(|n| {

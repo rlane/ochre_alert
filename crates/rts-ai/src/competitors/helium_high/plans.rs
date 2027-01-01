@@ -22,7 +22,7 @@ pub const PLANS: &[Plan] = &[
     },
     Plan {
         name: "bastion",
-        summary: "Fortified infantry, early Factory tanks, and artillery counter-attacks",
+        summary: "Dug-in spotters guide long-range armor from behind, then counter-attack broken waves",
     },
     Plan {
         name: "spearhead",
@@ -97,7 +97,7 @@ pub fn try_reverse_tank(
     tank: &ObservedUnit,
     queue: &mut CmdQueue,
 ) -> bool {
-    let Some((fx, fz)) = field.threat_facing_from(tank.x, tank.z, 54.0) else { return false };
+    let Some((fx, fz)) = field.threat_facing_from(tank.x, tank.z, 66.0) else { return false };
     if let Some(&(hx, hz)) = mem.tank_facing.get(&tank.id) {
         if hx * fx + hz * fz < 0.72 {
             return false;
@@ -257,9 +257,9 @@ pub fn micro_plan_engineers(
         {
             continue;
         }
-        // `50t` Tank cannon retreat buffer prevents `eng_lost = 14..24` spikes!
-        let near_combat = super::intel::nearest_enemy_combat(obs, eng.x, eng.z, 50.0);
-        let exposed = near_combat.is_some_and(|(_, d)| d < 32.0)
+        // `62t` Tank cannon retreat buffer (60t max range on level ground).
+        let near_combat = super::intel::nearest_enemy_combat(obs, eng.x, eng.z, 62.0);
+        let exposed = near_combat.is_some_and(|(e, d)| d < if e.kind == UnitKind::Tank { 44.0 } else { 32.0 })
             || (field.threat_at(eng.x, eng.z) > 1.8 && field.safety_at(eng.x, eng.z) < 2.2);
         if exposed {
             if mem.ready(eng.id, obs.tick, 22) {
@@ -397,15 +397,37 @@ pub fn micro_plan_tanks(
         if hp < params.tank_reverse_hp && mem.ready(t.id, obs.tick, 44) && try_reverse_tank(obs, mem, field, &t, queue) {
             continue;
         }
-        if nearest_enemy_combat(obs, t.x, t.z, 48.0).is_some() {
+        if nearest_enemy_combat(obs, t.x, t.z, 60.0).is_some() {
             engaged.push(t);
         } else {
             line.push(t.id);
         }
     }
 
+    // Finish exposed production buildings so Tanks never spawn-camp lone Infantry/Engineers until timeout.
+    let push_bldg = matches!(mem.mode, StrategicMode::Push | StrategicMode::AllIn)
+        .then(|| pick_production_target(obs, mem, home, mem.seen_enemy_heli))
+        .flatten();
+    if let Some((bid, bx, bz)) = push_bldg {
+        let en_tanks_near = obs.enemy_units.iter().filter(|e| e.kind == UnitKind::Tank && (e.x - bx).hypot(e.z - bz) <= 68.0).count();
+        let en_inf_near = obs.enemy_units.iter().filter(|e| e.kind == UnitKind::Infantry && (e.x - bx).hypot(e.z - bz) <= 40.0).count();
+        let near_tanks: Vec<u32> = engaged.iter().chain(obs.my_units.iter().filter(|u| u.kind == UnitKind::Tank && !u.is_docked() && line.contains(&u.id)))
+            .filter(|t| (t.x - bx).hypot(t.z - bz) <= 62.0)
+            .map(|t| t.id)
+            .collect();
+        if bid != 0 && en_tanks_near == 0 && en_inf_near <= 3 && near_tanks.len() >= 3 && obs.tick.saturating_sub(mem.last_focus_tick) >= 36 {
+            queue.push_sub(
+                CommandPriority::TacticalMicro,
+                48,
+                CmdEffect::TankFocus(near_tanks.clone()),
+                PlayerCommand::AttackEntity { player_id: obs.player_id, unit_ids: near_tanks, target_id: bid, shift_queue: false },
+            );
+            return;
+        }
+    }
+
     if !engaged.is_empty() && obs.tick.saturating_sub(mem.last_focus_tick) >= 36 {
-        for (tid, vids) in assign_no_overkill_targets(obs, &engaged, true, 48.0) {
+        for (tid, vids) in assign_no_overkill_targets(obs, &engaged, true, 60.0) {
             queue.push_sub(
                 CommandPriority::TacticalMicro,
                 50,
@@ -417,30 +439,37 @@ pub fn micro_plan_tanks(
     if line.is_empty() || obs.tick.saturating_sub(mem.last_tank_group_tick) < 58 {
         return;
     }
-    if matches!(mem.mode, StrategicMode::Push | StrategicMode::AllIn) {
-        if let Some((bid, bx, bz)) = pick_production_target(obs, mem, home, mem.seen_enemy_heli) {
-            let safe_direct = bid != 0
-                && engaged.is_empty()
-                && (!wait_on_tanks || obs.enemy_units.iter().all(|e| e.kind != UnitKind::Tank || (e.x - bx).hypot(e.z - bz) > 55.0));
-            if safe_direct {
-                queue.push_sub(
-                    CommandPriority::ArmyMovement,
-                    104,
-                    CmdEffect::TankGroupMove(line.clone(), Some(TankRole::MainLine)),
-                    PlayerCommand::AttackEntity { player_id: obs.player_id, unit_ids: line, target_id: bid, shift_queue: false },
-                );
-                return;
-            }
-            let (dx, dz) = obs.find_nearest_fair_passable(UnitKind::Tank, bx, bz, 10);
-            let (fx, fz) = field.threat_facing_from(dx, dz, 64.0).unwrap_or_else(|| dir_norm(dx, dz, bx, bz));
+    if let Some((bid, bx, bz)) = push_bldg {
+        let safe_direct = bid != 0
+            && engaged.is_empty()
+            && (!wait_on_tanks || obs.enemy_units.iter().all(|e| e.kind != UnitKind::Tank || (e.x - bx).hypot(e.z - bz) > 66.0));
+        if safe_direct {
             queue.push_sub(
                 CommandPriority::ArmyMovement,
                 104,
                 CmdEffect::TankGroupMove(line.clone(), Some(TankRole::MainLine)),
-                PlayerCommand::FormationMove { player_id: obs.player_id, unit_ids: line, center_x: dx, center_z: dz, facing_rad: fz.atan2(fx), spacing: 5.0, shift_queue: false },
+                PlayerCommand::AttackEntity { player_id: obs.player_id, unit_ids: line, target_id: bid, shift_queue: false },
             );
             return;
         }
+        let (dx, dz) = obs.find_nearest_fair_passable(UnitKind::Tank, bx, bz, 10);
+        if line.len() > 8 {
+            queue.push_sub(
+                CommandPriority::ArmyMovement,
+                104,
+                CmdEffect::TankGroupMove(line.clone(), Some(TankRole::MainLine)),
+                PlayerCommand::AttackMove { player_id: obs.player_id, unit_ids: line, x: dx, z: dz, shift_queue: false },
+            );
+        } else {
+            let (fx, fz) = field.threat_facing_from(dx, dz, 70.0).unwrap_or_else(|| dir_norm(dx, dz, bx, bz));
+            queue.push_sub(
+                CommandPriority::ArmyMovement,
+                104,
+                CmdEffect::TankGroupMove(line.clone(), Some(TankRole::MainLine)),
+                PlayerCommand::FormationMove { player_id: obs.player_id, unit_ids: line, center_x: dx, center_z: dz, facing_rad: fz.atan2(fx), spacing: 4.5, shift_queue: false },
+            );
+        }
+        return;
     }
     let dest = if mem.mode == StrategicMode::Defend {
         defense_anchor(obs, mem)
@@ -451,12 +480,19 @@ pub fn micro_plan_tanks(
         safe_staging_point(obs, home, enemy, 0.30)
     };
     let (dx, dz) = obs.find_nearest_fair_passable(UnitKind::Tank, dest.0, dest.1, 10);
-    let (fx, fz) = field.threat_facing_from(dx, dz, 64.0).unwrap_or_else(|| dir_norm(dx, dz, enemy.0, enemy.1));
+    // Avoid resetting gunners' bracketing correction (>3t move) when already positioned at standoff.
+    if matches!(mem.mode, StrategicMode::Stage | StrategicMode::Expand) && screen_offset >= 35.0 {
+        let avg = line.iter().filter_map(|id| obs.my_units.iter().find(|u| u.id == *id)).fold((0.0_f32, 0.0_f32, 0usize), |a, u| (a.0 + u.x, a.1 + u.z, a.2 + 1));
+        if avg.2 > 0 && (avg.0 / avg.2 as f32 - dx).hypot(avg.1 / avg.2 as f32 - dz) < 10.0 {
+            return;
+        }
+    }
+    let (fx, fz) = field.threat_facing_from(dx, dz, 72.0).unwrap_or_else(|| dir_norm(dx, dz, enemy.0, enemy.1));
     queue.push_sub(
         CommandPriority::ArmyMovement,
         105,
         CmdEffect::TankGroupMove(line.clone(), Some(TankRole::MainLine)),
-        PlayerCommand::FormationMove { player_id: obs.player_id, unit_ids: line, center_x: dx, center_z: dz, facing_rad: fz.atan2(fx), spacing: 5.0, shift_queue: false },
+        PlayerCommand::FormationMove { player_id: obs.player_id, unit_ids: line, center_x: dx, center_z: dz, facing_rad: fz.atan2(fx), spacing: 4.5, shift_queue: false },
     );
 }
 
@@ -486,7 +522,7 @@ pub fn plan_basic_support(
     let free_cr = (obs.economy.credits - saving_for).max(0.0);
     if obs.economy.smoke_cooldown_sec <= 0.01 && free_cr >= 550.0 && matches!(mem.mode, StrategicMode::Push | StrategicMode::AllIn) {
         if let Some((icx, icz)) = army_centroid(obs, Some(UnitKind::Infantry)) {
-            if let Some((e, d)) = nearest_enemy_combat(obs, icx, icz, 50.0) {
+            if let Some((e, d)) = nearest_enemy_combat(obs, icx, icz, 62.0) {
                 if d > 18.0 && e.kind == UnitKind::Tank {
                     let (sx, sz) = (icx + (e.x - icx) * 0.45, icz + (e.z - icz) * 0.45);
                     if obs.fow_at(sx, sz) == FowState::Visible {

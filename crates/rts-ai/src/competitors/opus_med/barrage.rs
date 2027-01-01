@@ -2,10 +2,11 @@
 //! a barrage lands 8 seconds after the call with shells that splash 8 tiles. A single one wounds what
 //! the Factory then repairs, so teammates shell a parked army in the same few seconds.
 
-use rts_sim::types::{FowState, PlayerCommand, UnitKind};
+use rts_sim::types::{BuildingKind, FowState, PlayerCommand, UnitKind};
 
 use super::geom::*;
 use super::memory::TacticalMemory;
+use super::plans::Playbook;
 use super::spy::their_camp;
 use crate::observe::{BotObservation, ObservedUnit};
 
@@ -33,6 +34,12 @@ const SIEGE_MEMORY: u32 = 500;
 /// Idle credits from which on a barrage no longer needs a lookout: at the supply limit money buys
 /// nothing else, and a parked army is a large target.
 const IDLE_CREDITS: f32 = 2600.0;
+
+/// Whether shells may be bought at all. Those of the airstrike plan once delayed its Factory by two minutes.
+pub fn affordable(obs: &BotObservation<'_>, mem: &TacticalMemory) -> bool {
+    let factory = obs.my_buildings.iter().any(|b| b.kind == BuildingKind::Factory);
+    factory || mem.playbook != Playbook::Airstrike || mem.rush.active(obs.tick)
+}
 
 /// Credits held back for the next barrage once the army is big enough to meet a gun line.
 pub fn war_chest(obs: &BotObservation<'_>, mem: &TacticalMemory, tanks: usize) -> f32 {

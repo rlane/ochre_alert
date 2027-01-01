@@ -18,34 +18,31 @@
 - `thoughts.rs` — Aerospace/recon commander persona (`Mind`) emitting `plan_<name>` plus `bastion_*`, `rush_alert`, and `spearhead_*` tags.
 - `META_STRATEGY.md` — Timeless meta-learning loop, verified sim mechanics, and guardrails.
 
-## Round 32 Results (new Infantry rifle/bazooka rules, Factory `2000 cr`)
-- **Pre-R32 baseline note:** All Round 31 numbers (`iron_line 22.2%`, `bastion 19.4%`, `spearhead 42.6%`) were measured under the **old infantry rules** (simultaneous rifle+bazooka, instant trench rockets, `0.28x` Tank shell vs fortified Inf, `2200 cr` Factory).
+## Round 33 Results (60t Tank cannons, 44t Heli vision, new spotting & garrison rules)
+- **Pre-R33 baseline note:** All Round 32 numbers (`iron_line 22.4%`, `bastion 18.7%`, `spearhead 27.6%`) were measured under the **old range/spotting rules** (48t Tank cannons, 39t Heli vision, free spotting from Tanks/Engs/bldgs, hidden garrisons).
+- **Root causes found in Round 33 traces (seed 101, 1v1, `--max-mins 25`):**
+  - `bastion` vs `hof:prev1#stormfront`: had `33T/16I`, `6v0` Derricks, `0` Tank deaths at `t=648s`, then spawn-camped `B`'s last Barracks (`#202`) for **850s** until timeout because `assign_no_overkill_targets` prioritized lone newly spawned Inf/Eng over buildings and `engaged.is_empty()` stayed false.
+  - `bastion` vs `hof:prev2#gunline`: `hold_fire=0`, lost `194I` (`138` TankShell) and `22E` (`12` TankShell), Tanks stood only `10t` behind trench instead of `40–60t` standoff.
+  - `iron_line` vs `hof:prev2#gunline`: `heli1=None`, lost `33T` (`12` TankShell, `12` HeliRocket, `7` Artillery), old `48/50t` ranges.
+  - `spearhead` vs `hof:prev1#stormfront`: won in `180s` (`17I` alive, `0` spotter hits).
 - **Changes made:**
-  - Fixed `COST_FACTORY = 2000.0` (was `2200.0`) in `economy.rs`, `bastion.rs`, `spearhead.rs` (+ doc comment in `engineers.rs`).
-  - **Reworked `bastion.rs`** (baseline trace vs `opus_med#siege` seed 101 had Factory at `t=633s`, `2550 cr` spent on Artillery before tech, and `180` Inf lost):
-    - Built Factory #1 **before** Artillery and Barracks #2 (`~4:21` avg vs `6:40` old), with pre-Factory Infantry capped at `10–12` and post-Factory `14–16` so Tanks keep rolling.
-    - Blocked Artillery reserves until `eff_fac >= 1`.
-    - Tightened `threat_home` (`56 -> 44t`), added decisive Tank-backed `broken_wave_push` (`5s` after Defend clears), `late_push` (`6m`), `late_all_in` (`9m`), `strong_lead` requiring `my_tanks >= 3` (fixed `16I/1T` suicide `AllIn` vs `hof:boss`).
-    - Paused Factory saving when `base_under_attack` (`< 2000 cr`), recalled forward dug-in soldiers (`> 36t`), and set `max_gar = 0` during base raids (fixed `144s` loss vs `neon_high#rush` with `1687 cr` banked).
-    - Enabled `spread_derricks = true`, 2 deterministic early scouts, and skipped `AttackEntity` on enemy buildings when defending Infantry are within `22t` (prevents bazooka lock).
-  - **`defense.rs`:** `pick_defense_target` scores close unfortified Infantry (`<= 16.5t`) at `32.0` (above Tank `30.0`, below Heli `42.0`) so defenders switch back to rifles cleanly (`0.45s`).
-  - **`spearhead.rs`:** Defends damaged home buildings even at `my_inf >= 16` (unless enemy base is falling), and skips `AttackEntity` on enemy buildings when Infantry defend within `22t`.
-  - Updated `plans.rs` summary and `thoughts.rs` `plan_bastion` lines.
-- **Verification (`0/512` eval games spent, `1/1` free `final-check`, `test` 8/8 `0` warnings):**
-  - Paired A/B vs `c5511f9` (64g `screen`, 1v1+2v2 vs `hof_r31_opus`/`opus_med`): **`3.1% -> 16.2%` (`+13.1% ± 5.2%`, `z = +2.51`, `wins +8`)** — 1v1 `0.0% -> 13.6%` (`+13.6% ± 5.9%`, `z=+2.30`), 2v2 `6.3% -> 18.9%` (`+12.6% ± 8.7%`, `z=+1.45`), `ahead 13.2% -> 27.6%`.
-  - `plans` (64g each, 1v1+2v2 `screen` vs `hof_r31_opus`/`opus_med`), **3 of 3 different**:
-    - `iron_line`: **`16.4% ± 5.2%`** (`16` TO, `ahead 27.6%`) — Factory `4:33`, 2nd Barracks `4:15`, Inf `59% -> 50%`, 1st atk `7:18`, off-centre `27%`.
-    - `bastion`: **`20.7% ± 6.3%`** (`28` TO, `ahead 42.8%`) — Factory `4:21`, 2nd Factory `6:43`, Inf `76% -> 69%`, 1st atk `5:46`, off-centre `5%`.
-    - `spearhead`: **`9.4% ± 3.5%`** (`2` TO, `ahead 10.4%`) — Factory `7:46`, 2nd Barracks `2:38`, Inf `100% -> 96%`, 1st atk `2:00`, fwd `50%`, off-centre `14%`, on-base `27%`.
-    - Lookalikes: `iron_line`/`bastion` (`army 1.0`, `first attack 1.8`, `where 1.6` — different); `spearhead`/`bastion` (`buildings 6.3`, `army 1.6`, `first attack 4.4`, `where 1.9` — different).
-- **Round 32 traces (seed 101, 1v1):**
-  - Pre-edit `bastion` vs `opus_med#siege`: TIMEOUT 1500s, Fac `633s`, lost `180I/10T/15E`.
-  - Pre-edit `spearhead` vs `opus_med#siege`: LOST `169s` (base race, `28I` alive, `0` bldgs).
-  - Pre-edit `iron_line` vs `opus_med#siege`: WON `931s`, Fac `142s`, lost `19T` (`17` Artillery).
-  - Mid-edit `bastion` vs `hof:boss`: LOST `746s` (Fac `240s`, killed `11T/5H`, stole `1` Derrick; fixed `16I/1T` `AllIn` afterward).
-  - Mid-edit `bastion` vs `neon_high#rush`: LOST `144s` (`1687 cr` banked; fixed `base_under_attack` pause + recall afterward).
+  - **`bastion.rs`:** Standoff Tank positioning (`42t` behind dug-in line once enemy Tanks seen, `18t` vs Infantry rushes, `14t` on `Push`/`AllIn`), `HoldFire` strictly on `<= 2` Forest/Crops stealth spotters against Tanks (never starving rifles vs rushes), `broken_wave_push` (`80` ticks after `Defend` clears), earlier `late_push 4:30` / `late_all_in 7:30`, higher post-Factory Infantry target (`22` for spotters/Bazooka mass), quicker Barracks #2, later Factory #2 threshold, `max_gar = 4`, `threat_home = 48t`, `armor_threat = 62t`, relaxed `finish_now` when `my_tanks >= 4`.
+  - **`plans.rs`:** Updated `bastion` summary; updated `micro_plan_tanks` & `micro_plan_engineers` & `plan_basic_support` to `60/62/66t` cannon ranges; added spawn-camp finisher (`en_tanks_near == 0 && en_inf_near <= 3 && near_tanks >= 3 -> AttackEntity(bid)`); switched `FormationMove` -> `AttackMove` for `line.len() > 8` so huge Tank waves don't form 165-tile lines; skipped resetting `Stage` standoff moves `< 10t` to preserve gunner bracketing.
+  - **`armor.rs` / `infantry.rs` / `engineers.rs` / `air_support.rs`:** Updated `48/50/54t` ranges to `60/62/66t`; disabled `HoldFire` on garrisoned soldiers in `infantry.rs` (buildings no longer grant stealth, only `+5–20%` reach and `3/2` spotter links).
+  - **`thoughts.rs`:** Updated `plan_bastion` lines to reflect dug-in spotters + long-range armor + counter-attacks.
+- **Verification (`288/512` eval games spent, `1/1` free `final-check`, `helium_high` tests ok):**
+  - Paired A/B `bastion` (`screen`, `1v1`, `32g` vs `hof:prev1,hof:prev2` vs `5c9a03d`):
+    - Iter 1 (Tank-starving `save_b2`/`save_fac2` + 4 open `HoldFire` + `46/34t` + `mass_ready=3T`): `32.7% -> 19.2%` (`-13.6% ± 5.9%`, `z=-2.30`, reverted).
+    - Iter 2 (reverted saving/thresholds, `<=2` stealth spotters, `40/16t`): `32.7% -> 29.4%` (`-3.3% ± 4.8%`, `z=-0.68`) — `hof:prev2 +5.3%`, `hof:prev1 -12.0%`.
+    - Iter 3 (gated `42t` standoff + `HoldFire` on `seen_enemy_tank && !rush_alert`, `18t` vs Inf rush): **`32.7% -> 33.9%` (`+1.1% ± 5.5%`, `z=+0.21`)** — `hof:prev2 +0.5%`, `hof:prev1 +1.8%`, **`ahead 46.1% -> 54.8%`**, TO `8 -> 13`.
+  - Free `final-check` (after Iter 3) caught `iron_line`/`bastion` lookalike (`buildings 0.7, army 0.4, first attack 0.5, where 1.3`; `iron_line 44.4%`, `bastion 23.3%`, `spearhead 25.0%`).
+  - Final `plans` (64g each, `1v1+2v2`, `screen` vs `hof:prev1,hof:prev2`), **3 of 3 different**:
+    - `iron_line`: **`29.2% ± 7.6%`** (`15` TO, `ahead 40.9%`, `prev1 44.4%`, `prev2 14.0%`) — Fac `3:45`, 2nd Brk `4:12`, 2nd Fac `6:26`, Inf `60% -> 48%`, 1st atk `7:29`, off-centre `30%`.
+    - `bastion`: **`27.8% ± 7.0%`** (`20` TO, `ahead 42.3%`, `prev1 25.2%`, `prev2 30.4%`) — Fac `3:48`, 2nd Brk `4:02`, 2nd Fac `6:10`, Inf `85% -> 80%`, 1st atk `6:06`, off-centre `10%`.
+    - `spearhead`: **`18.8% ± 5.8%`** (`4` TO, `ahead 21.2%`, `prev1 25.0%`, `prev2 12.5%`) — Fac `7:46`, 2nd Brk `2:52`, Inf `100% -> 99%`, 1st atk `2:05`, off-centre `11%`.
+    - Lookalikes: `iron_line`/`bastion` (`buildings 0.1, army 1.8, first attack 1.5, where 1.5` — different); `spearhead`/`bastion` (`buildings 7.6, army 1.1, first attack 4.8, where 1.2` — different).
 
 ## Next-Round Priorities
-1. **Fix `spearhead` vs `opus_med` under the new Infantry rules (`9.4%`, `ahead 10.4%`):** trace `spearhead` vs `opus_med#siege`/`gunline` — early `2:00` Infantry blitz loses sharply to fortified/mixed Infantry now that bazookas lock out rifles; add faster Barracks #2/`~14` Inf wave timing or Smoke/early Factory transition when repelled.
-2. **Cut `bastion`'s `28/64` timeouts while ahead `42.8%`:** push `bastion`'s Factory #1 even slightly earlier (`~3:30`) or increase Tank follow-through once `my_tanks >= 3`, and verify `iron_line`/`bastion` `army` separation stays well above `1.0` (e.g., check why `iron_line` showed 2nd Barracks `4:15` and `59%` Inf!).
-3. **Audit `iron_line` Artillery losses & `Factory 4:33`:** trace why `iron_line` averaged `Factory 4:33` and `2nd Barracks 4:15` in `screen` (vs `142s` on seed 101!) and add Tank spread/dodge against enemy Artillery (`17` of `19` Tank losses on seed 101).
+1. **Lift `spearhead` (`18.8%`, `ahead 21.2%`, weakest plan in final `plans`):** trace `spearhead` vs `hof:prev2#gunline`/`siege` under 60t cannons — fast Infantry waves die without Smoke or earlier Factory transition (`7:46`).
+2. **Convert `bastion`'s `42.3%` ahead / `20` TO into decisive wins:** verify `finish_now` triggers when `en_inf_near > 3` around the last Barracks, or add `AllIn` Tank focus override past `t=12m`.
+3. **Add `iron_line` anti-air Helipad trigger earlier** (`t_iron_gun` lost `12T` to Heli rockets with `heli1=None`, `prev2 14.0%`!) and check Artillery spread.

@@ -17,6 +17,7 @@
 //! - Strictly FoW-only (`BotObservation` + static terrain; NEVER `terrain.building_occ`/`fow`).
 //! - Hard 80 APM ceiling (`<= 80` commands per 60s rolling window, `<= 6` per 1s burst).
 
+mod advance;
 mod army;
 mod assault;
 mod economy;
