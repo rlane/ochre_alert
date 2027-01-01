@@ -9,13 +9,13 @@ use std::fmt::Write;
 
 use rayon::prelude::*;
 use rts_ai::plan::Plan;
-use rts_sim::types::UnitKind;
+use rts_sim::types::{MapId, UnitKind};
 use rts_sim::vars::DefaultStats;
 use serde::Serialize;
 
 use crate::ab::AbMode;
-use crate::policy::BotSpec;
-use crate::runner::{run_single_match, RunOptions, STYLE_SECS};
+use crate::policy::{BotSpec, PlanDraw};
+use crate::runner::{run_single_match, EvalSuite, MatchMode, RunOptions, STYLE_SECS};
 use crate::telemetry::{MatchReport, TeamMetrics};
 
 pub const ASPECTS: [&str; 4] = ["buildings", "army", "first attack", "where"];
@@ -256,8 +256,40 @@ impl PlansReport {
     }
 }
 
+/// One game that every plan of the bot plays.
+#[derive(Clone, Copy)]
+struct Case<'a> {
+    opponent: &'a BotSpec,
+    mode: MatchMode,
+    /// As in [`EvalSuite::matchups`].
+    game: (u64, MapId, u32, bool),
+    /// Decides the plans of the opponent.
+    plan_draw: PlanDraw,
+}
+
+/// Opponents come first, so that the games against each are next to each other.
+fn schedule(opponents: &[BotSpec], mode: AbMode, suite: EvalSuite) -> Vec<Case<'_>> {
+    let matchups = suite.matchups();
+    let mut cases = Vec::new();
+    for (o, opponent) in opponents.iter().enumerate() {
+        for (m, &mode) in mode.modes().iter().enumerate() {
+            cases.extend(matchups.iter().enumerate().map(|(i, &game)| Case {
+                opponent,
+                mode,
+                game,
+                // Both games of a pair with swapped sides get the same plans.
+                plan_draw: PlanDraw::InTurn {
+                    pair: i / 2,
+                    offset: o + m,
+                },
+            }));
+        }
+    }
+    cases
+}
+
 /// Plays all plans of `bot` against each opponent and reports on them. A bot without plans counts
-/// as having one. The mode in `opts` is ignored.
+/// as having one. Opponents take their plans in turn. The mode and plan draw in `opts` are ignored.
 pub fn run(bot: &BotSpec, opponents: &[BotSpec], mode: AbMode, opts: &RunOptions) -> PlansReport {
     const ONLY: &[Plan] = &[Plan {
         name: "only",
@@ -270,37 +302,33 @@ pub fn run(bot: &BotSpec, opponents: &[BotSpec], mode: AbMode, opts: &RunOptions
             (plans, plans.iter().map(spec).collect())
         }
     };
-    let matchups = opts.suite.matchups();
-    // Opponents come first, so that the games against each are next to each other
-    let cases: Vec<_> = opponents
-        .iter()
-        .flat_map(|opponent| mode.modes().iter().map(move |&m| (opponent, m)))
-        .flat_map(|(opponent, m)| matchups.iter().map(move |&game| (opponent, m, game)))
-        .collect();
+    let cases = schedule(opponents, mode, opts.suite);
     let jobs: Vec<_> = specs
         .iter()
         .flat_map(|spec| cases.iter().map(move |&case| (spec, case)))
         .collect();
     let mut exec_order: Vec<usize> = (0..jobs.len()).collect();
     exec_order.sort_by_key(|&idx| {
-        let (_, (_, mode, (_, _, size, _))) = jobs[idx];
+        let (_, case) = jobs[idx];
         (
-            std::cmp::Reverse(mode.player_count()),
-            std::cmp::Reverse(size),
+            std::cmp::Reverse(case.mode.player_count()),
+            std::cmp::Reverse(case.game.2),
         )
     });
     let completed: Vec<(usize, MatchReport)> = exec_order
         .into_par_iter()
         .with_max_len(1)
         .map(|idx| {
-            let (spec, (opponent, mode, (seed, map, size, swapped))) = jobs[idx];
+            let (spec, case) = jobs[idx];
+            let (seed, map, size, swapped) = case.game;
             let opts = RunOptions {
-                mode,
+                mode: case.mode,
+                plan_draw: case.plan_draw,
                 ..opts.clone()
             };
             (
                 idx,
-                run_single_match(spec, opponent, seed, map, size, swapped, &opts),
+                run_single_match(spec, case.opponent, seed, map, size, swapped, &opts),
             )
         })
         .collect();
@@ -326,7 +354,7 @@ pub fn run(bot: &BotSpec, opponents: &[BotSpec], mode: AbMode, opts: &RunOptions
     for plan in plans {
         let _ = writeln!(text, "  {:<10} {}", plan.name, plan.summary);
     }
-    let per_opponent = matchups.len() * modes.len();
+    let per_opponent = cases.len() / opponents.len().max(1);
     write_strength(&mut text, plans, opponents, per_opponent, &games);
     write_traits(&mut text, plans, &games);
     let table: Vec<Vec<Difference>> = games
@@ -480,7 +508,107 @@ fn write_differences(out: &mut String, plans: &[Plan], table: &[Vec<Difference>]
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::BTreeMap;
+
+    use rts_ai::BotDifficulty;
+    use rts_sim::types::MatchConfig;
+
+    use crate::runner::create_bots;
     use crate::telemetry::{StyleMetrics, TimelinePoint};
+
+    /// The plans of the opponent's players in a game, created as in a real match.
+    fn opponent_plans(case: &Case) -> Vec<String> {
+        let (seed, _, size, swapped) = case.game;
+        let cfg = MatchConfig::symmetric_sized(seed, case.mode.player_count(), 2, size, size);
+        let team_a = u8::from(swapped);
+        let (_, [team_0, team_1]) = create_bots(
+            &cfg,
+            team_a,
+            case.opponent,
+            case.opponent,
+            BotDifficulty::Hard,
+            case.plan_draw,
+        );
+        if swapped {
+            team_0
+        } else {
+            team_1
+        }
+    }
+
+    /// Difference between the most and the least frequent of all `plans`.
+    fn imbalance<'a>(plans: &[Plan], played: impl IntoIterator<Item = &'a String>) -> usize {
+        let mut counts: BTreeMap<&str, usize> = plans.iter().map(|p| (p.name, 0)).collect();
+        for plan in played {
+            *counts.get_mut(plan.as_str()).expect("one of its plans") += 1;
+        }
+        let (min, max) = (counts.values().min(), counts.values().max());
+        max.unwrap() - min.unwrap()
+    }
+
+    #[test]
+    fn opponents_show_all_their_plans_equally_often() {
+        let mut specs: Vec<String> = rts_ai::CompetitorId::ALL
+            .iter()
+            .filter(|id| id.is_enabled())
+            .map(|id| format!("bot:{}", id.as_str()))
+            .collect();
+        if cfg!(feature = "hof_anchors") {
+            specs.extend(["hof:prev1", "hof:prev2", "hof:boss"].map(String::from));
+        }
+        let opponents: Vec<BotSpec> = specs
+            .iter()
+            .map(|s| BotSpec::parse(s).unwrap())
+            .filter(|o| o.plans().len() > 1)
+            .collect();
+        for suite in [37, 38, 39].map(EvalSuite::RoundFast).into_iter().chain([
+            EvalSuite::Screen,
+            EvalSuite::Check,
+            EvalSuite::Mini,
+        ]) {
+            let cases = schedule(&opponents, AbMode::Both, suite);
+            let per_mode = suite.matchups().len();
+            for both_modes in cases.chunks(2 * per_mode) {
+                let plans = both_modes[0].opponent.plans();
+                let played: Vec<_> = both_modes.iter().map(opponent_plans).collect();
+                let what = format!("{} in {}", both_modes[0].opponent.label(), suite.label());
+                assert!(played.chunks(2).all(|pair| pair[0] == pair[1]), "{what}");
+                for games in played.chunks(per_mode) {
+                    // At most one pair of games; in 2v2 of the longest suite, one for each teammate
+                    let limit = if suite == EvalSuite::Mini { 4 } else { 2 };
+                    assert!(imbalance(plans, games.iter().flatten()) <= limit, "{what}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn opponents_do_not_all_show_the_same_plan_on_a_seed() {
+        const PLANS: [Plan; 3] = [Plan {
+            name: "p",
+            summary: "",
+        }; 3];
+        let any = BotSpec::ExploiterFlanker;
+        let opponents = [any.clone(), any.clone(), any];
+        let cases = schedule(&opponents, AbMode::OneVsOne, EvalSuite::RoundFast(38));
+        let plan_of = |case: &Case| case.plan_draw.pick(&PLANS, case.game.0, false, 0);
+        for i in 0..16 {
+            let mut plans = [0, 16, 32].map(|first| plan_of(&cases[first + i]));
+            plans.sort_unstable();
+            assert_eq!(plans, [0, 1, 2], "game {i}");
+        }
+        // Nor does a plan always get the same map.
+        for plan in 0..PLANS.len() {
+            let mut maps: Vec<_> = cases[..16]
+                .iter()
+                .filter(|c| plan_of(c) == plan)
+                .map(|c| c.game.1.id())
+                .collect();
+            maps.sort_unstable();
+            maps.dedup();
+            assert!(maps.len() >= 2, "plan {plan} only plays on {maps:?}");
+        }
+    }
 
     fn game(factory: f32, attack: f32, infantry: u32) -> MatchReport {
         let trained = [2, infantry, 10, 0];

@@ -10,7 +10,7 @@ use std::path::Path;
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
-use crate::policy::BotSpec;
+use crate::policy::{BotSpec, PlanDraw};
 use crate::runner::{run_single_match, RunOptions};
 use crate::telemetry::{EvalSummary, MatchReport};
 
@@ -170,7 +170,9 @@ pub fn run_league(
         .map(|idx| {
             let (_, i, j, _, seed, map, map_size, swapped) = jobs[idx];
             let pair_opts = RunOptions {
-                plan_salt: (i * n + j) as u64,
+                plan_draw: PlanDraw::Random {
+                    salt: (i * n + j) as u64,
+                },
                 ..opts.clone()
             };
             (

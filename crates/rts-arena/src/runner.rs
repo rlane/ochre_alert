@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use rayon::prelude::*;
 use rts_ai::{
-    ApmLimiter, BotDifficulty, BotObservation, CompetitorBot, ObservedNoise, ThoughtFilter,
+    ApmLimiter, BotDifficulty, BotObservation, CompetitorBot, ObservedNoise, Plan, ThoughtFilter,
 };
 use rts_sim::map_layout::{layout_for_seed, MapLayout};
 use rts_sim::types::{
@@ -17,7 +17,7 @@ use rts_sim::types::{
 use rts_sim::vars::{defaults, DefaultStats};
 use rts_sim::{PlayerCommand, World};
 
-use crate::policy::{plan_draw, BotSpec};
+use crate::policy::{BotSpec, PlanDraw};
 use crate::telemetry::{
     CommandBreakdown, CommandRejections, EvalSummary, LoggedThought, MatchReport, StyleMetrics,
     TeamMetrics, TimelinePoint,
@@ -87,9 +87,9 @@ pub enum EvalSuite {
     Full,
     /// 192 games: 12 strictly held-out unseen seeds (4 per map) x 8 replicas x 2 mirrored sides (overfit check!)
     Val,
-    /// 8 games: 4 round-specific rotating unseen seeds x 2 mirrored sides
+    /// 32 games: 16 round-specific rotating unseen seeds x 2 mirrored sides
     Round(u32),
-    /// 16 games: 8 round-specific rotating unseen seeds x 2 mirrored sides
+    /// 16 games: the first 8 seeds of `Round` x 2 mirrored sides
     RoundFast(u32),
 }
 
@@ -193,18 +193,10 @@ impl EvalSuite {
                 (9023, 320),
             ],
             // Deterministic, disjoint per-round unseen seeds!
-            Self::Round(n) => {
+            // `RoundFast` is the start of `Round`, so that a seed means the same map in both.
+            Self::Round(n) | Self::RoundFast(n) => {
                 let base = 10_000u64 + (n as u64) * 100;
-                vec![
-                    (base + 3, 256),
-                    (base + 19, 192),
-                    (base + 47, 256),
-                    (base + 83, 320),
-                ]
-            }
-            Self::RoundFast(n) => {
-                let base = 10_000u64 + (n as u64) * 100;
-                vec![
+                let mut cases = vec![
                     (base + 3, 256),
                     (base + 11, 192),
                     (base + 19, 256),
@@ -213,7 +205,20 @@ impl EvalSuite {
                     (base + 61, 192),
                     (base + 73, 256),
                     (base + 83, 320),
-                ]
+                ];
+                if matches!(self, Self::Round(_)) {
+                    cases.extend([
+                        (base + 7, 256),
+                        (base + 14, 192),
+                        (base + 23, 256),
+                        (base + 37, 320),
+                        (base + 53, 256),
+                        (base + 67, 192),
+                        (base + 79, 256),
+                        (base + 97, 320),
+                    ]);
+                }
+                cases
             }
         };
         // Developer suites (check/mini/fast/full/val) are replicated `DEV_SUITE_SCALE`x with extra
@@ -229,7 +234,7 @@ impl EvalSuite {
                 })
                 .collect(),
         };
-        // Four or eight games do not divide evenly among three maps, so rounds start on different ones.
+        // 8 or 16 seeds do not divide evenly among three maps, so rounds start on different ones.
         let first_map = match self {
             Self::Round(n) | Self::RoundFast(n) => n as usize,
             _ => 0,
@@ -259,12 +264,12 @@ impl EvalSuite {
         }
         if seed >= 10_000 {
             let round = ((seed - 10_000) / 100) as u32;
-            for suite in [Self::Round(round), Self::RoundFast(round)] {
-                if let Some(&(_, map, size, _)) =
-                    suite.matchups().iter().find(|&&(s, _, _, _)| s == seed)
-                {
-                    return Some((map, size));
-                }
+            if let Some(&(_, map, size, _)) = Self::Round(round)
+                .matchups()
+                .iter()
+                .find(|&&(s, _, _, _)| s == seed)
+            {
+                return Some((map, size));
             }
         }
         for suite in [Self::Mini, Self::Fast, Self::Full, Self::Val] {
@@ -288,8 +293,8 @@ pub struct RunOptions {
     pub passive_income: f32,
     pub max_ticks: u32,
     pub difficulty: BotDifficulty,
-    /// Changes which plans the bots draw on a seed: see [`plan_draw`]
-    pub plan_salt: u64,
+    /// Which plans the bots get on a seed
+    pub plan_draw: PlanDraw,
 }
 
 impl Default for RunOptions {
@@ -300,7 +305,7 @@ impl Default for RunOptions {
             passive_income: defaults().economy.passive_income,
             max_ticks: 25 * 60 * SIM_TICK_HZ, // 25 minutes game time at 20 Hz = 30000 ticks
             difficulty: BotDifficulty::Hard,
-            plan_salt: 0,
+            plan_draw: PlanDraw::Random { salt: 0 },
         }
     }
 }
@@ -445,7 +450,7 @@ pub fn run_single_match(
         spec_a,
         spec_b,
         opts.difficulty,
-        opts.plan_salt,
+        opts.plan_draw,
     );
 
     // Independent Arena-level 80 APM enforcer per player slot!
@@ -1139,7 +1144,7 @@ pub fn run_trace_match(
         spec_a,
         spec_b,
         opts.difficulty,
-        opts.plan_salt,
+        opts.plan_draw,
     );
     let mut apm_enforcers: Vec<ApmLimiter> = vec![ApmLimiter::default(); cfg.players.len()];
     let mut thought_filters = vec![ThoughtFilter::default(); cfg.players.len()];
@@ -1892,13 +1897,13 @@ pub(crate) fn audit_and_apply_command(
 }
 
 /// The bots of all players, and the plans that those of each team follow.
-fn create_bots(
+pub(crate) fn create_bots(
     cfg: &MatchConfig,
     team_a_id: u8,
     spec_a: &BotSpec,
     spec_b: &BotSpec,
     difficulty: BotDifficulty,
-    plan_salt: u64,
+    plan_draw: PlanDraw,
 ) -> (Vec<Box<dyn CompetitorBot>>, [Vec<String>; 2]) {
     let mut plans: [Vec<String>; 2] = Default::default();
     let mut slots = [0; 2];
@@ -1909,9 +1914,10 @@ fn create_bots(
             let is_side_a = p.team_id == team_a_id;
             let spec = if is_side_a { spec_a } else { spec_b };
             let team = p.team_id as usize;
-            let draw = plan_draw(cfg.seed, plan_salt, is_side_a, slots[team]);
+            let slot = slots[team];
             slots[team] += 1;
-            let (bot, plan) = spec.instantiate(p.player_id, p.team_id, difficulty, draw);
+            let pick = |plans: &[Plan]| plan_draw.pick(plans, cfg.seed, is_side_a, slot);
+            let (bot, plan) = spec.instantiate(p.player_id, p.team_id, difficulty, pick);
             plans[team].extend(plan.map(str::to_string));
             bot
         })
@@ -2009,7 +2015,43 @@ fn apply_spec_income_multipliers(
 
 #[cfg(test)]
 mod tests {
-    use super::territory_weight;
+    use super::{territory_weight, EvalSuite};
+
+    #[test]
+    fn round_suites_have_16_seeds_of_which_the_fast_one_plays_8() {
+        for n in [1, 37, 38, 39] {
+            let (round, fast) = (
+                EvalSuite::Round(n).matchups(),
+                EvalSuite::RoundFast(n).matchups(),
+            );
+            assert_eq!((round.len(), fast.len()), (32, 16));
+            assert_eq!(fast, round[..16]);
+
+            let seeds = |n| -> std::collections::BTreeSet<u64> {
+                EvalSuite::Round(n).matchups().iter().map(|m| m.0).collect()
+            };
+            assert_eq!(seeds(n).len(), 16);
+            assert!(seeds(n).is_disjoint(&seeds(n + 1)));
+            for (size, games) in [(192, 8), (256, 16), (320, 8)] {
+                assert_eq!(round.iter().filter(|m| m.2 == size).count(), games);
+            }
+        }
+    }
+
+    #[test]
+    fn a_round_seed_means_the_same_map_in_every_suite() {
+        for n in [37, 38] {
+            let (round, fast) = (EvalSuite::Round(n), EvalSuite::RoundFast(n));
+            for suite in [round, fast] {
+                for (seed, map, size, _) in suite.matchups() {
+                    for hint in [None, Some(round), Some(fast)] {
+                        let found = EvalSuite::lookup_seed_defaults(seed, hint);
+                        assert_eq!(found, Some((map, size)), "seed {seed}, hint {hint:?}");
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn audit_and_apply_command_classifies_rejected_and_wasted_commands() {

@@ -462,18 +462,18 @@ impl BotSpec {
     }
 
     /// Builds the bot for a match, and says which plan it follows. Unless the spec names a plan,
-    /// the bot gets the one that `draw` stands for: see [`plan_draw`].
+    /// `pick` chooses the index of one: see [`PlanDraw::pick`].
     pub fn instantiate(
         &self,
         player_id: u8,
         team_id: u8,
         difficulty: BotDifficulty,
-        draw: u64,
+        pick: impl FnOnce(&[Plan]) -> usize,
     ) -> (Box<dyn CompetitorBot>, Option<&'static str>) {
         let mut bot = self.build(player_id, team_id, difficulty);
         let plan = match self {
             Self::Planned { plan, .. } => *plan,
-            _ => draw_plan(bot.plans(), draw),
+            _ => pick(bot.plans()),
         };
         let name = bot.plans().get(plan).map(|p| p.name);
         if name.is_some() {
@@ -574,11 +574,38 @@ impl BotSpec {
     }
 }
 
+/// How players whose spec names no plan get one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PlanDraw {
+    /// At random, by match seed: see [`plan_draw`].
+    Random { salt: u64 },
+    /// In turn, so that few games cover all plans equally. `pair` counts the seeds of the suite, and
+    /// `offset` tells opponents and modes apart, or all would show the same plan on the same seed.
+    InTurn { pair: usize, offset: usize },
+}
+
+impl PlanDraw {
+    /// Index of the plan for the player in `slot` of its team.
+    pub fn pick(self, plans: &[Plan], seed: u64, is_side_a: bool, slot: usize) -> usize {
+        match self {
+            Self::Random { salt } => draw_plan(plans, plan_draw(seed, salt, is_side_a, slot)),
+            Self::InTurn { pair, offset } => {
+                // Every run of `n` seeds has each plan once. The next run starts one plan later,
+                // because maps take turns too, and each plan should see all of them. The steps of
+                // teammates differ, so that plans meet in different combinations.
+                let n = plans.len().max(1);
+                let run = pair / n;
+                (pair + run + slot * (run + n - 1) + offset) % n
+            }
+        }
+    }
+}
+
 /// Random number that decides the plan of a player: `slot` counts the players of its team. It is
 /// the same when both sides swap spawns, and in both halves of a paired comparison. A league gives
 /// every pairing its own `salt`: it has few seeds, so each bot would else show the same few plans
 /// to all its opponents.
-pub fn plan_draw(seed: u64, salt: u64, is_side_a: bool, slot: usize) -> u64 {
+fn plan_draw(seed: u64, salt: u64, is_side_a: bool, slot: usize) -> u64 {
     (seed ^ (salt << 32))
         .wrapping_mul(64)
         .wrapping_add(slot as u64 * 2 + u64::from(is_side_a))
@@ -685,16 +712,18 @@ mod tests {
         if !CompetitorId::NeonHigh.is_enabled() {
             return;
         }
-        let plan_of = |spec: &BotSpec, draw| spec.instantiate(0, 0, BotDifficulty::Hard, draw).1;
+        let plan_of = |spec: &BotSpec, seed| {
+            let pick = |plans: &[Plan]| PlanDraw::Random { salt: 0 }.pick(plans, seed, true, 0);
+            spec.instantiate(0, 0, BotDifficulty::Hard, pick).1
+        };
         let any = BotSpec::parse("bot:neon_high").unwrap();
-        let drawn: std::collections::BTreeSet<_> = (0..50)
-            .map(|seed| plan_of(&any, plan_draw(seed, 0, true, 0)).unwrap())
-            .collect();
+        let drawn: std::collections::BTreeSet<_> =
+            (0..50).map(|seed| plan_of(&any, seed).unwrap()).collect();
         assert_eq!(drawn.len(), any.plans().len());
         for spec in ["bot:neon_high#rush", "bot:neon_high@defaults#rush"] {
             let rush = BotSpec::parse(spec).unwrap();
             assert!(
-                (0..50).all(|draw| plan_of(&rush, draw) == Some("rush")),
+                (0..50).all(|seed| plan_of(&rush, seed) == Some("rush")),
                 "{spec}"
             );
             assert!(rush.label().ends_with("#rush"));

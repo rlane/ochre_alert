@@ -25,7 +25,7 @@ use crate::drill::{run_drills, DrillScenario};
 use crate::elo::run_league;
 use crate::evolve::bench::BenchConfig;
 use crate::evolve::{Entrant, EvolveConfig, Preset};
-use crate::policy::{BotSpec, EvolvableTarget};
+use crate::policy::{BotSpec, EvolvableTarget, PlanDraw};
 use crate::runner::{
     evaluate_head_to_head, parse_map, run_trace_match, EvalSuite, MatchMode, RunOptions,
 };
@@ -71,7 +71,7 @@ impl CommonRunArgs {
             passive_income: self.income,
             max_ticks: self.max_mins * 60 * SIM_TICK_HZ,
             difficulty: BotDifficulty::Hard,
-            plan_salt: 0,
+            plan_draw: PlanDraw::Random { salt: 0 },
         }
     }
 }
@@ -472,7 +472,7 @@ fn main() {
                 passive_income: income,
                 max_ticks: max_mins * 60 * SIM_TICK_HZ,
                 difficulty: BotDifficulty::Hard,
-                plan_salt: 0,
+                plan_draw: PlanDraw::Random { salt: 0 },
             };
             let cand_snap = run_snapshot(&spec_a, &opps, mode, suite, &base_opts);
             if let Some(ref p) = save_path {
@@ -581,7 +581,7 @@ fn main() {
                 passive_income: income,
                 max_ticks: max_mins * 60 * SIM_TICK_HZ,
                 difficulty: BotDifficulty::Hard,
-                plan_salt: 0,
+                plan_draw: PlanDraw::Random { salt: 0 },
             };
             run_trace_match(
                 &spec_a,
@@ -858,11 +858,11 @@ mod tests {
         );
         assert_eq!(
             EvalSuite::lookup_seed_defaults(10719, None),
-            Some((MapId::Farmland, 192))
+            Some((MapId::AlpineVillage, 256))
         );
         assert_eq!(
             EvalSuite::lookup_seed_defaults(10783, None),
-            Some((MapId::UrbanDesert, 320))
+            Some((MapId::Farmland, 320))
         );
         assert_eq!(
             EvalSuite::lookup_seed_defaults(105, Some(EvalSuite::Fast)),

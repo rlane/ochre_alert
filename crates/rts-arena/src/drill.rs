@@ -7,6 +7,7 @@
 use std::f32::consts::FRAC_PI_4;
 
 use rayon::prelude::*;
+use rts_ai::plan::draw_plan;
 use rts_ai::{ApmLimiter, BotDifficulty, BotObservation, CompetitorBot, ObservedNoise};
 use rts_sim::types::{
     BuildingKind, MapId, MatchConfig, UnitKind, BLDG_FLAG_ALIVE, BLDG_FLAG_UNDER_CONSTRUCTION,
@@ -96,8 +97,10 @@ fn run_loop(
                 spec_b
             };
             // Zero draws the same plan in every drill, so that results stay comparable.
-            spec.instantiate(p.player_id, p.team_id, BotDifficulty::Hard, 0)
-                .0
+            spec.instantiate(p.player_id, p.team_id, BotDifficulty::Hard, |plans| {
+                draw_plan(plans, 0)
+            })
+            .0
         })
         .collect();
     let mut apm: Vec<ApmLimiter> = vec![ApmLimiter::default(); bots.len()];
