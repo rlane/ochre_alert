@@ -8,7 +8,7 @@ pub enum Playbook {
     /// Factory first, a waiting Tank line with hidden lookouts, one late superior wave.
     #[default]
     Gunline,
-    /// A crowd of Infantry digs in around the enemy base before many Tanks are out.
+    /// Nothing but Infantry for four minutes: they gather, march late as one crowd and dig in around the enemy base.
     Siege,
     /// A smaller vanguard digs in at the enemy base, Tanks follow by 5:00, and a Helipad right after them:
     /// Helicopters strike the Tanks and Engineers that face the trenches.

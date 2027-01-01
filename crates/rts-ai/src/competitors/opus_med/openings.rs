@@ -18,12 +18,22 @@ const GUARD: usize = 6;
 /// Soldiers from which on raiders no longer stop us from saving for the Factory. One Tank that kept coming back
 /// once held it up for 20 minutes, with 118 soldiers at home.
 const RAID_GUARD: usize = 16;
+/// Soldiers of the siege plan before it pays for a Factory, and the tick from which on it does so anyway.
+const CROWD: usize = 30;
+const FACTORY_DUE: u32 = 4800;
+/// Set aside for the first Tanks of the airstrike plan while its Factory goes up.
+const TANK_MONEY: f32 = 800.0;
+
 fn count(obs: &BotObservation<'_>, kind: BuildingKind) -> usize {
     obs.my_buildings.iter().filter(|b| b.kind == kind).count()
 }
 
-/// The next building of an opening. Only asked while there is no Factory.
+/// The next building of an opening, until there is a Factory.
 pub fn next_building(obs: &BotObservation<'_>, mem: &TacticalMemory) -> Option<BuildingKind> {
+    if count(obs, BuildingKind::Factory) > 0 {
+        return None;
+    }
+    let infantry = of_kind(&obs.my_units, UnitKind::Infantry).count();
     let crew = match mem.playbook {
         Playbook::Gunline => return None,
         _ if count(obs, BuildingKind::Barracks) == 0 => return Some(BuildingKind::Barracks),
@@ -31,9 +41,10 @@ pub fn next_building(obs: &BotObservation<'_>, mem: &TacticalMemory) -> Option<B
         // In teams the partner of a flyer keeps the trenches manned.
         Playbook::Airstrike if flies_first(obs) => VANGUARD,
         Playbook::Airstrike => CREW,
-        _ => CREW + 4,
+        _ if obs.tick >= FACTORY_DUE => GUARD,
+        _ => CROWD,
     };
-    (of_kind(&obs.my_units, UnitKind::Infantry).count() >= crew).then_some(BuildingKind::Factory)
+    (infantry >= crew).then_some(BuildingKind::Factory)
 }
 
 /// Queues Engineers and Infantry. `eng_due` tells whether another Engineer may be
@@ -56,7 +67,11 @@ pub fn queue_opening(
     }
     // What is left after the next building may go into units. An attack on the base comes first.
     let raided = super::waves::base_raided(obs) && infantry < RAID_GUARD;
-    let saving = next_building(obs, mem).map_or(0.0, |k| k.credit_cost() as f32);
+    let saving = match next_building(obs, mem) {
+        Some(kind) => kind.credit_cost() as f32,
+        None if mem.playbook == Playbook::Airstrike && count(obs, BuildingKind::Factory) > 0 => TANK_MONEY,
+        None => 0.0,
+    };
     let mut spare = if raided { credits } else { credits - saving };
     for b in obs.my_buildings.iter().filter(|b| b.is_complete() && b.kind == BuildingKind::Barracks && b.queue_len < 2) {
         if spare >= 80.0 && supply >= 1 {

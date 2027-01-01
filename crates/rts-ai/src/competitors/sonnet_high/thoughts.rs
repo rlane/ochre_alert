@@ -145,9 +145,9 @@ impl Mind {
 
 const LINES: Script = &[
     ("plan_line", &[
-            "We will draw a line of iron across the field, and wait by it.",
-            "Patience today. Spades first, and then the tanks behind them.",
-            "Let them hurry. Our trench has all evening.",
+            "We will draw a line of iron across the field, then walk it to your door.",
+            "Spades first, then tanks behind them. Every few breaths, one bound nearer.",
+            "Let them hurry. Our trench arrives a little at a time.",
     ]),
     ("plan_storm", &[
             "No waiting today. Boots first, engines behind: a storm at your door.",

@@ -150,8 +150,13 @@ fn assist_and_build_structures(
         }
         if mem.pending_build_eng.is_none() && obs.economy.credits >= cost {
             if let Some(site) = choose_home_build_site(obs, mem, bkind) {
+                let first_fac_or_pad = (bkind == BuildingKind::Factory
+                    && !obs.my_buildings.iter().any(|b| b.kind == BuildingKind::Factory))
+                    || (bkind == BuildingKind::Helipad
+                        && !obs.my_buildings.iter().any(|b| b.kind == BuildingKind::Helipad));
                 let site_safe = obs.tick <= 5000
                     || bkind == BuildingKind::Barracks
+                    || first_fac_or_pad
                     || is_point_safe_for_eng(obs, mem, site.0, site.1);
                 let builder = if site_safe {
                     engineers.iter().copied().filter(|e| !assigned.contains(&e.id)).min_by(|a, b| {

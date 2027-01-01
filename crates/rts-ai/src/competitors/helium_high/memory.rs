@@ -107,6 +107,8 @@ pub struct TacticalMemory {
     pub last_rally_refresh_tick: u32,
     pub last_eng_count: usize,
     pub last_eng_loss_tick: u32,
+    #[serde(default)]
+    pub eng_queued_ticks: Vec<u32>,
     pub last_arty_tick: u32,
     pub arty_save_until: u32,
     pub last_ping_tick: u32,
@@ -213,7 +215,11 @@ impl TacticalMemory {
             self.mark_danger_zone(ex, ez, tick);
         }
         let eng_cnt = cur_engs.len();
-        if eng_cnt < self.last_eng_count {
+        self.eng_queued_ticks.retain(|&t| tick.saturating_sub(t) <= 150);
+        if eng_cnt > self.last_eng_count {
+            let spawned = (eng_cnt - self.last_eng_count).min(self.eng_queued_ticks.len());
+            self.eng_queued_ticks.drain(0..spawned);
+        } else if eng_cnt < self.last_eng_count {
             self.last_eng_loss_tick = tick;
         }
         self.last_eng_count = eng_cnt;
@@ -411,5 +417,11 @@ impl TacticalMemory {
         if started || !eng_alive || timed_out {
             self.pending_build = None;
         }
+    }
+
+    /// Exact count of recently admitted `QueueUnit(Engineer)` orders still training.
+    #[inline]
+    pub fn eng_in_flight(&self) -> usize {
+        self.eng_queued_ticks.len()
     }
 }

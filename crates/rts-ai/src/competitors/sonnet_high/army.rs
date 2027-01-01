@@ -13,6 +13,7 @@ use super::intel::{strength, Intel};
 use super::micro::nearest;
 use super::orders::{dist, Orders};
 use super::scout::Scouts;
+use super::trench::creep;
 
 /// Intrusions weaker than this are left to the reserve without stalling the offensive.
 pub(super) const POKE: f32 = 4.0;
@@ -20,6 +21,8 @@ pub(super) const POKE: f32 = 4.0;
 const TANK_POST: f32 = 14.0;
 /// Infantry that stay at home when everything else marches.
 pub(super) const HOME_GUARD: usize = 6;
+/// Reach of a cannon whose target the spotters report.
+pub(super) const SPOTTED_RANGE: f32 = 60.0;
 /// `WaveCall` reason for calling a strike off to save the base.
 pub const BASE_RECALL: WaveReason = WaveReason::BaseCannotHoldAlone;
 
@@ -170,7 +173,8 @@ impl Army {
 
         // Reserve: the rifles man the trenches, the Tanks wait just behind them and meet
         // whoever gets in. Against a rush they never chase.
-        let rally = intel.along_axis(obs, TANK_POST);
+        let creep = creep(obs, intel);
+        let rally = intel.along_axis(obs, TANK_POST + creep);
         let reserve = self.trenches(obs, intel, orders, reserve);
         let reserve_goal = match intruder {
             Some(i) if !intel.rush => (i.x, i.z),
@@ -187,7 +191,13 @@ impl Army {
         } else {
             reserve
         };
+        // Once the line is on the move its rifles spot for the cannons' full reach.
+        let reach = self.params.engage_range;
+        if creep > 0.0 {
+            self.params.engage_range = SPOTTED_RANGE;
+        }
         self.control(obs, intel, orders, &reserve, reserve_goal, false, intruder.is_some());
+        self.params.engage_range = reach;
 
         if !strikers.is_empty() {
             self.charge(obs, intel, orders, &strikers);

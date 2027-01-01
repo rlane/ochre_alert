@@ -118,7 +118,10 @@ impl CmdQueue {
 }
 
 /// Applies a single admitted command's deferred memory mutation.
-fn apply_effect(eff: CmdEffect, _cmd: &PlayerCommand, tick: u32, mem: &mut TacticalMemory) {
+fn apply_effect(eff: CmdEffect, cmd: &PlayerCommand, tick: u32, mem: &mut TacticalMemory) {
+    if matches!(cmd, PlayerCommand::QueueUnit { kind: rts_sim::types::UnitKind::Engineer, .. }) {
+        mem.eng_queued_ticks.push(tick);
+    }
     match eff {
         CmdEffect::None => {}
         CmdEffect::PendingBuild(pb, eng_id) => {

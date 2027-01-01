@@ -113,9 +113,15 @@ impl Economy {
             obs.my_buildings.iter().filter(move |b| b.kind == kind && b.is_complete())
         };
         let tank = f32::from(UnitKind::Tank.credit_cost());
+        // A Factory takes 400 as soon as it has it, so a lost Barracks would never be paid for:
+        // its price is held back, and so is a further Barracks of `line` once it has Tanks.
+        let barracks = count(obs, BuildingKind::Barracks);
+        let short = barracks == 0
+            || (line && wanted == Some(BuildingKind::Barracks) && !started && units(obs, UnitKind::Tank) >= 2);
+        let hold = short && engineers > 0 && !overrun;
         for b in done(BuildingKind::Factory) {
-            // An idle Factory may dip into the savings.
-            let spare = if b.queue_len == 0 { credits } else { credits - reserve };
+            // Otherwise an idle Factory may dip into the savings.
+            let spare = if b.queue_len == 0 && !hold { credits } else { credits - reserve };
             if b.queue_len < 2 && spare >= tank {
                 train(orders, &mut credits, b.id, UnitKind::Tank);
             }

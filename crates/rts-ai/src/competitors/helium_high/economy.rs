@@ -202,17 +202,13 @@ fn plan_buildings(
         && ((safe_to_tech && ((is_2v2 && income >= 14.5) || (my_derricks >= 3 && income >= 18.0)) && *budget >= 1550.0)
             || *budget >= 2100.0);
 
-    let real_rush = (obs.tick < 220 * 20 && posture.rush_alert && live_tanks < 2)
-        || posture.enemy_inf_near >= 3
+    let real_rush = posture.enemy_inf_near >= 3
         || (obs.tick < 220 * 20 && posture.enemy_inf_near >= 1 && obs.my_buildings.iter().any(|b| b.is_damaged()));
     let want = if eff_bar == 0 {
         Some((BuildingKind::Barracks, COST_BARRACKS, true))
-    } else if eff_bar == 1 && eff_fac == 0 && real_rush && obs.tick < 210 * 20 && (posture.enemy_inf_near >= 4 || mem.enemy_inf_peak >= 8) && count_live(obs, UnitKind::Infantry) >= 2 && *budget >= COST_BARRACKS {
-        // Under a heavy early rush, a second Barracks doubles Infantry output immediately.
-        Some((BuildingKind::Barracks, COST_BARRACKS, false))
     } else if eff_fac == 0 {
-        // Defer Factory on an early rush until our Infantry defense matches the wave.
-        if real_rush && !mem.seen_enemy_tank && obs.tick < 220 * 20 && count_live(obs, UnitKind::Infantry) < posture.desired_inf.max(12) {
+        // Defer Factory ONLY on a real rush at home (not distant scouts) so we keep fast Tank timing vs ambush/air.
+        if real_rush && !mem.seen_enemy_tank && obs.tick < 210 * 20 && count_live(obs, UnitKind::Infantry) < posture.desired_inf.min(10) && *budget < 2700.0 {
             return 0.0;
         }
         // Factory-first in both 1v1 and 2v2 so armor is online by ~160-170s.
@@ -361,10 +357,9 @@ fn plan_production(
     let fac_complete = obs.my_buildings.iter().any(|b| b.kind == BuildingKind::Factory && b.is_complete());
     let repair_buf = if obs.my_buildings.iter().any(|b| b.is_damaged()) { 50.0 } else { 15.0 };
 
-    let early_rush_def = obs.tick < 220 * 20 && posture.rush_alert && live_tanks < 2 && live_inf < posture.desired_inf.max(12);
-    let pending_fac_in_rush = early_rush_def && mem.pending_build.is_some_and(|p| p.kind == BuildingKind::Factory);
-    // ALWAYS preserve `pending_cost` unless an early rush demands immediate Barracks Infantry over a pending Factory.
-    let reserve = if pending_fac_in_rush {
+    // ALWAYS preserve `pending_cost` unless we have zero Engineers and must replace one right now.
+    let zero_eng_rescue = live_eng == 0 && mem.eng_in_flight() == 0;
+    let reserve = if zero_eng_rescue {
         0.0
     } else if pending_cost > 0.0 || !matches!(mem.mode, StrategicMode::Defend) {
         saving_for.max(pending_cost)
@@ -398,10 +393,11 @@ fn plan_production(
         queue_building_units(obs, BuildingKind::Helipad, UnitKind::Helicopter, need_helis, COST_HELI, 4, prio, true, &mut prod_budget, budget, rem_sup, queue);
     }
 
-    // Barracks: cap Engineers cleanly (3 in 1v1, 2 in 2v2); never starve Engineer #1.
+    // Barracks: cap Engineers cleanly (3 in 1v1, 2 in 2v2); never starve Engineer #1 or confuse queued Inf for Eng!
     let target_eng: usize = if is_2v2 { 2 } else { 3 };
+    let eng_in_flight = mem.eng_in_flight();
     let eng_cd = mem.last_eng_loss_tick > 0 && obs.tick.saturating_sub(mem.last_eng_loss_tick) < 420 && live_eng >= 2;
-    let need_eng = if eng_cd { 0 } else { target_eng.saturating_sub(live_eng + bar_queued.min(target_eng.saturating_sub(live_eng))) };
+    let need_eng = if eng_cd { 0 } else { target_eng.saturating_sub(live_eng + eng_in_flight) };
     let base_target_inf = if !fac_complete {
         3
     } else if mem.seen_enemy_heli {
@@ -413,25 +409,24 @@ fn plan_production(
     } else {
         (live_tanks / 2 + 4).clamp(4, params.inf_target_cap)
     };
-    let real_rush = early_rush_def
-        || posture.enemy_inf_near >= 3
+    let real_rush = posture.enemy_inf_near >= 3
         || (obs.tick < 220 * 20 && posture.enemy_inf_near >= 1 && obs.my_buildings.iter().any(|b| b.is_damaged()));
-    let early_inf_wave = obs.tick < 220 * 20 && obs.enemy_units.iter().filter(|e| e.kind == UnitKind::Infantry).count() >= 4;
+    let early_inf_wave = obs.tick < 220 * 20 && obs.enemy_units.iter().filter(|e| e.kind == UnitKind::Infantry).count() >= 5;
     let target_inf = if real_rush || (posture.air_alert && fac_complete) || posture.heavy_air {
         base_target_inf.max(posture.desired_inf)
     } else if early_inf_wave && !fac_complete {
-        base_target_inf.max(8)
+        base_target_inf.max(6)
     } else {
         base_target_inf
     };
-    let est_inf_q = bar_queued.saturating_sub(target_eng.saturating_sub(live_eng));
+    let est_inf_q = bar_queued.saturating_sub(eng_in_flight);
     let mut need_inf = target_inf.saturating_sub(live_inf + est_inf_q);
 
-    let pre_fac_ok = !fac_complete && (live_inf < if real_rush || early_inf_wave { target_inf } else { 4 } || live_eng < target_eng.min(2) || (live_eng < target_eng && *budget < 1400.0));
-    let zero_eng_rescue = live_eng < 1 && bar_queued == 0;
-    let eff_pending = if pending_fac_in_rush { 0.0 } else { pending_cost };
-    let mut bar_budget = if pre_fac_ok || zero_eng_rescue {
-        (*budget - eff_pending - repair_buf).max(0.0)
+    let pre_fac_ok = !fac_complete && (live_inf < if real_rush || early_inf_wave { target_inf.max(5) } else { 4 } || live_eng < target_eng.min(2) || (live_eng < target_eng && *budget < 1400.0));
+    let mut bar_budget = if zero_eng_rescue {
+        (*budget - repair_buf).max(0.0)
+    } else if pre_fac_ok {
+        (*budget - pending_cost - repair_buf).max(0.0)
     } else {
         (prod_budget - fac_wants_credits).max(0.0)
     };
@@ -441,7 +436,7 @@ fn plan_production(
     if (matches!(mem.mode, StrategicMode::Defend) && live_inf < 4 && live_tanks == 0)
         || (real_rush && live_inf < target_inf && live_tanks < 2)
     {
-        bar_budget = (*budget - eff_pending - repair_buf).max(0.0);
+        bar_budget = (*budget - pending_cost - repair_buf).max(0.0);
         need_inf = need_inf.max(2);
     }
     // Against enemy Helis, guarantee Barracks AA Bazookas; vs Tank-only foes, only top up floor (4)

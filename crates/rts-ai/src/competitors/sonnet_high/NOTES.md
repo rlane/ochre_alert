@@ -5,7 +5,7 @@
 - `plans.rs` — the three game plans `line`, `storm`, `thicket`; `Playbook`, `PLANS`
 - `storm.rs` — building plan and training of ALL plans, and `storm`'s army; `wanted`, `attack_spend`
 - `assault.rs` — attack of `storm`/`thicket`: wave launch, Bazooka micro, smoke, Derrick ambush
-- `trench.rs` — `line`'s dug-in rifle line; `trenches`
+- `trench.rs` — `line`'s creeping rifle line; `trenches`, `creep` (how far it has moved up)
 - `advance.rs` — `line`'s charge: when it sets out, the escorted column, when it ends
 - `army.rs` — `line` reserve; `Army` state for every plan; `run`, `decide`, `objective`
 - `micro.rs` — per-unit combat; waiting Tanks form a line; `control`, `tank`, `sidestep`
@@ -18,6 +18,18 @@
 - `siting.rs` — build placement; `engineers.rs` — Engineer jobs (all plans)
 - `thoughts.rs` — spoken lines; `Mind::follow` gives the plan away
 
+## Round 35: `line` is now a creeping line
+From tick 4000 the trenches (and the Tank post behind them) move up 8 tiles every 10 s, to 20 tiles
+short of the enemy; Tanks fire at 60 once it moves. A lost Barracks was never rebuilt because an
+idle Factory took every 400 cr: the Factory now holds the 1200 back.
+Paired screen vs neon/opus/prev2: 1v1 `line` 8.7 -> 33.3 (timeouts 6 -> 0), 2v2 (neon/prev2)
+6.2 -> 46.9. Opus stays ~12. Rejected: march at a fixed time with 4 Tanks (17), 3 Barracks and 32
+rifles (2), 2nd Barracks with creep (23), creep from 2800 (31) or 6000 (29).
+Open: `line` still loses to `opus_med`; its charge fires blind (enemy Tanks never scouted).
+**`final-check` FAILED** (whole bot 34.4 -> 28.1, z=-2.05): 1v1 vs carbon/prev1 (the same bot, so
+16 distinct games) 56 -> 44, 2v2 unchanged at 12.5. Budget was spent, so not investigated. Next
+round first: `ab --plan line --opponents hof:prev1`; untried: no creep while gunships are seen.
+
 ## Round 34: `line` charges (bounds deleted), 2v2 `storm` digs in under Tank fire
 Charge: 6+ Tanks, at least 2x and 3 more than enemy Tanks seen in 3 min (`Intel::enemy_tanks`), or
 14. Rifles escort, Tanks 8 ahead of them. Ends only at <2 Tanks or 1.7x enemy in view.
@@ -26,17 +38,7 @@ opus up ~+6..19, helium -7..-13. Threshold 5 Tanks: 27; 9 Tanks: 17 (earlier is 
 Smaller garrison + early 2nd Factory: 25 (not kept). 2v2 `storm` vs opus/helium (32g):
 patient rifles 16 -> 25 (kept); +7 team mob: no change.
 `final-check` (vs prev1/carbon): plans `line` 28, `storm` 29, `thicket` 38; bot 34.4 -> 34.4.
-Open: `line` still loses most to `exp:ambush`/`hof:prev2`; Tank production stalls after a lost
-charge, and gunships kill 30 Engineers a game.
-
-## Round 32 (new bazooka rules): no code change
-1v1 screen vs opus/neon/carbon (16 games each): `line` 35.4, `storm` 39.6, `thicket` 47.9; line
-timeouts 12% (was 55%). `line` is 12.5 vs opus and neon, 81 vs carbon.
-A/B `line`, all within noise and NOT kept: hammer wave at 8 Tanks + 18 rifles (29.2); rifle column
-on `assault()` with mob 28 / 5 Tanks (37.7) or mob 36 / 3 Tanks (31.2). The column's rifles die to
-8 early Tanks (neon `ambush`), and its Factory comes at 200 s instead of 150 s.
-Untried: Tank-lead strike with scouting; early Tanks raiding Engineers and Derricks.
-Runs queue on a shared compute lock: budget wall time for it.
+Open then: Tank production stalls after a lost charge, and gunships kill 30 Engineers a game.
 
 ## Rounds 29-31, what still holds (`line`'s old great strike is gone)
 | Learned / rejected | |

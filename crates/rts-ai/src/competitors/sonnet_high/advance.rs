@@ -6,7 +6,7 @@ use rts_sim::types::UnitKind;
 use crate::narrator::{WaveCall, WaveReason};
 use crate::observe::{BotObservation, ObservedUnit};
 
-use super::army::{ally_call, centroid, core, power, Army, BASE_RECALL, HOME_GUARD, POKE};
+use super::army::{ally_call, centroid, core, power, Army, BASE_RECALL, HOME_GUARD, POKE, SPOTTED_RANGE};
 use super::assault::rifles;
 use super::intel::Intel;
 use super::micro::step;
@@ -15,8 +15,6 @@ use super::orders::{dist, Orders};
 /// Rifles that make an escort worth waiting for, and how far the Tanks go ahead of it.
 const ESCORT: usize = 4;
 const LEAD: f32 = 8.0;
-/// Reach of a cannon whose target the spotters report.
-const SPOTTED_RANGE: f32 = 60.0;
 /// Tanks that set out whatever we know of theirs, and from when a smaller force does too.
 const MASS: usize = 14;
 /// Reinforcing Tanks join in packets of this size.

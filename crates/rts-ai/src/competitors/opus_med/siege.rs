@@ -19,8 +19,10 @@ use crate::observe::{BotObservation, ObservedBuilding, ObservedUnit};
 
 /// Infantry that the plan keeps alive before it pays for a Factory.
 pub const CREW: usize = 22;
-/// Soldiers of the first march, per player.
+/// Soldiers of the first march of the airstrike plan, per player.
 const FIRST_MARCH: usize = 13;
+/// The same for the siege plan, which comes later and as a crowd.
+const FIRST_CROWD: usize = 24;
 /// The same for reinforcements.
 const NEXT_MARCH: usize = 7;
 /// With fewer soldiers left at the front, the attack has failed.
@@ -80,6 +82,7 @@ pub fn micro_siege(obs: &BotObservation<'_>, mem: &mut TacticalMemory, out: &mut
     mem.siege.repelled |= mem.siege.marches > 0 && front < BEATEN;
     if !base_raided(obs) && !mem.siege.repelled {
         let full = match mem.siege.marches {
+            0 if mem.playbook == Playbook::Siege => FIRST_CROWD,
             0 => FIRST_MARCH,
             _ => NEXT_MARCH,
         };

@@ -23,8 +23,7 @@ use super::genes::Params;
 use super::intel::{nearest_enemy_combat, pick_scout_waypoint, safe_staging_point};
 use super::memory::{StrategicMode, TacticalMemory};
 use super::plans::{
-    count_b, count_u, micro_plan_engineers, micro_plan_tanks, plan_basic_rallies, queue_units,
-    try_place_building,
+    count_b, count_u, micro_plan_tanks, plan_basic_rallies, queue_units, try_place_building,
 };
 
 const COST_BARRACKS: f32 = 1200.0;
@@ -45,7 +44,7 @@ pub fn run_spearhead(
     let posture = assess_defense(obs, mem, is_2v2);
     update_mode(obs, mem, posture, is_2v2);
     plan_economy(obs, mem, posture, is_2v2, queue);
-    micro_plan_engineers(obs, mem, field, false, false, queue);
+    super::engineers::micro_engineers(obs, mem, field, queue);
     micro_spearhead_infantry(obs, mem, field, posture, queue);
     micro_plan_tanks(obs, mem, field, params, 8.0, false, queue);
 }
@@ -163,25 +162,30 @@ fn plan_economy(
     }
 
     let live_eng = count_u(obs, UnitKind::Engineer);
+    let eng_in_flight = mem.eng_in_flight();
+    let zero_eng_rescue = live_eng == 0 && eng_in_flight == 0;
     let target_eng: usize = if is_2v2 { 2 } else { 3 };
     let q_bar: usize = obs.my_buildings.iter().filter(|b| b.kind == BuildingKind::Barracks).map(|b| b.queue_len).sum();
-    let need_eng = target_eng.saturating_sub(live_eng + q_bar.min(target_eng.saturating_sub(live_eng)));
+    let need_eng = target_eng.saturating_sub(live_eng + eng_in_flight);
     let target_inf: usize = if posture.heavy_air { 40 } else { 36 };
-    let mut inf_rem = target_inf.saturating_sub(live_inf + q_bar);
+    let est_inf_q = q_bar.saturating_sub(eng_in_flight);
     let mut eng_rem = need_eng;
-    let under_rush = posture.rush_alert && live_inf < posture.desired_inf.max(18);
+    let under_rush = obs.tick < 200 * 20 && posture.enemy_inf_near >= 3 && live_inf < posture.desired_inf.max(16);
     let hold_for_tech = !under_rush
+        && !zero_eng_rescue
         && ((saving_for - COST_FACTORY).abs() < 1.0 && live_inf >= 16 && !posture.heavy_air
             || (saving_for - COST_BARRACKS).abs() < 1.0 && eff_bar == 1 && live_inf >= 10 && budget >= 750.0);
-    let eff_pending = if under_rush && mem.pending_build.is_some_and(|p| p.kind == BuildingKind::Factory) {
-        0.0
-    } else {
-        pending_cost
-    };
-    let mut bar_budget = if hold_for_tech {
+    let mut bar_budget = if zero_eng_rescue {
+        (budget - repair_buf).max(0.0)
+    } else if hold_for_tech {
         prod_budget
     } else {
-        (budget - eff_pending - repair_buf).max(0.0)
+        (budget - pending_cost - repair_buf).max(0.0)
+    };
+    let mut inf_rem = if zero_eng_rescue && bar_budget < COST_ENG + COST_INF {
+        0
+    } else {
+        target_inf.saturating_sub(live_inf + est_inf_q)
     };
     for b in &obs.my_buildings {
         if b.kind != BuildingKind::Barracks || b.queue_len >= 2 {

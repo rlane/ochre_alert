@@ -76,7 +76,7 @@ pub fn micro_opening_base_defense(
     let anchor_bldg = obs.my_buildings.iter().filter(|b| b.kind.is_production())
         .min_by(|a, b| dist_sq(a.x, a.z, threat.0, threat.1).total_cmp(&dist_sq(b.x, b.z, threat.0, threat.1)))
         .map_or(home, |b| (b.x, b.z));
-    let arc_pt = step_toward(anchor_bldg, threat, 12.0);
+    let arc_pt = step_toward(anchor_bldg, threat, 8.5);
     let rush_active = mem.rush_defense_active(obs);
     let enemies_near_threat = obs.enemy_units.iter()
         .filter(|e| e.kind != UnitKind::Engineer && dist_sq(e.x, e.z, threat.0, threat.1) <= 34.0 * 34.0)
@@ -96,20 +96,20 @@ pub fn micro_opening_base_defense(
         let is_dug = inf.is_fortified() || inf.is_fortifying();
         let d_arc = dist_sq(inf.x, inf.z, arc_pt.0, arc_pt.1).sqrt();
         if let Some(tgt) = target {
-            let eng_r = if tgt.kind.is_air() || tgt.kind == UnitKind::Tank { 30.5 } else { 15.8 };
+            let eng_r = if tgt.kind.is_air() || tgt.kind == UnitKind::Tank { 29.5 } else if is_dug { 13.5 } else { 15.5 };
             let d_tgt = dist_sq(inf.x, inf.z, tgt.x, tgt.z).sqrt();
             if d_tgt <= eng_r {
-                // Force immediate weapon match (0.45s back to rifle if bazooka_mode vs Infantry; never 3.5s dig-in vs Heli/Tank in range!).
+                // Force weapon match (0.45s back to rifle if bazooka_mode vs Infantry; instant lock vs Heli/Tank).
+                // Never issue AttackEntity to dug-in riflemen against edge-range Infantry (auto-fire keeps them fortified!).
                 let need_rifle = tgt.kind == UnitKind::Infantry && inf.is_bazooka_mode();
-                if mem.can_order(inf.id, tick, if need_rifle { 12 } else { 32 }) {
+                let need_focus = need_rifle || tgt.kind.is_air() || tgt.kind == UnitKind::Tank || !is_dug;
+                if need_focus && mem.can_order(inf.id, tick, if need_rifle { 12 } else { 32 }) {
                     shooters.push(inf.id);
                 }
             } else if hold_home_line && d_arc <= hold_r {
-                // Pre-fortify BEFORE enemy Infantry get within 18t rifle range!
-                if !is_dug && d_tgt > 18.0 && !inf.is_moving() && mem.can_order(inf.id, tick, 24) {
+                // Stay dug-in at 0.34x damage taken instead of walking unfortified into enemy rifles!
+                if !is_dug && !inf.is_moving() && mem.can_order(inf.id, tick, 24) {
                     fort.push(inf.id);
-                } else if !is_dug && d_tgt <= 18.0 && mem.can_order(inf.id, tick, 24) {
-                    shooters.push(inf.id);
                 } else if is_dug && d_tgt > 22.0 && dist_sq(tgt.x, tgt.z, anchor_bldg.0, anchor_bldg.1) <= 22.0 * 22.0 && mem.can_order(inf.id, tick, 40) {
                     movers.push(inf.id);
                 }
@@ -136,7 +136,7 @@ pub fn micro_opening_base_defense(
             let dest = obs.find_nearest_fair_passable(UnitKind::Infantry, arc_pt.0, arc_pt.1, 6);
             let facing = (threat.1 - dest.1).atan2(threat.0 - dest.0);
             cmds.push((CommandPriority::CriticalSurvival, PlayerCommand::FormationMove {
-                player_id: pid, unit_ids: movers, center_x: dest.0, center_z: dest.1, facing_rad: facing, spacing: 2.8, shift_queue: false,
+                player_id: pid, unit_ids: movers, center_x: dest.0, center_z: dest.1, facing_rad: facing, spacing: 3.4, shift_queue: false,
             }));
         } else {
             let dest = target.map_or(arc_pt, |t| step_toward((t.x, t.z), home, 10.0));
@@ -212,7 +212,7 @@ pub fn assign_base_aa_guards(
 ) -> BTreeSet<u32> {
     let mut base_aa = BTreeSet::new();
     let tick = obs.tick;
-    if !mem.enemy_air_active(tick) || combat_inf.len() < 4 {
+    if !mem.enemy_air_active(tick) || combat_inf.len() < 6 {
         return base_aa;
     }
     let (pid, home) = (obs.player_id, mem.home_pt(obs));

@@ -26,8 +26,8 @@ const SCRIPT: Script = &[
     (
         "plan_vanguard",
         &[
-            "Flight plan Vanguard: twin barracks siege under smoke, then steel closes.",
-            "Launching Vanguard—foot squads hold forward cover until tanks arrive.",
+            "Flight plan Vanguard: fast helipad gunships raiding wide, tanks follow.",
+            "Launching Vanguard—rotors own the flanks before heavy armor closes.",
         ],
     ),
     (
@@ -41,15 +41,15 @@ const SCRIPT: Script = &[
     (
         "vanguard_hold",
         &[
-            "Twin barracks online. Taking forward cover and building siege mass.",
-            "Garrisons filling up—holding the center while the next wave trains.",
+            "Helipad coming online. Keeping rifles tight while rotors spool up.",
+            "Staging lean at home while the air wing prepares to raid.",
         ],
     ),
     (
         "vanguard_surge",
         &[
-            "Infantry mass ready. Advancing straight down the center behind smoke.",
-            "Full Vanguard surge—rifles and bazookas pushing into their production.",
+            "Gunships swinging wide. Tanks and spotters pushing up the center.",
+            "Full Vanguard strike—rockets on the flank, cannons closing forward.",
         ],
     ),
     (

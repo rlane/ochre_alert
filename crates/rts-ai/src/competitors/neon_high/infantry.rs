@@ -62,20 +62,23 @@ pub fn micro_infantry(
     //    - Up to 4 Front Stealth Spotters (HoldFire = true, Forest/Crops cover; 3 targets/spotter!)
     //    - Up to 2 Flank / Derrick Watchers (reduced to 1 under air threat so more Bazookas guard Tanks/base!)
     let air_active = mem.enemy_air_active(tick);
+    let mass_air = mem.enemy_air_peak >= 2;
     let rush_def = mem.rush_defense_active(obs);
     let want_spotters = if rush_def {
         if all_inf.len() >= 10 { 1 } else { 0 }
+    } else if mass_air {
+        if all_inf.len() >= 8 { 2 } else { 1 }
     } else if all_inf.len() >= 8 {
-        if air_active { 3 } else { 4 }
+        if air_active { 2 } else { 4 }
     } else if all_inf.len() >= 5 {
         if air_active { 2 } else { 3 }
     } else {
         all_inf.len().min(2)
     };
-    let want_watchers = if rush_def {
-        0
+    let want_watchers = if rush_def || mass_air {
+        if !rush_def && all_inf.len() >= 12 { 1 } else { 0 }
     } else if air_active {
-        if all_inf.len() >= 6 { 1 } else { 0 }
+        if all_inf.len() >= 9 { 1 } else { 0 }
     } else if all_inf.len() >= 7 { 2 } else if all_inf.len() >= 4 { 1 } else { 0 };
     while mem.spotter_ids.len() > want_spotters {
         if let Some(&id) = mem.spotter_ids.iter().next_back() {
@@ -584,11 +587,11 @@ fn micro_combat_screen(
             }
         }
 
-        // Whenever enemy air is active, keep half of combat Infantry as a Bazooka AA umbrella right with our Tanks!
+        // Whenever enemy air is active, keep most combat Infantry as a Bazooka AA umbrella right with our Tanks!
         let air_umbrella = mem.enemy_air_active(tick) && mem.base_threat.is_none();
-        let rear_aa_pt = clamp_map(obs, tank_anchor.0 - fwd.0 * 4.0, tank_anchor.1 - fwd.1 * 4.0, 8.0);
+        let rear_aa_pt = clamp_map(obs, tank_anchor.0 - fwd.0 * 3.0, tank_anchor.1 - fwd.1 * 3.0, 8.0);
         let rear_aa_safe = obs.find_nearest_fair_passable(UnitKind::Infantry, rear_aa_pt.0, rear_aa_pt.1, 6);
-        let rear_aa_quota = if air_umbrella { ((combat_inf_refs.len() + 1) / 2).min(6) } else { 0 };
+        let rear_aa_quota = if air_umbrella { ((combat_inf_refs.len() * 2 + 1) / 3).min(8) } else { 0 };
         let screen_r = (14.0 + (combat_inf_refs.len() as f32) * 1.5).min(24.0);
         let (mut need_move, mut rear_move, mut rifle_swap) = (Vec::new(), Vec::new(), Vec::new());
         for (idx, inf) in combat_inf_refs.iter().enumerate() {

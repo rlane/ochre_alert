@@ -9,7 +9,7 @@ pub enum Playbook {
     /// Barracks -> Factory -> combined-arms Tank line with spotters and flank wings.
     #[default]
     IronLine,
-    /// Dual-Barracks Infantry siege with garrisons and Smoke into midgame Factory Tanks.
+    /// Fast Helipad Gunship wing raiding flanks and Engineers, backed by follow-up Factory Tanks.
     Vanguard,
     /// Early dual-Barracks flanking Infantry blitz onto enemy production, followed by siege Tanks.
     Spearhead,
@@ -22,7 +22,7 @@ pub const PLANS: &[Plan] = &[
     },
     Plan {
         name: "vanguard",
-        summary: "Fast dual-Barracks infantry siege with garrisons and smoke into Factory tanks",
+        summary: "Fast Helipad gunship wing raiding flanks and engineers into follow-up Factory tanks",
     },
     Plan {
         name: "spearhead",
@@ -259,9 +259,12 @@ pub fn micro_plan_engineers(
         }
         // `62t` Tank cannon retreat buffer (60t max range on level ground).
         let near_combat = super::intel::nearest_enemy_combat(obs, eng.x, eng.z, 62.0);
-        let exposed = near_combat.is_some_and(|(e, d)| d < if e.kind == UnitKind::Tank { 44.0 } else { 32.0 })
+        let exposed = near_combat.is_some_and(|(e, d)| d < if e.kind == UnitKind::Tank { 54.0 } else { 34.0 })
             || (field.threat_at(eng.x, eng.z) > 1.8 && field.safety_at(eng.x, eng.z) < 2.2);
         if exposed {
+            if near_combat.is_some_and(|(_, d)| d < 46.0) {
+                mem.mark_danger_zone(eng.x, eng.z, obs.tick);
+            }
             if mem.ready(eng.id, obs.tick, 22) {
                 let d = super::field::dir_norm(eng.x, eng.z, home.0, home.1);
                 let (rx, rz) = obs.find_nearest_fair_passable(UnitKind::Engineer, eng.x + d.0 * 18.0, eng.z + d.1 * 18.0, 8);
@@ -300,14 +303,15 @@ pub fn micro_plan_engineers(
             && safe_scrap.is_some_and(|s| (s.x - eng.x).hypot(s.z - eng.z) < 56.0);
         if scrap_first {
             if let Some(s) = safe_scrap {
-                queue.push_sub(CommandPriority::Housekeeping, 148, CmdEffect::EngRole(eng.id, super::memory::EngRole::Salvage, None), PlayerCommand::CollectScrap { player_id: obs.player_id, engineer_ids: vec![eng.id], scrap_id: s.id, x: s.x, z: s.z, radius: 28.0, shift_queue: false });
+                queue.push_sub(CommandPriority::Housekeeping, 148, CmdEffect::EngRole(eng.id, super::memory::EngRole::Salvage, None), PlayerCommand::CollectScrap { player_id: obs.player_id, engineer_ids: vec![eng.id], scrap_id: s.id, x: s.x, z: s.z, radius: 16.0, shift_queue: false });
                 continue;
             }
         }
+        let derrick_r = if mem.seen_enemy_tank { 52.0 } else { 40.0 };
         let derrick = if spread_derricks {
             obs.oil_derricks
                 .iter()
-                .filter(|d| d.team != obs.team_id && super::intel::is_safe_for_engineer(obs, mem, d.x, d.z, 40.0) && !claimed.contains(&d.id))
+                .filter(|d| d.team != obs.team_id && super::intel::is_safe_for_engineer(obs, mem, d.x, d.z, derrick_r) && !claimed.contains(&d.id))
                 .min_by(|a, b| (a.x - eng.x).hypot(a.z - eng.z).total_cmp(&(b.x - eng.x).hypot(b.z - eng.z)))
                 .copied()
                 .or_else(|| super::intel::best_derrick_for_engineer(obs, mem, &eng))
@@ -315,7 +319,7 @@ pub fn micro_plan_engineers(
             super::intel::best_derrick_for_engineer(obs, mem, &eng)
         };
         if let Some(d) = derrick {
-            if super::intel::is_safe_for_engineer(obs, mem, d.x, d.z, 40.0) {
+            if super::intel::is_safe_for_engineer(obs, mem, d.x, d.z, derrick_r) {
                 claimed.push(d.id);
                 if !(eng.is_working() && mem.eng_targets.get(&eng.id) == Some(&d.id)) {
                     queue.push_sub(CommandPriority::ArmyMovement, 88, CmdEffect::EngRole(eng.id, super::memory::EngRole::CaptureDerrick, Some(d.id)), PlayerCommand::RepairOrAssist { player_id: obs.player_id, engineer_ids: vec![eng.id], building_id: d.id, shift_queue: false });
@@ -324,7 +328,7 @@ pub fn micro_plan_engineers(
             }
         }
         if let Some(s) = safe_scrap {
-            queue.push_sub(CommandPriority::Housekeeping, 160, CmdEffect::EngRole(eng.id, super::memory::EngRole::Salvage, None), PlayerCommand::CollectScrap { player_id: obs.player_id, engineer_ids: vec![eng.id], scrap_id: s.id, x: s.x, z: s.z, radius: 28.0, shift_queue: false });
+            queue.push_sub(CommandPriority::Housekeeping, 160, CmdEffect::EngRole(eng.id, super::memory::EngRole::Salvage, None), PlayerCommand::CollectScrap { player_id: obs.player_id, engineer_ids: vec![eng.id], scrap_id: s.id, x: s.x, z: s.z, radius: 16.0, shift_queue: false });
             continue;
         }
         // Early game: probe laterally if fewer than 2 Derricks are revealed; otherwise safe auto-repair/reclaim at home!
@@ -343,7 +347,7 @@ pub fn micro_plan_engineers(
                     auto_reclaim: true,
                     reclaim_center_x: home.0,
                     reclaim_center_z: home.1,
-                    reclaim_radius: 52.0,
+                    reclaim_radius: 28.0,
                 },
             );
         }
@@ -520,7 +524,9 @@ pub fn plan_basic_support(
         }
     }
     let free_cr = (obs.economy.credits - saving_for).max(0.0);
-    if obs.economy.smoke_cooldown_sec <= 0.01 && free_cr >= 550.0 && matches!(mem.mode, StrategicMode::Push | StrategicMode::AllIn) {
+    let smoke_ok = free_cr >= 320.0
+        || ((saving_for - 2000.0).abs() < 1.0 && obs.economy.credits >= 380.0 && obs.economy.credits < 1800.0);
+    if obs.economy.smoke_cooldown_sec <= 0.01 && smoke_ok && matches!(mem.mode, StrategicMode::Stage | StrategicMode::Push | StrategicMode::AllIn) {
         if let Some((icx, icz)) = army_centroid(obs, Some(UnitKind::Infantry)) {
             if let Some((e, d)) = nearest_enemy_combat(obs, icx, icz, 62.0) {
                 if d > 18.0 && e.kind == UnitKind::Tank {

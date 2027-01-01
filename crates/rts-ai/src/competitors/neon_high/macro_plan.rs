@@ -37,9 +37,8 @@ pub fn desired_building(obs: &BotObservation<'_>, mem: &Memory) -> Option<Buildi
     let ally_helipads = obs.ally_buildings.iter().filter(|b| b.kind == BuildingKind::Helipad).count();
     let team_pad_owner = !mem.is_team_mode
         || (ally_helipads == 0 && (mem.teammate_rank == 0 || obs.economy.credits >= 2000.0));
-    let air_2v2_wing = mem.playbook == Playbook::Air && mem.is_team_mode && mem.teammate_rank % 2 == 1;
-    let want_air_counter = (mem.enemy_air_active(obs.tick) && team_pad_owner && my_tanks >= if mem.is_team_mode { 6 } else { 5 })
-        || (air_2v2_wing && my_tanks >= 2 && mem.base_threat.is_none());
+    let want_air_counter = mem.enemy_air_active(obs.tick) && team_pad_owner
+        && my_tanks >= if mem.is_team_mode { 6 } else { 5 };
     if helipads_n == 0 && want_air_counter && obs.economy.credits >= 1400.0 && obs.remaining_supply() >= 10 {
         return Some(BuildingKind::Helipad);
     }
@@ -125,25 +124,21 @@ pub fn plan_production(
     let air_active = mem.enemy_air_active(obs.tick);
     let ally_helipads = obs.ally_buildings.iter().filter(|b| b.kind == BuildingKind::Helipad).count();
     let live_enemy_helis = obs.enemy_units.iter().filter(|e| e.kind == UnitKind::Helicopter).count();
-    let air_2v2_wing = mem.playbook == Playbook::Air && mem.is_team_mode && mem.teammate_rank % 2 == 1;
-    let want_pad_save = if air_2v2_wing {
-        my_tanks_n >= 2
-    } else if mem.is_team_mode {
+    let want_pad_save = if mem.is_team_mode {
         mem.teammate_rank == 0 && ally_helipads == 0 && my_tanks_n >= 6
     } else {
         my_tanks_n >= 8 || (live_enemy_helis >= 2 && my_tanks_n >= 6)
     };
     let saving_for_helipad = want_pad_save && complete_factories >= 1 && helipads.is_empty()
-        && (air_active || air_2v2_wing) && mem.base_threat.is_none() && rem_supply >= 12;
+        && air_active && mem.base_threat.is_none() && rem_supply >= 12;
 
     let mut tank_budget_rem = rem_supply;
     let live_helis = obs.my_units.iter().filter(|u| u.kind == UnitKind::Helicopter).count();
     let mut total_helis = live_helis + helipads.iter().map(|h| h.queue_len).sum::<usize>();
-    let want_helis = if helipads.is_empty() || (!air_2v2_wing && my_tanks_n < 3) { 0 }
-        else if air_2v2_wing { (3 + my_tanks_n / 3).min(6) }
+    let want_helis = if helipads.is_empty() || my_tanks_n < 3 { 0 }
         else if air_active { 3 } else { 1 };
     let mut saving_for_heli = false;
-    if (air_active || air_2v2_wing) && total_helis < if air_2v2_wing { 3.min(want_helis) } else { 2.min(want_helis) } {
+    if air_active && total_helis < 2.min(want_helis) {
         if let Some(pad) = helipads.iter().min_by_key(|h| h.queue_len) {
             if pad.queue_len < 2 && tank_budget_rem >= 4 {
                 if credits >= 550.0 {
@@ -157,8 +152,11 @@ pub fn plan_production(
     }
 
     let (mut idle_facs_after, mut hungry_facs_after) = (0usize, 0usize);
+    let live_inf_n = obs.my_units.iter().filter(|u| u.kind == UnitKind::Infantry).count();
+    let live_eng_n = obs.my_units.iter().filter(|u| u.kind == UnitKind::Engineer).count();
     let rebuild_brk = barracks.is_empty() && complete_factories >= 1
-        && (my_tanks_n >= 3 || (my_tanks_n >= 2 && mem.base_threat.is_none())) && credits < 1200.0;
+        && (live_inf_n < 4 || live_eng_n == 0)
+        && (my_tanks_n >= 1 || mem.base_threat.is_none()) && credits < 1200.0;
     for fac in &factories {
         let desired_q = if rebuild_brk { 0 } else if !fac.is_complete() || saving_for_helipad || saving_for_heli { 1 } else { 2 };
         let mut q_after = fac.queue_len;
@@ -283,13 +281,12 @@ pub fn plan_post_factory_barracks(
     let air_active = mem.enemy_air_active(obs.tick);
     let inf_heavy = mem.enemy_inf_heavy(obs.tick);
     let live_air_n = obs.enemy_units.iter().filter(|e| e.kind == UnitKind::Helicopter).count();
-    let mass_air_thresh = if mem.playbook == Playbook::Air { 3 } else { 4 };
-    let mass_air = mem.enemy_air_peak >= mass_air_thresh || live_air_n >= mass_air_thresh;
+    let mass_air = mem.enemy_air_peak >= 2 || live_air_n >= 2;
     let base_max_inf = if mem.is_team_mode && !air_active && !inf_heavy {
         params.inf_screen_target.saturating_sub(1).max(6)
     } else { params.inf_screen_target };
-    let max_inf = if mass_air { if mem.is_team_mode { 13 } else { 15 } }
-        else if air_active { (base_max_inf + 4).min(12) }
+    let max_inf = if mass_air { if mem.is_team_mode { 14 } else { 15 } }
+        else if air_active { (base_max_inf + 4).min(13) }
         else if inf_heavy { (base_max_inf + 2).min(11) }
         else { base_max_inf }.max(want_def);
     let emergency_floor = if want_def > 0 {
@@ -297,18 +294,18 @@ pub fn plan_post_factory_barracks(
     } else if complete_factories == 0 {
         if mem.base_threat.is_some() { 9 } else if live_inf < 4 { 4 } else { 0 }
     } else if mass_air {
-        if live_air_n >= 4 { 9 } else { 7 }
+        if live_air_n >= 3 { 11 } else { 9 }
     } else if air_active {
-        if live_air_n >= 2 { 6 } else { 5 }
+        if live_air_n >= 1 { 7 } else { 6 }
     } else if inf_heavy && my_tanks_n >= 3 { 4 } else if my_tanks_n >= 3 { 2 } else { 1 };
     let active_floor = if want_def > 0 {
         want_def
     } else if complete_factories == 0 {
         0
     } else if mass_air {
-        max_inf.min(12)
+        max_inf.min(13)
     } else if air_active {
-        max_inf.min(9)
+        max_inf.min(10)
     } else if my_tanks_n >= 5 { max_inf.min(7) } else { 4 };
     if inf_total < max_inf && tank_budget_rem >= 1 {
         let eff_reserve = if inf_total < emergency_floor {
@@ -347,6 +344,10 @@ pub fn choose_home_build_site(
         let fwd_frac = if mem.base_threat.is_some() || mem.rush_defense_active(obs) { -0.12 } else if obs.tick > 5000 { -0.06 } else { 0.05 };
         let fwd = lerp_pt(home, enemy, fwd_frac);
         (fwd.0 + perp.0 * rank_sign * 4.0, fwd.1 + perp.1 * rank_sign * 4.0)
+    } else if kind == BuildingKind::Helipad {
+        // Tuck Helipads behind home so enemy Infantry/rushes cannot snipe them before our defenders!
+        let back = lerp_pt(home, enemy, -0.08);
+        (back.0 + perp.0 * rank_sign * 6.0, back.1 + perp.1 * rank_sign * 6.0)
     } else {
         home
     };

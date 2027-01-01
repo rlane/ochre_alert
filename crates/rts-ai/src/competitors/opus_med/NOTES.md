@@ -25,16 +25,27 @@
 - `geom.rs` — distances, filters, `siege_arc_point`, `blast_zone`
 - `thoughts.rs` — what the bot says about its strategy (reads state only, playbook 2c); `Mind::reflect`, `LINES`
 
+## Round 35: `siege` and `airstrike` are different plans again
+- **`siege`** gathers `FIRST_CROWD` (24) soldiers before its first march (~165s, was 13 at ~90s) and pays for the Factory at
+  `CROWD` (30) soldiers or from `FACTORY_DUE` (4:00) on. **`airstrike`** keeps its early march of 13.
+- **Both:** the price of the Factory is no longer held back while it is being built (Barracks idled for 40s);
+  `airstrike` only keeps `TANK_MONEY`.
+- **Lookalike numbers, both modes, carbon** (1.0 = noticeable, two needed): buildings 3.4, army 1.2, first attack 1.9 (before: 2.1, 0.5, 0.9).
+- **Strength:** siege 1v1 (prev1, flanker) 44.0 -> 47.1 (+3.1 +/- 8.3), airstrike 40.6 -> 40.6. `final-check` passed: gunline 65.8,
+  siege 37.8, airstrike 46.9; whole bot 34.7 -> 37.8 (+3.1 +/- 3.8; 1v1 -5.8 +/- 4.0, 2v2 +11.9 +/- 6.0). prev1 and carbon were the same bot.
+- **Tried and dropped:** second Barracks for `siege` after 12 soldiers (no Tank before 9:00, lost 3 of 3 traces).
+- **Timeouts NOT solved** (18 -> 18 of 64). `gunline` 2v2 against flanker: 5 of 6 traces time out. In seed 104 both waves turn back as
+  "depleted" at 1021s with 14 Tanks to ~6, then wait with 22 to 11: `enemy_army_prior` misses kills in the fog and grows all match.
+  Checking `depleted` against sightings, and launching on sightings after 2 minutes, did not help: 45.7 -> 44.0 (-1.7 +/- 1.6), 21 -> 21
+  timeouts. The waves then really lose at the front: fix how they fight there, not when they leave.
+- `trace` ends at 18 minutes: add `--max-mins 25` to see timeouts.
+
 ## Round 34: `airstrike` is a new plan: vanguard, Factory, Helipad
 - **What it does now:** 13 soldiers march at ~90s, Factory at 14 soldiers (~155-205s), first Tanks at 4:00-5:00, Helipad after 2 Tanks (`STRIKE_PAD_TANKS`).
   In teams the flyer's partner waits for `CREW` (22) soldiers. Old pad-first code (`flood`, `lands_again`, `flies`) is gone.
 - Paired `ab`, `screen`: 1v1 (prev1, flanker) 34.6 -> 56.3 (+21.7 +/- 8.7). 2v2 (prev1, flanker, ambush) 14.9 -> 23.0 (+8.1 +/- 5.8)
   with the partner rule and `FOLLOW_ODDS` (a teammate who attacks is followed).
-- **`final-check` FAILED (used up):** strength fine (gunline 69.0, siege 40.6, airstrike 43.8 against carbon; 12.8 last round), but
-  `airstrike` and `siege` were lookalikes: only the Factory time differed. Part 2 (regression) never ran.
-- **Added after it, strength NOT measured:** `side_road` (vanguard comes from the flank), `STRIKE_SCREEN` 8 (Tanks before more
-  Infantry), `siege` Factory at 26 soldiers instead of 22. Six pairs of traces with the gate's formula: Factory 1.31 and
-  first attack 1.49 times noticeable, so probably different. **Run `plans` first next round.**
+- `side_road`: the vanguard comes from the flank. `STRIKE_SCREEN` 8: Tanks before more Infantry.
 - **Parked Tanks die to artillery:** in 2v2 traces against ambush 39 of 61 and 37 of 82 lost Tanks. `CAMP_SPACING` 8 (gunline, teams):
   37 -> 16 on seed 114. `gunline` 2v2 still level: 19.3 -> 21.3 (+2.0 +/- 5.5), **28 of 48 games time out: not solved.**
 - **Tried and dropped:** Factory first without a march (12.5 against ambush, looks like gunline); all-in waves every 2 minutes from
