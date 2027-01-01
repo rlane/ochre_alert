@@ -1,8 +1,8 @@
 //! Runs one tick of combat for the whole world. The rules are in `crate::combat`.
 
 use crate::combat::{
-    acquire_and_plan_fire_detailed, bazooka_target_demand, cleanup_destroyed_entities, det_unit,
-    execute_fire_actions, heli_forward_flight_dir, step_ordnance_and_splash, FireAction,
+    acquire_and_plan_fire_with_scratch, bazooka_target_demand, cleanup_destroyed_entities,
+    det_unit, execute_fire_actions, heli_forward_flight_dir, step_ordnance_and_splash, FireAction,
     PlannedCombat, HELI_FORWARD_ARC_RAD,
 };
 use crate::sim::World;
@@ -11,7 +11,8 @@ use crate::types::{
     turn_toward, wrap_angle, BazookaLaserFxEvent, FireBallisticEvent, ProjectileKind, UnitKind,
     UnitOrder, ALERT_KIND_BUILDING_UNDER_ATTACK, ALERT_KIND_UNIT_UNDER_ATTACK, SIM_TICK_DT,
     UNIT_FLAG_ALIVE, UNIT_FLAG_BAZOOKA_MODE, UNIT_FLAG_DOCKED, UNIT_FLAG_FORTIFIED,
-    UNIT_FLAG_FORTIFYING, UNIT_FLAG_GARRISONED, UNIT_FLAG_LOF_BLOCKED, UNIT_FLAG_MOVING,
+    UNIT_FLAG_FORTIFYING, UNIT_FLAG_GARRISONED, UNIT_FLAG_HOLD_FIRE, UNIT_FLAG_LOF_BLOCKED,
+    UNIT_FLAG_MOVING,
 };
 #[cfg(feature = "parallel")]
 use rayon::prelude::*;
@@ -158,6 +159,9 @@ impl World {
         let s_min = self.vars.infantry.bazooka_stow_min;
         let s_span = (self.vars.infantry.bazooka_stow_max - s_min).max(0.0);
         let n = self.units.len();
+        self.infantry_no_enemy_scratch.resize(n, false);
+        self.infantry_no_enemy_scratch.fill(false);
+        let baz_covers_rifle = self.vars.weapons.bazooka.range >= self.vars.weapons.rifle.range;
         for i in 0..n {
             if self.units.kind[i] != UnitKind::Infantry as u8 {
                 continue;
@@ -220,6 +224,13 @@ impl World {
                 &self.smoke_clouds,
                 ordered,
             );
+            if ordered == 0
+                && (flags & UNIT_FLAG_HOLD_FIRE) == 0
+                && baz_covers_rifle
+                && !demand.any_enemy_in_baz_range
+            {
+                self.infantry_no_enemy_scratch[i] = true;
+            }
             let id = self.units.ids[i];
             let u_i = det_unit(id, THRESHOLD_SALT);
             let want_bazooka = demand.force_bazooka
@@ -282,19 +293,25 @@ impl World {
         let spotting = &self.spotting;
         let terrain = &self.terrain;
         let smoke_clouds = &self.smoke_clouds;
+        let no_enemy = &self.infantry_no_enemy_scratch;
         let tick = self.tick;
-        let plan = |(i, (slot, demands)): (
+        let plan = |group_buf: &mut Vec<_>,
+                    (i, (slot, demands)): (
             usize,
             (
                 &mut Option<PlannedCombat>,
                 &mut Vec<crate::spotting::SpotDemand>,
             ),
         )| {
+            if no_enemy.get(i).copied().unwrap_or(false) {
+                *slot = None;
+                return;
+            }
             let forced = match units.order_queue[i].front() {
                 Some(UnitOrder::AttackEntity { target_id }) => *target_id,
                 _ => 0,
             };
-            *slot = acquire_and_plan_fire_detailed(
+            *slot = acquire_and_plan_fire_with_scratch(
                 vars,
                 i,
                 tick,
@@ -307,6 +324,7 @@ impl World {
                 smoke_clouds,
                 forced,
                 demands,
+                group_buf,
             );
         };
 
@@ -315,13 +333,16 @@ impl World {
             .par_iter_mut()
             .zip(self.spot_demands_scratch.par_iter_mut())
             .enumerate()
-            .for_each(plan);
+            .for_each_init(Vec::new, plan);
         #[cfg(not(feature = "parallel"))]
-        self.combat_aim_scratch
-            .iter_mut()
-            .zip(self.spot_demands_scratch.iter_mut())
-            .enumerate()
-            .for_each(plan);
+        {
+            let mut group_buf = Vec::new();
+            self.combat_aim_scratch
+                .iter_mut()
+                .zip(self.spot_demands_scratch.iter_mut())
+                .enumerate()
+                .for_each(|item| plan(&mut group_buf, item));
+        }
     }
 
     /// Turns every unit's weapon towards its target. Returns the shots to fire.

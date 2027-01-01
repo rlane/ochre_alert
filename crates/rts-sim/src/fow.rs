@@ -23,6 +23,7 @@ const SIGHTLINE_STEPS: [f32; 3] = [0.25, 0.5, 0.75];
 /// Vision emitter collected per team for parallel FoW stamping.
 #[derive(Debug, Clone, Copy)]
 struct VisionEmitter {
+    id: u32,
     x: f32,
     z: f32,
     y: f32,
@@ -48,8 +49,8 @@ pub struct FowSystem {
 
 #[derive(Debug, Clone, Default)]
 struct VisionCache {
-    /// `TerrainGrid::obstacle_version` that the rest was computed for.
-    obstacle_version: u32,
+    /// `TerrainGrid::terrain_version` that the cliff map and still-vision caches were built for.
+    terrain_version: u32,
     cliffs: CliffMap,
     teams: Vec<TeamVisionCache>,
     /// The team whose vision `sync_tile_grid` wrote last.
@@ -63,16 +64,21 @@ struct TeamVisionCache {
     last_live: Vec<u64>,
     /// Which rows of the FoW grid have changed since `sync_tile_grid` last wrote them.
     unsynced_rows: Vec<bool>,
-    /// One for each of the team's emitters.
+    /// Cached vision per emitter, sorted by entity id.
     still: Vec<StillVision>,
+    /// Scratch buffer swapped with `still` each tick to avoid reallocating.
+    next_still: Vec<StillVision>,
+    /// Scratch indices of emitters that could not reuse `still`.
+    unknown: Vec<usize>,
     /// Empty between updates; kept for the allocation, like `spare_bits`.
     emitters: Vec<VisionEmitter>,
     spare_bits: Vec<u64>,
 }
 
-/// What the emitter at one position in its team's list sees, kept while the emitter stays put.
+/// What one emitter sees, kept by entity id while the emitter stays put.
 #[derive(Debug, Clone, Default)]
 struct StillVision {
+    id: u32,
     /// Position and vision radius, bit for bit.
     key: [u32; 4],
     is_air: bool,
@@ -152,6 +158,7 @@ impl FowSystem {
             }
             let kind = UnitKind::from_u8(units.kind[i]).unwrap_or(UnitKind::Infantry);
             teams[team].emitters.push(VisionEmitter {
+                id: units.ids[i],
                 x: units.pos_x[i],
                 z: units.pos_z[i],
                 y: units.pos_y[i],
@@ -171,6 +178,7 @@ impl FowSystem {
             }
             let kind = BuildingKind::from_u8(buildings.kind[i]).unwrap_or(BuildingKind::Barracks);
             teams[team].emitters.push(VisionEmitter {
+                id: buildings.ids[i],
                 x: buildings.pos_x[i],
                 z: buildings.pos_z[i],
                 y: buildings.pos_y[i] + 1.5,
@@ -195,8 +203,8 @@ impl FowSystem {
         let fow_h = self.fow_h;
 
         let cache = &mut self.cache;
-        if cache.obstacle_version != terrain.obstacle_version || cache.cliffs.bits.is_empty() {
-            cache.obstacle_version = terrain.obstacle_version;
+        if cache.terrain_version != terrain.terrain_version || cache.cliffs.bits.is_empty() {
+            cache.terrain_version = terrain.terrain_version;
             cache.cliffs = CliffMap::new(terrain);
             cache.teams.iter_mut().for_each(|t| t.still.clear());
         }
@@ -491,7 +499,7 @@ impl FowSystem {
             }
         }
         if dist_sq > 16.0 {
-            let use_cliffs = self.cache.obstacle_version == terrain.obstacle_version
+            let use_cliffs = self.cache.terrain_version == terrain.terrain_version
                 && !self.cache.cliffs.bits.is_empty();
             for t in SIGHTLINE_STEPS {
                 let sx = ox + dx * t;
@@ -727,27 +735,47 @@ fn stamp_team_vision(
     close_vision: f32,
     active_smoke: &[(f32, f32, f32, f32)],
 ) {
-    let emitters = &cache.emitters;
-    cache
-        .still
-        .resize_with(emitters.len(), StillVision::default);
+    let emitters = &mut cache.emitters;
+    emitters.sort_unstable_by_key(|e| e.id);
+    let old_still = &mut cache.still;
+    let next_still = &mut cache.next_still;
+    next_still.clear();
+    let unknown = &mut cache.unknown;
+    unknown.clear();
     let mut near_smoke = [(0.0_f32, 0.0_f32, 0.0_f32); MAX_SMOKE_CLOUDS];
 
-    // Start with the vision that is known. The rest is faster where the team sees already.
-    let mut unknown: Vec<usize> = Vec::new();
-    for (i, (e, still)) in emitters.iter().zip(&cache.still).enumerate() {
+    // Start with the vision that is known, matched by entity id so spawns/deaths do not
+    // invalidate subsequent emitters. The rest is faster where the team sees already.
+    let mut p = 0usize;
+    for (i, e) in emitters.iter().enumerate() {
+        while p < old_still.len() && old_still[p].id < e.id {
+            p += 1;
+        }
+        let still = if p < old_still.len() && old_still[p].id == e.id {
+            let s = std::mem::take(&mut old_still[p]);
+            p += 1;
+            s
+        } else {
+            StillVision {
+                id: e.id,
+                ..StillVision::default()
+            }
+        };
         let (radius, near_count) = vision_in_smoke(e, close_vision, active_smoke, &mut near_smoke);
         if near_count == 0 && !still.words.is_empty() && still.is_for(e, radius) {
-            for &(i, word) in &still.words {
-                live.bits[i as usize] |= word;
+            for &(wi, word) in &still.words {
+                live.bits[wi as usize] |= word;
             }
         } else {
             unknown.push(i);
         }
+        next_still.push(still);
     }
+    std::mem::swap(old_still, next_still);
+    next_still.clear();
 
-    for i in unknown {
-        let (e, still) = (&emitters[i], &mut cache.still[i]);
+    for &i in unknown.iter() {
+        let (e, still) = (&emitters[i], &mut old_still[i]);
         let (radius, near_count) = vision_in_smoke(e, close_vision, active_smoke, &mut near_smoke);
         let near_smoke = &near_smoke[..near_count];
         let record = if near_count > 0 {
@@ -772,7 +800,7 @@ fn stamp_team_vision(
     }
     live.write_states(grid, &cache.last_live, &mut cache.unsynced_rows);
     cache.spare_bits = std::mem::replace(&mut cache.last_live, live.bits);
-    cache.emitters.clear();
+    emitters.clear();
 }
 
 /// How far `e` sees, and how many of `active_smoke`'s clouds might block its view. Writes those to
@@ -1063,6 +1091,7 @@ mod tests {
             let mut coordinate = |max: u32| random(max * steps as u32) as f32 / steps;
             let (x, z, radius) = (coordinate(150), coordinate(90), coordinate(45));
             let e = VisionEmitter {
+                id: 1,
                 x,
                 z,
                 y: 0.0,

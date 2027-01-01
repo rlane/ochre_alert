@@ -116,6 +116,41 @@ pub fn acquire_and_plan_fire_detailed(
     forced_target_id: u32,
     demands_out: &mut Vec<SpotDemand>,
 ) -> Option<PlannedCombat> {
+    let mut group_buf = Vec::new();
+    acquire_and_plan_fire_with_scratch(
+        vars,
+        i,
+        tick,
+        units,
+        buildings,
+        spatial,
+        fow,
+        spotting,
+        terrain,
+        smoke_clouds,
+        forced_target_id,
+        demands_out,
+        &mut group_buf,
+    )
+}
+
+/// Like [`acquire_and_plan_fire_detailed`], reusing a caller-owned candidate scratch buffer.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn acquire_and_plan_fire_with_scratch<'a>(
+    vars: &'a GameVars,
+    i: usize,
+    tick: u32,
+    units: &'a UnitStore,
+    buildings: &'a BuildingStore,
+    spatial: &'a SpatialHash,
+    fow: &'a FowSystem,
+    spotting: &'a SpottingSystem,
+    terrain: Option<&'a TerrainGrid>,
+    smoke_clouds: &'a [SmokeCloud],
+    forced_target_id: u32,
+    demands_out: &mut Vec<SpotDemand>,
+    group_buf: &mut Vec<Candidate<'a>>,
+) -> Option<PlannedCombat> {
     let shooter = Shooter::new(
         vars,
         i,
@@ -128,17 +163,18 @@ pub fn acquire_and_plan_fire_detailed(
         terrain,
         smoke_clouds,
     )?;
-    let candidate = match shooter.choose_target(forced_target_id, demands_out)? {
-        Choice::Safe(candidate) => {
-            if candidate.spotted_init.is_none() {
-                demands_out.retain(|d| d.is_ordered);
+    let candidate =
+        match shooter.choose_target_with_scratch(forced_target_id, demands_out, group_buf)? {
+            Choice::Safe(candidate) => {
+                if candidate.spotted_init.is_none() {
+                    demands_out.retain(|d| d.is_ordered);
+                }
+                candidate
             }
-            candidate
-        }
-        Choice::Blocked(candidate) => {
-            return Some(shooter.plan_blocked(&candidate).with_sight(&candidate))
-        }
-    };
+            Choice::Blocked(candidate) => {
+                return Some(shooter.plan_blocked(&candidate).with_sight(&candidate))
+            }
+        };
     let planned = match shooter.kind {
         UnitKind::Infantry => shooter.plan_infantry(&candidate),
         UnitKind::Tank => shooter.plan_tank(&candidate),

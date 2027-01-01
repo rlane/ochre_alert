@@ -104,6 +104,8 @@ pub(super) struct Shooter<'a> {
     in_smoke: bool,
     /// How much further than usual the unit shoots from where it is: in buildings and on hills.
     reach_mult: f32,
+    /// Cached direct-sight radius (without fog range multiplier).
+    vision: f32,
     /// Suppressed units shoot less accurately.
     suppression_spread_mult: f32,
     /// When set, this helicopter is in fast forward flight and ignores targets outside its
@@ -118,6 +120,8 @@ pub(crate) struct BazookaDemand {
     pub force_bazooka: bool,
     /// Threat-weighted fraction of engageable targets that need a bazooka (`0.0..=1.0`).
     pub probability: f32,
+    /// True if any engageable enemy unit or building lies within bazooka center-to-center range.
+    pub any_enemy_in_baz_range: bool,
 }
 
 /// Evaluates whether stationary Infantry `i` wants to deploy/keep its bazooka without any
@@ -141,9 +145,15 @@ pub(crate) fn bazooka_target_demand(
     if (flags & UNIT_FLAG_ALIVE) == 0 || (flags & UNIT_FLAG_DOCKED) != 0 {
         return BazookaDemand::default();
     }
+    if ordered_target_id == 0 && (flags & UNIT_FLAG_HOLD_FIRE) != 0 {
+        return BazookaDemand::default();
+    }
     let (px, pz) = (units.pos_x[i], units.pos_z[i]);
-    let reach_mult = vars.reach_mult(units, i, buildings)
-        * vars.fog.range_mult(UnitKind::Infantry, units.pos_y[i]);
+    let py = units.pos_y[i];
+    let base_reach = vars.reach_mult(units, i, buildings);
+    let reach_mult = base_reach * vars.fog.range_mult(UnitKind::Infantry, py);
+    let vision = vars.unit(UnitKind::Infantry).vision * base_reach
+        + vars.fog.vision_bonus(UnitKind::Infantry, py);
     let shooter = Shooter {
         vars,
         i,
@@ -159,7 +169,7 @@ pub(crate) fn bazooka_target_demand(
         team: units.team[i],
         id: units.ids[i],
         px,
-        py: units.pos_y[i],
+        py,
         pz,
         is_moving: (flags & UNIT_FLAG_MOVING) != 0,
         is_airborne: false,
@@ -168,6 +178,7 @@ pub(crate) fn bazooka_target_demand(
         bazooka_state: units.bazooka_state[i],
         in_smoke: is_pos_in_smoke(smoke_clouds, px, pz),
         reach_mult,
+        vision,
         suppression_spread_mult: 1.0,
         heli_flight_dir: None,
     };
@@ -223,18 +234,32 @@ pub(crate) fn bazooka_target_demand(
 
     let mut w_baz = 0.0_f32;
     let mut w_rif = 0.0_f32;
+    let mut any_enemy_in_baz_range = false;
     spatial.for_each_air_unit(px, pz, scan_range, |ti| {
-        if ti != i && shooter.can_engage_unit(ti) {
-            let tgt = shooter.unit_target(ti, 0.0, false);
-            if check_baz_target(&tgt) {
-                w_baz += 4.0;
-            }
+        if ti == i || units.team[ti] == shooter.team {
+            return;
+        }
+        let dx = units.pos_x[ti] - px;
+        let dz = units.pos_z[ti] - pz;
+        if dx * dx + dz * dz > baz_range_sq || !shooter.can_engage_unit(ti) {
+            return;
+        }
+        any_enemy_in_baz_range = true;
+        let tgt = shooter.unit_target(ti, 0.0, false);
+        if check_baz_target(&tgt) {
+            w_baz += 4.0;
         }
     });
     spatial.for_each_ground_unit(px, pz, scan_range, |ti| {
-        if ti == i || !shooter.can_engage_unit(ti) {
+        if ti == i || units.team[ti] == shooter.team {
             return;
         }
+        let dx = units.pos_x[ti] - px;
+        let dz = units.pos_z[ti] - pz;
+        if dx * dx + dz * dz > baz_range_sq || !shooter.can_engage_unit(ti) {
+            return;
+        }
+        any_enemy_in_baz_range = true;
         match UnitKind::from_u8(units.kind[ti]).unwrap_or(UnitKind::Infantry) {
             UnitKind::Tank => {
                 let tgt = shooter.unit_target(ti, 0.5, false);
@@ -251,23 +276,30 @@ pub(crate) fn bazooka_target_demand(
             UnitKind::Infantry | UnitKind::Engineer => {
                 let tgt = shooter.unit_target(ti, 0.5, false);
                 if shooter.has_direct_sight_to(&tgt) {
-                    let d_sq = (tgt.x - px).powi(2) + (tgt.z - pz).powi(2);
-                    if d_sq <= baz_range_sq {
-                        w_rif += 1.0;
-                    }
+                    w_rif += 1.0;
                 }
             }
         }
     });
     spatial.for_each_building(px, pz, scan_range, |bi| {
+        let team = buildings.team[bi];
+        if team == shooter.team || (team == NEUTRAL_ID && buildings.garrison_count[bi] == 0) {
+            return;
+        }
+        let dx = buildings.pos_x[bi] - px;
+        let dz = buildings.pos_z[bi] - pz;
+        if dx * dx + dz * dz > baz_range_sq {
+            return;
+        }
         // Never auto-target intact bridges; only explicit AttackEntity demolishes them.
         if BuildingKind::from_u8(buildings.kind[bi]).is_some_and(BuildingKind::is_bridge) {
             return;
         }
-        if buildings.team[bi] == NEUTRAL_ID && !shooter.has_enemy_inside(bi) {
+        if team == NEUTRAL_ID && !shooter.has_enemy_inside(bi) {
             return;
         }
         if shooter.can_engage_building(bi) {
+            any_enemy_in_baz_range = true;
             let tgt = shooter.building_target(bi, 1.4, false);
             if check_baz_target(&tgt) {
                 w_baz += 2.0;
@@ -281,6 +313,7 @@ pub(crate) fn bazooka_target_demand(
         } else {
             0.0
         },
+        any_enemy_in_baz_range,
         ..Default::default()
     }
 }
@@ -317,8 +350,8 @@ pub struct PlannedSpottedInit {
 
 /// A target in range, with the weapon to use on it.
 #[derive(Clone, Copy)]
-pub(super) struct Candidate<'a> {
-    pub target: Target,
+pub(crate) struct Candidate<'a> {
+    pub(super) target: Target,
     pub weapon: Weapon<'a>,
     pub dist: f32,
     /// Lower is better.
@@ -369,6 +402,8 @@ impl<'a> Shooter<'a> {
         }
 
         let (px, pz) = (units.pos_x[i], units.pos_z[i]);
+        let py = units.pos_y[i];
+        let base_reach = vars.reach_mult(units, i, buildings);
         let is_moving = (flags & UNIT_FLAG_MOVING) != 0;
         let is_airborne = units.is_airborne(i);
         let is_fortified = (flags & UNIT_FLAG_FORTIFIED) != 0;
@@ -388,7 +423,7 @@ impl<'a> Shooter<'a> {
             team: units.team[i],
             id: units.ids[i],
             px,
-            py: units.pos_y[i],
+            py,
             pz,
             is_moving,
             is_airborne,
@@ -396,8 +431,8 @@ impl<'a> Shooter<'a> {
             hold_fire: (flags & UNIT_FLAG_HOLD_FIRE) != 0,
             bazooka_state: units.bazooka_state[i],
             in_smoke: !is_airborne && is_pos_in_smoke(smoke_clouds, px, pz),
-            reach_mult: vars.reach_mult(units, i, buildings)
-                * vars.fog.range_mult(kind, units.pos_y[i]),
+            reach_mult: base_reach * vars.fog.range_mult(kind, py),
+            vision: vars.unit(kind).vision * base_reach + vars.fog.vision_bonus(kind, py),
             suppression_spread_mult: 1.0
                 + vars.suppression.spread_increase * suppression.clamp(0.0, 1.0),
             heli_flight_dir: heli_forward_flight_dir(vars, units, buildings, i),
@@ -475,16 +510,18 @@ impl<'a> Shooter<'a> {
         }
     }
 
-    /// Finds the best target for the unit. `ordered_target_id` is 0 without an attack order.
-    pub fn choose_target(
+    /// Finds the best target for the unit using a caller-owned scratch buffer.
+    /// `ordered_target_id` is 0 without an attack order.
+    pub fn choose_target_with_scratch<'g>(
         &self,
         ordered_target_id: u32,
         demands_out: &mut Vec<SpotDemand>,
+        group_buf: &'g mut Vec<Candidate<'a>>,
     ) -> Option<Choice<'a>> {
+        group_buf.clear();
         let mut search = Search {
             shooter: self,
-            // Most units have no enemy in range, and then this never allocates.
-            group: Vec::new(),
+            group: group_buf,
             blocked: None,
             demands: demands_out,
         };
@@ -531,9 +568,7 @@ impl<'a> Shooter<'a> {
 
     /// True if this shooter has direct, unassisted line of sight to `target`.
     fn has_direct_sight_to(&self, target: &Target) -> bool {
-        let vision = self.vars.unit(self.kind).vision
-            * self.vars.reach_mult(self.units, self.i, self.buildings)
-            + self.vars.fog.vision_bonus(self.kind, self.py);
+        let vision = self.vision;
         let dx = target.x - self.px;
         let dz = target.z - self.pz;
         let dist_sq = dx * dx + dz * dz;
@@ -667,6 +702,9 @@ impl<'a> Shooter<'a> {
 
     /// Whether any live enemy unit is inside building `bi`.
     fn has_enemy_inside(&self, bi: usize) -> bool {
+        if self.buildings.garrison_count[bi] == 0 {
+            return false;
+        }
         self.buildings.garrison_units[bi].iter().any(|&uid| {
             self.units.index_of(uid).is_some_and(|ui| {
                 (self.units.flags[ui] & UNIT_FLAG_ALIVE) != 0
@@ -717,14 +755,14 @@ impl<'a> Shooter<'a> {
     }
 }
 
-struct Search<'s, 'a> {
+struct Search<'s, 'g, 'a> {
     shooter: &'s Shooter<'a>,
-    group: Vec<Candidate<'a>>,
+    group: &'g mut Vec<Candidate<'a>>,
     blocked: Option<Candidate<'a>>,
     demands: &'s mut Vec<SpotDemand>,
 }
 
-impl<'a> Search<'_, 'a> {
+impl<'a> Search<'_, '_, 'a> {
     fn add_ordered_target(&mut self, id: u32) {
         let s = self.shooter;
         if let Some(ti) = s.units.index_of(id) {
@@ -753,19 +791,44 @@ impl<'a> Search<'_, 'a> {
             UnitKind::Helicopter if s.has_rockets() => 1.8,
             _ => return,
         };
-        s.spatial
-            .for_each_air_unit(s.px, s.pz, self.unit_scan_range(), |ti| {
-                if ti != s.i && s.can_engage_unit(ti) {
-                    self.add(s.unit_target(ti, 0.0, false), priority);
+        let scan_range = self.unit_scan_range();
+        let check_range = !s.unit_uses_spotting();
+        let scan_r_sq = scan_range * scan_range;
+        s.spatial.for_each_air_unit(s.px, s.pz, scan_range, |ti| {
+            if ti == s.i || s.units.team[ti] == s.team {
+                return;
+            }
+            if check_range {
+                let dx = s.units.pos_x[ti] - s.px;
+                let dz = s.units.pos_z[ti] - s.pz;
+                if dx * dx + dz * dz > scan_r_sq {
+                    return;
                 }
-            });
+            }
+            if s.can_engage_unit(ti) {
+                self.add(s.unit_target(ti, 0.0, false), priority);
+            }
+        });
     }
 
     fn add_ground_units(&mut self) {
         let s = self.shooter;
+        let scan_range = self.unit_scan_range();
+        let check_range = !s.unit_uses_spotting();
+        let scan_r_sq = scan_range * scan_range;
         s.spatial
-            .for_each_ground_unit(s.px, s.pz, self.unit_scan_range(), |ti| {
-                if ti == s.i || !s.can_engage_unit(ti) {
+            .for_each_ground_unit(s.px, s.pz, scan_range, |ti| {
+                if ti == s.i || s.units.team[ti] == s.team {
+                    return;
+                }
+                if check_range {
+                    let dx = s.units.pos_x[ti] - s.px;
+                    let dz = s.units.pos_z[ti] - s.pz;
+                    if dx * dx + dz * dz > scan_r_sq {
+                        return;
+                    }
+                }
+                if !s.can_engage_unit(ti) {
                     return;
                 }
                 let target = s.unit_target(ti, 0.5, false);
@@ -790,12 +853,16 @@ impl<'a> Search<'_, 'a> {
         };
         let priority = if s.kind == UnitKind::Tank { 1.4 } else { 0.85 };
         s.spatial.for_each_building(s.px, s.pz, scan_range, |bi| {
+            let team = s.buildings.team[bi];
+            if team == s.team || (team == NEUTRAL_ID && s.buildings.garrison_count[bi] == 0) {
+                return;
+            }
             // Never auto-target intact bridges; only explicit AttackEntity demolishes them.
             if BuildingKind::from_u8(s.buildings.kind[bi]).is_some_and(BuildingKind::is_bridge) {
                 return;
             }
             // Civilian buildings are only worth shooting at with an enemy inside.
-            if s.buildings.team[bi] == NEUTRAL_ID && !s.has_enemy_inside(bi) {
+            if team == NEUTRAL_ID && !s.has_enemy_inside(bi) {
                 return;
             }
             if s.can_engage_building(bi) {
@@ -827,9 +894,12 @@ impl<'a> Search<'_, 'a> {
         let d_sq = dx * dx + dz * dz;
         let range = s.range(&weapon);
         let uses_spotting = weapon.projectile == ProjectileKind::TankShell;
+        if !uses_spotting && (d_sq > range * range || d_sq < 0.01) {
+            return;
+        }
         let direct = s.has_direct_sight_to(&target);
         if direct {
-            if d_sq > range * range || d_sq < 0.01 {
+            if uses_spotting && (d_sq > range * range || d_sq < 0.01) {
                 return;
             }
             if weapon.projectile == ProjectileKind::Bazooka && !s.has_clear_bazooka_line(&target) {

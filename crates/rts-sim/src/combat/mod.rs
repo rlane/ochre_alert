@@ -37,6 +37,7 @@ pub use cleanup::cleanup_destroyed_entities;
 pub use crush::resolve_tank_crush;
 pub use damage::*;
 pub use fire::{execute_fire_actions, FireAction};
+pub(crate) use fire_plan::acquire_and_plan_fire_with_scratch;
 pub use fire_plan::{
     acquire_and_plan_fire_detailed, helicopter_strafe_speed_mult, PlannedCombat, PlannedLaser,
 };
