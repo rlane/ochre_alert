@@ -95,6 +95,8 @@ impl DugIn {
 #[derive(Debug, Default)]
 struct NavCosts {
     stride: usize,
+    max_x: usize,
+    max_z: usize,
     cost: Vec<u16>,
     /// Whether somebody is dug in here. Empty if nobody is anywhere.
     solid: Vec<bool>,
@@ -113,11 +115,10 @@ impl NavCosts {
         self.cost[cell] != 0 && !(!self.solid.is_empty() && self.solid[cell])
     }
 
+    #[inline]
     fn cell(&self, x: f32, z: f32) -> usize {
-        let max_x = self.stride - 2 * PAD - 1;
-        let max_z = self.cost.len() / self.stride - 2 * PAD - 1;
-        let ix = (x.max(0.0) as usize).min(max_x);
-        let iz = (z.max(0.0) as usize).min(max_z);
+        let ix = (x.max(0.0) as usize).min(self.max_x);
+        let iz = (z.max(0.0) as usize).min(self.max_z);
         (iz + PAD) * self.stride + ix + PAD
     }
 
@@ -375,14 +376,22 @@ impl NavCosts {
     }
 }
 
-/// Slots of the circular bucket queue: power of two larger than any step cost (max ~2108).
-const BUCKETS: usize = 4096;
-const BUCKET_MASK: usize = BUCKETS - 1;
-const BITMASK_WORDS: usize = BUCKETS / 64;
+/// Slots of the L1-resident circular near ring in [`BucketQueue`].
+const NEAR_BUCKETS: usize = 128;
+const NEAR_MASK: usize = NEAR_BUCKETS - 1;
 const MAX_SPARE_DISTS: usize = 32;
 
 /// Standard terrain step costs (`OPEN_COST * {0.6, 0.8, 1.0, 1.2, 2.2}` with optional `+20` wall).
 const STANDARD_COSTS: [usize; 10] = [24, 32, 40, 44, 48, 52, 60, 68, 88, 108];
+
+#[inline(always)]
+fn floor_nonneg(v: f32) -> f32 {
+    if v < 8_388_608.0 {
+        (v as u32) as f32
+    } else {
+        v
+    }
+}
 
 struct SqrtTable {
     offsets: [u16; 109],
@@ -408,34 +417,62 @@ impl SqrtTable {
         })
     }
 
-    #[inline(always)]
-    fn sqrt(&self, c: usize, gap: usize) -> f32 {
-        if c < self.offsets.len() {
-            let off = self.offsets[c];
-            if off != u16::MAX {
-                return self.values[off as usize + gap];
-            }
-        }
+    #[cold]
+    #[inline(never)]
+    fn sqrt_fallback(c: u32, gap: u32) -> f32 {
         let (cf, gf) = (c as f32, gap as f32);
         (2.0 * cf * cf - gf * gf).sqrt()
     }
+
+    /// # Safety
+    /// Caller must ensure `gap < c`.
+    #[inline(always)]
+    unsafe fn sqrt_unchecked(&self, c: u32, gap: u32) -> f32 {
+        let cu = c as usize;
+        if cu < self.offsets.len() {
+            let off = *self.offsets.get_unchecked(cu);
+            if off != u16::MAX {
+                return *self.values.get_unchecked(off as usize + gap as usize);
+            }
+        }
+        Self::sqrt_fallback(c, gap)
+    }
+
+    #[cfg(test)]
+    #[inline(always)]
+    fn sqrt(&self, c: usize, gap: usize) -> f32 {
+        assert!(gap < c);
+        unsafe { self.sqrt_unchecked(c as u32, gap as u32) }
+    }
 }
 
-/// Reusable circular bucket queue with a 512-byte non-empty bitmask for O(1) level skipping.
+/// Reusable two-tier bucket queue: a compact 128-slot L1-resident circular ring for distances
+/// within `[level, level + 128)`, plus a cold overflow vector for rare high-cost jumps (e.g. dug-in
+/// tiles). Preserves exact FIFO order within equal distances.
 #[derive(Debug)]
 struct BucketQueue {
-    buckets: Vec<Vec<u32>>,
-    non_empty: [u64; BITMASK_WORDS],
-    queued: usize,
+    /// Circular ring for distances in `[level, level + NEAR_BUCKETS)`.
+    near: Vec<Vec<u32>>,
+    /// Bit `idx` is set iff `near[idx]` is non-empty.
+    near_mask: u128,
+    /// Total entries currently stored in `near`.
+    near_queued: usize,
+    /// Overflow entries with distance `>= level + NEAR_BUCKETS`.
+    far: Vec<(u32, u32)>,
+    /// Minimum distance present in `far`, or `u32::MAX` when `far` is empty.
+    far_min: u32,
+    /// Reusable buffer swapped with the bucket currently being popped.
     pop_buf: Vec<u32>,
 }
 
 impl Default for BucketQueue {
     fn default() -> Self {
         Self {
-            buckets: Vec::new(),
-            non_empty: [0; BITMASK_WORDS],
-            queued: 0,
+            near: Vec::new(),
+            near_mask: 0,
+            near_queued: 0,
+            far: Vec::new(),
+            far_min: u32::MAX,
             pop_buf: Vec::new(),
         }
     }
@@ -449,54 +486,113 @@ impl Clone for BucketQueue {
 
 impl BucketQueue {
     fn ensure_init(&mut self) {
-        if self.buckets.is_empty() {
-            self.buckets.resize_with(BUCKETS, Vec::new);
+        if self.near.is_empty() {
+            self.near.resize_with(NEAR_BUCKETS, Vec::new);
         }
     }
 
-    #[inline]
-    fn push(&mut self, d: u32, cell: u32) {
-        let idx = d as usize & BUCKET_MASK;
-        let bucket = &mut self.buckets[idx];
-        if bucket.is_empty() {
-            self.non_empty[idx >> 6] |= 1u64 << (idx & 63);
-        }
-        bucket.push(cell);
-        self.queued += 1;
+    #[inline(always)]
+    fn is_empty(&self) -> bool {
+        self.near_queued == 0 && self.far.is_empty()
     }
 
-    #[inline]
-    fn next_level(&self, from_level: u32) -> Option<u32> {
-        if self.queued == 0 {
-            return None;
+    #[inline(always)]
+    fn push_near(&mut self, d: u32, cell: u32) {
+        let idx = d as usize & NEAR_MASK;
+        self.near_mask |= 1u128 << idx;
+        // SAFETY: `ensure_init` guarantees `self.near.len() == NEAR_BUCKETS`.
+        unsafe { self.near.get_unchecked_mut(idx) }.push(cell);
+        self.near_queued += 1;
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn push_far(&mut self, d: u32, cell: u32) {
+        self.far.push((d, cell));
+        if d < self.far_min {
+            self.far_min = d;
         }
-        let start_idx = from_level as usize & BUCKET_MASK;
-        let start_word = start_idx >> 6;
-        let first_mask = !0u64 << (start_idx & 63);
-        let w0 = self.non_empty[start_word] & first_mask;
-        if w0 != 0 {
-            let idx = (start_word << 6) | w0.trailing_zeros() as usize;
-            return Some(from_level + (idx - start_idx) as u32);
-        }
-        for offset in 1..BITMASK_WORDS {
-            let wi = (start_word + offset) & (BITMASK_WORDS - 1);
-            let word = self.non_empty[wi];
-            if word != 0 {
-                let idx = (wi << 6) | word.trailing_zeros() as usize;
-                let delta = idx.wrapping_sub(start_idx) & BUCKET_MASK;
-                return Some(from_level + delta as u32);
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn promote_far(&mut self, next_min_d: u32) {
+        let next_limit = next_min_d.saturating_add(NEAR_BUCKETS as u32);
+        let mut far = std::mem::take(&mut self.far);
+        let mut w = 0usize;
+        let mut new_far_min = u32::MAX;
+        for i in 0..far.len() {
+            let (d, cell) = far[i];
+            if d < next_limit {
+                self.push_near(d, cell);
+            } else {
+                far[w] = (d, cell);
+                w += 1;
+                if d < new_far_min {
+                    new_far_min = d;
+                }
             }
         }
-        None
+        far.truncate(w);
+        self.far = far;
+        self.far_min = new_far_min;
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn pop_next_from_far(&mut self) -> Option<(u32, Vec<u32>)> {
+        if self.far.is_empty() {
+            return None;
+        }
+        let level = self.far_min;
+        let next_limit = level.saturating_add(1).saturating_add(NEAR_BUCKETS as u32);
+        let mut bucket = std::mem::take(&mut self.pop_buf);
+        bucket.clear();
+        let mut far = std::mem::take(&mut self.far);
+        let mut w = 0usize;
+        let mut new_far_min = u32::MAX;
+        for i in 0..far.len() {
+            let (d, cell) = far[i];
+            if d == level {
+                bucket.push(cell);
+            } else if d < next_limit {
+                self.push_near(d, cell);
+            } else {
+                far[w] = (d, cell);
+                w += 1;
+                if d < new_far_min {
+                    new_far_min = d;
+                }
+            }
+        }
+        far.truncate(w);
+        self.far = far;
+        self.far_min = new_far_min;
+        Some((level, bucket))
     }
 
     #[inline]
-    fn pop_bucket(&mut self, level: u32) -> Vec<u32> {
-        let idx = level as usize & BUCKET_MASK;
-        let bucket = std::mem::replace(&mut self.buckets[idx], std::mem::take(&mut self.pop_buf));
-        self.non_empty[idx >> 6] &= !(1u64 << (idx & 63));
-        self.queued -= bucket.len();
-        bucket
+    fn pop_next_level(&mut self, from_level: u32) -> Option<(u32, Vec<u32>)> {
+        if self.near_mask != 0 {
+            let shift = from_level & (NEAR_BUCKETS as u32 - 1);
+            let delta = self.near_mask.rotate_right(shift).trailing_zeros();
+            let level = from_level + delta;
+            let idx = level as usize & NEAR_MASK;
+            self.near_mask &= !(1u128 << idx);
+            // SAFETY: `ensure_init` guarantees `self.near.len() == NEAR_BUCKETS`.
+            let bucket = std::mem::replace(
+                unsafe { self.near.get_unchecked_mut(idx) },
+                std::mem::take(&mut self.pop_buf),
+            );
+            self.near_queued -= bucket.len();
+            let next_min_d = level + 1;
+            if self.far_min < next_min_d.saturating_add(NEAR_BUCKETS as u32) {
+                self.promote_far(next_min_d);
+            }
+            Some((level, bucket))
+        } else {
+            self.pop_next_from_far()
+        }
     }
 
     #[inline]
@@ -540,9 +636,15 @@ impl FlowField {
     /// Loads paused frontier entries into `queue`, pruning any stale entries.
     fn load_frontier(&mut self, queue: &mut BucketQueue) {
         queue.ensure_init();
+        debug_assert!(queue.is_empty());
+        let near_limit = self.level.saturating_add(NEAR_BUCKETS as u32);
         for (d, cell) in self.frontier.drain(..) {
             if self.dist[cell as usize] == d {
-                queue.push(d, cell);
+                if d < near_limit {
+                    queue.push_near(d, cell);
+                } else {
+                    queue.push_far(d, cell);
+                }
             }
         }
     }
@@ -551,17 +653,38 @@ impl FlowField {
     fn save_frontier(&mut self, queue: &mut BucketQueue) {
         self.frontier.clear();
         let mut cursor = self.level;
-        while let Some(d) = queue.next_level(cursor) {
-            cursor = d + 1;
-            let bucket = queue.pop_bucket(d);
+        while queue.near_mask != 0 {
+            let shift = cursor & (NEAR_BUCKETS as u32 - 1);
+            let delta = queue.near_mask.rotate_right(shift).trailing_zeros();
+            let d = cursor + delta;
+            let idx = d as usize & NEAR_MASK;
+            queue.near_mask &= !(1u128 << idx);
+            // SAFETY: `ensure_init` guarantees `queue.near.len() == NEAR_BUCKETS`.
+            let bucket = std::mem::replace(
+                unsafe { queue.near.get_unchecked_mut(idx) },
+                std::mem::take(&mut queue.pop_buf),
+            );
+            queue.near_queued -= bucket.len();
             for &cell in &bucket {
                 if self.dist[cell as usize] == d {
                     self.frontier.push((d, cell));
                 }
             }
             queue.recycle_pop_buf(bucket);
+            cursor = d + 1;
         }
-        debug_assert_eq!(queue.queued, 0);
+        if !queue.far.is_empty() {
+            let far_start = self.frontier.len();
+            for (d, cell) in queue.far.drain(..) {
+                if self.dist[cell as usize] == d {
+                    self.frontier.push((d, cell));
+                }
+            }
+            queue.far_min = u32::MAX;
+            // Stable sort preserves exact FIFO order within equal distances.
+            self.frontier[far_start..].sort_by_key(|&(d, _)| d);
+        }
+        debug_assert!(queue.is_empty());
     }
 
     /// Goes on with other costs, which may only differ in who is dug in. Returns false if the
@@ -598,73 +721,79 @@ impl FlowField {
         is_unaffected
     }
 
-    fn is_final(&self, cell: usize, queued: usize) -> bool {
-        queued == 0 || self.dist[cell] < self.level
+    fn is_final(&self, cell: usize) -> bool {
+        self.frontier.is_empty() || self.dist[cell] < self.level
     }
 
+    #[cfg(test)]
     fn expand_next(&mut self, queue: &mut BucketQueue) -> bool {
-        let Some(level) = queue.next_level(self.level) else {
+        let Some((level, bucket)) = queue.pop_next_level(self.level) else {
             return false;
         };
-        self.level = level + 1;
-        let min_d = level + 1;
-        let safe_fast_cast = level < 1_000_000_000;
-        let table = SqrtTable::get();
+        let dist_len = self.dist.len();
+        assert_eq!(dist_len, self.costs.cost.len());
         let stride = self.costs.stride;
-        let dist = &mut self.dist[..];
-        let cost = &self.costs.cost[..dist.len()];
-        let c_off = stride + 1;
-        let bucket = queue.pop_bucket(level);
-        for &cell in &bucket {
-            let cell = cell as usize;
-            if dist[cell] != level {
-                continue;
-            }
-            let lo = cell - c_off;
-            let hi = cell + c_off;
-            let dw = &mut dist[lo..=hi];
-            let cw = &cost[lo..=hi];
-            // Each neighbor, and the step to the two cells beside it.
-            for (next_off, side) in [
-                (c_off + 1, stride),
-                (c_off - 1, stride),
-                (c_off + stride, 1),
-                (c_off - stride, 1),
-            ] {
-                let c = u32::from(cw[next_off]);
-                if c == 0 || dw[next_off] <= min_d {
-                    continue;
-                }
-                // The wave front reaches `next` from `cell` and from the lower one of the two.
-                let b = dw[next_off + side].min(dw[next_off - side]);
-                let gap = b.abs_diff(level);
-                let d = if gap >= c {
-                    level + c
-                } else {
-                    let s = table.sqrt(c as usize, gap as usize);
-                    let val = ((level + b) as f32 + s) * 0.5;
-                    if safe_fast_cast {
-                        // `level < 1e9` and `b < level + c` (`c <= u16::MAX`), so `0 <= val < 2^31`.
-                        unsafe { val.to_int_unchecked::<u32>() }
-                    } else {
-                        val as u32
-                    }
-                };
-                let d = d.max(min_d);
-                if d < dw[next_off] {
-                    dw[next_off] = d;
-                    queue.push(d, (lo + next_off) as u32);
-                }
-            }
+        let margin = stride + 1;
+        let limit = dist_len.saturating_sub(2 * margin);
+        let table = SqrtTable::get();
+        let dist_ptr = self.dist.as_mut_ptr();
+        let cost_ptr = self.costs.cost.as_ptr();
+        self.level = level.saturating_add(1);
+        if level < 1_000_000_000 {
+            expand_bucket_fast(
+                level, &bucket, dist_ptr, cost_ptr, stride, margin, limit, table, queue,
+            );
+        } else {
+            expand_bucket_slow(
+                level, &bucket, dist_ptr, cost_ptr, stride, margin, limit, table, queue,
+            );
         }
         queue.recycle_pop_buf(bucket);
         true
     }
 
+    #[inline(never)]
+    fn expand_until(&mut self, needed: &[usize], queue: &mut BucketQueue) {
+        let dist_len = self.dist.len();
+        assert_eq!(dist_len, self.costs.cost.len());
+        for &c in needed {
+            assert!(c < dist_len);
+        }
+        if needed.iter().all(|&c| self.dist[c] < self.level) {
+            return;
+        }
+        let table = SqrtTable::get();
+        let stride = self.costs.stride;
+        let margin = stride + 1;
+        let limit = dist_len.saturating_sub(2 * margin);
+        let dist_ptr = self.dist.as_mut_ptr();
+        let cost_ptr = self.costs.cost.as_ptr();
+        while !queue.is_empty()
+            && needed
+                .iter()
+                .any(|&c| unsafe { *dist_ptr.add(c) } >= self.level)
+        {
+            let Some((level, bucket)) = queue.pop_next_level(self.level) else {
+                break;
+            };
+            self.level = level.saturating_add(1);
+            if level < 1_000_000_000 {
+                expand_bucket_fast(
+                    level, &bucket, dist_ptr, cost_ptr, stride, margin, limit, table, queue,
+                );
+            } else {
+                expand_bucket_slow(
+                    level, &bucket, dist_ptr, cost_ptr, stride, margin, limit, table, queue,
+                );
+            }
+            queue.recycle_pop_buf(bucket);
+        }
+    }
+
     /// The four cells whose middles surround `(x, z)`, and how much each one counts.
     fn surrounding(&self, (x, z): (f32, f32)) -> [(usize, f32); 4] {
         let (x, z) = ((x - 0.5).max(0.0), (z - 0.5).max(0.0));
-        let (fx, fz) = (x - x.floor(), z - z.floor());
+        let (fx, fz) = (x - floor_nonneg(x), z - floor_nonneg(z));
         let cell = self.costs.cell(x, z);
         let stride = self.costs.stride;
         [
@@ -709,27 +838,33 @@ impl FlowField {
 
     /// Whether [`Self::direction`] is known at `from` (while the field is paused).
     fn is_known(&self, from: (f32, f32)) -> bool {
-        self.is_known_with_queued(from, self.frontier.len())
-    }
-
-    /// Whether [`Self::direction`] is known at `from`, given `queued` live queue entries.
-    fn is_known_with_queued(&self, from: (f32, f32), queued: usize) -> bool {
-        queued == 0 || {
+        self.frontier.is_empty() || {
             let (cells, are_free) = self.guides(from);
             let mut needed = cells
                 .iter()
                 .filter(|(_, weight)| !are_free || *weight > 0.0);
-            needed.all(|&(cell, _)| !self.costs.is_open(cell) || self.is_final(cell, queued))
+            needed.all(|&(cell, _)| !self.costs.is_open(cell) || self.is_final(cell))
         }
     }
 
     /// Continues the search until the direction at `from` is known.
     fn search_to(&mut self, from: (f32, f32), queue: &mut BucketQueue) {
-        while !self.is_known_with_queued(from, queue.queued) {
-            if !self.expand_next(queue) {
-                break;
+        if queue.is_empty() {
+            return;
+        }
+        let (cells, are_free) = self.guides(from);
+        let mut needed = [0usize; 4];
+        let mut needed_len = 0usize;
+        for (cell, weight) in cells {
+            if (!are_free || weight > 0.0) && self.costs.is_open(cell) {
+                needed[needed_len] = cell;
+                needed_len += 1;
             }
         }
+        if needed_len == 0 {
+            return;
+        }
+        self.expand_until(&needed[..needed_len], queue);
     }
 
     /// Downhill from the middle of `cell`.
@@ -781,6 +916,126 @@ impl FlowField {
             normalize(x, z)
         } else {
             nearest.1
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+#[inline(always)]
+fn expand_bucket_fast(
+    level: u32,
+    bucket: &[u32],
+    dist_ptr: *mut u32,
+    cost_ptr: *const u16,
+    stride: usize,
+    margin: usize,
+    limit: usize,
+    table: &SqrtTable,
+    queue: &mut BucketQueue,
+) {
+    let min_d = level + 1;
+    let near_limit = min_d + NEAR_BUCKETS as u32;
+    for &cell in bucket {
+        let cell = cell as usize;
+        assert!(cell.wrapping_sub(margin) < limit);
+        unsafe {
+            if *dist_ptr.add(cell) != level {
+                continue;
+            }
+            for (next, side) in [
+                (cell + 1, stride),
+                (cell - 1, stride),
+                (cell + stride, 1),
+                (cell - stride, 1),
+            ] {
+                let cur = *dist_ptr.add(next);
+                if cur <= min_d {
+                    continue;
+                }
+                let c = u32::from(*cost_ptr.add(next));
+                if c == 0 {
+                    continue;
+                }
+                // The wave front reaches `next` from `cell` and from the lower one of the two.
+                let b = (*dist_ptr.add(next + side)).min(*dist_ptr.add(next - side));
+                let gap = b.abs_diff(level);
+                let d = if gap >= c {
+                    level + c
+                } else {
+                    let s = table.sqrt_unchecked(c, gap);
+                    let val = ((level + b) as f32 + s) * 0.5;
+                    // `level < 1e9` and `b < level + c` (`c <= u16::MAX`), so `0 <= val < 2^31`.
+                    val.to_int_unchecked::<u32>().max(min_d)
+                };
+                if d < cur {
+                    *dist_ptr.add(next) = d;
+                    if d < near_limit {
+                        queue.push_near(d, next as u32);
+                    } else {
+                        queue.push_far(d, next as u32);
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+#[cold]
+#[inline(never)]
+fn expand_bucket_slow(
+    level: u32,
+    bucket: &[u32],
+    dist_ptr: *mut u32,
+    cost_ptr: *const u16,
+    stride: usize,
+    margin: usize,
+    limit: usize,
+    table: &SqrtTable,
+    queue: &mut BucketQueue,
+) {
+    let min_d = level.saturating_add(1);
+    let near_limit = min_d.saturating_add(NEAR_BUCKETS as u32);
+    for &cell in bucket {
+        let cell = cell as usize;
+        assert!(cell.wrapping_sub(margin) < limit);
+        unsafe {
+            if *dist_ptr.add(cell) != level {
+                continue;
+            }
+            for (next, side) in [
+                (cell + 1, stride),
+                (cell - 1, stride),
+                (cell + stride, 1),
+                (cell - stride, 1),
+            ] {
+                let cur = *dist_ptr.add(next);
+                if cur <= min_d {
+                    continue;
+                }
+                let c = u32::from(*cost_ptr.add(next));
+                if c == 0 {
+                    continue;
+                }
+                // The wave front reaches `next` from `cell` and from the lower one of the two.
+                let b = (*dist_ptr.add(next + side)).min(*dist_ptr.add(next - side));
+                let gap = b.abs_diff(level);
+                let d = if gap >= c {
+                    level + c
+                } else {
+                    let s = table.sqrt_unchecked(c, gap);
+                    let val = ((level + b) as f32 + s) * 0.5;
+                    (val as u32).max(min_d)
+                };
+                if d < cur {
+                    *dist_ptr.add(next) = d;
+                    if d < near_limit {
+                        queue.push_near(d, next as u32);
+                    } else {
+                        queue.push_far(d, next as u32);
+                    }
+                }
+            }
         }
     }
 }
@@ -960,6 +1215,8 @@ impl FlowFieldCache {
             }
             Arc::new(NavCosts {
                 stride: plain.stride,
+                max_x: plain.max_x,
+                max_z: plain.max_z,
                 cost,
                 solid,
                 solid_cells,
@@ -1051,9 +1308,10 @@ impl FlowFieldCache {
 
         let mut sightings: Vec<(FlowKey, (f32, f32))> = Vec::with_capacity(requests.len());
         for request in requests {
-            let costs = self
-                .ensure_costs(terrain, request.team, 0, request.layer)
-                .clone();
+            self.ensure_costs(terrain, request.team, 0, request.layer);
+            let costs = self.teams[request.team as usize][0].costs[request.layer as usize]
+                .as_deref()
+                .unwrap();
             if is_near(request.from, request.goal) && costs.is_line_free(request.from, request.goal)
             {
                 continue;
@@ -1367,6 +1625,8 @@ fn plain_costs(
     }
     NavCosts {
         stride,
+        max_x: width.saturating_sub(1),
+        max_z: height.saturating_sub(1),
         cost,
         solid: Vec::new(),
         solid_cells: Vec::new(),
@@ -1388,6 +1648,8 @@ mod tests {
         }
         Arc::new(NavCosts {
             stride,
+            max_x: width.saturating_sub(1),
+            max_z: height.saturating_sub(1),
             cost: grid,
             solid: Vec::new(),
             solid_cells: Vec::new(),
@@ -1457,7 +1719,67 @@ mod tests {
             paused.load_frontier(&mut queue);
             paused.search_to(from, &mut queue);
             paused.save_frontier(&mut queue);
-            assert_eq!(queue.queued, 0);
+            assert!(queue.is_empty());
+        }
+        paused.load_frontier(&mut queue);
+        while paused.expand_next(&mut queue) {}
+        assert_eq!(paused.dist, unpaused.dist);
+    }
+
+    #[test]
+    fn floor_nonneg_and_two_tier_queue_are_bit_exact() {
+        for v in [
+            0.0_f32,
+            0.25,
+            0.99999994,
+            1.0,
+            42.7,
+            255.9,
+            8_388_607.5,
+            8_388_608.0,
+            1.0e9,
+            f32::INFINITY,
+        ] {
+            assert_eq!(floor_nonneg(v).to_bits(), v.floor().to_bits(), "{v}");
+        }
+
+        let palette: [u16; 13] = [
+            24,
+            32,
+            40,
+            44,
+            48,
+            52,
+            60,
+            68,
+            88,
+            108,
+            340,
+            OPEN_COST + DUG_IN_COST,
+            88 + DUG_IN_COST,
+        ];
+        let costs = costs(56, 56, |x, z| palette[(x * 11 + z * 17) % palette.len()]);
+        let goal = costs.cell(28.5, 28.5);
+        let mut queue = BucketQueue::default();
+        let mut unpaused = FlowField::default();
+        unpaused.restart(costs.clone(), goal);
+        unpaused.load_frontier(&mut queue);
+        while unpaused.expand_next(&mut queue) {}
+
+        let mut paused = FlowField::default();
+        paused.restart(costs, goal);
+        for from in [
+            (29.4, 28.2),
+            (34.7, 22.1),
+            (40.3, 40.9),
+            (12.2, 48.6),
+            (1.5, 1.5),
+            (54.5, 54.5),
+        ] {
+            paused.load_frontier(&mut queue);
+            paused.search_to(from, &mut queue);
+            paused.save_frontier(&mut queue);
+            assert!(queue.is_empty());
         }
         paused.load_frontier(&mut queue);
         while paused.expand_next(&mut queue) {}
@@ -1475,6 +1797,8 @@ mod tests {
             solid[cell] = true;
             Arc::new(NavCosts {
                 stride: plain.stride,
+                max_x: plain.max_x,
+                max_z: plain.max_z,
                 cost,
                 solid,
                 solid_cells: vec![cell as u32],
