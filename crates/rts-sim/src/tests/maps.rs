@@ -2383,3 +2383,46 @@ fn destructible_bridge_remembers_last_known_broken_state_in_fow_and_updates_from
     assert_eq!(view_still_intact.flags & BLDG_FLAG_RUINED, 0);
     assert!((view_still_intact.progress - 1.0).abs() < 1e-4);
 }
+
+#[test]
+fn alpine_village_small_moat_is_never_cut_off_by_spawn_dry_clamp() {
+    let check_seed = |teams: u8, seed: u64| {
+        let layout = crate::mapgen::generate(MapId::AlpineVillage, seed, teams, MAP_SIZE_SMALL)
+            .expect("alpine_village small layout should generate");
+        let (grid, meta, features) = crate::map_layout::build(&layout);
+        let limit = MAP_SIZE_SMALL as f32 - 2.0;
+        for (ri, river) in features.rivers.iter().enumerate() {
+            for pt in &river.points {
+                let (x, z) = (pt.x, pt.z);
+                if x < 2.0 || z < 2.0 || x > limit || z > limit {
+                    continue;
+                }
+                let on_bridge = features
+                    .bridges
+                    .iter()
+                    .any(|b| b.contains_deck(x, z, 2.5, 2.5));
+                if on_bridge {
+                    continue;
+                }
+                let cell = grid.cell_at_world(x, z);
+                assert_eq!(
+                    cell,
+                    TerrainCell::Water,
+                    "alpine_village/{teams}/192 seed {seed} river {ri} at ({x:.1},{z:.1}) was cut dry ({cell:?}); spawns={:?}",
+                    meta.spawn_regions
+                        .iter()
+                        .map(|s| (s.center_x, s.center_z))
+                        .collect::<Vec<_>>()
+                );
+            }
+        }
+    };
+
+    // Exact reported seed from bug report
+    check_seed(2, 354_973);
+    for teams in MAP_TEAM_COUNTS {
+        for seed in 1u64..=15 {
+            check_seed(teams, seed);
+        }
+    }
+}

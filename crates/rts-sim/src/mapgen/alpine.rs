@@ -32,7 +32,8 @@ pub(super) fn recipe(dice: &Dice, teams: u8, size: u32) -> Result<Recipe, &'stat
             3 => 92.2,
             _ => 115.9,
         };
-    let base = polar(room.min(far), base_angle);
+    let base_r = room.min(far);
+    let base = polar(base_r, base_angle);
     let mut d = Draft::new(teams, size, base);
     let turn = d.turn();
 
@@ -41,8 +42,16 @@ pub(super) fn recipe(dice: &Dice, teams: u8, size: u32) -> Result<Recipe, &'stat
         x if x < 0.8 => Water::Moat,
         _ => Water::Arms,
     };
-    let village = growth * dice.knob("village", 0.85, 1.15) * if two { 47.0 } else { 41.5 };
+    let raw_village = growth * dice.knob("village", 0.85, 1.15) * if two { 47.0 } else { 41.5 };
     let moat = water != Water::Arms;
+    // Keep the moat water and shoreline clear of `sculpt_ground`'s spawn dry-circle clamp
+    // (radius 21 on 192 maps, 28 on larger maps) so a spawn never cuts the stream in two.
+    let spawn_dry_r = if size <= 192 { 21.0 } else { 28.0 };
+    let village = if moat {
+        raw_village.min(base_r - spawn_dry_r - 4.6 - 2.5)
+    } else {
+        raw_village
+    };
     if moat {
         let ring = (0..=72).map(|i| {
             let [u, v] = polar(village, f64::from(i) / 72.0 * TAU);
