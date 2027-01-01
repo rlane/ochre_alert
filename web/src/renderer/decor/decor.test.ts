@@ -246,6 +246,35 @@ describe('ground decorations', () => {
     expect(count()).toBe(all);
   });
 
+  it('smoothly fades non-tree decorations, shadows, and patches with altitude instead of popping', () => {
+    const { decor, count } = build();
+    const trees = decor.items.filter(({ design }) => design.isTree).length;
+    const all = count();
+    const decorMat = (decor as unknown as { decorSolidMaterial: THREE.MeshLambertMaterial }).decorSolidMaterial;
+    const groundMat = (decor as unknown as { groundSolidMaterial: THREE.MeshLambertMaterial }).groundSolidMaterial;
+    const fadeUniform = (decor as unknown as { fadeUniform: { value: number } }).fadeUniform;
+
+    decor.update({ ...everything, zoom: 18 });
+    expect(decorMat.transparent).toBe(false);
+    expect(decorMat.opacity).toBe(1);
+    expect(fadeUniform.value).toBe(1);
+    expect(count()).toBe(all);
+
+    decor.update({ ...everything, zoom: 50 });
+    expect(decorMat.transparent).toBe(true);
+    expect(decorMat.depthWrite).toBe(false);
+    expect(decorMat.opacity).toBeGreaterThan(0.2);
+    expect(decorMat.opacity).toBeLessThan(0.8);
+    expect(groundMat.opacity).toBeCloseTo(decorMat.opacity, 5);
+    expect(fadeUniform.value).toBeCloseTo(decorMat.opacity, 5);
+    expect(count()).toBe(all);
+
+    decor.update({ ...everything, zoom: 68 });
+    expect(decorMat.opacity).toBe(0);
+    expect(fadeUniform.value).toBe(0);
+    expect(count()).toBe(trees);
+  });
+
   it('that rise above the fog are hidden until their place is explored', () => {
     const { decor, count } = build();
     const trees = decor.items.filter(({ design }) => design.isTree).length;

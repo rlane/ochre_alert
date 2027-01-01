@@ -8,6 +8,8 @@ import { placeDecor, reachOf, type DecorItem, type DecorMap, type Footprint } fr
 export interface DecorView {
   /** False when the camera is so far away that icons replace the units. */
   showWorld: boolean;
+  /** Camera vertical half-extent (tiles); drives smooth altitude fade for decorations. */
+  zoom?: number;
   isOnScreen(x: number, z: number, size?: number): boolean;
   isVisible(x: number, z: number): boolean;
   isExplored(x: number, z: number): boolean;
@@ -43,8 +45,14 @@ const FOG_HEIGHT = 1;
 export const GROUND_FADE_START = 24;
 export const GROUND_FADE_END = 90;
 export const GROUND_FADE_MAX = 0.85;
-const DECOR_FADE_START = 32;
-const DECOR_FADE_END = 68;
+export const DECOR_FADE_START = 32;
+export const DECOR_FADE_END = 68;
+
+/** Smooth altitude fade factor for decorations (`1` zoomed in, `0` zoomed out). */
+export function decorFade(zoom: number): number {
+  const t = Math.max(0, Math.min(1, (zoom - DECOR_FADE_START) / (DECOR_FADE_END - DECOR_FADE_START)));
+  return 1 - t * t * (3 - 2 * t);
+}
 
 /** Things of one design. */
 interface Layer {
@@ -53,6 +61,7 @@ interface Layer {
   states: THREE.InstancedBufferAttribute;
   items: Standing[];
   isTree: boolean;
+  castsShadow: boolean;
   isAboveFog: boolean;
   /** Brightness of each thing when it was drawn last; 0 for those that weren't. */
   lights: Float32Array;
@@ -85,7 +94,9 @@ export class GroundDecor {
   private readonly wearCells = new Map<number, number>();
   private readonly heights: THREE.DataTexture;
   private readonly layers: Layer[] = [];
+  private readonly patchMeshes: THREE.Mesh[] = [];
   private readonly geometries: THREE.BufferGeometry[] = [];
+  private readonly fadeUniform = { value: 1 };
   private readonly solidMaterial = new THREE.MeshLambertMaterial({ vertexColors: true });
   private readonly decorSolidMaterial = new THREE.MeshLambertMaterial({ vertexColors: true });
   private readonly groundSolidMaterial = new THREE.MeshLambertMaterial({
@@ -94,6 +105,7 @@ export class GroundDecor {
     depthWrite: false,
   });
   private readonly shadowMaterial = new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking });
+  private readonly decorShadowMaterial = new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking });
   private readonly patchMaterial = new THREE.MeshLambertMaterial(PATCH_MATERIAL);
 
   constructor(
@@ -116,86 +128,58 @@ export class GroundDecor {
       uDecorWear: { value: this.wear.texture },
       uDecorGround: { value: this.heights },
       uDecorMap: { value: new THREE.Vector2(width, height) },
+      uDecorFade: this.fadeUniform,
     };
     for (const material of [
       this.solidMaterial,
       this.decorSolidMaterial,
       this.groundSolidMaterial,
       this.shadowMaterial,
+      this.decorShadowMaterial,
     ]) {
-      const isDitherFade = material === this.decorSolidMaterial;
-      const isAlphaFade = material === this.groundSolidMaterial;
+      const isFadingShadow = material === this.decorShadowMaterial;
       material.onBeforeCompile = (shader) => {
         Object.assign(shader.uniforms, uniforms);
         shader.vertexShader = shader.vertexShader
-          .replace(
-            '#include <common>',
-            `#include <common>\n${SOLID_UNIFORMS}${isDitherFade || isAlphaFade ? '\nvarying float vSolidFade;' : ''}`
-          )
-          .replace(
-            '#include <begin_vertex>',
-            `#include <begin_vertex>\n${BEND_SOLID}${
-              isDitherFade || isAlphaFade
-                ? `\nvSolidFade = 1.0 - smoothstep(${DECOR_FADE_START.toFixed(1)}, ${DECOR_FADE_END.toFixed(1)}, 1.0 / projectionMatrix[1][1]);`
-                : ''
-            }`
-          )
+          .replace('#include <common>', `#include <common>\n${SOLID_UNIFORMS}`)
+          .replace('#include <begin_vertex>', `#include <begin_vertex>\n${BEND_SOLID}`)
           .replace('#include <color_vertex>', '#include <color_vertex>\nvColor.rgb *= aDecorState.z;');
-        if (isDitherFade) {
+        if (isFadingShadow) {
+          // PCFSoftShadowMap blurs the 4x4 Bayer threshold so cast shadows fade smoothly with altitude.
           shader.fragmentShader = shader.fragmentShader
-            .replace('#include <common>', '#include <common>\nvarying float vSolidFade;')
+            .replace('#include <common>', '#include <common>\nuniform float uDecorFade;')
             .replace(
-              '#include <color_fragment>',
-              `#include <color_fragment>
-if (vSolidFade < 0.005) discard;
-if (vSolidFade < 0.995) {
+              '#include <clipping_planes_fragment>',
+              `#include <clipping_planes_fragment>
+if (uDecorFade < 0.005) discard;
+if (uDecorFade < 0.995) {
   ivec2 px = ivec2(gl_FragCoord.xy) & 3;
   int idx = px.y * 4 + px.x;
   float bayer = float((idx == 0) ? 0 : (idx == 1) ? 8 : (idx == 2) ? 2 : (idx == 3) ? 10 :
                       (idx == 4) ? 12 : (idx == 5) ? 4 : (idx == 6) ? 14 : (idx == 7) ? 6 :
                       (idx == 8) ? 3 : (idx == 9) ? 11 : (idx == 10) ? 1 : (idx == 11) ? 9 :
                       (idx == 12) ? 15 : (idx == 13) ? 7 : (idx == 14) ? 13 : 5) / 16.0;
-  if (vSolidFade <= bayer) discard;
+  if (uDecorFade <= bayer) discard;
 }`
-            );
-        } else if (isAlphaFade) {
-          shader.fragmentShader = shader.fragmentShader
-            .replace('#include <common>', '#include <common>\nvarying float vSolidFade;')
-            .replace(
-              '#include <color_fragment>',
-              '#include <color_fragment>\ndiffuseColor.a *= vSolidFade;'
             );
         }
       };
       material.customProgramCacheKey = () =>
-        isDitherFade
-          ? 'ground-decor-solid-dither'
-          : isAlphaFade
-            ? 'ground-decor-solid-alpha'
-            : 'ground-decor';
+        isFadingShadow ? 'ground-decor-shadow-fade' : 'ground-decor';
     }
     this.patchMaterial.onBeforeCompile = (shader) => {
       Object.assign(shader.uniforms, uniforms);
       shader.vertexShader = shader.vertexShader
-        .replace(
-          '#include <common>',
-          '#include <common>\nuniform vec2 uDecorMap;\nvarying vec2 vDecorAt;\nvarying float vDecorFade;'
-        )
-        .replace(
-          '#include <begin_vertex>',
-          `#include <begin_vertex>
-vDecorAt = position.xz / uDecorMap;
-float tZoom = 1.0 / projectionMatrix[1][1];
-vDecorFade = 1.0 - smoothstep(${DECOR_FADE_START.toFixed(1)}, ${DECOR_FADE_END.toFixed(1)}, tZoom);`
-        );
+        .replace('#include <common>', '#include <common>\nuniform vec2 uDecorMap;\nvarying vec2 vDecorAt;')
+        .replace('#include <begin_vertex>', '#include <begin_vertex>\nvDecorAt = position.xz / uDecorMap;');
       shader.fragmentShader = shader.fragmentShader
         .replace(
           '#include <common>',
-          '#include <common>\nuniform sampler2D uDecorWear;\nvarying vec2 vDecorAt;\nvarying float vDecorFade;'
+          '#include <common>\nuniform sampler2D uDecorWear;\nuniform float uDecorFade;\nvarying vec2 vDecorAt;'
         )
         .replace(
           '#include <color_fragment>',
-          '#include <color_fragment>\ndiffuseColor.a *= vDecorFade * (1.0 - smoothstep(0.3, 0.7, texture2D(uDecorWear, vDecorAt).g));'
+          '#include <color_fragment>\ndiffuseColor.a *= uDecorFade * (1.0 - smoothstep(0.3, 0.7, texture2D(uDecorWear, vDecorAt).g));'
         );
     };
     this.patchMaterial.customProgramCacheKey = () => 'ground-decor-patch';
@@ -324,9 +308,23 @@ vDecorFade = 1.0 - smoothstep(${DECOR_FADE_START.toFixed(1)}, ${DECOR_FADE_END.t
 
   /** Call every frame, after the camera has moved. */
   public update(view: DecorView): void {
+    const fade = view.showWorld ? (view.zoom === undefined ? 1 : decorFade(view.zoom)) : 0;
+    const showDecor = fade > 0.005;
+    this.fadeUniform.value = fade;
+    const isFading = fade < 0.995;
+    if (this.decorSolidMaterial.transparent !== isFading) {
+      this.decorSolidMaterial.transparent = isFading;
+      this.decorSolidMaterial.depthWrite = !isFading;
+      this.decorSolidMaterial.needsUpdate = true;
+    }
+    this.decorSolidMaterial.opacity = fade;
+    this.groundSolidMaterial.opacity = fade;
+    for (const mesh of this.patchMeshes) mesh.visible = showDecor;
+
     for (const layer of this.layers) {
-      const { mesh, states, items, lights, isTree, isAboveFog } = layer;
-      mesh.visible = view.showWorld || isTree;
+      const { mesh, states, items, lights, isTree, castsShadow, isAboveFog } = layer;
+      mesh.visible = isTree || showDecor;
+      mesh.castShadow = isTree ? castsShadow : castsShadow && fade > 0.02;
       if (!mesh.visible) continue;
       for (let i = 0; i < items.length; i++) {
         const { x, z, size } = items[i];
@@ -362,6 +360,7 @@ vDecorFade = 1.0 - smoothstep(${DECOR_FADE_START.toFixed(1)}, ${DECOR_FADE_END.t
       this.decorSolidMaterial,
       this.groundSolidMaterial,
       this.shadowMaterial,
+      this.decorShadowMaterial,
       this.patchMaterial,
     ]) {
       material.dispose();
@@ -397,8 +396,9 @@ vDecorFade = 1.0 - smoothstep(${DECOR_FADE_START.toFixed(1)}, ${DECOR_FADE_END.t
       solid.computeBoundingBox();
       const { min, max } = solid.boundingBox!;
       const reach = Math.max(max.x, max.z, max.y, -min.x, -min.z);
-      mesh.customDepthMaterial = this.shadowMaterial;
-      mesh.castShadow = design.layer !== 'ground';
+      const castsShadow = design.layer !== 'ground';
+      mesh.customDepthMaterial = design.isTree ? this.shadowMaterial : this.decorShadowMaterial;
+      mesh.castShadow = castsShadow;
       mesh.receiveShadow = true;
       mesh.frustumCulled = false;
       mesh.count = 0;
@@ -416,6 +416,7 @@ vDecorFade = 1.0 - smoothstep(${DECOR_FADE_START.toFixed(1)}, ${DECOR_FADE_END.t
         states,
         items: standing,
         isTree: !!design.isTree,
+        castsShadow,
         isAboveFog: max.y > FOG_HEIGHT,
         lights: new Float32Array(own.length),
         isOutdated: false,
@@ -425,6 +426,7 @@ vDecorFade = 1.0 - smoothstep(${DECOR_FADE_START.toFixed(1)}, ${DECOR_FADE_END.t
       const mesh = chunk.build(this.patchMaterial);
       if (!mesh) continue;
       this.geometries.push(mesh.geometry);
+      this.patchMeshes.push(mesh);
       this.group.add(mesh);
     }
   }

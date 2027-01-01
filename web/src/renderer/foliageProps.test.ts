@@ -179,4 +179,28 @@ describe('crops', () => {
     const restored = draw();
     expect(restored).toEqual(before);
   });
+
+  it('smoothly fades decorative shrubs, snowdrifts, and snowmen with altitude instead of popping', () => {
+    const { visuals } = build(SNOW_BIOME);
+    const meshes = visuals.group.children as THREE.InstancedMesh[];
+    expect(meshes.length).toBeGreaterThanOrEqual(4); // tree, rock, drift, snowman
+
+    visuals.setCanopyVisible(true, 18);
+    const midOpaque = meshes.filter((m) => (m.material as THREE.MeshLambertMaterial).opacity === 1);
+    expect(midOpaque.length).toBe(meshes.length);
+
+    visuals.setCanopyVisible(true, 50);
+    const fading = meshes.filter((m) => {
+      const mat = m.material as THREE.MeshLambertMaterial;
+      return mat.transparent && mat.opacity > 0.2 && mat.opacity < 0.8 && m.visible;
+    });
+    expect(fading.length).toBeGreaterThanOrEqual(2);
+
+    visuals.setCanopyVisible(true, 68);
+    const hidden = meshes.filter((m) => !m.visible);
+    expect(hidden.length).toBe(fading.length);
+    // Trees and rocks stay visible at strategic zoom.
+    const visible = meshes.filter((m) => m.visible);
+    expect(visible.length).toBeGreaterThanOrEqual(2);
+  });
 });

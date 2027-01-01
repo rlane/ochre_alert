@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { FowState, TerrainKind } from '../bridge/abi';
 import type { CropField, CropKind, MapFeatures } from '../bridge/mapFeatures';
 import type { BiomePalette } from './biomes';
+import { decorFade } from './decor/groundDecor';
 import type { DecorMap, Footprint } from './decor/placement';
 import { coverUpperFaces, createConifer } from './geometries';
 import { distanceToSegment } from './roads/geom2d';
@@ -473,7 +474,7 @@ export interface FoliagePropsVisuals {
   group: THREE.Group;
   /** What stands on open ground, or reaches over it. */
   occupied: DecorMap['occupied'];
-  setCanopyVisible: (visible: boolean) => void;
+  setCanopyVisible: (visible: boolean, zoom?: number) => void;
   /** Shows what the viewer has explored. `terrainTypes` tells which crops are flattened. */
   syncFow: (
     fowGrid: Uint8Array,
@@ -852,7 +853,11 @@ export function buildFoliagePropsVisuals(
   if (coniferLayer) layers.push(coniferLayer);
   if (broadleafLayer) layers.push(broadleafLayer);
   if (palmLayer) layers.push(palmLayer);
-  if (shrubLayer) layers.push(shrubLayer);
+  const fadingDecorLayers: { layer: InstancedPropLayer; castsShadow: boolean }[] = [];
+  if (shrubLayer) {
+    layers.push(shrubLayer);
+    fadingDecorLayers.push({ layer: shrubLayer, castsShadow: false });
+  }
   if (rockLayer) layers.push(rockLayer);
 
   /** The tiles in the middle of the quarters of each crop clump. */
@@ -934,10 +939,14 @@ export function buildFoliagePropsVisuals(
         : kind === 'drift' ? buildSnowdriftGeometry()
         : buildSnowmanGeometry();
       if (kind === 'drift' || kind === 'snowman') ownedGeos.push(geo);
-      const layer = createLayer(list, geo, kind !== 'drift', kind === 'tree' || kind === 'rock');
+      const castsShadow = kind !== 'drift';
+      const layer = createLayer(list, geo, castsShadow, kind === 'tree' || kind === 'rock');
       if (!layer) continue;
       layer.hidden = new Uint8Array(layer.count);
       layers.push(layer);
+      if (kind === 'drift' || kind === 'snowman') {
+        fadingDecorLayers.push({ layer, castsShadow });
+      }
       clearableLayers.push({ layer, margin: DECOR_MARGIN });
       items.forEach(({ scale }, index) => {
         const cell = layer.cellIndices[index];
@@ -1167,13 +1176,26 @@ export function buildFoliagePropsVisuals(
     }
   };
 
-  const setCanopyVisible = (visible: boolean): void => {
-    // Keep 3D forest trees (conifers & broadleafs) AND cliff rocks 100% visible even at full strategic zoom!
+  const setCanopyVisible = (visible: boolean, zoom?: number): void => {
+    // Keep 3D forest trees (conifers, broadleafs, palms) AND cliff rocks visible at strategic zoom.
     if (coniferLayer) coniferLayer.mesh.visible = true;
     if (broadleafLayer) broadleafLayer.mesh.visible = true;
+    if (palmLayer) palmLayer.mesh.visible = true;
     if (rockLayer) rockLayer.mesh.visible = true;
-    // Only tiny ground-hugging undergrowth shrubs hide at full strategic zoom to save draw calls
-    if (shrubLayer) shrubLayer.mesh.visible = visible;
+    // Smoothly fade out purely decorative shrubs/snowdrifts/snowmen with altitude instead of popping.
+    const fade = visible ? (zoom === undefined ? 1 : decorFade(zoom)) : 0;
+    const isFading = fade < 0.995;
+    for (const { layer, castsShadow } of fadingDecorLayers) {
+      const mat = layer.mesh.material as THREE.MeshLambertMaterial;
+      if (mat.transparent !== isFading) {
+        mat.transparent = isFading;
+        mat.depthWrite = !isFading;
+        mat.needsUpdate = true;
+      }
+      mat.opacity = fade;
+      layer.mesh.visible = fade > 0.005;
+      layer.mesh.castShadow = castsShadow && fade > 0.05;
+    }
   };
 
   const occupied = layers

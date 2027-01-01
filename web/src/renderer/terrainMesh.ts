@@ -37,7 +37,7 @@ export interface TerrainVisuals {
   /** How high everything is drawn that lies on the ground, including roads and bridges. */
   surface: RoadSurface;
   waterMesh: THREE.Mesh | null;
-  setFoliageVisible: (visible: boolean) => void;
+  setFoliageVisible: (visible: boolean, zoom?: number) => void;
   syncTreeFow: FoliagePropsVisuals['syncFow'];
   decor: GroundDecor;
   clearUnder: FoliagePropsVisuals['clearUnder'];

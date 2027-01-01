@@ -347,7 +347,7 @@ export class SceneRenderer {
       this.renderer.shadowMap.needsUpdate = true;
     }
     terrainVisuals.updateWaterTime(frame.seconds);
-    terrainVisuals.setFoliageVisible(frame.showWorld);
+    terrainVisuals.setFoliageVisible(frame.showWorld, frame.zoom);
     terrainVisuals.syncTreeFow(
       fowGrid,
       this.sim.views.terrainTypes,
