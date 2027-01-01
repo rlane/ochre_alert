@@ -1,0 +1,227 @@
+{
+ "round": 36,
+ "ranking": [
+  "opus_med",
+  "carbon_med",
+  "sonnet_high",
+  "helium_high",
+  "neon_high"
+ ],
+ "bots": {
+  "opus_med": {
+   "league": 47.0711225,
+   "strength": 53.648415,
+   "worst": "siege",
+   "missing": 0,
+   "bot": "opus_med",
+   "plans": [
+    {
+     "name": "gunline",
+     "summary": "Tanks wait behind hidden lookouts, then attack in one superior wave",
+     "games": 288,
+     "score": 0.46784967,
+     "standard_error": 0.032462146,
+     "timeouts": 96,
+     "edge": 0.6224031,
+     "closest": "siege",
+     "is_different": true
+    },
+    {
+     "name": "siege",
+     "summary": "Mass infantry digs trenches around the enemy base early, then storms it",
+     "games": 288,
+     "score": 0.4049383,
+     "standard_error": 0.03341817,
+     "timeouts": 75,
+     "edge": 0.51439166,
+     "closest": "airstrike",
+     "is_different": true
+    },
+    {
+     "name": "airstrike",
+     "summary": "Infantry pins you at home, then tanks and helicopters strike together",
+     "games": 288,
+     "score": 0.43283933,
+     "standard_error": 0.033845447,
+     "timeouts": 44,
+     "edge": 0.4969199,
+     "closest": "siege",
+     "is_different": true
+    }
+   ],
+   "different": 3
+  },
+  "sonnet_high": {
+   "league": 32.723046499999995,
+   "strength": 34.816159999999996,
+   "worst": "line",
+   "missing": 0,
+   "bot": "sonnet_high",
+   "plans": [
+    {
+     "name": "line",
+     "summary": "A trench line that swings wide and creeps in on your flank, tanks firing over it from behind",
+     "games": 288,
+     "score": 0.30629933,
+     "standard_error": 0.03343666,
+     "timeouts": 2,
+     "edge": 0.31021786,
+     "closest": "storm",
+     "is_different": true
+    },
+    {
+     "name": "storm",
+     "summary": "A mob of rifles at your door within minutes; tanks and smoke if it drags on",
+     "games": 288,
+     "score": 0.3095742,
+     "standard_error": 0.032663025,
+     "timeouts": 25,
+     "edge": 0.34768456,
+     "closest": "thicket",
+     "is_different": true
+    },
+    {
+     "name": "thicket",
+     "summary": "Barracks upon barracks: ambushes at your derricks, then a flood of bazookas",
+     "games": 288,
+     "score": 0.35458383,
+     "standard_error": 0.034069948,
+     "timeouts": 10,
+     "edge": 0.3693902,
+     "closest": "storm",
+     "is_different": true
+    }
+   ],
+   "different": 3
+  },
+  "carbon_med": {
+   "league": 35.32683874999999,
+   "strength": 46.552437499999996,
+   "worst": "skyfall",
+   "missing": 0,
+   "bot": "carbon_med",
+   "plans": [
+    {
+     "name": "ironclad",
+     "summary": "Balanced opening into fast Factories, stealth spotters, single-rank tank line and flank raiders",
+     "games": 288,
+     "score": 0.28109056,
+     "standard_error": 0.0305831,
+     "timeouts": 38,
+     "edge": 0.34238347,
+     "closest": "skyfall",
+     "is_different": true
+    },
+    {
+     "name": "stormfront",
+     "summary": "Dual-Barracks infantry siege using garrisons, trenches, and smoke before a Factory transition",
+     "games": 288,
+     "score": 0.48766708,
+     "standard_error": 0.032951508,
+     "timeouts": 80,
+     "edge": 0.6268029,
+     "closest": "skyfall",
+     "is_different": true
+    },
+    {
+     "name": "skyfall",
+     "summary": "Fast dual-Helipad gunship wings raiding engineers and flanks with perimeter airlift drops",
+     "games": 288,
+     "score": 0.2410124,
+     "standard_error": 0.02581457,
+     "timeouts": 107,
+     "edge": 0.42515147,
+     "closest": "ironclad",
+     "is_different": true
+    }
+   ],
+   "different": 3
+  },
+  "neon_high": {
+   "league": 18.54099175,
+   "strength": 17.9416595,
+   "worst": "ambush",
+   "missing": 0,
+   "bot": "neon_high",
+   "plans": [
+    {
+     "name": "ambush",
+     "summary": "Fast Factory, then a creeping tank line and a late pincer attack",
+     "games": 288,
+     "score": 0.19140324,
+     "standard_error": 0.026263969,
+     "timeouts": 56,
+     "edge": 0.29157314,
+     "closest": "air",
+     "is_different": true
+    },
+    {
+     "name": "rush",
+     "summary": "Infantry storms the base before tanks are out; its own tanks follow late",
+     "games": 288,
+     "score": 0.25889793,
+     "standard_error": 0.03146181,
+     "timeouts": 58,
+     "edge": 0.36371934,
+     "closest": "ambush",
+     "is_different": true
+    },
+    {
+     "name": "air",
+     "summary": "Fast Factory straight into Helipad: a gunship wing raids flanks and rear armor alongside tanks",
+     "games": 288,
+     "score": 0.2045036,
+     "standard_error": 0.026884327,
+     "timeouts": 51,
+     "edge": 0.290392,
+     "closest": "ambush",
+     "is_different": true
+    }
+   ],
+   "different": 3
+  },
+  "helium_high": {
+   "league": 19.585869000000002,
+   "strength": 20.313761,
+   "worst": "vanguard",
+   "missing": 0,
+   "bot": "helium_high",
+   "plans": [
+    {
+     "name": "iron_line",
+     "summary": "Barracks into fast Factory, stealth spotters, and a combined-arms tank line",
+     "games": 288,
+     "score": 0.2907985,
+     "standard_error": 0.032444563,
+     "timeouts": 42,
+     "edge": 0.35543245,
+     "closest": "vanguard",
+     "is_different": true
+    },
+    {
+     "name": "vanguard",
+     "summary": "Infantry screen into early Helipad gunships raiding flanks, backed by follow-up tanks",
+     "games": 288,
+     "score": 0.18857977,
+     "standard_error": 0.025938645,
+     "timeouts": 59,
+     "edge": 0.28578028,
+     "closest": "iron_line",
+     "is_different": true
+    },
+    {
+     "name": "spearhead",
+     "summary": "Dual-Barracks flanking infantry blitz straight onto enemy production, tanks follow",
+     "games": 288,
+     "score": 0.31956482,
+     "standard_error": 0.03179132,
+     "timeouts": 3,
+     "edge": 0.32353324,
+     "closest": "iron_line",
+     "is_different": true
+    }
+   ],
+   "different": 3
+  }
+ }
+}
