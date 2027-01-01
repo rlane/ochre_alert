@@ -1,5 +1,5 @@
-//! The defence that `gunline` and `airstrike` share against an early crowd of Infantry: notice it, keep
-//! enough soldiers, hold a dug-in line within rifle reach of where its trenches must be, and know when the wave is broken. `siege` has no use for it.
+//! The defence of `gunline` against an early crowd of Infantry: notice it, keep
+//! enough soldiers, hold a dug-in line within rifle reach of where its trenches must be, and know when the wave is broken. The other plans attack first.
 
 use rts_sim::types::{BuildingKind, UnitKind};
 
@@ -45,7 +45,7 @@ impl Rush {
 impl TacticalMemory {
     /// Raises the alarm, counts the attackers, and calls the wave broken.
     pub fn watch_rush(&mut self, obs: &BotObservation<'_>) {
-        if self.playbook == Playbook::Siege || self.rush.broken || (self.rush.since.is_none() && obs.tick > EARLY) {
+        if self.playbook != Playbook::Gunline || self.rush.broken || (self.rush.since.is_none() && obs.tick > EARLY) {
             return;
         }
         let home = self.home(obs);
@@ -77,7 +77,7 @@ impl TacticalMemory {
 
     /// Soldiers this player wants before it saves for buildings or Tanks.
     pub fn guards_wanted(&self, obs: &BotObservation<'_>) -> usize {
-        if self.playbook == Playbook::Siege {
+        if self.playbook != Playbook::Gunline {
             return 0;
         }
         if !self.rush.active(obs.tick) {

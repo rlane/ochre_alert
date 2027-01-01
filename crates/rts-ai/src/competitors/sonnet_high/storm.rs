@@ -208,6 +208,8 @@ impl Army {
                     && !self.healing.contains(&u.id)
             })
             .collect();
+        // Against two armies the rifles dig in under Tank fire rather than walk on into it.
+        self.patient = !self.solo;
         self.assault(obs, intel, orders, &army);
     }
 }

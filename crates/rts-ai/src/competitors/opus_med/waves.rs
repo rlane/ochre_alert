@@ -18,6 +18,9 @@ const STRIKE_BACK: u32 = 9600;
 /// From this tick on a lost battle costs no more than running out of time: attack at even odds, and stay.
 const LAST_CALL: u32 = 21000;
 
+/// Share of the enemy power in sight that both armies need for one to follow the other.
+const FOLLOW_ODDS: f32 = 0.85;
+
 /// Enemy fighters stand next to our production.
 pub fn base_raided(obs: &BotObservation<'_>) -> bool {
     enemy_fighters(obs).any(|e| production(&obs.my_buildings).any(|b| within(e, b, 40.0)))
@@ -227,16 +230,14 @@ impl TacticalMemory {
         let launch_tanks = if has_team(obs) { 5 } else { 6 };
         let near_cap = (obs.economy.unit_count as usize) * 4 >= (obs.economy.unit_cap as usize) * 3;
         let waited = obs.tick.saturating_sub(self.wave_state_tick);
-        let (joint_share, press_margin) =
-            if has_team(obs) { (0.95, self.params.press_margin) } else { (0.8, 1.3) };
+        let press_margin = if has_team(obs) { self.params.press_margin } else { 1.3 };
         (tanks >= launch_tanks && total >= need)
             || (obs.tick >= LAST_CALL
                 && tanks >= 3
                 && total >= self.enemy_power_est(obs.tick).max(self.enemy_army_prior(obs) * 0.85))
-            // Half an army loses alone: at even strength already, follow a teammate who has left.
-            || (ally_attacks(obs, 240)
-                && tanks >= 2
-                && total >= (need * joint_share).min(self.enemy_army_prior(obs) * 0.95).max(self.seen_need(obs)))
+            // Half an army loses alone: follow a teammate who has left, unless what we have seen is far stronger.
+            // The teammate weighed both armies already, and a second opinion split them by minutes.
+            || (ally_attacks(obs, 240) && tanks >= 2 && total >= self.enemy_power_est(obs.tick) * FOLLOW_ODDS)
             || (near_cap && total >= (self.enemy_power_est(obs.tick) * 1.1 + 3.0).max(need * 0.8))
             || (waited >= 2400
                 && obs.tick > 14400

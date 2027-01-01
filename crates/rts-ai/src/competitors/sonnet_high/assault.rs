@@ -139,7 +139,6 @@ impl Army {
         let tanks = reserve.iter().filter(|u| u.kind == UnitKind::Tank).count();
         let foot = reserve.len() - tanks;
         if strikers.is_empty() {
-            self.committed.clear();
             // Two teammates make one wave: each brings a little less.
             let team = usize::from(!obs.ally_units.is_empty());
             let armored = obs.my_buildings.iter().any(|b| b.kind == BuildingKind::Factory);
@@ -155,7 +154,6 @@ impl Army {
                 let ready = power(&reserve);
                 for u in &reserve {
                     self.strike.insert(u.id);
-                    self.committed.insert(u.id);
                 }
                 let reason = if join { WaveReason::JoiningAllyPush } else { WaveReason::WaveReady };
                 self.wave_call = WaveCall { reason, ours: ready, against: None };
@@ -186,7 +184,6 @@ impl Army {
         } else if power(&reserve) >= PACKET && threat < 4.0 {
             for u in &reserve {
                 self.strike.insert(u.id);
-                self.committed.insert(u.id);
             }
         }
     }

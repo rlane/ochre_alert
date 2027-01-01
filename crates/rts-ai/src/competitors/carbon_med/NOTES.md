@@ -38,13 +38,22 @@
 - **What we tested & reverted:**
   - Cutting `ironclad` early Infantry below 12, raising `armored_line` standoff to `50.5t` (outside `<40t` high-accuracy direct sight) with self-centered Tank Smoke (clamping own Tank sight to `3.5t`), lowering Infantry `Fortify` vs Tanks from `32t` to `26.5t` (eating full unfortified Tank shells before `3.5s` dig-in), and widening Engineer Tank evacuation to `62.5t` regressed `ironclad` in paired `ab` (`39.3% -> 7.8%`, and `25.5% -> 3.2%` in 2v2 after partial 1v1 restore).
   - Blanket-blocking `midgame_override` Artillery whenever `reserved_credits >= 1200.0` improved `skyfall` 1v1 vs `hof:prev2` & `opus_med` (`41.5% -> 50.0%`, timeouts `25 -> 11`), but crippled `skyfall` vs `hof:prev1#stormfront` (`6.2%` in `final-check` plans gate) by disabling defensive anti-infantry Artillery across `helipad_2 -> factory_pincer`. Reverted `skyfall.rs`, `gunship_wing.rs`, and the Artillery block immediately.
-- **Kept Round 33 fixes:**
-  - `credit_ledger.rs` & `ironclad.rs`: pre-staged urgent builders at `0.52 * cost` (`1050` cr for `Factory #1`), prevented `t > 150s` Engineer #3 queues from dipping into `>= 1200` cr building reserves, and lowered `ironclad`'s `Factory #2` trigger to `1900` cr (or `3` Derricks + `4` Tanks + `1500` cr) — scoring `39.8%` overall and `47.8%` vs `hof_r32_carbon` on `ironclad` in the `final-check` plans screen.
-  - `armored_line.rs`: extended `focus_tgt` and `can_focus` checks from `47..49t` to `58.5..59.5t` (plus garrisoned Infantry) so single-rank Tanks focus-fire spotted targets across the new `60t` cannon envelope while keeping `<40t` direct-sight assault standoff.
-  - `trench_siege.rs`: shifted Smoke requests from enemy Tank centroids (which under R33 hides enemy Tanks while their spotters let them keep firing out) onto our own advancing infantry (`0.72 * cent + 0.28 * tank_c`) across `25..62t`.
-- **Final verification (`1v1 + 2v2`, `screen`, vs `hof_r32_carbon` & `opus_med`, R33 rules):** **PASSED** — 3 of 3 distinct plans (`ironclad` 39.8%, `stormfront` 51.2%, `skyfall` 36.0%); paired overall **`46.6% -> 58.4%` (`+11.8% ± 5.5%`, `z = +2.16`, `wins +8`, timeouts `14 -> 9`, 1v1 `46.9% -> 50.0%`, 2v2 `46.2% -> 66.8%`)**.
+- **Kept Round 33 fixes (after Round 34 A/B audit):**
+  - `trench_siege.rs`: shifted Smoke requests from enemy Tank centroids (which under R33/R34 hides enemy Tanks while their spotters let them keep firing out) onto our own advancing infantry (`0.72 * cent + 0.28 * tank_c`) across `25..62t`.
 
-## Round 34 Hypotheses
-1. **True-stealth spotter priority (`Forest` > `Crops` > `CivilianBuilding`):** Under R33 visible-garrison rules, test preferring `Crops` (`12t` stealth) over Civilian Buildings for `HoldFire` spotters in isolation via `ab --plan ironclad`.
-2. **Rear-of-line scrap salvage:** Test relaxing `pioneer.rs` `deep` scrap escort check (`local_enemy_danger == 0` -> friendly local combat value advantage) without widening `62.5t` Derrick evacuation lockouts in 2v2.
-3. **Late-game `ironclad` multi-tank wave regroup:** Test requiring `>= 4` Tanks only on re-commits after `t > 360s` while preserving the opening `12`-Infantry vanguard sweep.
+## Round 34 (`ironclad` Regression Audit & Revert vs `5c9a03d`)
+- **Diagnosing Round 33 `ironclad` regression (`37.4% -> 29.3%` in official R33; lost 4-9 to `hof_r32_carbon`):**
+  - Paired `ab --ref 5c9a03d --plan ironclad --suite screen --mode both --opponents hof:prev2,exp:ambush` (64g) confirmed Round 33 edits regressed `ironclad` from **`34.7% -> 25.6%` (`-9.0% ± 4.7%`, `z = -1.92`, `-6` wins; 1v1 `53.1% -> 37.8%`, `z = -2.39`; 2v2 `16.2% -> 13.5%`)**.
+  - Root causes in the Round 33 diff:
+    1. `ironclad.rs`: lowering `Factory #2` trigger to `1900` cr (or `3` Derricks + `4` Tanks + `1500` cr) reserved `2000` cr (= 5 Tanks!) when passive income with 3 Derricks (`17.5..22 cr/s`) cannot even saturate `Factory #1` (`25 cr/s`), starving `Factory #1` of Tanks from `5:00` to `10:00`.
+    2. `credit_ledger.rs`: pre-staging builders at `0.52 * cost` (`1040` cr) pulled Engineers off Derrick captures ~35s early and blocked Engineer #3 replenishment during building reserves.
+    3. `armored_line.rs`: widening `AttackEntity` `focus_tgt` / `can_focus` from `47..49t` to `58.5..59.5t` ordered Tanks to chase unspotted `49..59.5t` enemies (seen by Derricks/Engineers/Tanks that cannot spot, or beyond spotter slot caps), breaking single-rank formation (`standoff = 38.5t`) and resetting 60t stationary bracketing.
+- **Verified Round 34 fix (`task-50`):**
+  - Reverted `credit_ledger.rs`, `ironclad.rs`, and `armored_line.rs` to `5c9a03d` while keeping `trench_siege.rs`'s advancing-infantry Smoke screen: paired `ab` vs `5c9a03d` rose to **`36.3%` (`+10.7%` over R33 `HEAD` [`25.6% -> 36.3%`, `+7` wins; 1v1 `37.8% -> 53.1%`, 2v2 `13.5% -> 19.4%`] and `+1.6%` over `5c9a03d`)**.
+- **What we tested & reverted:**
+  - Holding `ironclad`'s opening 12-Infantry vanguard and first 3 Tanks at `0.40..0.44` until `n_tank >= 4` (plus emitting `HoldFire` at `CombatPositioning` priority in `recon_ambush.rs`, which preempted `Maneuver` moves in `OrderArbiter`) crashed `ironclad` (`36.3% -> 6.3%`) because early pressure is essential to punish greedy `exp:ambush` / `hof:prev2` openings. Reverted immediately.
+
+## Round 35 Hypotheses
+1. **Late-only `ironclad` re-commit wave gate (`sec > 330s`):** Keep the opening 12-Infantry vanguard + first 2-Tank tempo intact, and ONLY reset `wave_active = false` after `t > 330s` when `n_tank == 1 && vis_enemy_tanks >= 4` so mid/late-game wiped pushes regroup to 3–4 Tanks instead of trickling solo.
+2. **Isolated `pioneer.rs` 60t Tank radius & scavenger cap:** Test `62t` field Engineer Tank evacuation/scrap checks (keeping `50t` near own production) and `max_scav <= 2` in isolation via paired `ab`.
+3. **Spotter `HoldFire` at `Housekeeping` / `Maneuver`-safe priority:** Test preferring `Crops` over visible `CivilianBuilding`s in `recon_ambush.rs` without emitting same-unit `HoldFire` on ticks when a `Move` intent is issued.

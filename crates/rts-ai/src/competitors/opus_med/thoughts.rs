@@ -45,7 +45,6 @@ pub struct Mind {
     airborne: bool,
     /// The marches have ended.
     repelled: bool,
-    flooding: bool,
     /// The alarm about a rush, and its end, have been announced.
     alarmed: bool,
     relieved: bool,
@@ -74,7 +73,6 @@ impl Mind {
             stormed: 0,
             airborne: false,
             repelled: false,
-            flooding: false,
             alarmed: false,
             relieved: false,
         }
@@ -147,13 +145,6 @@ impl Mind {
         }
         if mem.siege.storm {
             self.stormed = obs.tick;
-        }
-        if mem.siege.flood && !self.flooding {
-            self.flooding = true;
-            // The march starts over, now with everybody.
-            self.marches = mem.siege.marches;
-            let theirs = mem.enemy_count_est(obs.tick, UnitKind::Helicopter);
-            shifts.push(Draft::new("bazooka_march", format!("{theirs} enemy helicopters seen, no more of ours")));
         }
         if mem.siege.repelled && !self.repelled {
             self.repelled = true;
@@ -239,9 +230,9 @@ const LINES: Script = &[
             "I have reread the chapter on trenches. Expect them near your base, soon.",
     ]),
     ("plan_airstrike", &[
-            "My plan: a Helipad long before a Factory. The ground can wait.",
-            "Today I trust the sky. Hide your engineers, on principle.",
-            "Helicopters, not tanks. I weighed both, and tanks were heavier.",
+            "My plan: boots first, tanks soon after, helicopters above. A full syllabus.",
+            "My infantry will keep you busy. Then please look up, on principle.",
+            "First the trenches, then the sky. I could not choose, so I chose both.",
     ]),
     ("siege_march", &[
             "The infantry is leaving. They took the shovels, so they mean it.",
@@ -257,11 +248,6 @@ const LINES: Script = &[
             "Few defenders remain. Out of the trenches. I cannot believe I said that.",
             "Enough digging. Forward! Before I think of a reason not to.",
             "The siege has concluded. The storm is its final paragraph.",
-    ]),
-    ("bazooka_march", &[
-        "They own the sky. Then I shall send everyone with a bazooka to their airfield.",
-        "I concede the air on principle, and walk to their base out of spite.",
-        "More helicopters would be a rebuttal. Infantry with rockets is a conclusion.",
     ]),
     ("repelled", &[
             "They held. Very well: the same argument again, but with tanks.",

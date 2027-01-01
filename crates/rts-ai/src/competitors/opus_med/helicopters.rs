@@ -7,7 +7,6 @@ use super::geom::*;
 use super::memory::TacticalMemory;
 use super::orders::move_to;
 use super::plans::Playbook;
-use super::siege::GUARDED;
 use crate::observe::{BotObservation, ObservedUnit};
 
 /// Rockets reach 30 tiles.
@@ -25,12 +24,7 @@ const GUN_R: f32 = 19.0;
 fn flak(obs: &BotObservation<'_>, mem: &TacticalMemory, p: (f32, f32)) -> usize {
     let memory = if mem.playbook == Playbook::Airstrike { RAID_MEMORY } else { FLAK_MEMORY };
     let soldiers = mem.enemy_seen.values().filter(|s| s.kind == UnitKind::Infantry);
-    // Once a base is known to be full of soldiers, those out of sight count as well.
-    let foe = mirrored_home(obs, mem.home(obs));
-    let base = mem.remembered_enemy_buildings.first().copied().unwrap_or(foe);
-    let unseen = if mem.siege.guarded && within(p, base, FLAK_R) { GUARDED } else { 0 };
-    let seen = soldiers.filter(|s| obs.tick.saturating_sub(s.tick) <= memory && within(*s, p, FLAK_R)).count();
-    seen.max(unseen)
+    soldiers.filter(|s| obs.tick.saturating_sub(s.tick) <= memory && within(*s, p, FLAK_R)).count()
 }
 
 /// Whether a lone flyer stops buying Helicopters: against a larger fleet each new one dies alone, and its
@@ -76,7 +70,7 @@ fn pick_strike(obs: &BotObservation<'_>, mem: &TacticalMemory, from: (f32, f32),
         })
     });
     // Early on there are few soldiers, and a gun kills a lone one before its second rocket.
-    let bold = if raids && !mem.siege.guarded { n } else if n >= 3 { n / 2 } else { 0 };
+    let bold = if raids { n } else if n >= 3 { n / 2 } else { 0 };
     // Soldiers of ours who are already there keep theirs busy.
     let crew = |p: (f32, f32)| obs.my_units.iter().filter(|u| mem.siege.crew.contains(&u.id) && within(*u, p, 45.0)).count();
     let spots = spots.filter(|s| !raids || !outflown(obs, mem, s.2, n));

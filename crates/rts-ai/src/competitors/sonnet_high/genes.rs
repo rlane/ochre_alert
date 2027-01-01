@@ -5,16 +5,12 @@
 
 crate::gene::genes! {
     pub struct Params {
-        /// `line`: fewest Tanks that advance on an enemy who has fewer.
-        strike_min_tanks: usize = 10, 4..=16;
         /// `line`: Tanks it wants beyond the enemy Tanks seen lately.
         tank_lead: usize = 3, 0..=8;
         /// Break off when local enemy strength exceeds ours by this factor.
         retreat_ratio: f32 = 1.1, 0.7..=1.8;
         /// Tanks open fire on units within this distance (cannon range is the upper limit).
         engage_range: f32 = 40.0, 28.0..=48.0;
-        /// Break off once this share of the Tanks sent forward has been destroyed.
-        abort_loss: f32 = 0.3, 0.1..=0.8;
     }
 }
 

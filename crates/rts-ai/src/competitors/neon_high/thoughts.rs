@@ -169,9 +169,9 @@ const LINES: Script = &[
         "The playbook says RUSH! Infantry first, questions later!",
     ]),
     ("plan_air", &[
-        "Tonight's plan: AIR CAVALRY! Early Helipad, gunships on the flanks, then tanks!",
-        "Welcome to the AIR SHOW! Fast choppers hunting engineers, spotters, and oil!",
-        "Playbook says AIR WING! Early Helipad, flank gunships, and armor to finish!",
+        "Tonight's plan: AIR CAVALRY! Fast Helipad behind armor, gunships on the flanks!",
+        "Welcome to the AIR SHOW! Tanks holding the line while choppers hunt their rear!",
+        "Playbook says SKYRAID! Fast Helipad, flank wolfpacks, and armor pushing together!",
     ]),
     ("air_raid", &[
         "Gunship wolfpack airborne on the flank! Tanks can't shoot up, folks!",

@@ -9,8 +9,8 @@ pub enum Playbook {
     /// Barracks -> Factory -> combined-arms Tank line with spotters and flank wings.
     #[default]
     IronLine,
-    /// Mass Barracks, fortified Bazookas, Civilian garrisons, and early off-map Artillery.
-    Bastion,
+    /// Dual-Barracks Infantry siege with garrisons and Smoke into midgame Factory Tanks.
+    Vanguard,
     /// Early dual-Barracks flanking Infantry blitz onto enemy production, followed by siege Tanks.
     Spearhead,
 }
@@ -21,8 +21,8 @@ pub const PLANS: &[Plan] = &[
         summary: "Barracks into fast Factory, stealth spotters, and a combined-arms tank line",
     },
     Plan {
-        name: "bastion",
-        summary: "Dug-in spotters guide long-range armor from behind, then counter-attack broken waves",
+        name: "vanguard",
+        summary: "Fast dual-Barracks infantry siege with garrisons and smoke into Factory tanks",
     },
     Plan {
         name: "spearhead",
@@ -33,7 +33,7 @@ pub const PLANS: &[Plan] = &[
 impl Playbook {
     /// Converts a plan index (matching [`PLANS`]) into a [`Playbook`].
     pub fn from_index(plan: usize) -> Self {
-        [Self::IronLine, Self::Bastion, Self::Spearhead]
+        [Self::IronLine, Self::Vanguard, Self::Spearhead]
             .get(plan)
             .copied()
             .unwrap_or_default()
@@ -43,13 +43,13 @@ impl Playbook {
     pub fn thought_tag(self) -> &'static str {
         match self {
             Self::IronLine => "plan_iron_line",
-            Self::Bastion => "plan_bastion",
+            Self::Vanguard => "plan_vanguard",
             Self::Spearhead => "plan_spearhead",
         }
     }
 }
 
-// --- Shared helpers for new plans (`Bastion`, `Spearhead`); `IronLine` does not call these. ---
+// --- Shared helpers for new plans (`SkyLance`, `Spearhead`); `IronLine` does not call these. ---
 
 use rts_sim::types::{BuildingKind, PlayerCommand, UnitKind};
 
@@ -214,7 +214,7 @@ pub fn plan_basic_rallies(obs: &BotObservation<'_>, mem: &TacticalMemory, frac: 
     }
 }
 
-/// Shared Engineer micro for `Bastion` and `Spearhead` (retreat, build assist, Derricks, scrap).
+/// Shared Engineer micro for `SkyLance` and `Spearhead` (retreat, build assist, Derricks, scrap).
 pub fn micro_plan_engineers(
     obs: &BotObservation<'_>,
     mem: &mut TacticalMemory,
@@ -415,7 +415,7 @@ pub fn micro_plan_tanks(
             .filter(|t| (t.x - bx).hypot(t.z - bz) <= 62.0)
             .map(|t| t.id)
             .collect();
-        if bid != 0 && en_tanks_near == 0 && en_inf_near <= 3 && near_tanks.len() >= 3 && obs.tick.saturating_sub(mem.last_focus_tick) >= 36 {
+        if bid != 0 && en_tanks_near == 0 && en_inf_near <= 6 && near_tanks.len() >= 3 && obs.tick.saturating_sub(mem.last_focus_tick) >= 36 {
             queue.push_sub(
                 CommandPriority::TacticalMicro,
                 48,

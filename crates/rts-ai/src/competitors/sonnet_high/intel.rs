@@ -44,6 +44,8 @@ pub struct Intel {
     pub gunships: bool,
     /// Enemy Tanks we watched die: nearly dead when last seen, then gone from ground in view.
     pub tank_kills: usize,
+    /// Every enemy Tank seen and when last, until we watch it die.
+    tanks: BTreeMap<u32, u32>,
 }
 
 /// Helicopters first massed after this tick are a late addition, not their whole game.
@@ -81,11 +83,17 @@ impl Intel {
                 && obs.tick.saturating_sub(s.tick) <= 30
                 && !now_seen.contains(id)
                 && obs.fow_at(s.x, s.z) == FowState::Visible;
+            if died {
+                self.tanks.remove(id);
+            }
             !died
         });
         self.tank_kills += before - self.seen.len();
 
         for e in &obs.enemy_units {
+            if e.kind == UnitKind::Tank {
+                self.tanks.insert(e.id, obs.tick);
+            }
             self.seen.insert(
                 e.id,
                 Sighting {
@@ -197,6 +205,11 @@ impl Intel {
             .values()
             .filter(|s| s.kind == UnitKind::Infantry)
             .count()
+    }
+
+    /// Enemy Tanks seen in the last three minutes and not watched dying.
+    pub fn enemy_tanks(&self, tick: u32) -> usize {
+        self.tanks.values().filter(|&&seen| tick.saturating_sub(seen) < 3600).count()
     }
 
     pub fn home(&self) -> (f32, f32) {

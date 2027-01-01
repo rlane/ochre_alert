@@ -101,7 +101,7 @@ impl TacticalMemory {
 }
 
 /// Distance to the nearest map edge.
-fn edge_room(obs: &BotObservation<'_>, p: (f32, f32)) -> f32 {
+pub fn edge_room(obs: &BotObservation<'_>, p: (f32, f32)) -> f32 {
     let (w, h) = (obs.map_width as f32, obs.map_height as f32);
     p.0.min(w - p.0).min(p.1).min(h - p.1)
 }

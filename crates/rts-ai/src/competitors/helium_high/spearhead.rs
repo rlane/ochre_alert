@@ -5,8 +5,8 @@
 //! (`~t=1:45-2:05`) along a flanking wing straight onto enemy production buildings! Zero
 //! Artillery, zero Civilian garrisons — every credit buys rifles/bazookas early, then a
 //! follow-up Factory (`~t=3:20-4:00`) closes fortified bases.
-//! Distinct from `iron_line` (Factory-first Tank line with stealth spotters) and `bastion`
-//! (central Artillery & Civilian-garrison fortress with late Factory).
+//! Distinct from `iron_line` (Factory-first Tank line with stealth spotters) and `vanguard`
+//! (dual-Barracks central Infantry siege with garrisons and Smoke into Factory Tanks).
 
 use rts_sim::types::{BuildingKind, PlayerCommand, UnitKind};
 
@@ -63,6 +63,7 @@ fn update_mode(
     let (hx, hz) = mem.home(obs);
     let base_hit = obs.my_buildings.iter().any(|b| b.is_damaged());
     let threat_home = threatened_building_enemy(obs).is_some()
+        || (obs.tick < 200 * 20 && posture.enemy_inf_near >= 3 && my_inf < posture.desired_inf.min(14))
         || (base_hit && (posture.enemy_inf_near >= 2 || posture.enemy_tanks_near >= 1 || posture.enemy_heli_near >= 1))
         || obs.enemy_units.iter().any(|e| {
             matches!(e.kind, UnitKind::Tank | UnitKind::Helicopter)
@@ -168,12 +169,19 @@ fn plan_economy(
     let target_inf: usize = if posture.heavy_air { 40 } else { 36 };
     let mut inf_rem = target_inf.saturating_sub(live_inf + q_bar);
     let mut eng_rem = need_eng;
-    let hold_for_tech = (saving_for - COST_FACTORY).abs() < 1.0 && live_inf >= 16 && !posture.heavy_air
-        || (saving_for - COST_BARRACKS).abs() < 1.0 && eff_bar == 1 && live_inf >= 10 && budget >= 750.0;
+    let under_rush = posture.rush_alert && live_inf < posture.desired_inf.max(18);
+    let hold_for_tech = !under_rush
+        && ((saving_for - COST_FACTORY).abs() < 1.0 && live_inf >= 16 && !posture.heavy_air
+            || (saving_for - COST_BARRACKS).abs() < 1.0 && eff_bar == 1 && live_inf >= 10 && budget >= 750.0);
+    let eff_pending = if under_rush && mem.pending_build.is_some_and(|p| p.kind == BuildingKind::Factory) {
+        0.0
+    } else {
+        pending_cost
+    };
     let mut bar_budget = if hold_for_tech {
         prod_budget
     } else {
-        (budget - pending_cost - repair_buf).max(0.0)
+        (budget - eff_pending - repair_buf).max(0.0)
     };
     for b in &obs.my_buildings {
         if b.kind != BuildingKind::Barracks || b.queue_len >= 2 {

@@ -10,14 +10,14 @@ pub enum Playbook {
     Ambush,
     /// A dozen Infantry march on the enemy base before the first Tanks.
     Rush,
-    /// Early Helipad: gunships raid flanks and spot (44t) for a 60-tile Tank line.
+    /// Fast dual-Helipad gunship wings raiding outer flanks, derricks and rear armor before a late Factory.
     Air,
 }
 
 pub const PLANS: &[Plan] = &[
     Plan { name: "ambush", summary: "Fast Factory, then a creeping tank line and a late pincer attack" },
     Plan { name: "rush", summary: "Infantry storms the base before tanks are out; its own tanks follow late" },
-    Plan { name: "air", summary: "Early Helipad: gunships raid flanks and spot for a long-range tank line" },
+    Plan { name: "air", summary: "Fast Factory straight into Helipad: a gunship wing raids flanks and rear armor alongside tanks" },
 ];
 
 impl Playbook {

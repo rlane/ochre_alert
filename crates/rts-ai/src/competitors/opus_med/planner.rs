@@ -22,6 +22,8 @@ const INF_SCREEN: usize = 10;
 const TEAM_SCREEN: usize = 14;
 /// The same for the siege plan, whose Infantry do the fighting.
 const SIEGE_SCREEN: usize = 16;
+/// The same for the airstrike plan: once its Factory stands, Tanks come first.
+const STRIKE_SCREEN: usize = 8;
 /// Most Tanks we build; the money beyond that goes into Infantry.
 const TANK_CAP: usize = 32;
 /// Tanks a lone player has before it adds a Helipad: the first Tank battle comes before that.
@@ -30,13 +32,15 @@ const SOLO_PAD_TANKS: usize = 7;
 const HELI_CAP: usize = 8;
 /// Tanks a team's flyer has before it adds a Helipad.
 const PAD_TANKS: usize = 3;
+/// The same for the airstrike plan, whose Helicopters cover the trenches.
+const STRIKE_PAD_TANKS: usize = 2;
 /// Tanks per Helicopter from which on the Factory waits until the next one is paid.
 const TANKS_PER_HELI: usize = 3;
 /// Enemies this close to one of our buildings count as attackers.
 const UNDER_ATTACK_R: f32 = 38.0;
 
 /// Whether we fly at all: in teams only one player does, once it has Tanks of its own.
-fn flies_first(obs: &BotObservation<'_>) -> bool {
+pub fn flies_first(obs: &BotObservation<'_>) -> bool {
     let ally = obs.ally_units.iter().map(|u| u.owner).chain(obs.ally_buildings.iter().map(|b| b.owner)).min();
     ally.is_none_or(|a| obs.player_id < a)
 }
@@ -59,7 +63,7 @@ pub fn desired_next_building(
     }
     // A second Factory only once credits pile up: income hardly feeds one that never stops.
     let tanks = of_kind(&obs.my_units, UnitKind::Tank).count();
-    let pad_tanks = if has_team(obs) { PAD_TANKS } else { SOLO_PAD_TANKS };
+    let pad_tanks = if mem.playbook == Playbook::Airstrike { STRIKE_PAD_TANKS } else if has_team(obs) { PAD_TANKS } else { SOLO_PAD_TANKS };
     let flies = full_tech && flies_first(obs) && factories > 0 && tanks >= pad_tanks;
     if flies && count(Helipad) == 0 {
         return Some(Helipad);
@@ -210,6 +214,7 @@ pub fn plan_production(
 
     // Behind a basic screen, Infantry leave the money for an idle heavy line.
     let screen = match c.tanks {
+        _ if mem.siege.on_foot(Playbook::Siege) && mem.playbook == Playbook::Airstrike => STRIKE_SCREEN,
         _ if mem.siege.on_foot(mem.playbook) => SIEGE_SCREEN,
         // Whoever flies meets those who fly: its Bazookas have to outnumber their Helicopters.
         _ if c.enemy_helis > 0 && mem.playbook == Playbook::Airstrike => (8 + c.enemy_helis * 2).min(18),

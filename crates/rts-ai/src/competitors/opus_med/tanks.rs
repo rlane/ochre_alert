@@ -8,6 +8,7 @@ use super::geom::*;
 use super::flank::{ally_lags, update_pincer, wing_point};
 use super::guns::storm_guns;
 use super::memory::TacticalMemory;
+use super::plans::Playbook;
 use super::orders::{attack, formation, group_move, move_to};
 use super::targets::{drop_settled, pick_ground_combat_target, TANK_STANDOFF};
 use super::waves::ally_attacks;
@@ -21,6 +22,8 @@ const SHELL_HP: f32 = 98.0;
 const KITE_R: f32 = 33.0;
 const CRUSH_R: f32 = 14.5;
 const SPACING: f32 = 4.2;
+/// The same for a team's army that waits at home: barrages with 8 tiles of splash killed four parked Tanks each.
+const CAMP_SPACING: f32 = 8.0;
 
 /// Orders collected per group, so that each group costs one command.
 #[derive(Default)]
@@ -224,11 +227,16 @@ fn send_groups(
         advance(obs, mem, tanks, groups.attackers, out);
     }
     let stage = pick_ground_combat_target(obs, mem, true, false);
-    drop_settled(obs, &mut mem.last_tank_group_cmd_tick, &mut groups.staging, stage, 11.0);
+    let waiting = tanks.iter().filter(|t| !mem.is_attacker(t.id)).count() as f32;
+    let parked = has_team(obs) && mem.playbook == Playbook::Gunline;
+    let camp = if parked { (waiting.sqrt() * CAMP_SPACING * 0.8).max(11.0) } else { 11.0 };
+    drop_settled(obs, &mut mem.last_tank_group_cmd_tick, &mut groups.staging, stage, camp);
     if !groups.staging.is_empty() {
         let quiet = obs.enemy_units.is_empty() && obs.enemy_buildings.is_empty();
         let facing = (stage.1 - home.1).atan2(stage.0 - home.0);
-        let order = if quiet {
+        let order = if parked {
+            group_move(obs, groups.staging, stage, facing, CAMP_SPACING)
+        } else if quiet {
             group_move(obs, groups.staging, stage, facing, SPACING)
         } else {
             move_to(obs, groups.staging, stage)

@@ -92,21 +92,66 @@ fn members<'a>(infantry: &[&'a ObservedUnit], ids: &BTreeSet<u32>) -> Vec<&'a Ob
 }
 
 fn gather(obs: &BotObservation<'_>, mem: &mut Memory, squad: &[&ObservedUnit], cmds: &mut CmdList) {
-    let raw = lerp_pt(mem.home_pt(obs), mem.enemy_base_guess, 0.16);
+    let home = mem.home_pt(obs);
+    let raw = lerp_pt(home, mem.enemy_base_guess, 0.16);
     let spot = obs.find_nearest_fair_passable(UnitKind::Infantry, raw.0, raw.1, 10);
-    let late = squad
+    let late: Vec<u32> = squad
         .iter()
-        .filter(|u| !u.is_moving() && dist_sq(u.x, u.z, spot.0, spot.1) > 10.0 * 10.0);
-    attack_move(obs, mem, late.map(|u| u.id).collect(), spot, 60, cmds);
+        .filter(|u| !u.is_moving() && dist_sq(u.x, u.z, spot.0, spot.1) > 10.0 * 10.0 && mem.can_order(u.id, obs.tick, 50))
+        .map(|u| u.id)
+        .collect();
+    if !late.is_empty() {
+        mem.mark_ordered(&late, obs.tick);
+        let facing = (mem.enemy_base_guess.1 - spot.1).atan2(mem.enemy_base_guess.0 - spot.0);
+        cmds.push((CommandPriority::ArmyMovement, PlayerCommand::FormationMove {
+            player_id: obs.player_id, unit_ids: late, center_x: spot.0, center_z: spot.1, facing_rad: facing, spacing: 2.8, shift_queue: false,
+        }));
+    }
 }
 
 fn storm(obs: &BotObservation<'_>, mem: &mut Memory, squad: &[&ObservedUnit], cmds: &mut CmdList) {
     if squad.is_empty() {
         return;
     }
-    let (tick, pid) = (obs.tick, obs.player_id);
+    let (tick, pid, home) = (obs.tick, obs.player_id, mem.home_pt(obs));
     let near = |u: &ObservedUnit, p: Pt, r: f32| dist_sq(u.x, u.z, p.0, p.1) <= r * r;
+    let n = squad.len() as f32;
+    let (cx, cz) = (squad.iter().map(|u| u.x).sum::<f32>() / n, squad.iter().map(|u| u.z).sum::<f32>() / n);
+
+    // Never march a smaller Infantry wave head-first into a bigger or fortified Infantry wall!
+    let enemy_inf_eff: f32 = obs.enemy_units.iter()
+        .filter(|e| e.kind == UnitKind::Infantry && dist_sq(e.x, e.z, cx, cz) <= 30.0 * 30.0)
+        .map(|e| if e.is_fortified() || e.is_garrisoned() { 1.75 } else { 1.0 })
+        .sum();
+    let enemy_inf_raw = obs.enemy_units.iter()
+        .filter(|e| e.kind == UnitKind::Infantry && dist_sq(e.x, e.z, cx, cz) <= 30.0 * 30.0)
+        .count();
+    let enemy_bldg_dying = obs.enemy_buildings.iter()
+        .any(|b| b.kind.is_production() && b.hp < b.max_hp * 0.55 && dist_sq(b.x, b.z, cx, cz) <= 30.0 * 30.0);
+    if enemy_inf_eff > n * 1.25 && !enemy_bldg_dying {
+        if enemy_inf_raw >= 10 && squad.len() < enemy_inf_raw && tick >= 3600 {
+            mem.rush.finished = true;
+            mem.rush.storming.clear();
+        }
+        let retreat = obs.find_nearest_fair_passable(UnitKind::Infantry, lerp_pt((cx, cz), home, 0.45).0, lerp_pt((cx, cz), home, 0.45).1, 8);
+        let ids: Vec<u32> = squad.iter().filter(|u| mem.can_order(u.id, tick, 24)).map(|u| u.id).collect();
+        if !ids.is_empty() {
+            mem.mark_ordered(&ids, tick);
+            cmds.push((CommandPriority::CriticalSurvival, PlayerCommand::Move {
+                player_id: pid, unit_ids: ids, x: retreat.0, z: retreat.1, shift_queue: false,
+            }));
+        }
+        return;
+    }
+
     let target = storm_target(mem, squad);
+    let focus_inf = obs.enemy_units.iter()
+        .filter(|e| matches!(e.kind, UnitKind::Infantry | UnitKind::Engineer) && dist_sq(e.x, e.z, cx, cz) <= 24.0 * 24.0)
+        .min_by(|a, b| {
+            let sa = a.hp + if a.is_fortified() { 80.0 } else { 0.0 } + dist_sq(a.x, a.z, cx, cz) * 0.12;
+            let sb = b.hp + if b.is_fortified() { 80.0 } else { 0.0 } + dist_sq(b.x, b.z, cx, cz) * 0.12;
+            sa.total_cmp(&sb)
+        });
     let (mut dig_in, mut pack_up, mut march) = (Vec::new(), Vec::new(), Vec::new());
     let mut shoot: Vec<(u32, u32)> = Vec::new();
     for u in squad {
@@ -121,13 +166,15 @@ fn storm(obs: &BotObservation<'_>, mem: &mut Memory, squad: &[&ObservedUnit], cm
             }
             continue;
         }
-        let near_soldier = obs.enemy_units.iter()
-            .filter(|e| matches!(e.kind, UnitKind::Infantry | UnitKind::Engineer) && near(u, (e.x, e.z), 17.5))
-            .min_by(|a, b| dist_sq(u.x, u.z, a.x, a.z).total_cmp(&dist_sq(u.x, u.z, b.x, b.z)));
+        let near_soldier = focus_inf.filter(|e| near(u, (e.x, e.z), 17.5)).or_else(|| {
+            obs.enemy_units.iter()
+                .filter(|e| matches!(e.kind, UnitKind::Infantry | UnitKind::Engineer) && near(u, (e.x, e.z), 17.5))
+                .min_by(|a, b| dist_sq(u.x, u.z, a.x, a.z).total_cmp(&dist_sq(u.x, u.z, b.x, b.z)))
+        });
         if let Some(es) = near_soldier {
-            // Force immediate 0.45s bazooka->rifle switch when enemy Infantry arrive near a building!
+            // Force immediate 0.45s bazooka->rifle switch and focus-fire weakened enemy rifles!
             if u.is_bazooka_mode() || !u.is_shooting() {
-                if mem.can_order(u.id, tick, 20) {
+                if mem.can_order(u.id, tick, 18) {
                     shoot.push((es.id, u.id));
                 }
             }

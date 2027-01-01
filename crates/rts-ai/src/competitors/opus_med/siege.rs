@@ -1,48 +1,42 @@
-//! Infantry of the `siege` plan, and the landing force of `airstrike`. They gather in front of our base, march as one crowd, and dig trenches in
+//! Infantry of the `siege` and `airstrike` plans. They gather in front of our base, march as one crowd, and dig trenches in
 //! Bazooka reach of the enemy's buildings. Dug-in soldiers shrug off Tank shells. Once the defenders
 //! are few, everybody storms what is left. Houses beside the trenches are taken as well.
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use rts_sim::types::{BuildingKind, FowState, PlayerCommand, UnitKind, NEUTRAL_ID};
+use rts_sim::types::{FowState, PlayerCommand, UnitKind, NEUTRAL_ID};
 use rts_sim::vars::DefaultStats;
 
 use super::geom::*;
-use super::helicopters::grounded;
 use super::memory::TacticalMemory;
-use super::openings::flies;
 use super::orders::{attack, formation, fortify, group_move, move_to};
 use super::plans::Playbook;
 use super::targets::pick_exploration_target;
 use super::waves::{ally_attacks, base_raided};
+use super::flank::edge_room;
+use crate::geo::flank_waypoint;
 use crate::observe::{BotObservation, ObservedBuilding, ObservedUnit};
 
 /// Infantry that the plan keeps alive before it pays for a Factory.
 pub const CREW: usize = 22;
 /// Soldiers of the first march, per player.
 const FIRST_MARCH: usize = 13;
-/// The same behind the Helicopters of the airstrike plan.
-const LANDING_MARCH: usize = 9;
-/// The same against a fleet, and until when one is an opening rather than a late addition.
-const FLOOD_MARCH: usize = 18;
-const FLOOD_UNTIL: u32 = 6000;
 /// The same for reinforcements.
 const NEXT_MARCH: usize = 7;
 /// With fewer soldiers left at the front, the attack has failed.
 const BEATEN: usize = 4;
-/// Soldiers at the enemy base that make it a bad place to land, per enemy.
-pub const GUARDED: usize = 5;
 /// Trenches are dug this close to an enemy building. Bazookas reach 31 tiles.
 const TRENCH_R: f32 = 28.5;
 /// Enemy Tanks this close make everybody dig in at once.
 const ARMOR_R: f32 = 33.0;
-/// Soldiers of a second landing, and its strength per enemy.
-const SECOND_LANDING: usize = 12;
-const LANDING_EDGE: f32 = 1.5;
 /// Rifles reach 16 tiles.
 const RIFLE_R: f32 = 15.5;
 /// Soldiers further ahead of the others than this wait for them.
 const AHEAD: f32 = 12.0;
+/// The side road meets a ring of this share of the distance between the bases, at this angle (radians) from
+/// the direct road.
+const SIDE_RING: f32 = 0.4;
+const SIDE_ANGLE: f32 = 1.1;
 /// Most soldiers per player in one house.
 const HOUSE_CREW: u8 = 4;
 
@@ -59,16 +53,12 @@ pub struct Siege {
     pub storm: bool,
     /// The last march was beaten: no more of them, the Tanks have to do it.
     pub repelled: bool,
-    /// A lone flyer met a fleet: everybody marches with Bazookas, and nobody flies.
-    pub flood: bool,
-    /// Many soldiers were seen at the enemy base.
-    pub guarded: bool,
 }
 
 impl Siege {
     /// Whether soldiers on foot carry the attack, rather than Tanks.
     pub fn on_foot(&self, playbook: Playbook) -> bool {
-        (playbook == Playbook::Siege || self.flood) && !self.repelled
+        playbook != Playbook::Gunline && !self.repelled
     }
 }
 
@@ -86,31 +76,11 @@ pub fn micro_siege(obs: &BotObservation<'_>, mem: &mut TacticalMemory, out: &mut
     let waiting: Vec<ObservedUnit> =
         foot.iter().filter(|u| !u.is_garrisoned() && !mem.siege.crew.contains(&u.id)).copied().collect();
     let theirs = mem.enemy_count_est(obs.tick, UnitKind::Infantry);
-    mem.siege.guarded |= theirs >= if has_team(obs) { 2 * GUARDED } else { GUARDED };
     let front = mem.siege.crew.len();
     mem.siege.repelled |= mem.siege.marches > 0 && front < BEATEN;
-    // The airstrike lands behind its Helicopters, and never while a crowd is on its way to us.
-    let covered = has_team(obs) || !mem.helis_built.is_empty();
-    // Their early money went into Helicopters, so few soldiers and no Tanks guard their base.
-    if !mem.siege.flood && grounded(obs, mem) && !has_complete(obs, BuildingKind::Factory) && obs.tick < FLOOD_UNTIL {
-        mem.siege.flood = true;
-        mem.siege.repelled = false;
-        mem.siege.marches = 0;
-    }
-    if lands_again(obs, mem, &waiting) {
-        mem.siege.crew.extend(waiting.iter().map(|u| u.id));
-        mem.siege.marches += 1;
-        mem.siege.marched = waiting.len();
-        mem.siege.repelled = false;
-    }
-    let lands = mem.playbook == Playbook::Siege
-        || mem.siege.flood
-        || (covered && !mem.rush.active(obs.tick) && (has_team(obs) || !mem.siege.guarded));
-    if !base_raided(obs) && !mem.siege.repelled && lands {
+    if !base_raided(obs) && !mem.siege.repelled {
         let full = match mem.siege.marches {
-            0 if mem.siege.flood => FLOOD_MARCH,
-            0 if mem.playbook == Playbook::Siege || !flies(obs) => FIRST_MARCH,
-            0 => LANDING_MARCH,
+            0 => FIRST_MARCH,
             _ => NEXT_MARCH,
         };
         // Whoever attacks trenches needs more soldiers than are in them.
@@ -130,18 +100,6 @@ pub fn micro_siege(obs: &BotObservation<'_>, mem: &mut TacticalMemory, out: &mut
     if !crew.is_empty() {
         besiege(obs, mem, &crew, out);
     }
-}
-
-/// Whether the soldiers of a lone flyer who wait at home follow its Helicopters to an enemy whose army is
-/// broken. Without that edge such marches were thrown back.
-fn lands_again(obs: &BotObservation<'_>, mem: &TacticalMemory, waiting: &[ObservedUnit]) -> bool {
-    if mem.playbook != Playbook::Airstrike || has_team(obs) || mem.siege.flood || mem.siege.crew.len() >= BEATEN {
-        return false;
-    }
-    let helis = of_kind(&obs.my_units, UnitKind::Helicopter).count();
-    let calm = !mem.rush.active(obs.tick) && !base_raided(obs) && mem.committed_attackers.is_empty();
-    let foes = mem.enemy_power_est(obs.tick).max(mem.enemy_army_prior(obs));
-    calm && helis >= 1 && waiting.len() >= SECOND_LANDING && waiting.len() as f32 + helis as f32 * 2.0 >= foes * LANDING_EDGE
 }
 
 /// Waits a short way in front of our base.
@@ -231,6 +189,16 @@ fn besiege(obs: &BotObservation<'_>, mem: &mut TacticalMemory, crew: &[ObservedU
         march.extend(crew.iter().filter(|u| u.is_moving() && mem.since(obs, u.id) >= 100).map(|u| u.id));
         march.sort_unstable();
         march.dedup();
+        if let Some((post, ring)) = side_road(obs, mem, at) {
+            let far = |id: &u32| crew.iter().any(|u| u.id == *id && !within(u, at, ring) && !within(u, post, 14.0));
+            let (around, direct): (Vec<u32>, Vec<u32>) = march.into_iter().partition(far);
+            march = direct;
+            if !around.is_empty() {
+                mem.issue(obs, out, move_to(obs, around, post));
+            }
+        }
+    }
+    if !march.is_empty() {
         let d = dist(at, center).max(1.0);
         let stop: f32 = if d > TRENCH_R { 24.0 } else { 14.0 };
         let goal = if known { along(at, (center.0 - at.0, center.1 - at.1), d, stop.min(d)) } else { at };
@@ -242,6 +210,19 @@ fn besiege(obs: &BotObservation<'_>, mem: &mut TacticalMemory, crew: &[ObservedU
         };
         mem.issue(obs, out, order);
     }
+}
+
+/// The vanguard of the airstrike plan comes from the side, around the army that waits on the direct road. Returns
+/// its waypoint and the radius around the enemy base from which on everybody goes straight in.
+fn side_road(obs: &BotObservation<'_>, mem: &TacticalMemory, at: (f32, f32)) -> Option<((f32, f32), f32)> {
+    if mem.playbook != Playbook::Airstrike {
+        return None;
+    }
+    let home = mem.home(obs);
+    let r = dist(home, at) * SIDE_RING;
+    let side = |s: f32| flank_waypoint(obs, home.0, home.1, at.0, at.1, s, SIDE_ANGLE, r);
+    let post = best([side(1.0), side(-1.0)].into_iter(), |p| -edge_room(obs, *p))?;
+    Some((post, r * 1.1))
 }
 
 /// Near a building soldiers take out their Bazookas, which cannot hit Infantry, and keep them for up to

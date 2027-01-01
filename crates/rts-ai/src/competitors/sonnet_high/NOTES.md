@@ -6,7 +6,7 @@
 - `storm.rs` — building plan and training of ALL plans, and `storm`'s army; `wanted`, `attack_spend`
 - `assault.rs` — attack of `storm`/`thicket`: wave launch, Bazooka micro, smoke, Derrick ambush
 - `trench.rs` — `line`'s dug-in rifle line; `trenches`
-- `advance.rs` — `line`'s attack: when it sets out, spotter posts and Tank places, bounds
+- `advance.rs` — `line`'s charge: when it sets out, the escorted column, when it ends
 - `army.rs` — `line` reserve; `Army` state for every plan; `run`, `decide`, `objective`
 - `micro.rs` — per-unit combat; waiting Tanks form a line; `control`, `tank`, `sidestep`
 - `support.rs` — Tank dock repair and artillery (all plans)
@@ -18,15 +18,16 @@
 - `siting.rs` — build placement; `engineers.rs` — Engineer jobs (all plans)
 - `thoughts.rs` — spoken lines; `Mind::follow` gives the plan away
 
-## Round 33: `line` attacks in bounds (`advance.rs`)
-Sets out with 10+ Tanks leading the Tanks seen lately by 3 (or 14 Tanks, or 7 after 800 s), 8+
-rifles. Spotters dig in at a post, Tanks (reach 60) wait 15 behind, the post moves 16 tiles after
-3 s dug in, back if theirs nearby are stronger. Trench: three wide ranks from 360 s (artillery).
-Screen 1v1 paired (R33 rules): 9.4 -> 9.4 vs prev2/opus/neon/ambush (64g); a later tweak 18.8 ->
-15.6 vs opus/neon (32g). opus 0 -> 12, neon 37 -> 19. **Not a proven gain; `line` is still worst.**
-2v2 NOT measured and `final-check` never finished (both killed by command timeouts).
-Open: rifles walking between posts die to Tank shells; "losing too many" retreats happen with
-nothing in view; `exp:ambush` 0%. Idea: advance only while posts are in forest, or add smoke.
+## Round 34: `line` charges (bounds deleted), 2v2 `storm` digs in under Tank fire
+Charge: 6+ Tanks, at least 2x and 3 more than enemy Tanks seen in 3 min (`Intel::enemy_tanks`), or
+14. Rifles escort, Tanks 8 ahead of them. Ends only at <2 Tanks or 1.7x enemy in view.
+Screen 1v1 paired vs neon/opus/helium (48g): 23 -> 29-31 (within noise), timeouts 18 -> 9. Neon and
+opus up ~+6..19, helium -7..-13. Threshold 5 Tanks: 27; 9 Tanks: 17 (earlier is better).
+Smaller garrison + early 2nd Factory: 25 (not kept). 2v2 `storm` vs opus/helium (32g):
+patient rifles 16 -> 25 (kept); +7 team mob: no change.
+`final-check` (vs prev1/carbon): plans `line` 28, `storm` 29, `thicket` 38; bot 34.4 -> 34.4.
+Open: `line` still loses most to `exp:ambush`/`hof:prev2`; Tank production stalls after a lost
+charge, and gunships kill 30 Engineers a game.
 
 ## Round 32 (new bazooka rules): no code change
 1v1 screen vs opus/neon/carbon (16 games each): `line` 35.4, `storm` 39.6, `thicket` 47.9; line

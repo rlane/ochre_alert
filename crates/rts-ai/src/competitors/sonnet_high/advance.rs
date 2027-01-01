@@ -1,38 +1,31 @@
-//! `line`'s attack. As soon as it leads in Tanks it moves its line forward in bounds: rifles walk
-//! to the next post and dig in as spotters, the Tanks follow well behind and fire on what the
-//! spotters see. A strong enemy in front stops the line or pushes it back a bound.
+//! `line`'s attack. As soon as it has clearly more Tanks than it has seen of theirs, everything
+//! but the home guard leaves the trenches and goes for their base in one body.
 
 use rts_sim::types::UnitKind;
 
-use crate::apm::CommandPriority;
 use crate::narrator::{WaveCall, WaveReason};
 use crate::observe::{BotObservation, ObservedUnit};
 
 use super::army::{ally_call, centroid, core, power, Army, BASE_RECALL, HOME_GUARD, POKE};
-use super::intel::{strength, Intel};
-use super::micro::{nearest, step};
+use super::assault::rifles;
+use super::intel::Intel;
+use super::micro::step;
 use super::orders::{dist, Orders};
 
-/// Tiles of one bound, and how far behind the post the Tanks stand.
-const BOUND: f32 = 16.0;
-const TANK_GAP: f32 = 15.0;
+/// Rifles that make an escort worth waiting for, and how far the Tanks go ahead of it.
+const ESCORT: usize = 4;
+const LEAD: f32 = 8.0;
 /// Reach of a cannon whose target the spotters report.
 const SPOTTED_RANGE: f32 = 60.0;
-/// Spotters abreast, the tiles between them and between the two ranks.
-const FILES: u32 = 7;
-const FILE_GAP: f32 = 5.5;
-const RANK_GAP: f32 = 6.0;
-/// Ticks dug in before the next bound, and the longest a bound waits for stragglers.
-const SETTLE: u32 = 60;
-const BOUND_LIMIT: u32 = 400;
-/// Rifles needed to set out.
-const SPOTTERS: usize = 8;
 /// Tanks that set out whatever we know of theirs, and from when a smaller force does too.
 const MASS: usize = 14;
-const LATE: u32 = 16_000;
 /// Reinforcing Tanks join in packets of this size.
 const PACKET: usize = 3;
+/// Fewest Tanks of our own that attack on a clear lead.
+const CLEAR_MIN: usize = 6;
 const REGROUP_TICKS: u32 = 300;
+/// Enemy strength in view over ours that ends a charge.
+const OUTMATCHED: f32 = 1.7;
 
 impl Army {
     /// Decides whether the advance sets out, grows, or is called off.
@@ -49,24 +42,16 @@ impl Army {
         let tanks = reserve.iter().filter(|u| u.kind == tank).count();
         let foot = reserve.iter().filter(|u| u.kind == UnitKind::Infantry).count();
         if strikers.is_empty() {
-            self.committed.clear();
-            let theirs = intel.seen.values().filter(|s| s.kind == tank).count();
+            let theirs = intel.enemy_tanks(obs.tick);
             // Both teammates' armor counts against the enemy's.
             let friends = obs.ally_units.iter().filter(|u| u.kind == tank).count();
-            let leads = tanks >= self.params.strike_min_tanks
-                && tanks + friends >= theirs + self.params.tank_lead;
-            let late = obs.tick >= LATE && tanks + 3 >= self.params.strike_min_tanks;
-            if obs.tick < self.regroup_until
-                || intel.rush
-                || threat >= POKE
-                || foot < SPOTTERS
-                || !(leads || late || tanks >= MASS)
-            {
+            let all = tanks + friends;
+            let clear = all >= 2 * theirs && all >= theirs + self.params.tank_lead;
+            let leads = tanks >= CLEAR_MIN && clear;
+            let mass = tanks >= MASS && all >= theirs;
+            if obs.tick < self.regroup_until || intel.rush || threat >= POKE || !(leads || mass) {
                 return;
             }
-            self.post = intel.along_axis(obs, 26.0);
-            self.post_set = obs.tick;
-            self.stood_since = 0;
             let reason = if leads { WaveReason::TheirWaveIsSpent } else { WaveReason::WaveReady };
             self.wave_call =
                 WaveCall { reason, ours: power(&reserve), against: Some(intel.enemy_strength()) };
@@ -88,13 +73,11 @@ impl Army {
             }
         }
 
-        let lost = self
-            .committed
-            .iter()
-            .filter(|id| !obs.my_units.iter().any(|u| u.id == **id))
-            .count();
+        // A charge is not called off for losses alone: only when its Tanks are gone, or what is
+        // in view around it is far the stronger.
         let out = strikers.iter().filter(|u| u.kind == tank).count();
-        if out < 3 || lost > out * 2 {
+        let front = intel.enemy_strength_near(obs, cx, cz, 35.0);
+        if out < 2 || front > power(&strikers) * OUTMATCHED {
             self.strike.clear();
             self.regroup_until = obs.tick + REGROUP_TICKS;
             self.wave_call = WaveCall {
@@ -119,14 +102,12 @@ impl Army {
             }
             *quota -= 1;
             self.strike.insert(u.id);
-            if u.kind == UnitKind::Tank {
-                self.committed.insert(u.id);
-            }
         }
     }
 
-    /// Moves the post forward or back, then the spotters and Tanks toward their places.
-    pub(super) fn bound_forward(
+    /// The full attack: Tanks and rifles go for their nearest base in one body. The Tanks stay
+    /// level with the rifles, whose eyes they shoot by.
+    pub(super) fn charge(
         &mut self,
         obs: &BotObservation<'_>,
         intel: &Intel,
@@ -135,113 +116,34 @@ impl Army {
     ) {
         let (tanks, foot): (Vec<&ObservedUnit>, Vec<&ObservedUnit>) =
             strikers.iter().copied().partition(|u| u.kind == UnitKind::Tank);
-        let (px, pz) = self.post;
-        // Allies hit the same target: the higher player id follows the lower one's call.
+        let (cx, cz) = centroid(&core(strikers));
         let (tx, tz) = match ally_call(obs) {
             Some((caller, x, z)) if caller < obs.player_id => (x, z),
-            _ => self.objective(obs, intel, px, pz),
+            _ => self.objective(obs, intel, cx, cz),
         };
         let allied = !obs.ally_units.is_empty() || !obs.ally_buildings.is_empty();
         if allied && obs.tick >= self.last_ping + 200 {
             orders.ping_attack(obs, tx, tz);
             self.last_ping = obs.tick;
         }
-        let len = dist(px, pz, tx, tz).max(0.1);
-        let (dx, dz) = ((tx - px) / len, (tz - pz) / len);
-        let place = |side: f32, back: f32| {
-            (
-                (px - dx * back - dz * side).clamp(5.0, obs.map_width as f32 - 5.0),
-                (pz - dz * back + dx * side).clamp(5.0, obs.map_height as f32 - 5.0),
-            )
+        let ahead = |x: f32, z: f32, d: f32| {
+            let near = dist(x, z, tx, tz);
+            if near <= d + 6.0 {
+                return (tx, tz);
+            }
+            let (x, z) = step(x, z, tx, tz, d);
+            obs.find_nearest_fair_passable(UnitKind::Tank, x, z, 10)
         };
-
-        let mut dig = Vec::new();
-        let mut pack = Vec::new();
-        let mut set = 0;
-        for &u in &foot {
-            if u.is_garrisoned() {
-                continue;
-            }
-            let side = ((u.id % FILES) as f32 - (FILES / 2) as f32) * FILE_GAP;
-            let (x, z) = place(side, (u.id / FILES % 2) as f32 * RANK_GAP);
-            let (x, z) = obs.find_nearest_fair_passable(UnitKind::Infantry, x, z, 8);
-            let off = dist(u.x, u.z, x, z);
-            let dug = u.is_fortified() || u.is_fortifying();
-            if dug {
-                if off > 9.0 {
-                    pack.push(u);
-                } else {
-                    set += 1;
-                }
-            } else if let Some((h, _)) =
-                nearest(obs, u.x, u.z, 27.0, |e| e.kind == UnitKind::Helicopter)
-            {
-                orders.attack(obs, &[u], h.id);
-            } else if off > 4.0 {
-                orders.march(obs, &[u], x, z);
-            } else {
-                dig.push(u);
-            }
+        let goal = ahead(cx, cz, 18.0);
+        let mut armor_goal = goal;
+        if foot.len() >= ESCORT {
+            let (fx, fz) = centroid(&core(&foot));
+            armor_goal = ahead(fx, fz, LEAD);
         }
-        orders.fortify(obs, &dig, true);
-        orders.fortify(obs, &pack, false);
-
-        // Tanks wait in three groups well behind the spotters, and shoot what they report.
         let reach = std::mem::replace(&mut self.params.engage_range, SPOTTED_RANGE);
-        for group in 0..3 {
-            let members: Vec<&ObservedUnit> =
-                tanks.iter().copied().filter(|u| u.id % 3 == group).collect();
-            if members.is_empty() {
-                continue;
-            }
-            let (x, z) = place((group as f32 - 1.0) * 9.0, TANK_GAP);
-            let goal = obs.find_nearest_fair_passable(UnitKind::Tank, x, z, 10);
-            self.control(obs, intel, orders, &members, goal, true, false);
-        }
+        self.screen_smoke(obs, orders, (cx, cz));
+        self.control(obs, intel, orders, &tanks, armor_goal, true, false);
         self.params.engage_range = reach;
-
-        self.move_post(obs, intel, orders, strikers, set * 5 >= foot.len() * 3, (tx, tz));
-    }
-
-    fn move_post(
-        &mut self,
-        obs: &BotObservation<'_>,
-        intel: &Intel,
-        orders: &mut Orders,
-        strikers: &[&ObservedUnit],
-        stood: bool,
-        (tx, tz): (f32, f32),
-    ) {
-        let (px, pz) = self.post;
-        if stood && self.stood_since == 0 {
-            self.stood_since = obs.tick;
-        }
-        let friends = obs
-            .ally_units
-            .iter()
-            .filter(|u| dist(u.x, u.z, px, pz) < 40.0)
-            .map(strength)
-            .sum::<f32>();
-        let ours = power(strikers) + friends;
-        let theirs = intel.enemy_strength_near(obs, px, pz, 45.0);
-        let (hx, hz) = intel.home();
-        let age = obs.tick.saturating_sub(self.post_set);
-        if theirs > ours * self.params.retreat_ratio && age > SETTLE && dist(px, pz, hx, hz) > 40.0 {
-            self.post = step(px, pz, hx, hz, BOUND);
-            let back: Vec<&ObservedUnit> =
-                strikers.iter().copied().filter(|u| u.kind == UnitKind::Tank).collect();
-            let (x, z) = step(self.post.0, self.post.1, hx, hz, TANK_GAP);
-            orders.move_to(obs, CommandPriority::CriticalSurvival, &back, x, z);
-        } else {
-            let settled = self.stood_since > 0 && obs.tick >= self.stood_since + SETTLE;
-            let near = dist(px, pz, tx, tz);
-            if !(near > 14.0 && theirs < ours * 0.8 && (settled || age > BOUND_LIMIT)) {
-                return;
-            }
-            let (x, z) = step(px, pz, tx, tz, BOUND.min(near - 12.0));
-            self.post = obs.find_nearest_fair_passable(UnitKind::Infantry, x, z, 12);
-        }
-        self.post_set = obs.tick;
-        self.stood_since = 0;
+        rifles(obs, orders, &foot, goal, false);
     }
 }

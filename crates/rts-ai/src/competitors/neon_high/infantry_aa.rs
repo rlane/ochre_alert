@@ -89,6 +89,7 @@ pub fn micro_opening_base_defense(
             let db = dist_sq(b.x, b.z, anchor_bldg.0, anchor_bldg.1) + b.hp * 8.0;
             da.total_cmp(&db)
         });
+    let hold_r = (13.0 + (defenders.len() as f32) * 1.3).min(22.0);
     let (mut movers, mut shooters, mut fort) = (Vec::new(), Vec::new(), Vec::new());
     for inf in &defenders {
         if inf.is_garrisoned() { continue; }
@@ -103,7 +104,7 @@ pub fn micro_opening_base_defense(
                 if mem.can_order(inf.id, tick, if need_rifle { 12 } else { 32 }) {
                     shooters.push(inf.id);
                 }
-            } else if hold_home_line && d_arc <= 22.0 {
+            } else if hold_home_line && d_arc <= hold_r {
                 // Pre-fortify BEFORE enemy Infantry get within 18t rifle range!
                 if !is_dug && d_tgt > 18.0 && !inf.is_moving() && mem.can_order(inf.id, tick, 24) {
                     fort.push(inf.id);
@@ -112,12 +113,12 @@ pub fn micro_opening_base_defense(
                 } else if is_dug && d_tgt > 22.0 && dist_sq(tgt.x, tgt.z, anchor_bldg.0, anchor_bldg.1) <= 22.0 * 22.0 && mem.can_order(inf.id, tick, 40) {
                     movers.push(inf.id);
                 }
-            } else if (!is_dug || (d_arc > 24.0 && hold_home_line) || (!hold_home_line && d_tgt > 22.0)) && mem.can_order(inf.id, tick, 28) {
+            } else if (!is_dug || (d_arc > hold_r + 3.0 && hold_home_line) || (!hold_home_line && d_tgt > 22.0)) && mem.can_order(inf.id, tick, 28) {
                 movers.push(inf.id);
             }
-        } else if d_arc > 20.0 && !inf.is_moving() && mem.can_order(inf.id, tick, 32) {
+        } else if d_arc > hold_r && !inf.is_moving() && mem.can_order(inf.id, tick, 32) {
             movers.push(inf.id);
-        } else if hold_home_line && d_arc <= 20.0 && !is_dug && !inf.is_moving() && mem.can_order(inf.id, tick, 28) {
+        } else if hold_home_line && d_arc <= hold_r && !is_dug && !inf.is_moving() && mem.can_order(inf.id, tick, 28) {
             fort.push(inf.id);
         }
     }
@@ -135,7 +136,7 @@ pub fn micro_opening_base_defense(
             let dest = obs.find_nearest_fair_passable(UnitKind::Infantry, arc_pt.0, arc_pt.1, 6);
             let facing = (threat.1 - dest.1).atan2(threat.0 - dest.0);
             cmds.push((CommandPriority::CriticalSurvival, PlayerCommand::FormationMove {
-                player_id: pid, unit_ids: movers, center_x: dest.0, center_z: dest.1, facing_rad: facing, spacing: 6.5, shift_queue: false,
+                player_id: pid, unit_ids: movers, center_x: dest.0, center_z: dest.1, facing_rad: facing, spacing: 2.8, shift_queue: false,
             }));
         } else {
             let dest = target.map_or(arc_pt, |t| step_toward((t.x, t.z), home, 10.0));

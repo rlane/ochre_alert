@@ -7,7 +7,7 @@
 //! - `scout`   : frontier sweep over unexplored map cells.
 //! - `genes`   : tunable constants; `genome.json` holds their evolved values.
 //! - `army`    : gather / strike / retreat controller; with `micro` and `support`.
-//! - `trench`  : the dug-in rifle line of `line`.
+//! - `trench`  : the dug-in rifle line of `line`; `advance`: its charge.
 //! - `thoughts`: what the bot says about its decisions; reads state only.
 //! - `plans`   : the three game plans; `line` uses `army` and `trench`, `storm` and `thicket`
 //!   use `assault`.

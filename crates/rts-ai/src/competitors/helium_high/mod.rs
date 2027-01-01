@@ -9,7 +9,7 @@
 
 pub mod air_support;
 pub mod armor;
-pub mod bastion;
+pub mod vanguard;
 pub mod cmd;
 pub mod defense;
 pub mod economy;
@@ -35,7 +35,7 @@ use crate::BotDifficulty;
 
 use air_support::micro_air_and_support;
 use armor::micro_tanks;
-use bastion::run_bastion;
+use vanguard::run_vanguard;
 use cmd::CmdQueue;
 use economy::{plan_economy, update_strategic_mode};
 use engineers::micro_engineers;
@@ -178,8 +178,8 @@ impl CompetitorBot for Competitor {
                 micro_tanks(obs, &mut self.memory, &field, &self.params, &mut queue);
                 micro_air_and_support(obs, &mut self.memory, &field, &self.params, saving_for, &mut queue);
             }
-            Playbook::Bastion => {
-                run_bastion(obs, &mut self.memory, &field, &self.params, is_2v2, &mut queue);
+            Playbook::Vanguard => {
+                run_vanguard(obs, &mut self.memory, &field, &self.params, is_2v2, &mut queue);
             }
             Playbook::Spearhead => {
                 run_spearhead(obs, &mut self.memory, &field, &self.params, is_2v2, &mut queue);

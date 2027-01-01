@@ -30,10 +30,12 @@ pub struct DefensePosture {
 pub fn assess_defense(obs: &BotObservation<'_>, mem: &TacticalMemory, is_2v2: bool) -> DefensePosture {
     let (hx, hz) = mem.home(obs);
     let my_tanks = obs.my_units.iter().filter(|u| u.kind == UnitKind::Tank).count();
+    let early = obs.tick < 210 * 20;
+    let inf_radius = if early { 92.0 } else { 78.0 };
     let enemy_inf_near = obs
         .enemy_units
         .iter()
-        .filter(|e| e.kind == UnitKind::Infantry && (e.x - hx).hypot(e.z - hz) < 78.0)
+        .filter(|e| e.kind == UnitKind::Infantry && (e.x - hx).hypot(e.z - hz) < inf_radius)
         .count();
     let enemy_inf_total = obs
         .enemy_units
@@ -51,7 +53,6 @@ pub fn assess_defense(obs: &BotObservation<'_>, mem: &TacticalMemory, is_2v2: bo
         .filter(|e| e.kind == UnitKind::Tank && (e.x - hx).hypot(e.z - hz) < 72.0)
         .count();
 
-    let early = obs.tick < 220 * 20;
     let my_inf = obs
         .my_units
         .iter()
@@ -61,8 +62,15 @@ pub fn assess_defense(obs: &BotObservation<'_>, mem: &TacticalMemory, is_2v2: bo
     let damaged_by_inf = early
         && obs.my_buildings.iter().any(|b| b.is_damaged())
         && enemy_inf_near >= 1;
+    let noise_rush = early
+        && my_tanks < 1
+        && mem.noises.iter().any(|n| {
+            obs.tick.saturating_sub(n.heard_tick) <= 100
+                && matches!(n.kind, ProjectileKind::RifleTracer | ProjectileKind::Bazooka)
+                && (n.x - hx).hypot(n.z - hz) < 68.0
+        });
     let raw_rush = !dominated_wave
-        && ((early && (enemy_inf_total >= 5 || enemy_inf_near >= 2))
+        && ((early && (enemy_inf_total >= 4 || enemy_inf_near >= 2 || noise_rush))
             || (my_tanks < 2 && enemy_inf_near >= 3)
             || damaged_by_inf);
     let rush_alert = raw_rush
@@ -75,7 +83,7 @@ pub fn assess_defense(obs: &BotObservation<'_>, mem: &TacticalMemory, is_2v2: bo
         let est = enemy_inf_near
             .max(enemy_inf_total)
             .max(mem.enemy_inf_peak);
-        (est + 6).clamp(10, if is_2v2 { 18 } else { 22 })
+        (est + 6).clamp(10, if is_2v2 { 24 } else { 22 })
     } else {
         0
     };
@@ -110,7 +118,7 @@ pub fn update_defense_memory(obs: &BotObservation<'_>, mem: &mut TacticalMemory)
     let en_inf_near = obs
         .enemy_units
         .iter()
-        .filter(|e| e.kind == UnitKind::Infantry && (e.x - hx).hypot(e.z - hz) < 76.0)
+        .filter(|e| e.kind == UnitKind::Infantry && (e.x - hx).hypot(e.z - hz) < if tick < 210 * 20 { 92.0 } else { 76.0 })
         .count();
     let en_helis = obs
         .enemy_units
@@ -139,7 +147,7 @@ pub fn update_defense_memory(obs: &BotObservation<'_>, mem: &mut TacticalMemory)
     });
     let bldg_hit_by_inf = early && en_inf_near >= 1 && obs.my_buildings.iter().any(|b| b.is_damaged());
 
-    if (early && (en_inf_all >= 5 || en_inf_near >= 2 || (inf_near_home && noise_near_home) || bldg_hit_by_inf))
+    if (early && (en_inf_all >= 4 || en_inf_near >= 2 || (inf_near_home && noise_near_home) || bldg_hit_by_inf))
         || en_inf_near >= 3
     {
         // Hold alert for 40s after the last rush sighting so we don't drop our guard between waves.

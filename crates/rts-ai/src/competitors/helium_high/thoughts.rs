@@ -24,10 +24,10 @@ const SCRIPT: Script = &[
         ],
     ),
     (
-        "plan_bastion",
+        "plan_vanguard",
         &[
-            "Flight plan Bastion: dug-in spotters guide long-range steel, then surge.",
-            "Establishing Bastion—quiet eyes forward, cannons parked deep behind.",
+            "Flight plan Vanguard: twin barracks siege under smoke, then steel closes.",
+            "Launching Vanguard—foot squads hold forward cover until tanks arrive.",
         ],
     ),
     (
@@ -39,17 +39,17 @@ const SCRIPT: Script = &[
     ),
     // Plan-specific key moments.
     (
-        "bastion_trench",
+        "vanguard_hold",
         &[
-            "Fortified bazookas dug in on the line. Shells queued for their cluster.",
-            "Bastion set—holding cover and waiting for the barrage to land.",
+            "Twin barracks online. Taking forward cover and building siege mass.",
+            "Garrisons filling up—holding the center while the next wave trains.",
         ],
     ),
     (
-        "bastion_advance",
+        "vanguard_surge",
         &[
-            "Wave broken. Rolling the bastion forward behind fresh smoke and shells.",
-            "Advancing the firing line now—garrisons and bazookas taking ground.",
+            "Infantry mass ready. Advancing straight down the center behind smoke.",
+            "Full Vanguard surge—rifles and bazookas pushing into their production.",
         ],
     ),
     (
@@ -349,9 +349,9 @@ impl Mind {
         if self.started && mem.mode != self.last_mode {
             let tag = match (playbook, mem.mode) {
                 (_, StrategicMode::Opening) => None,
-                (Playbook::Bastion, StrategicMode::Stage) => Some("bastion_trench"),
-                (Playbook::Bastion, StrategicMode::Push | StrategicMode::AllIn) => {
-                    Some("bastion_advance")
+                (Playbook::Vanguard, StrategicMode::Stage) => Some("vanguard_hold"),
+                (Playbook::Vanguard, StrategicMode::Push | StrategicMode::AllIn) => {
+                    Some("vanguard_surge")
                 }
                 (Playbook::Spearhead, StrategicMode::Push) => Some("spearhead_rush"),
                 (Playbook::Spearhead, StrategicMode::AllIn) => Some("spearhead_all_in"),

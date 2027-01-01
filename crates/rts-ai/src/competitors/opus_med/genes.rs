@@ -20,7 +20,7 @@ crate::gene::genes! {
         /// While no enemy is near, home Tanks below this share of their health dock for repair.
         dock_hp: f32 = 0.75, 0.5..=0.9375;
         /// Edge over the estimated enemy army that a winning team needs to press on.
-        press_margin: f32 = 1.6, 1.1..=2.4;
+        press_margin: f32 = 1.4, 1.1..=2.4;
         /// Second of the match from which teams attack at even strength, to leave time to finish.
         team_parity_sec: f32 = 850.0, 600.0..=1080.0;
         /// Second of a duel until which the army lets the rival attack first.

@@ -16,7 +16,7 @@ pub type CmdList = Vec<(CommandPriority, PlayerCommand)>;
 /// Computes the next production building we want to start, if any, and whether we should
 /// reserve credits for it.
 pub fn desired_building(obs: &BotObservation<'_>, mem: &Memory) -> Option<BuildingKind> {
-    if mem.playbook == Playbook::Air && !(mem.is_team_mode && mem.teammate_rank % 2 == 1) {
+    if mem.playbook == Playbook::Air {
         return super::air::desired_air_building(obs, mem);
     }
     let barracks_n = obs.my_buildings.iter().filter(|b| b.kind == BuildingKind::Barracks).count();
@@ -56,19 +56,19 @@ pub fn rush_inf_target(obs: &BotObservation<'_>, mem: &Memory) -> usize {
         return 0;
     }
     let my_tanks = obs.my_units.iter().filter(|u| u.kind == UnitKind::Tank).count();
-    if my_tanks >= 3 {
+    if my_tanks >= 4 {
         return 8;
     }
     if mem.is_team_mode {
-        (mem.enemy_rush_inf_peak / 2 + 2).clamp(6, 9)
+        (mem.enemy_rush_inf_peak / 2 + 4).clamp(9, 14)
     } else {
-        (mem.enemy_rush_inf_peak.max(5) + 2).clamp(8, 14)
+        (mem.enemy_rush_inf_peak.max(6) + 3).clamp(10, 16)
     }
 }
 
 /// Computes credits to keep reserved for the next critical building so we never stall Factory!
 pub fn building_credit_reserve(obs: &BotObservation<'_>, mem: &Memory) -> f32 {
-    if mem.playbook == Playbook::Air && !(mem.is_team_mode && mem.teammate_rank % 2 == 1) {
+    if mem.playbook == Playbook::Air {
         return super::air::air_credit_reserve(obs, mem);
     }
     let barracks_n = obs.my_buildings.iter().filter(|b| b.kind == BuildingKind::Barracks).count();
@@ -77,12 +77,15 @@ pub fn building_credit_reserve(obs: &BotObservation<'_>, mem: &Memory) -> f32 {
     if factories_n == 0 {
         let want_extra_eng: u8 = if mem.is_team_mode { 1 } else { 2 };
         let want_open_inf: u8 = if mem.playbook.opens_with_rush() {
-            if mem.is_team_mode { 16 } else { 18 }
+            if mem.is_team_mode { 20 } else { 22 }
         } else if mem.is_team_mode { 9 } else { 8 };
         let live_inf = obs.my_units.iter().filter(|u| u.kind == UnitKind::Infantry).count();
         if mem.opening_eng_queued >= want_extra_eng && mem.opening_inf_queued >= want_open_inf {
             let want_def = rush_inf_target(obs, mem);
-            if want_def > 0 && live_inf < want_def && !(obs.economy.credits >= 2000.0 && live_inf >= 5) {
+            let under_attack = mem.base_threat.is_some();
+            if (want_def > 0 || under_attack) && live_inf < want_def.max(10)
+                && !(obs.economy.credits >= 2000.0 && live_inf >= if under_attack { 9 } else { 7 })
+            {
                 return 0.0;
             }
             return 2000.0;
@@ -97,7 +100,7 @@ pub fn plan_production(
     params: &Params,
     cmds: &mut CmdList,
 ) {
-    if mem.playbook == Playbook::Air && !(mem.is_team_mode && mem.teammate_rank % 2 == 1) {
+    if mem.playbook == Playbook::Air {
         super::air::plan_air_production(obs, mem, params, cmds);
         return;
     }
@@ -137,10 +140,10 @@ pub fn plan_production(
     let live_helis = obs.my_units.iter().filter(|u| u.kind == UnitKind::Helicopter).count();
     let mut total_helis = live_helis + helipads.iter().map(|h| h.queue_len).sum::<usize>();
     let want_helis = if helipads.is_empty() || (!air_2v2_wing && my_tanks_n < 3) { 0 }
-        else if air_2v2_wing { (4 + my_tanks_n / 3).min(6) }
+        else if air_2v2_wing { (3 + my_tanks_n / 3).min(6) }
         else if air_active { 3 } else { 1 };
     let mut saving_for_heli = false;
-    if air_active && total_helis < 2.min(want_helis) {
+    if (air_active || air_2v2_wing) && total_helis < if air_2v2_wing { 3.min(want_helis) } else { 2.min(want_helis) } {
         if let Some(pad) = helipads.iter().min_by_key(|h| h.queue_len) {
             if pad.queue_len < 2 && tank_budget_rem >= 4 {
                 if credits >= 550.0 {
@@ -154,7 +157,8 @@ pub fn plan_production(
     }
 
     let (mut idle_facs_after, mut hungry_facs_after) = (0usize, 0usize);
-    let rebuild_brk = barracks.is_empty() && complete_factories >= 1 && my_tanks_n >= 5 && credits < 1200.0;
+    let rebuild_brk = barracks.is_empty() && complete_factories >= 1
+        && (my_tanks_n >= 3 || (my_tanks_n >= 2 && mem.base_threat.is_none())) && credits < 1200.0;
     for fac in &factories {
         let desired_q = if rebuild_brk { 0 } else if !fac.is_complete() || saving_for_helipad || saving_for_heli { 1 } else { 2 };
         let mut q_after = fac.queue_len;
@@ -210,7 +214,12 @@ fn plan_opening_barracks(
         cmds.push((CommandPriority::CriticalSurvival, PlayerCommand::QueueUnit { player_id: pid, building_id: brk.id, kind: UnitKind::Engineer }));
         return;
     }
-    if want_def > 0 && inf_total < want_def && !(credits >= 2000.0 && live_inf >= 5) && credits >= 80.0 && tank_budget_rem >= 1 {
+    let under_attack = mem.base_threat.is_some();
+    let def_need = want_def.max(if under_attack { 10 } else { 0 });
+    if def_need > 0 && inf_total < def_need
+        && !(credits >= 2000.0 && live_inf >= if under_attack { 9 } else { 7 })
+        && credits >= 80.0 && tank_budget_rem >= 1
+    {
         cmds.push((CommandPriority::CriticalSurvival, PlayerCommand::QueueUnit { player_id: pid, building_id: brk.id, kind: UnitKind::Infantry }));
         return;
     }
@@ -225,9 +234,9 @@ fn plan_opening_barracks(
         return;
     }
     let want_inf: u8 = if mem.playbook.opens_with_rush() {
-        if mem.is_team_mode { 16 } else { 18 }
+        if mem.is_team_mode { 20 } else { 22 }
     } else if mem.is_team_mode { 9 } else { 8 };
-    if mem.opening_inf_queued < want_inf && credits >= 80.0 && tank_budget_rem >= 1 {
+    if (mem.opening_inf_queued < want_inf || (inf_total < 6 && credits < 1920.0)) && credits >= 80.0 && tank_budget_rem >= 1 {
         cmds.push((CommandPriority::MacroProduction, PlayerCommand::QueueUnit { player_id: pid, building_id: brk.id, kind: UnitKind::Infantry }));
     }
 }
@@ -284,9 +293,9 @@ pub fn plan_post_factory_barracks(
         else if inf_heavy { (base_max_inf + 2).min(11) }
         else { base_max_inf }.max(want_def);
     let emergency_floor = if want_def > 0 {
-        want_def.min(if my_tanks_n >= 2 { 8 } else { 11 })
+        want_def.min(if my_tanks_n >= 3 { 8 } else { 12 })
     } else if complete_factories == 0 {
-        0
+        if mem.base_threat.is_some() { 9 } else if live_inf < 4 { 4 } else { 0 }
     } else if mass_air {
         if live_air_n >= 4 { 9 } else { 7 }
     } else if air_active {

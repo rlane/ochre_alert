@@ -28,10 +28,6 @@ pub struct Army {
     pub(super) params: Params,
     /// No teammate: hold the midfield and only strike from strength.
     pub(super) solo: bool,
-    /// `line`'s advance: where its spotters are to stand, and since when they have stood there.
-    pub(super) post: (f32, f32),
-    pub(super) stood_since: u32,
-    pub(super) post_set: u32,
     /// The trench line is manned (for `thoughts.rs` only).
     pub entrenched: bool,
     /// Health of the rifles last think, and until when the line stands aside after shelling.
@@ -39,8 +35,6 @@ pub struct Army {
     pub(super) shelled_until: u32,
     pub(super) strike: BTreeSet<u32>,
     pub(super) regroup_until: u32,
-    /// Every Tank sent on the current strike, the dead included.
-    pub(super) committed: BTreeSet<u32>,
     /// Tanks sent to a Factory for repair.
     pub(super) healing: BTreeSet<u32>,
     pub(super) last_strike_call: u32,
@@ -99,15 +93,11 @@ impl Army {
         Self {
             params,
             solo: false,
-            post: (0.0, 0.0),
-            stood_since: 0,
-            post_set: 0,
             entrenched: false,
             foot_hp: BTreeMap::new(),
             shelled_until: 0,
             strike: BTreeSet::new(),
             regroup_until: 0,
-            committed: BTreeSet::new(),
             healing: BTreeSet::new(),
             last_strike_call: 0,
             last_ping: 0,
@@ -200,7 +190,7 @@ impl Army {
         self.control(obs, intel, orders, &reserve, reserve_goal, false, intruder.is_some());
 
         if !strikers.is_empty() {
-            self.bound_forward(obs, intel, orders, &strikers);
+            self.charge(obs, intel, orders, &strikers);
         }
         self.artillery(obs, orders);
     }

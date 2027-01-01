@@ -296,7 +296,7 @@ fn micro_factory_docking(
         let nearest_threat = obs.enemy_units.iter()
             .filter(|e| match e.kind {
                 UnitKind::Tank => dist_sq(e.x, e.z, t.x, t.z) < tank_r * tank_r,
-                UnitKind::Infantry => (e.is_fortified() || e.is_garrisoned()) && dist_sq(e.x, e.z, t.x, t.z) < 32.0 * 32.0,
+                UnitKind::Infantry => dist_sq(e.x, e.z, t.x, t.z) < 33.0 * 33.0,
                 UnitKind::Helicopter => dist_sq(e.x, e.z, t.x, t.z) < 33.0 * 33.0,
                 UnitKind::Engineer => false,
             })
@@ -552,10 +552,23 @@ fn micro_creep_staging(
     } else {
         (home, enemy)
     };
-    let shared_ground = best_dry_staging_ground(obs, anchor_home, anchor_enemy, eff_hold_frac);
+    let base_stage = best_dry_staging_ground(obs, anchor_home, anchor_enemy, eff_hold_frac);
     let (dx, dz) = (anchor_enemy.0 - anchor_home.0, anchor_enemy.1 - anchor_home.1);
     let len = dx.hypot(dz).max(1.0);
     let (fwd, perp) = ((dx / len, dz / len), (-dz / len, dx / len));
+    // Periodic 10t anti-Artillery lateral shift so stationary Tank lines never sit under enemy spotters!
+    let arty_shift = if obs.tick >= 5400 && combat_tanks.len() >= 4 {
+        let phase = (obs.tick / 640) % 3;
+        if phase == 1 { 10.0_f32 } else if phase == 2 { -10.0_f32 } else { 0.0_f32 }
+    } else {
+        0.0
+    };
+    let shared_ground = if arty_shift != 0.0 {
+        let cand = best_tank_ground(obs, base_stage.0 + perp.0 * arty_shift, base_stage.1 + perp.1 * arty_shift, 6);
+        if route_water_tiles(obs, base_stage, cand) == 0 { cand } else { base_stage }
+    } else {
+        base_stage
+    };
     let enemy_near_stage = obs.enemy_units.iter()
         .any(|e| e.kind == UnitKind::Tank && dist_sq(e.x, e.z, shared_ground.0, shared_ground.1) <= 72.0 * 72.0);
     if mem.is_team_mode {
