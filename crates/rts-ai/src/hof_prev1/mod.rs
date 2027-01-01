@@ -1,7 +1,7 @@
-//! Frozen Hall-of-Fame anchor `hof:prev1` (`hof_r32_carbon`): Round 32 #1 `carbon_med` @ `678a3e0`.
+//! Frozen Hall-of-Fame anchor `hof:prev1` (`hof_r33_carbon`): Round 33 #1 `carbon_med` @ `74c523c`.
 //!
 //! Most recent winner: arena Elo is anchored on it at `1900.0`.
-//! This is the exact Round 32 tournament version (including its evolved genome, if any).
+//! This is the exact Round 33 tournament version (including its evolved genome, if any).
 //! It is frozen, so `rts-arena evolve` never tunes it. Do not edit.
 //! Gated behind the `hof_anchors` Cargo feature so routine worker builds stay fast.
 
@@ -137,8 +137,8 @@ impl EvolvableBot for Competitor {
 }
 
 impl CompetitorBot for Competitor {
-    fn id(&self) -> &'static str { "hof_r32_carbon" }
-    fn display_name(&self) -> &'static str { "HoF Prev1 (R32 #1 carbon_med)" }
+    fn id(&self) -> &'static str { "hof_r33_carbon" }
+    fn display_name(&self) -> &'static str { "HoF Prev1 (R33 #1 carbon_med)" }
     fn player_id(&self) -> u8 { self.player_id }
     fn team_id(&self) -> u8 { self.team_id }
     fn plans(&self) -> &'static [Plan] { plans::PLANS }

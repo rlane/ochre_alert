@@ -30,7 +30,7 @@ pub fn push_mandate(
     let cost = kind.credit_cost() as f32;
     *reserved = cost;
     *reason = tag;
-    let pre_stage = pre_stage || obs.economy.credits >= cost * 0.68;
+    let pre_stage = pre_stage || obs.economy.credits >= cost * if urgent { 0.52 } else { 0.68 };
     let urgent = urgent || obs.economy.credits >= cost * 0.88;
     let Some((x, z)) = pick_base_build_site(obs, home, enemy_home, kind) else { return false };
     mandates.push(BuildMandate { kind, x, z, desired_builders, pre_stage, urgent });
@@ -117,7 +117,7 @@ pub fn queue_opening_or_engineers(
     let eff_cap = if is_2v2 && obs.tick < 125 * 20 { eng_cap.min(2) } else { eng_cap };
     let has_open_brk = obs.my_buildings.iter().any(|b| b.kind == BuildingKind::Barracks && b.is_complete() && b.queue_len <= 1);
     let allow_eng = credits_allow_queue(obs.economy.credits, saving_res, UnitKind::Engineer, n_eng < 2)
-        || (n_eng < 3 && obs.economy.credits >= 300.0 && obs.tick > 150 * 20)
+        || (n_eng < 3 && obs.economy.credits >= 300.0 && obs.tick > 150 * 20 && saving_res < 1200.0)
         || (!obs.visible_scrap.is_empty() && n_eng < eff_cap && obs.economy.credits >= 240.0 && saving_res < 1100.0);
     if n_eng < eff_cap && has_open_brk && allow_eng {
         queue_at_best_building(obs, pid, BuildingKind::Barracks, UnitKind::Engineer, 2, OrderPriority::MacroCritical, intents, "q_eng");

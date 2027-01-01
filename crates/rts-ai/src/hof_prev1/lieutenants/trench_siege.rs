@@ -79,18 +79,22 @@ impl Lieutenant for TrenchSiegeLieutenant {
         let dist_target = (cent.0 - target_x).hypot(cent.1 - target_z);
         let local_enemy = intel.threat.local_enemy_danger(obs, cent.0, cent.1, 36.0);
 
-        // 2. Support requests (Smoke vs enemy Tanks, Artillery vs entrenched Inf).
-        if obs.economy.smoke_cooldown_sec <= 0.1 && dist_target < 64.0 && units.len() >= 5 {
+        // 2. Support requests (Round 33 Smoke: screen OUR advancing Infantry from 60t Tank fire —
+        //    never smoke enemy Tanks, which hides them while their spotters let them keep firing out!).
+        if obs.economy.smoke_cooldown_sec <= 0.1 && dist_target < 68.0 && units.len() >= 5 {
             let nt: Vec<_> = obs.enemy_units.iter()
-                .filter(|e| e.kind == UnitKind::Tank && (e.x - cent.0).hypot(e.z - cent.1) < 52.0).collect();
+                .filter(|e| e.kind == UnitKind::Tank && (e.x - cent.0).hypot(e.z - cent.1) < 62.0).collect();
             if nt.len() >= 2 {
                 let n = nt.len() as f32;
-                requests.push(SupportRequest::Smoke {
-                    requester: ctx.id,
-                    x: nt.iter().map(|t| t.x).sum::<f32>() / n,
-                    z: nt.iter().map(|t| t.z).sum::<f32>() / n,
-                    urgency: 0.78, reason: "blind_tanks_for_siege",
-                });
+                let (tx, tz) = (nt.iter().map(|t| t.x).sum::<f32>() / n, nt.iter().map(|t| t.z).sum::<f32>() / n);
+                if (tx - cent.0).hypot(tz - cent.1) > 25.0 {
+                    requests.push(SupportRequest::Smoke {
+                        requester: ctx.id,
+                        x: cent.0 * 0.72 + tx * 0.28,
+                        z: cent.1 * 0.72 + tz * 0.28,
+                        urgency: 0.78, reason: "screen_siege_advance",
+                    });
+                }
             }
         }
         if obs.economy.artillery_cooldown_sec <= 0.1 && (obs.tick >= 90 * 20 || obs.economy.credits >= 2200.0) {
@@ -104,8 +108,8 @@ impl Lieutenant for TrenchSiegeLieutenant {
             }
         }
 
-        // 3. Keep fortified Infantry dug in (0.34x dmg vs Rifles, 0.095x vs TankShell) whenever any
-        //    enemy is within 32t; ONLY unfortify when recalling home or safe to advance.
+        // 3. Keep fortified Infantry dug in (0.34x dmg vs Rifles, 0.119x vs TankShell) BEFORE entering
+        //    30t Tank direct sight; ONLY unfortify when recalling home or safe to advance.
         let (mut to_fort, mut to_unfort, mut mobile, mut dug) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
         let (fort_in, fort_out) = (if target_visible && !is_defend { 26.0 } else { 15.0 }, 36.0);
         for u in &units {
