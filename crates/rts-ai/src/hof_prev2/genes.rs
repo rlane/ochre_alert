@@ -1,37 +1,31 @@
-//! Frozen gene table of `hof_r31_opus`; `genome.json` holds the values evolved for Round 31.
+//! Frozen gene table of `hof_r34_carbon`; `genome.json` is empty, so the defaults below are used.
 //! Do not edit: changing a default would change how the anchor plays.
 
 crate::gene::genes! {
     pub struct Params {
-        /// A wave turns back once our power falls below this share of what its launch needed.
-        give_up: f32 = 0.55, 0.3..=0.9;
-        /// Launch margin demanded over the symmetric-economy estimate; fades by 0.3 in 3 minutes.
-        prior_margin: f32 = 1.65, 1.1..=2.4;
-        /// Multiplier on the launch power floor in team games.
-        team_power_scale: f32 = 1.2, 0.8..=2.0;
-        /// Break off when local enemy power exceeds ours by this factor.
-        retreat_ratio: f32 = 1.2, 0.8..=2.0;
-        /// How far ahead of the home Tank line the two Infantry pickets hide.
-        picket_lead: f32 = 30.0, 12.0..=40.0;
-        /// Charge unseen guns while they number at most this many per healthy Tank of ours.
-        storm_odds: f32 = 1.5, 0.6..=3.0;
-        /// While no enemy is near, home Tanks below this share of their health dock for repair.
-        dock_hp: f32 = 0.75, 0.5..=0.9375;
-        /// Edge over the estimated enemy army that a winning team needs to press on.
-        press_margin: f32 = 1.6, 1.1..=2.4;
-        /// Second of the match from which teams attack at even strength, to leave time to finish.
-        team_parity_sec: f32 = 850.0, 600.0..=1080.0;
-        /// Second of a duel until which the army lets the rival attack first.
-        hold_sec: f32 = 1450.0, 600.0..=1500.0;
-        /// The same for team games.
-        team_hold_sec: f32 = 720.0, 420.0..=1400.0;
-        /// Lead in destroyed combat power that ends the wait: their wave is broken, strike back.
-        strike_edge: f32 = 25.0, 5.0..=60.0;
-    }
-}
-
-impl Default for Params {
-    fn default() -> Self {
-        Self::decode(&crate::gene::default_genome(GENES))
+        /// Early infantry count trained before Ironclad General saves for Factory #1.
+        ironclad_early_inf: usize = 8, 3..=12;
+        /// Minimum tanks before Ironclad releases a flanking detachment.
+        ironclad_flank_min_tanks: usize = 5, 3..=9;
+        /// Initial wave size before Stormfront launches its first siege march.
+        stormfront_wave_size: usize = 9, 5..=16;
+        /// HP fraction at which a damaged Tank reverses/pulls back for repair.
+        tank_retreat_hp: f32 = 0.44, 0.28..=0.62;
+        /// Distance (tiles) forward of the Tank line where stealth spotters hold.
+        spotter_screen_depth: f32 = 16.0, 10.0..=24.0;
+        /// Minimum infantry count before Skyfall saves for Helipad #1.
+        skyfall_early_inf: usize = 5, 2..=10;
+        /// HP fraction at which a Helicopter immediately retreats to Helipad.
+        heli_retreat_hp: f32 = 0.48, 0.30..=0.68;
+        /// Minimum estimated enemy value in an 8t radius to approve Artillery.
+        arty_min_value: f32 = 340.0, 180.0..=700.0;
+        /// Maximum target HP fraction before evacuating a friendly garrisoned building.
+        garrison_evac_hp: f32 = 0.30, 0.26..=0.45;
+        /// Seconds before Stormfront builds its follow-up Factory transition.
+        stormfront_factory_sec: f32 = 210.0, 150.0..=320.0;
+        /// Maximum Engineers trained in opening economy phase.
+        opening_engineers: usize = 3, 2..=5;
+        /// Minimum tank count required before Ironclad commits a frontal assault.
+        ironclad_commit_tanks: usize = 4, 2..=8;
     }
 }

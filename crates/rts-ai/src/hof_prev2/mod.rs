@@ -1,62 +1,75 @@
-//! Frozen Hall-of-Fame anchor `hof:prev2` (`hof_r31_opus`): Round 31 #1 `opus_med` @ `ed66742`.
+//! Frozen Hall-of-Fame anchor `hof:prev2` (`hof_r34_carbon`): Round 34 #1 `carbon_med` @ `0f8b137`.
 //!
 //! Winner of the round before `hof:prev1`; its Elo floats.
 //! It is frozen, so `rts-arena evolve` never tunes it. Do not edit.
 //! Gated behind the `hof_anchors` Cargo feature so routine worker builds stay fast.
 
-pub mod barrage;
-pub mod derricks;
-pub mod engineers;
-pub mod flank;
+pub mod arbiter;
+pub mod generals;
 pub mod genes;
-pub mod geom;
-pub mod guns;
-pub mod helicopters;
-pub mod infantry;
-pub mod memory;
-pub mod openings;
-pub mod orders;
-pub mod pickets;
-pub mod planner;
+pub mod intel;
+pub mod interface;
+pub mod lieutenants;
 pub mod plans;
-pub mod rush;
-pub mod scout;
-pub mod siege;
-pub mod spy;
-pub mod support;
-pub mod tanks;
-pub mod targets;
+pub mod roster;
 pub mod thoughts;
-pub mod waves;
 
-use std::collections::BTreeSet;
+#[cfg(test)]
+mod tests;
 
 use rts_sim::PlayerCommand;
 
-use crate::apm::{ApmLimiter, CommandPriority};
 use crate::competitors::{shipped_genome, CompetitorBot, EvolvableBot};
 use crate::gene::Gene;
 use crate::observe::{BotObservation, ObservedNoise};
 use crate::plan::Plan;
 use crate::thoughts::Thought;
 use crate::BotDifficulty;
-use memory::TacticalMemory;
-use orders::{command_priority, command_unit_ids, OrderDedupe};
 
-#[derive(Debug, Clone)]
+use arbiter::OrderArbiter;
+use generals::GeneralState;
+use genes::Params;
+use intel::BattlefieldIntel;
+use interface::{
+    General, GeneralContext, LieutenantContext, OrderIntent, Posture, SupportAdjudicationContext,
+    SupportDecision, SupportRequest,
+};
+use plans::Playbook;
+use roster::{LieutenantRoster, RosterSnapshot};
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct CompetitorSnapshot {
+    player_id: u8,
+    team_id: u8,
+    difficulty: BotDifficulty,
+    params: Params,
+    playbook: Playbook,
+    general: GeneralState,
+    roster: RosterSnapshot,
+    intel: BattlefieldIntel,
+    arbiter: OrderArbiter,
+    mind: thoughts::Mind,
+    pending_noises: Vec<ObservedNoise>,
+    decision_interval_ticks: u32,
+    last_decision_tick: u32,
+    initialized: bool,
+}
+
 pub struct Competitor {
     pub player_id: u8,
     pub team_id: u8,
     pub difficulty: BotDifficulty,
+    pub params: Params,
+    playbook: Playbook,
+    general: Box<dyn General>,
+    roster: LieutenantRoster,
+    intel: BattlefieldIntel,
+    arbiter: OrderArbiter,
+    mind: thoughts::Mind,
+    pending_noises: Vec<ObservedNoise>,
     decision_interval_ticks: u32,
     last_decision_tick: u32,
-    heard_tick: u32,
     initialized: bool,
-    memory: TacticalMemory,
-    mind: thoughts::Mind,
-    support: support::SupportState,
-    dedupe: OrderDedupe,
-    pub apm: ApmLimiter,
 }
 
 impl Competitor {
@@ -64,155 +77,185 @@ impl Competitor {
         Self::from_genome(player_id, team_id, difficulty, &shipped_genome::<Self>())
     }
 
-    fn with_params(player_id: u8, team_id: u8, difficulty: BotDifficulty, params: genes::Params) -> Self {
-        let decision_interval_ticks = match difficulty {
-            BotDifficulty::Easy => 30,
-            BotDifficulty::Normal => 15,
-            BotDifficulty::Hard | BotDifficulty::Brutal => 8,
-        };
-        Self {
-            player_id,
-            team_id,
-            difficulty,
-            decision_interval_ticks,
-            last_decision_tick: 0,
-            heard_tick: 0,
-            initialized: false,
-            memory: TacticalMemory { params, ..TacticalMemory::default() },
-            mind: thoughts::Mind::new(player_id),
-            support: support::SupportState::default(),
-            dedupe: OrderDedupe::default(),
-            apm: ApmLimiter::default(),
-        }
+    pub fn attach_script(&mut self) {
+        self.mind.attach_script();
     }
 
-    /// Restores the bookkeeping of a command the APM cap dropped, except for units in `kept`.
-    fn roll_back(&mut self, c: &PlayerCommand, kept: &BTreeSet<u32>, snap: &TacticalMemory) {
-        let mem = &mut self.memory;
-        for id in command_unit_ids(c).into_iter().filter(|id| !kept.contains(id)) {
-            match snap.last_order_tick.get(&id) {
-                Some(&t) => mem.last_order_tick.insert(id, t),
-                None => mem.last_order_tick.remove(&id),
-            };
-        }
-        match c {
-            PlayerCommand::BuildOrder { .. } => mem.pending_build = snap.pending_build,
-            PlayerCommand::SetRally { building_id, .. } => {
-                if !snap.rallied_buildings.contains(building_id) {
-                    mem.rallied_buildings.retain(|b| b != building_id);
-                }
-            }
-            _ => {}
-        }
+    pub fn restore_state(val: serde_json::Value) -> Result<Self, String> {
+        let mut s: CompetitorSnapshot = serde_json::from_value(val)
+            .map_err(|e| format!("failed to deserialize carbon_med: {e}"))?;
+        s.mind.attach_script();
+        Ok(Self {
+            player_id: s.player_id,
+            team_id: s.team_id,
+            difficulty: s.difficulty,
+            params: s.params,
+            playbook: s.playbook,
+            general: s.general.into_boxed(),
+            roster: LieutenantRoster::from_snapshot(s.roster),
+            intel: s.intel,
+            arbiter: s.arbiter,
+            mind: s.mind,
+            pending_noises: s.pending_noises,
+            decision_interval_ticks: s.decision_interval_ticks,
+            last_decision_tick: s.last_decision_tick,
+            initialized: s.initialized,
+        })
     }
 }
 
 impl EvolvableBot for Competitor {
-    fn genes() -> &'static [Gene] {
-        genes::GENES
-    }
+    fn genes() -> &'static [Gene] { genes::GENES }
+    fn genome_json() -> &'static str { include_str!("genome.json") }
+    fn genome_epoch() -> u32 { 2 }
 
-    fn genome_json() -> &'static str {
-        include_str!("genome.json")
-    }
-
-    fn from_genome(player_id: u8, team_id: u8, difficulty: BotDifficulty, genome: &[f32]) -> Self {
-        Self::with_params(player_id, team_id, difficulty, genes::Params::decode(genome))
+    fn from_genome(player_id: u8, team_id: u8, difficulty: BotDifficulty, genome_vals: &[f32]) -> Self {
+        let decision_interval_ticks = match difficulty {
+            BotDifficulty::Easy => 30,
+            BotDifficulty::Normal => 14,
+            BotDifficulty::Hard | BotDifficulty::Brutal => 6,
+        };
+        let playbook = Playbook::default();
+        Self {
+            player_id,
+            team_id,
+            difficulty,
+            params: Params::decode(genome_vals),
+            playbook,
+            general: generals::create_general(playbook),
+            roster: LieutenantRoster::new(),
+            intel: BattlefieldIntel::default(),
+            arbiter: OrderArbiter::default(),
+            mind: thoughts::Mind::new(player_id),
+            pending_noises: Vec::new(),
+            decision_interval_ticks,
+            last_decision_tick: 0,
+            initialized: false,
+        }
     }
 }
 
 impl CompetitorBot for Competitor {
-    fn id(&self) -> &'static str {
-        "hof_r31_opus"
-    }
+    fn id(&self) -> &'static str { "hof_r34_carbon" }
+    fn display_name(&self) -> &'static str { "HoF Prev2 (R34 #1 carbon_med)" }
+    fn player_id(&self) -> u8 { self.player_id }
+    fn team_id(&self) -> u8 { self.team_id }
+    fn plans(&self) -> &'static [Plan] { plans::PLANS }
 
-    fn display_name(&self) -> &'static str {
-        "HoF Prev2 (R31 #1 opus_med)"
-    }
-
-    fn player_id(&self) -> u8 {
-        self.player_id
-    }
-
-    fn team_id(&self) -> u8 {
-        self.team_id
-    }
-
-    fn plans(&self) -> &'static [Plan] {
-        plans::PLANS
+    fn snapshot_state(&self) -> Result<serde_json::Value, String> {
+        let s = CompetitorSnapshot {
+            player_id: self.player_id,
+            team_id: self.team_id,
+            difficulty: self.difficulty,
+            params: self.params.clone(),
+            playbook: self.playbook,
+            general: self.general.to_state(),
+            roster: self.roster.to_snapshot(),
+            intel: self.intel.clone(),
+            arbiter: self.arbiter.clone(),
+            mind: self.mind.clone(),
+            pending_noises: self.pending_noises.clone(),
+            decision_interval_ticks: self.decision_interval_ticks,
+            last_decision_tick: self.last_decision_tick,
+            initialized: self.initialized,
+        };
+        serde_json::to_value(s).map_err(|e| format!("failed to serialize carbon_med: {e}"))
     }
 
     fn follow_plan(&mut self, plan: usize) {
-        self.memory.playbook = plans::Playbook::from_index(plan);
+        self.playbook = Playbook::from_index(plan);
+        self.general = generals::create_general(self.playbook);
+    }
+
+    fn hear(&mut self, noises: &[ObservedNoise]) {
+        self.pending_noises.clear();
+        self.pending_noises.extend(noises.iter().copied().take(64));
     }
 
     fn think_observation(&mut self, obs: &BotObservation<'_>) -> Vec<PlayerCommand> {
         let tick = obs.tick;
-        self.heard_tick = tick;
-        if self.initialized
-            && tick.saturating_sub(self.last_decision_tick) < self.decision_interval_ticks
+        if (self.initialized && tick.saturating_sub(self.last_decision_tick) < self.decision_interval_ticks)
+            || (!self.initialized && tick < (self.player_id as u32 % 3))
         {
             return Vec::new();
         }
-        if !self.initialized && tick < (self.player_id as u32 % 5) {
-            return Vec::new();
-        }
-        if !self.initialized {
-            self.initialized = true;
-            self.memory.wave_state_tick = tick;
-        }
+        self.initialized = true;
         self.last_decision_tick = tick;
-        let mem = &mut self.memory;
-        mem.refresh(obs);
 
-        // Orders dropped by the APM cap are rolled back to this state below: a unit must not wait
-        // out a cooldown for an order it never received.
-        let snap = mem.clone();
+        self.intel.update(obs, &self.pending_noises);
+        self.roster.prune_dead(obs);
 
-        let mut cmds = Vec::new();
-        let full_tech = self.difficulty != BotDifficulty::Easy;
-        let mut credits = obs.economy.credits.max(0.0);
-        let shelled = barrage::shell_trenches(obs, mem, &mut cmds);
-        credits -= if shelled > 0.0 { shelled } else { barrage::call_barrage(obs, mem, &mut cmds) };
-        planner::plan_production(obs, mem, credits, full_tech, &mut cmds);
-        engineers::micro_engineers(obs, mem, credits, full_tech, &mut cmds);
-        scout::scout_home_half(obs, mem, &mut cmds);
-        siege::micro_siege(obs, mem, &mut cmds);
-        if mem.playbook == plans::Playbook::Gunline {
-            derricks::escort_raid(obs, mem, &mut cmds);
-            pickets::micro_pickets(obs, mem, &mut cmds);
-            spy::micro_spy(obs, mem, &mut cmds);
+        let mut all_intents: Vec<OrderIntent> = Vec::new();
+        let mut reserved_credits = 0.0_f32;
+        let mut reserve_reason: &'static str = "";
+        let mut phase_note: Option<(&'static str, String)> = None;
+        {
+            let mut gctx = GeneralContext {
+                player_id: self.player_id,
+                team_id: self.team_id,
+                difficulty: self.difficulty,
+                obs,
+                intel: &self.intel,
+                roster: &mut self.roster,
+                macro_intents: &mut all_intents,
+                params: &self.params,
+                reserved_credits: &mut reserved_credits,
+                reserve_reason: &mut reserve_reason,
+                phase_note: &mut phase_note,
+            };
+            self.general.update_strategy(&mut gctx);
         }
-        infantry::micro_infantry(obs, mem, &mut cmds);
-        tanks::micro_tanks(obs, mem, &mut cmds);
-        helicopters::micro_helicopters(obs, mem, &mut cmds);
-        waves::ping_wave(obs, mem, &mut cmds);
-        self.support.shield_docking(&mut cmds);
-        self.support.dock_tanks(obs, mem, &mut cmds);
 
-        // 80 APM: drop orders that merely repeat one still in effect for every unit addressed.
-        let cmds = self.dedupe.filter(obs, cmds);
-
-        let mut prioritized: Vec<(CommandPriority, PlayerCommand)> =
-            cmds.into_iter().map(|c| (command_priority(obs, &c), c)).collect();
-        prioritized.sort_by_key(|(p, _)| *p);
-        let budget = self.apm.available_budget(tick).min(prioritized.len());
-        let dropped = prioritized.split_off(budget);
-        if !dropped.is_empty() {
-            let kept: BTreeSet<u32> =
-                prioritized.iter().flat_map(|(_, c)| command_unit_ids(c)).collect();
-            for (_, c) in &dropped {
-                self.roll_back(c, &kept, &snap);
-            }
+        let mut support_requests: Vec<SupportRequest> = Vec::new();
+        let mut attacking = false;
+        let rem_cr = (obs.economy.credits - reserved_credits).max(0.0);
+        for entry in self.roster.entries_mut() {
+            attacking |= matches!(entry.directive.posture, Posture::SynchronizedCommit | Posture::AllOutSiege);
+            let lctx = LieutenantContext {
+                id: entry.id,
+                player_id: self.player_id,
+                team_id: self.team_id,
+                obs,
+                intel: &self.intel,
+                directive: &entry.directive,
+                assigned_units: &entry.assigned_units,
+                feedback: &entry.feedback,
+                remaining_credits: rem_cr,
+                params: &self.params,
+            };
+            let out = entry.lt.step(&lctx);
+            all_intents.extend(out.intents);
+            support_requests.extend(out.support_requests);
+            entry.last_report = Some(out.report);
         }
-        let admitted = self.apm.admit_prioritized(tick, prioritized);
-        self.dedupe.record(tick, &admitted);
-        self.mind.reflect(obs, &self.memory, &admitted);
-        admitted
-    }
 
-    fn hear(&mut self, noises: &[ObservedNoise]) {
-        self.memory.hear_guns(self.heard_tick, noises);
+        let support_outcomes = if support_requests.is_empty() {
+            Vec::new()
+        } else {
+            let mut sctx = SupportAdjudicationContext {
+                player_id: self.player_id,
+                team_id: self.team_id,
+                obs,
+                intel: &self.intel,
+                available_credits: obs.economy.credits,
+                reserved_credits,
+                reserve_reason,
+                params: &self.params,
+                approved_intents: &mut all_intents,
+            };
+            self.general.adjudicate_support_requests(&mut sctx, &support_requests)
+        };
+        let declined_reason = support_outcomes.iter().find_map(|(_, d)| match d {
+            SupportDecision::DeclinedCreditsReserved { needed_for } if !needed_for.is_empty() => Some(*needed_for),
+            _ => None,
+        });
+
+        let outcome = self.arbiter.adjudicate(obs, all_intents, support_outcomes);
+        for entry in self.roster.entries_mut() {
+            entry.feedback = outcome.feedback_by_lt.get(&entry.id).cloned().unwrap_or_default();
+        }
+        self.mind.update(self.playbook, obs, &outcome.emitted, phase_note, declined_reason, attacking);
+        outcome.emitted
     }
 
     fn take_thought(&mut self) -> Option<Thought> {
