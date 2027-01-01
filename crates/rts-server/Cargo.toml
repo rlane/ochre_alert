@@ -29,7 +29,7 @@ tokio-tungstenite = "0.26"
 zstd = "0.14"
 
 [target.'cfg(unix)'.dependencies]
-rustix = { version = "1", features = ["fs", "process"] }
+rustix = { version = "1", features = ["fs", "process", "time"] }
 
 [dev-dependencies]
 rcgen = "0.13"

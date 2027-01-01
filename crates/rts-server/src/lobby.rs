@@ -2,6 +2,7 @@
 //! simulation; clients are identified by their connection ID.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::time::Instant;
 
 use rts_ai::BotProfile;
 use rts_proto::{
@@ -133,6 +134,7 @@ pub(crate) struct Lobby {
     host: Option<u64>,
     max_spectators: usize,
     allow_dev_maps: bool,
+    pub created_at: Instant,
 }
 
 impl Lobby {
@@ -224,6 +226,7 @@ impl Lobby {
             host: None,
             max_spectators: max_spectators as usize,
             allow_dev_maps,
+            created_at: Instant::now(),
         };
         lobby.balance_teams();
         lobby

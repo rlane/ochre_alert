@@ -6,8 +6,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use rts_proto::{
-    CameraViewport, ClientMessage, ErrorCode, LobbySummary, PingKind, ServerLobbyMsg,
-    ServerMessage, OMNISCIENT_TEAM,
+    map_type_to_map_id, CameraViewport, ClientMessage, ErrorCode, LobbySummary, PingKind,
+    ServerLobbyMsg, ServerMessage, DEFAULT_TICK_HZ, OMNISCIENT_TEAM, PROTOCOL_VERSION,
 };
 use tokio::sync::mpsc;
 use tokio::time::MissedTickBehavior;
@@ -22,6 +22,9 @@ use crate::replay_store::ReplayStore;
 use crate::running_match::RunningMatch;
 use crate::session::Viewer;
 use crate::skirmish_uploads::{CheckedUpload, UploadQueue};
+use crate::stats_log::{
+    LobbyCloseReason, MatchFinishLog, MatchFinishReason, StatsTracker, StatusSnapshot,
+};
 
 pub(crate) enum Match {
     Lobby(Box<Lobby>),
@@ -65,6 +68,7 @@ pub(crate) struct ServerCore {
     pub(crate) is_draining: bool,
     /// Since when a draining server has been without work.
     drained_since: Option<Instant>,
+    pub(crate) stats: StatsTracker,
 }
 
 impl ServerCore {
@@ -87,6 +91,7 @@ impl ServerCore {
                 .ok()
         });
         let (layout_tx, layout_rx) = mpsc::unbounded_channel();
+        let stats = StatsTracker::new(config.log_sink.clone());
         Self {
             config,
             shared,
@@ -101,6 +106,7 @@ impl ServerCore {
             checked_rx,
             is_draining: false,
             drained_since: None,
+            stats,
         }
     }
 
@@ -110,9 +116,29 @@ impl ServerCore {
         mut inbound_rx: mpsc::UnboundedReceiver<InboundEvent>,
         mut control_rx: mpsc::UnboundedReceiver<ControlEvent>,
     ) -> ServerShutdownReport {
+        self.stats.log_server_started(
+            crate::GIT_COMMIT,
+            PROTOCOL_VERSION,
+            DEFAULT_TICK_HZ,
+            self.config.max_matches.max(1),
+            rts_sim::PARALLEL_ENABLED,
+            self.config.stats_log_interval,
+        );
+
         let tick_interval = self.config.tick_interval.max(Duration::from_millis(1));
         let mut ticker = tokio::time::interval(tick_interval);
         ticker.set_missed_tick_behavior(MissedTickBehavior::Delay);
+
+        let mut status_ticker =
+            self.config
+                .stats_log_interval
+                .filter(|d| !d.is_zero())
+                .map(|period| {
+                    let mut t =
+                        tokio::time::interval_at(tokio::time::Instant::now() + period, period);
+                    t.set_missed_tick_behavior(MissedTickBehavior::Delay);
+                    t
+                });
 
         loop {
             tokio::select! {
@@ -151,6 +177,15 @@ impl ServerCore {
 
                 Some(checked) = self.checked_rx.recv() => self.finish_skirmish_upload(checked),
 
+                _ = async {
+                    match status_ticker.as_mut() {
+                        Some(t) => t.tick().await,
+                        None => std::future::pending().await,
+                    }
+                } => {
+                    self.log_periodic_status();
+                }
+
                 _ = ticker.tick() => {
                     while let Ok(more) = inbound_rx.try_recv() {
                         self.handle_inbound(more);
@@ -165,9 +200,26 @@ impl ServerCore {
             metrics: self.shared.metrics().clone(),
             replay_bytes: self.encode_replay(),
         };
+        let remaining: Vec<(u32, bool)> = self
+            .matches
+            .iter()
+            .map(|(&id, m)| (id, matches!(m, Match::Running(_))))
+            .collect();
+        for (match_id, is_running) in remaining {
+            if is_running {
+                self.finish_running_match(match_id, MatchFinishReason::Shutdown, None, None);
+            } else {
+                self.close_lobby(match_id, LobbyCloseReason::Shutdown);
+            }
+        }
+        self.stats.log_server_stopped(
+            report.metrics.reconnects_completed,
+            report.metrics.skirmish_replays_saved,
+            report.metrics.skirmish_replays_refused,
+            report.metrics.bytes_sent_total,
+        );
         if let Some(store) = self.replay_store.take() {
-            // Completes the replays of matches that are still running.
-            self.matches.clear();
+            // All ReplayFile handles were dropped while draining remaining matches above.
             let _ = tokio::task::spawn_blocking(|| store.close()).await;
         }
         report
@@ -354,6 +406,55 @@ impl ServerCore {
         }
     }
 
+    pub(crate) fn running_match_count(&self) -> usize {
+        self.matches
+            .values()
+            .filter(|m| matches!(m, Match::Running(_)))
+            .count()
+    }
+
+    pub(crate) fn open_lobby_count(&self) -> usize {
+        self.matches
+            .values()
+            .filter(|m| matches!(m, Match::Lobby(_)))
+            .count()
+    }
+
+    fn log_periodic_status(&mut self) {
+        let mut running_matches = 0usize;
+        let mut open_lobbies = 0usize;
+        let mut humans = 0usize;
+        let mut connected_humans = 0usize;
+        let mut bots = 0usize;
+        let mut spectators = 0usize;
+        let mut units = 0usize;
+        for m in self.matches.values() {
+            match m {
+                Match::Lobby(_) => open_lobbies += 1,
+                Match::Running(running) => {
+                    running_matches += 1;
+                    humans += running.human_player_count();
+                    connected_humans += running.connected_human_players();
+                    bots += running.bot_count();
+                    spectators += running.connected_spectators();
+                    units += running.alive_unit_count();
+                }
+            }
+        }
+        let bytes_sent_total = self.shared.metrics().bytes_sent_total;
+        self.stats.maybe_log_status(StatusSnapshot {
+            running_matches,
+            open_lobbies,
+            connections: self.connections.len(),
+            humans,
+            connected_humans,
+            bots,
+            spectators,
+            units,
+            bytes_sent_total,
+        });
+    }
+
     /// Adds the lobby that `make` returns for a new match ID, unless the server is full.
     pub(crate) fn add_lobby(&mut self, make: impl FnOnce(u32) -> Lobby) -> Option<u32> {
         if self.remove_abandoned_matches() {
@@ -364,11 +465,26 @@ impl ServerCore {
         }
         let match_id = self.next_match_id;
         self.next_match_id = self.next_match_id.wrapping_add(1).max(1);
-        self.matches
-            .insert(match_id, Match::Lobby(Box::new(make(match_id))));
+        let lobby = make(match_id);
+        let map_id = map_type_to_map_id(&lobby.info.map_type).id();
+        let map_size = lobby.info.map_size();
+        let max_players = lobby.info.settings.max_players;
+        let teams = lobby.info.settings.team_count;
+        self.matches.insert(match_id, Match::Lobby(Box::new(lobby)));
         let mut worlds = self.shared.worlds.write().expect("worlds rwlock");
         worlds.insert(match_id, Default::default());
+        drop(worlds);
         self.shared.metrics().active_matches = self.matches.len();
+        self.stats.log_lobby_created(
+            match_id,
+            map_id,
+            &map_size,
+            max_players,
+            teams,
+            self.open_lobby_count(),
+            self.running_match_count(),
+            self.connections.len(),
+        );
         Some(match_id)
     }
 
@@ -382,23 +498,102 @@ impl ServerCore {
         Some(match_id)
     }
 
-    /// Removes a lobby or match. Anyone still in it returns to the list of lobbies.
-    pub(crate) fn remove_match(&mut self, match_id: u32) {
+    /// Closes an open lobby. Anyone still in it returns to the list of lobbies.
+    pub(crate) fn close_lobby(&mut self, match_id: u32, reason: LobbyCloseReason) {
         let Some(removed) = self.matches.remove(&match_id) else {
             return;
         };
-        for conn_id in removed.connections() {
+        let Match::Lobby(lobby) = removed else {
+            self.matches.insert(match_id, removed);
+            return;
+        };
+        for conn_id in lobby.members() {
             if let Some(conn) = self.connections.get_mut(&conn_id) {
                 conn.match_id = None;
             }
         }
-        if let Match::Running(running) = removed {
-            let replay = running.into_replay_in_memory();
-            self.last_finished_replay = replay.or(self.last_finished_replay.take());
-        }
+        let wait_secs = lobby.created_at.elapsed().as_secs_f64();
         let mut worlds = self.shared.worlds.write().expect("worlds rwlock");
         worlds.remove(&match_id);
+        drop(worlds);
         self.shared.metrics().active_matches = self.matches.len();
+        self.stats.log_lobby_closed(
+            match_id,
+            reason,
+            wait_secs,
+            self.open_lobby_count(),
+            self.running_match_count(),
+            self.connections.len(),
+        );
+    }
+
+    /// Removes a running match and logs `event=match_finished`. Anyone still in it returns to the
+    /// list of lobbies.
+    pub(crate) fn finish_running_match(
+        &mut self,
+        match_id: u32,
+        reason: MatchFinishReason,
+        winner_team: Option<u8>,
+        final_tick: Option<u32>,
+    ) {
+        let Some(removed) = self.matches.remove(&match_id) else {
+            return;
+        };
+        let Match::Running(running) = removed else {
+            self.matches.insert(match_id, removed);
+            return;
+        };
+        for conn_id in running.connections() {
+            if let Some(conn) = self.connections.get_mut(&conn_id) {
+                conn.match_id = None;
+            }
+        }
+        let ticks = final_tick.unwrap_or_else(|| running.current_tick());
+        let game_secs = ticks as f64 / f64::from(DEFAULT_TICK_HZ);
+        let wall_secs = running.started_at.elapsed().as_secs_f64();
+        let map_id = map_type_to_map_id(&running.info.map_type).id();
+        let map_size = running.info.map_size();
+        let teams = running.info.settings.team_count;
+        let players = running.roster.len();
+        let humans = running.human_player_count();
+        let connected_humans = running.connected_human_players();
+        let bots = running.bot_count();
+        let spectators = running.spectator_count();
+        let tick_avg_ms = running.avg_tick_ms();
+        let tick_max_ms = running.tick_time_max_ms;
+        let reconnects = running.reconnects;
+        let winner_kind = running.winner_kind(winner_team);
+
+        let replay = running.into_replay_in_memory();
+        self.last_finished_replay = replay.or(self.last_finished_replay.take());
+        let mut worlds = self.shared.worlds.write().expect("worlds rwlock");
+        worlds.remove(&match_id);
+        drop(worlds);
+        self.shared.metrics().active_matches = self.matches.len();
+
+        self.stats.log_match_finished(MatchFinishLog {
+            match_id,
+            reason,
+            winner_team,
+            winner_kind,
+            map_id,
+            map_size: &map_size,
+            teams,
+            players,
+            humans,
+            connected_humans,
+            bots,
+            spectators,
+            ticks,
+            game_secs,
+            wall_secs,
+            tick_avg_ms,
+            tick_max_ms,
+            reconnects,
+            running_matches: self.running_match_count(),
+            open_lobbies: self.open_lobby_count(),
+            connections: self.connections.len(),
+        });
     }
 
     /// Removes matches that every human left longer than the grace period ago.
@@ -417,7 +612,7 @@ impl ServerCore {
             .map(|(&id, _)| id)
             .collect();
         for &match_id in &abandoned {
-            self.remove_match(match_id);
+            self.finish_running_match(match_id, MatchFinishReason::Abandoned, None, None);
         }
         !abandoned.is_empty()
     }
@@ -443,8 +638,8 @@ impl ServerCore {
             .map(|(&id, _)| id)
             .collect();
         for match_id in running {
-            if self.step_match(match_id) {
-                self.remove_match(match_id);
+            if let Some((reason, winner_team, tick)) = self.step_match(match_id) {
+                self.finish_running_match(match_id, reason, winner_team, Some(tick));
                 list_changed = true;
             }
         }
@@ -453,11 +648,11 @@ impl ServerCore {
         }
     }
 
-    /// Runs one tick and sends its results. Returns whether the match has ended.
-    fn step_match(&mut self, match_id: u32) -> bool {
+    /// Runs one tick and sends its results. Returns match-end metadata when the match finishes.
+    fn step_match(&mut self, match_id: u32) -> Option<(MatchFinishReason, Option<u8>, u32)> {
         let started = Instant::now();
         let Some(Match::Running(running)) = self.matches.get_mut(&match_id) else {
-            return false;
+            return None;
         };
         let output = running.step();
         let mut bytes_sent = 0;
@@ -480,15 +675,20 @@ impl ServerCore {
             }
         }
 
+        let elapsed_ms = started.elapsed().as_secs_f64() * 1000.0;
+        if let Some(running) = self.running_mut(match_id) {
+            running.record_tick_timing(elapsed_ms);
+        }
+        self.stats.record_tick(elapsed_ms);
+
         let mut metrics = self.shared.metrics();
         metrics.ticks_executed = metrics.ticks_executed.saturating_add(1);
-        metrics.record_tick_duration(started.elapsed().as_secs_f64() * 1000.0);
+        metrics.record_tick_duration(elapsed_ms);
         metrics.bytes_sent_total += bytes_sent;
-        let Some(end) = output.end else {
-            return false;
-        };
+        let end = output.end?;
+        let winner_team = Some(end.winning_team).filter(|&team| team != 255);
         metrics.match_ended = true;
-        metrics.winner_team = Some(end.winning_team).filter(|&team| team != 255);
+        metrics.winner_team = winner_team;
         drop(metrics);
 
         for conn_id in self.matches[&match_id].connections() {
@@ -496,7 +696,8 @@ impl ServerCore {
                 conn.send_reliable(&end.message);
             }
         }
-        true
+        let reason = MatchFinishReason::from_end(end.reason, end.winning_team);
+        Some((reason, winner_team, end.tick))
     }
 
     // --- Messages to clients ---

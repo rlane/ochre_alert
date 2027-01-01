@@ -1,11 +1,12 @@
 //! The lobby protocol (`0x0B` / `0x8A` JSON): from the list of lobbies to the start of a match,
 //! and back into a running one. [`Lobby`] has the rules; this connects them to clients.
 
-use rts_proto::{ClientLobbyMsg, ServerLobbyMsg};
+use rts_proto::{map_type_to_map_id, ClientLobbyMsg, ServerLobbyMsg};
 
 use crate::core::{random_u64, Match, ServerCore};
 use crate::lobby::{Lobby, LobbyError, LobbyUpdate, NewLobby};
 use crate::running_match::RunningMatch;
+use crate::stats_log::{LobbyCloseReason, LobbyRejectReason, MatchStartLog};
 
 type LobbyResult<T = ()> = Result<T, LobbyError>;
 
@@ -125,6 +126,13 @@ impl ServerCore {
 
     fn create_match(&mut self, conn_id: u64, new: NewLobby) -> LobbyResult {
         if self.is_draining {
+            self.stats.log_lobby_rejected(
+                LobbyRejectReason::Draining,
+                self.config.max_matches.max(1),
+                self.open_lobby_count(),
+                self.running_match_count(),
+                self.connections.len(),
+            );
             return Err(LobbyError::new(
                 "draining",
                 "A new version of the game is out. Update to host a match.",
@@ -137,6 +145,13 @@ impl ServerCore {
             self.add_lobby(|id| Lobby::hosted(id, conn_id, new, spectators, allow_dev_maps))
         else {
             let limit = self.config.max_matches.max(1);
+            self.stats.log_lobby_rejected(
+                LobbyRejectReason::ServerFull,
+                limit,
+                self.open_lobby_count(),
+                self.running_match_count(),
+                self.connections.len(),
+            );
             return Err(LobbyError::new(
                 "server_full",
                 format!("Server has reached maximum concurrent matches ({limit})"),
@@ -181,6 +196,7 @@ impl ServerCore {
         let Some(Match::Lobby(lobby)) = self.matches.remove(&match_id) else {
             unreachable!("lobby_of found the lobby");
         };
+        let lobby_wait_secs = lobby.created_at.elapsed().as_secs_f64();
         let world = {
             let worlds = self.shared.worlds.read().expect("worlds rwlock");
             worlds.get(&match_id).cloned().unwrap_or_default()
@@ -199,13 +215,44 @@ impl ServerCore {
         }
         let everyone: Vec<usize> = (0..running.sessions.len()).collect();
         let welcome = running.welcome(&everyone);
+        let bot_profiles = running.bot_profiles();
+        let map_id = map_type_to_map_id(&running.info.map_type).id();
+        let map_size = running.info.map_size();
+        let map_width = running.info.settings.map_width;
+        let map_height = running.info.settings.map_height;
+        let seed = running.info.settings.map_seed;
+        let teams = running.info.settings.team_count;
+        let players = running.roster.len();
+        let humans = running.human_player_count();
+        let bots = running.bot_count();
+        let spectators = running.spectator_count();
+        let ai_difficulty = running.info.settings.ai_difficulty;
         {
             let mut metrics = self.shared.metrics();
             metrics.match_started = true;
-            metrics.active_bot_profiles = running.bot_profiles();
+            metrics.active_bot_profiles = bot_profiles.clone();
         }
         self.matches
             .insert(match_id, Match::Running(Box::new(running)));
+        self.stats.log_match_started(MatchStartLog {
+            match_id,
+            map_id,
+            map_size: &map_size,
+            map_width,
+            map_height,
+            seed,
+            teams,
+            players,
+            humans,
+            bots,
+            spectators,
+            ai_difficulty,
+            bot_profiles: &bot_profiles,
+            lobby_wait_secs,
+            running_matches: self.running_match_count(),
+            open_lobbies: self.open_lobby_count(),
+            connections: self.connections.len(),
+        });
         self.send_to_sessions(match_id, welcome);
         self.broadcast_lobby_list();
         Ok(())
@@ -233,12 +280,23 @@ impl ServerCore {
 
         let running = self.running_mut(match_id).expect("found above");
         let superseded = running.reconnect(index, conn_id);
+        let viewer = running.sessions[index].viewer;
+        let tick = running.current_tick();
+        let match_reconnects = running.reconnects;
         let welcome = running.welcome(&[index]);
         if let Some(old) = superseded {
             self.connections.remove(&old); // This also closes the socket.
         }
         self.enter_match(conn_id, match_id);
         self.shared.metrics().reconnects_completed += 1;
+        self.stats.log_match_rejoined(
+            match_id,
+            (!viewer.is_spectator()).then_some(viewer.player_id()),
+            viewer.is_spectator(),
+            tick,
+            superseded.is_some(),
+            match_reconnects,
+        );
         self.send_to_sessions(match_id, welcome);
         self.broadcast_lobby_list();
         Ok(())
@@ -290,7 +348,7 @@ impl ServerCore {
         }
         match other {
             Some(other) => self.broadcast_lobby_detail(other),
-            None => self.remove_match(match_id),
+            None => self.close_lobby(match_id, LobbyCloseReason::Empty),
         }
     }
 

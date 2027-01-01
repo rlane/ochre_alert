@@ -12,6 +12,9 @@ pub const DEFAULT_MAX_MATCHES: u32 = 8;
 /// connected human disconnects so players can rejoin seamlessly (`5 minutes`).
 pub const DEFAULT_EMPTY_MATCH_GRACE_SECS: u64 = 300;
 
+/// Default interval (in seconds) for periodic concurrent-game and CPU usage telemetry logs.
+pub const DEFAULT_STATS_LOG_INTERVAL_SECS: u64 = 60;
+
 /// Default time a draining server goes on after its last match, so that the final messages arrive
 /// and players of the match can still open a new lobby list.
 pub const DEFAULT_DRAIN_LINGER: Duration = Duration::from_secs(10);
@@ -160,6 +163,11 @@ pub struct ServerConfig {
     pub tick_limit: Option<u32>,
     /// Optional HTTP bug report ingestion endpoint configuration (`None` disables uploads).
     pub bug_reports: Option<BugReportConfig>,
+    /// Interval for periodic `event=server_status` logs (emitted when matches are active or ran
+    /// during the interval). `None` or zero disables periodic status logging.
+    pub stats_log_interval: Option<Duration>,
+    /// Optional channel receiving every structured `event=...` log line in addition to stdout.
+    pub log_sink: Option<tokio::sync::mpsc::UnboundedSender<String>>,
 }
 
 impl ServerConfig {
@@ -194,6 +202,8 @@ impl Default for ServerConfig {
             replay_checkpoint_interval: None,
             tick_limit: None,
             bug_reports: None,
+            stats_log_interval: Some(Duration::from_secs(DEFAULT_STATS_LOG_INTERVAL_SECS)),
+            log_sink: None,
         }
     }
 }

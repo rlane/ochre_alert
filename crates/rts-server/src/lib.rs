@@ -23,6 +23,7 @@ mod session;
 pub mod sim_adapter;
 pub mod skirmish_check;
 mod skirmish_uploads;
+mod stats_log;
 mod tls;
 
 pub use bug_reports::{list_bug_reports, BugReportListEntry};
@@ -31,6 +32,7 @@ pub use config::{
     WebAssetsConfig, DEFAULT_BUG_REPORT_CORS_ORIGIN, DEFAULT_BUG_REPORT_MAX_BYTES,
     DEFAULT_BUG_REPORT_MAX_DISK_MB, DEFAULT_EMPTY_MATCH_GRACE_SECS, DEFAULT_MAX_MATCHES,
     DEFAULT_MAX_REPLAYS_TOTAL_BYTES, DEFAULT_MAX_REPLAY_BYTES, DEFAULT_MIN_FREE_DISK_BYTES,
+    DEFAULT_STATS_LOG_INTERVAL_SECS,
 };
 pub use handle::{MatchWorld, ServerHandle, ServerShutdownReport};
 pub use metrics::ServerMetrics;

@@ -9,7 +9,7 @@ use std::hash::{BuildHasher, RandomState};
 use std::io;
 use std::path::PathBuf;
 use std::process::Stdio;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use rts_proto::ServerLobbyMsg;
 use tokio::io::AsyncWriteExt;
@@ -44,6 +44,8 @@ enum Verdict {
 
 pub(crate) struct CheckedUpload {
     conn_id: u64,
+    recording_bytes: usize,
+    check_duration: Duration,
     verdict: Verdict,
 }
 
@@ -113,12 +115,20 @@ impl UploadQueue {
         self.checking = Some(conn_id);
         let config = self.config.clone();
         let done = self.done.clone();
+        let recording_bytes = recording.len();
+        let started = Instant::now();
         tokio::spawn(async move {
             let verdict = check(&config, &recording)
                 .await
                 .unwrap_or_else(|err| Verdict::Failed(err.to_string()));
+            let check_duration = started.elapsed();
             // Fails if the server has shut down.
-            let _ = done.send(CheckedUpload { conn_id, verdict });
+            let _ = done.send(CheckedUpload {
+                conn_id,
+                recording_bytes,
+                check_duration,
+                verdict,
+            });
         });
     }
 }
@@ -208,23 +218,34 @@ impl ServerCore {
     }
 
     pub(crate) fn finish_skirmish_upload(&mut self, checked: CheckedUpload) {
-        let CheckedUpload { conn_id, verdict } = checked;
+        let CheckedUpload {
+            conn_id,
+            recording_bytes,
+            check_duration,
+            verdict,
+        } = checked;
         let uploads = self.uploads.as_mut().expect("only the queue checks");
         uploads.checking = None;
         uploads.check_next();
         match verdict {
             Verdict::Saved(path) => {
                 println!("Skirmish replays: saved {}", path.display());
+                self.stats
+                    .log_skirmish_upload("saved", recording_bytes, check_duration);
                 self.shared.metrics().skirmish_replays_saved += 1;
                 self.send_upload_result(conn_id, true, "");
             }
             Verdict::Invalid(reason) => {
                 println!("Skirmish replays: refused one: {reason}");
+                self.stats
+                    .log_skirmish_upload("invalid", recording_bytes, check_duration);
                 self.shared.metrics().skirmish_replays_refused += 1;
                 self.send_upload_result(conn_id, false, &reason);
             }
             Verdict::Failed(reason) => {
                 eprintln!("Skirmish replays: cannot check one: {reason}");
+                self.stats
+                    .log_skirmish_upload("failed", recording_bytes, check_duration);
                 self.shared.metrics().skirmish_replays_refused += 1;
                 self.send_upload_result(conn_id, false, "the server could not check this replay");
             }

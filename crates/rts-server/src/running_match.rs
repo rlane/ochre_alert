@@ -11,7 +11,7 @@ use rts_proto::{
     OMNISCIENT_TEAM, PROTOCOL_VERSION,
 };
 use rts_sim::map_layout::MapLayout;
-use rts_sim::types::MapPingKind;
+use rts_sim::types::{MapPingKind, UNIT_FLAG_ALIVE};
 use rts_sim::World;
 
 use crate::config::ServerConfig;
@@ -35,7 +35,9 @@ struct QueuedCommand {
 }
 
 pub(crate) struct MatchEnd {
+    pub tick: u32,
     pub winning_team: u8,
+    pub reason: MatchEndReason,
     pub message: ServerMessage,
 }
 
@@ -62,6 +64,11 @@ pub(crate) struct RunningMatch {
     pub sessions: Vec<ClientSession>,
     /// When the last connected human left. A match abandoned for too long is removed.
     pub empty_since: Option<Instant>,
+    pub started_at: Instant,
+    pub ticks_stepped: u32,
+    pub tick_time_total_ms: f64,
+    pub tick_time_max_ms: f64,
+    pub reconnects: u32,
     replay: Option<ReplayRecorder>,
     /// Where the replay goes. `None` keeps it in memory.
     replay_file: Option<ReplayFile>,
@@ -140,6 +147,11 @@ impl RunningMatch {
             roster,
             sessions,
             empty_since: None,
+            started_at: Instant::now(),
+            ticks_stepped: 0,
+            tick_time_total_ms: 0.0,
+            tick_time_max_ms: 0.0,
+            reconnects: 0,
             replay: None,
             replay_file: None,
             replay_checkpoint_interval: config
@@ -206,6 +218,85 @@ impl RunningMatch {
     pub fn current_tick(&self) -> u32 {
         let world = self.world.read().expect("world rwlock");
         world.as_ref().map_or(0, |w| w.tick)
+    }
+
+    pub fn record_tick_timing(&mut self, elapsed_ms: f64) {
+        self.ticks_stepped = self.ticks_stepped.saturating_add(1);
+        self.tick_time_total_ms += elapsed_ms;
+        if elapsed_ms > self.tick_time_max_ms {
+            self.tick_time_max_ms = elapsed_ms;
+        }
+    }
+
+    pub fn avg_tick_ms(&self) -> f64 {
+        if self.ticks_stepped == 0 {
+            0.0
+        } else {
+            self.tick_time_total_ms / f64::from(self.ticks_stepped)
+        }
+    }
+
+    pub fn human_player_count(&self) -> usize {
+        self.roster.iter().filter(|p| !p.is_ai).count()
+    }
+
+    pub fn bot_count(&self) -> usize {
+        self.bots.len()
+    }
+
+    pub fn spectator_count(&self) -> usize {
+        self.sessions
+            .iter()
+            .filter(|s| s.viewer.is_spectator())
+            .count()
+    }
+
+    pub fn connected_human_players(&self) -> usize {
+        self.sessions
+            .iter()
+            .filter(|s| s.conn_id.is_some() && !s.viewer.is_spectator())
+            .count()
+    }
+
+    pub fn connected_spectators(&self) -> usize {
+        self.sessions
+            .iter()
+            .filter(|s| s.conn_id.is_some() && s.viewer.is_spectator())
+            .count()
+    }
+
+    pub fn alive_unit_count(&self) -> usize {
+        let world = self.world.read().expect("world rwlock");
+        let Some(world) = world.as_ref() else {
+            return 0;
+        };
+        world
+            .units
+            .flags
+            .iter()
+            .filter(|&&flags| (flags & UNIT_FLAG_ALIVE) != 0)
+            .count()
+    }
+
+    pub fn winner_kind(&self, winning_team: Option<u8>) -> &'static str {
+        let Some(team) = winning_team else {
+            return "none";
+        };
+        let mut has_human = false;
+        let mut has_bot = false;
+        for entry in self.roster.iter().filter(|p| p.team_id == team) {
+            if entry.is_ai {
+                has_bot = true;
+            } else {
+                has_human = true;
+            }
+        }
+        match (has_human, has_bot) {
+            (true, true) => "mixed",
+            (true, false) => "human",
+            (false, true) => "bot",
+            (false, false) => "none",
+        }
     }
 
     /// Connections of all players and spectators who are here now.
@@ -292,6 +383,7 @@ impl RunningMatch {
     /// Hands session `index` to `conn_id` and returns the connection it replaces.
     pub fn reconnect(&mut self, index: usize, conn_id: u64) -> Option<u64> {
         self.empty_since = None;
+        self.reconnects = self.reconnects.saturating_add(1);
         self.sessions[index].reconnect(conn_id)
     }
 
@@ -497,7 +589,9 @@ impl RunningMatch {
             replay.record_match_ended(tick, winning_team, reason, &stats);
         }
         MatchEnd {
+            tick,
             winning_team,
+            reason,
             message: ServerMessage::MatchEnded {
                 tick,
                 winning_team,

@@ -31,7 +31,8 @@ use rts_server::{
     ReplayStorage, ServerConfig, SkirmishUploads, TlsConfig, WebAssetsConfig,
     DEFAULT_BUG_REPORT_CORS_ORIGIN, DEFAULT_BUG_REPORT_MAX_BYTES, DEFAULT_BUG_REPORT_MAX_DISK_MB,
     DEFAULT_EMPTY_MATCH_GRACE_SECS, DEFAULT_MAX_MATCHES, DEFAULT_MAX_REPLAYS_TOTAL_BYTES,
-    DEFAULT_MAX_REPLAY_BYTES, DEFAULT_MIN_FREE_DISK_BYTES, GIT_COMMIT, INVALID_RECORDING_STATUS,
+    DEFAULT_MAX_REPLAY_BYTES, DEFAULT_MIN_FREE_DISK_BYTES, DEFAULT_STATS_LOG_INTERVAL_SECS,
+    GIT_COMMIT, INVALID_RECORDING_STATUS,
 };
 use rts_sim::{World, DEFAULT_BATTLE_UNITS, SIM_TICK_HZ};
 
@@ -92,6 +93,10 @@ struct ServeArgs {
     /// Grace window (seconds) to keep an active match alive after all humans disconnect
     #[arg(long, value_name = "SECS", default_value_t = DEFAULT_EMPTY_MATCH_GRACE_SECS)]
     empty_match_grace_secs: u64,
+
+    /// Interval (seconds) for periodic concurrent-game and CPU usage logs (`0` disables them)
+    #[arg(long, value_name = "SECS", default_value_t = DEFAULT_STATS_LOG_INTERVAL_SECS)]
+    stats_interval_secs: u64,
 
     /// Path to PEM-encoded TLS certificate chain file (required unless `--no-tls` is set)
     #[arg(long, value_name = "PATH")]
@@ -377,6 +382,8 @@ async fn run_serve(args: ServeArgs) {
             storage: storage_in(dir.join("skirmish")),
         }),
         bug_reports,
+        stats_log_interval: (args.stats_interval_secs > 0)
+            .then(|| Duration::from_secs(args.stats_interval_secs)),
         ..ServerConfig::default()
     };
 
