@@ -5,33 +5,33 @@ import type { AiProfileInfo } from '../aiCatalog';
 
 export const AI_CATALOG: readonly AiProfileInfo[] = [
   {
-    id: 'carbon_med',
-    display_name: 'Carbon Med',
-    tagline: 'R34 #1 · Best in 1v1 and 2v2 · Late Factory, Rich Oil',
-    elo: 1974,
-  },
-  {
     id: 'opus_med',
     display_name: 'Opus Med',
-    tagline: 'R34 #2 · Second in 1v1 and 2v2 · Top 1v1 Oil Income',
-    elo: 1853,
+    tagline: 'R35 #1 · Best in 1v1, Second in 2v2 · Rich 1v1 Oil',
+    elo: 1770,
+  },
+  {
+    id: 'carbon_med',
+    display_name: 'Carbon Med',
+    tagline: 'R35 #2 · Best in 2v2, Second in 1v1 · Late Factory',
+    elo: 1762,
   },
   {
     id: 'sonnet_high',
     display_name: 'Sonnet High',
-    tagline: 'R34 #3 · Third in 1v1 · Early Factory, Heavy Losses',
-    elo: 1716,
+    tagline: 'R35 #3 · Third in 1v1 · Many Derricks, Heavy Losses',
+    elo: 1628,
   },
   {
     id: 'neon_high',
     display_name: 'Neon High',
-    tagline: 'R34 #4 · Third in 2v2 · Fastest Factory, Fewest Losses',
-    elo: 1759,
+    tagline: 'R35 #4 · Third in 2v2 · Fastest Factory, Few Losses',
+    elo: 1659,
   },
   {
     id: 'helium_high',
     display_name: 'Helium High',
-    tagline: 'R34 #5 · Fifth in 1v1 and 2v2 · Few Derricks',
-    elo: 1582,
+    tagline: 'R35 #5 · Fourth in 2v2, Fifth in 1v1 · Few Derricks',
+    elo: 1577,
   },
 ];
