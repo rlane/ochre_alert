@@ -761,7 +761,7 @@ export class HudOverlay {
         this.lastSelBodyHtml = bHtml;
         this.selBody.innerHTML = bHtml;
       }
-      const bSpotting = collectSpottingEffects(this.sim, this.sim.spotting.getSelected());
+      const bSpotting = collectSpottingEffects(this.sim.spotting.getSelected());
       const bEffectsHtml = bSpotting
         .map((eff) => {
           const prefix = selectedBldgs.length > 1 ? `${eff.count}x ` : '';
@@ -838,7 +838,7 @@ export class HudOverlay {
 
     const effects = [
       ...collectSelectionEffects(this.sim),
-      ...collectSpottingEffects(this.sim, this.sim.spotting.getSelected()),
+      ...collectSpottingEffects(this.sim.spotting.getSelected()),
     ];
     const eHtml = effects
       .map((eff) => {
